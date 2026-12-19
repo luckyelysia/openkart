@@ -1,0 +1,149 @@
+{
+  "scope": "Reverse animation timing for explicit durations, elapsed time and control words. Only the 24-bit precision cases are asserted.",
+  "cases": [
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 500,
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 0,
+      "reverseElapsed": 666,
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 665,
+      "reverseElapsed": 0,
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 700,
+      "nextDuration": 1000,
+      "elapsed": 175,
+      "reverseElapsed": 750,
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 1000,
+      "nextDuration": 700,
+      "elapsed": 100,
+      "reverseElapsed": 630,
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x7f",
+      "oldDuration": 700,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 508,
+      "controlWordAfter": "0x7f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 499,
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 0,
+      "reverseElapsed": 666,
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 665,
+      "reverseElapsed": 1,
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 700,
+      "nextDuration": 1000,
+      "elapsed": 175,
+      "reverseElapsed": 750,
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 1000,
+      "nextDuration": 700,
+      "elapsed": 100,
+      "reverseElapsed": 630,
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x27f",
+      "oldDuration": 700,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 508,
+      "controlWordAfter": "0x27f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 500,
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 0,
+      "reverseElapsed": 666,
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 666,
+      "nextDuration": 666,
+      "elapsed": 665,
+      "reverseElapsed": 0,
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 700,
+      "nextDuration": 1000,
+      "elapsed": 175,
+      "reverseElapsed": 750,
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 1000,
+      "nextDuration": 700,
+      "elapsed": 100,
+      "reverseElapsed": 630,
+      "controlWordAfter": "0x37f"
+    },
+    {
+      "declaredControlWord": "0x37f",
+      "oldDuration": 700,
+      "nextDuration": 666,
+      "elapsed": 166,
+      "reverseElapsed": 508,
+      "controlWordAfter": "0x37f"
+    }
+  ]
+}

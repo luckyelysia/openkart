@@ -1,0 +1,1025 @@
+{
+  "version": "2626",
+  "resolution": {
+    "width": 1024,
+    "height": 768,
+    "heightWidthRatio": 0.75,
+    "stageCachedFov": 45.0000114440918
+  },
+  "cases": [
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "state0-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "state2-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 2,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 2,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 2,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 2,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "state3-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "state4-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 4,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 4,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 4,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 4,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 1,
+      "label": "state3-slot1",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 2,
+      "label": "state3-slot2",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "state13-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 13,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 13,
+          "horizontalFov": 77.93333435058594,
+          "projectionX": 1.2363684177398682,
+          "projectionY": 1.6484912633895874
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 13,
+          "horizontalFov": 80.71022033691406,
+          "projectionX": 1.1768641471862793,
+          "projectionY": 1.5691521167755127
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 13,
+          "horizontalFov": 130.0,
+          "projectionX": 0.4663086533546448,
+          "projectionY": 0.6217448711395264
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "state15-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 15,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 15,
+          "horizontalFov": 77.93333435058594,
+          "projectionX": 1.2363684177398682,
+          "projectionY": 1.6484912633895874
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 15,
+          "horizontalFov": 80.71022033691406,
+          "projectionX": 1.1768641471862793,
+          "projectionY": 1.5691521167755127
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 15,
+          "horizontalFov": 130.0,
+          "projectionX": 0.4663086533546448,
+          "projectionY": 0.6217448711395264
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "state0-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "state2-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 2,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 2,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 2,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 2,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "state3-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "state4-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 4,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 4,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 4,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 4,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 1,
+      "label": "state3-slot1",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 2,
+      "label": "state3-slot2",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 0.9336115121841431
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "state13-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 13,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 13,
+          "horizontalFov": 77.93333435058594,
+          "projectionX": 1.2363684177398682,
+          "projectionY": 1.6484912633895874
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 13,
+          "horizontalFov": 80.71022033691406,
+          "projectionX": 1.1768641471862793,
+          "projectionY": 1.5691521167755127
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 13,
+          "horizontalFov": 130.0,
+          "projectionX": 0.4663086533546448,
+          "projectionY": 0.6217448711395264
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "state15-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 15,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 15,
+          "horizontalFov": 77.93333435058594,
+          "projectionX": 1.2363684177398682,
+          "projectionY": 1.6484912633895874
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 15,
+          "horizontalFov": 80.71022033691406,
+          "projectionX": 1.1768641471862793,
+          "projectionY": 1.5691521167755127
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 15,
+          "horizontalFov": 130.0,
+          "projectionX": 0.4663086533546448,
+          "projectionY": 0.6217448711395264
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "state0-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "state2-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 2,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 2,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 2.2935519218444824
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 2,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 2.2709145545959473
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 2,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 1.2448153495788574
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "state3-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 2.2935519218444824
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 2.2709145545959473
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 1.2448153495788574
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "state4-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 4,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 4,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 2.2935519218444824
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 4,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 2.2709145545959473
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 4,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 1.2448153495788574
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 1,
+      "label": "state3-slot1",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 2.2935519218444824
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 2.2709145545959473
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 1.2448153495788574
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 2,
+      "label": "state3-slot2",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 3,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 2.2935519218444824
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 2.2709145545959473
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 3,
+          "horizontalFov": 110.0,
+          "projectionX": 0.7002086639404297,
+          "projectionY": 1.2448153495788574
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "state13-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 13,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 13,
+          "horizontalFov": 77.93333435058594,
+          "projectionX": 1.2363684177398682,
+          "projectionY": 2.197988271713257
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 13,
+          "horizontalFov": 80.71022033691406,
+          "projectionX": 1.1768641471862793,
+          "projectionY": 2.09220290184021
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 13,
+          "horizontalFov": 130.0,
+          "projectionX": 0.4663086533546448,
+          "projectionY": 0.8289931416511536
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "state15-slot0",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 15,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 15,
+          "horizontalFov": 77.93333435058594,
+          "projectionX": 1.2363684177398682,
+          "projectionY": 2.197988271713257
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 15,
+          "horizontalFov": 80.71022033691406,
+          "projectionX": 1.1768641471862793,
+          "projectionY": 2.09220290184021
+        },
+        {
+          "timestampMs": 11032,
+          "stateCode": 15,
+          "horizontalFov": 130.0,
+          "projectionX": 0.4663086533546448,
+          "projectionY": 0.8289931416511536
+        }
+      ]
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "animationSlot": 0,
+      "label": "recovery",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 10048,
+          "stateCode": 0,
+          "horizontalFov": 76.09919738769531,
+          "projectionX": 1.2776615619659424,
+          "projectionY": 1.703548789024353
+        },
+        {
+          "timestampMs": 10064,
+          "stateCode": 0,
+          "horizontalFov": 76.08747863769531,
+          "projectionX": 1.2779308557510376,
+          "projectionY": 1.7039079666137695
+        },
+        {
+          "timestampMs": 11564,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        }
+      ]
+    },
+    {
+      "width": 800,
+      "height": 600,
+      "animationSlot": 0,
+      "label": "recovery",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 1.7201639413833618
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 1.7031859159469604
+        },
+        {
+          "timestampMs": 10048,
+          "stateCode": 0,
+          "horizontalFov": 76.09919738769531,
+          "projectionX": 1.2776615619659424,
+          "projectionY": 1.703548789024353
+        },
+        {
+          "timestampMs": 10064,
+          "stateCode": 0,
+          "horizontalFov": 76.08747863769531,
+          "projectionX": 1.2779308557510376,
+          "projectionY": 1.7039079666137695
+        },
+        {
+          "timestampMs": 11564,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 1.737635612487793
+        }
+      ]
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "animationSlot": 0,
+      "label": "recovery",
+      "frames": [
+        {
+          "timestampMs": 10000,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        },
+        {
+          "timestampMs": 10016,
+          "stateCode": 3,
+          "horizontalFov": 75.56000518798828,
+          "projectionX": 1.2901229858398438,
+          "projectionY": 2.2935519218444824
+        },
+        {
+          "timestampMs": 10032,
+          "stateCode": 3,
+          "horizontalFov": 76.11104583740234,
+          "projectionX": 1.277389407157898,
+          "projectionY": 2.2709145545959473
+        },
+        {
+          "timestampMs": 10048,
+          "stateCode": 0,
+          "horizontalFov": 76.09919738769531,
+          "projectionX": 1.2776615619659424,
+          "projectionY": 2.2713983058929443
+        },
+        {
+          "timestampMs": 10064,
+          "stateCode": 0,
+          "horizontalFov": 76.08747863769531,
+          "projectionX": 1.2779308557510376,
+          "projectionY": 2.2718770503997803
+        },
+        {
+          "timestampMs": 11564,
+          "stateCode": 0,
+          "horizontalFov": 75.0,
+          "projectionX": 1.3032267093658447,
+          "projectionY": 2.316847324371338
+        }
+      ]
+    }
+  ]
+}

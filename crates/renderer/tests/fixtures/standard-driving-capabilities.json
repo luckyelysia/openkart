@@ -1,0 +1,4664 @@
+{
+  "version": "2626",
+  "itemId": 1204,
+  "engineGrade": 7,
+  "parameters": {
+    "dualBoosterTickMin": 40,
+    "dualBoosterTickMax": 60,
+    "dualMulAccelFactor": 1.100000023841858,
+    "dualTransLowSpeed": 100.0
+  },
+  "autoField": false,
+  "optionAuto": true,
+  "cases": [
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 0,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 0,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 0,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 0,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1255,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1255,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1255,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1255,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1256,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1256,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1256,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1256,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1883,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1883,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1883,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1883,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1884,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1884,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1884,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1884,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1934,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1934,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1934,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1934,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1935,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1935,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1935,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 3,
+      "duration": 3140,
+      "elapsed": 1935,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1256,
+      "maximum": 1884,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1763,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1763,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1763,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1763,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 2,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1764,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1764,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1764,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 1764,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2646,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2646,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2646,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2646,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2696,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 7,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2696,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 8,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2696,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 4,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2696,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 6,
+      "stageReady": true,
+      "startReady": true
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2697,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2697,
+      "speedKmh": 200,
+      "bodyAuto": false,
+      "optionAuto": false,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2697,
+      "speedKmh": 99,
+      "bodyAuto": false,
+      "optionAuto": true,
+      "initialDualState": 0,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    },
+    {
+      "state": 4,
+      "duration": 4410,
+      "elapsed": 2697,
+      "speedKmh": 200,
+      "bodyAuto": true,
+      "optionAuto": false,
+      "initialDualState": 6,
+      "minimum": 1764,
+      "maximum": 2646,
+      "classification": 3,
+      "stageReady": false,
+      "startReady": false
+    }
+  ],
+  "longitudinal": [
+    {
+      "state": 3,
+      "animationSlot": 0,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.4396907687187195,
+        3240.159912109375,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 1,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.4396907687187195,
+        3240.159912109375,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 2,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 4,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 5,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 6,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 2,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": false,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.4396907687187195,
+        3240.159912109375,
+        0.0
+      ]
+    },
+    {
+      "state": 3,
+      "animationSlot": 2,
+      "oneSubstepDrift": true,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        1.1997950077056885,
+        8841.50390625,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 0,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.4396907687187195,
+        3240.159912109375,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 1,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.4396907687187195,
+        3240.159912109375,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 2,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 4,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 5,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 6,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5348238945007324,
+        3941.212890625,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 2,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": false,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.4396907687187195,
+        3240.159912109375,
+        0.0
+      ]
+    },
+    {
+      "state": 4,
+      "animationSlot": 2,
+      "oneSubstepDrift": true,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        1.1997950077056885,
+        8841.50390625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 0,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.48365986347198486,
+        3564.176025390625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 1,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.48365986347198486,
+        3564.176025390625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 2,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5883063077926636,
+        4335.33447265625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 4,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5883063077926636,
+        4335.33447265625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 5,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5883063077926636,
+        4335.33447265625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 6,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.5883063077926636,
+        4335.33447265625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 2,
+      "oneSubstepDrift": false,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": false,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        0.48365986347198486,
+        3564.176025390625,
+        0.0
+      ]
+    },
+    {
+      "state": 10,
+      "animationSlot": 2,
+      "oneSubstepDrift": true,
+      "localForwardSpeed": 40,
+      "parameters": {
+        "forwardAccel": 2104.0,
+        "boostAccelFactor": 1.5399999618530273,
+        "transAccelFactor": 1.8732000589370728,
+        "dualMulAccelFactor": 1.100000023841858,
+        "driveScale": 1.0,
+        "driftEscapeForce": 4720.0,
+        "useTransformBooster": true,
+        "hasTransformAnimation": true,
+        "bodyRight": [
+          -1.0,
+          0.00013570033479481936,
+          0.0
+        ],
+        "bodyForward": [
+          0.00013570033479481936,
+          1.0,
+          -2.624033186293673e-07
+        ],
+        "bodyUp": [
+          3.5608217763272165e-11,
+          2.624033186293673e-07,
+          1.0
+        ],
+        "averageNormal": [
+          0.0,
+          0.0,
+          1.0
+        ],
+        "massGravityForce": 980.0,
+        "linearVelocity": [
+          2.093763530608417e-12,
+          1.5429316491122336e-08,
+          0.0
+        ],
+        "grounded": true
+      },
+      "force": [
+        1.3197746276855469,
+        9725.6552734375,
+        0.0
+      ]
+    }
+  ],
+  "speedCancellation": [
+    {
+      "previousState": 3,
+      "savedParentState": 3,
+      "speedKmh": 99,
+      "speedAllowed": false,
+      "state": 3,
+      "remainingMs": 2000,
+      "dualState": 5
+    },
+    {
+      "previousState": 3,
+      "savedParentState": 3,
+      "speedKmh": 100,
+      "speedAllowed": true,
+      "state": 10,
+      "remainingMs": 2000,
+      "dualState": 5
+    },
+    {
+      "previousState": 3,
+      "savedParentState": 3,
+      "speedKmh": 101,
+      "speedAllowed": true,
+      "state": 10,
+      "remainingMs": 2000,
+      "dualState": 5
+    },
+    {
+      "previousState": 4,
+      "savedParentState": 4,
+      "speedKmh": 99,
+      "speedAllowed": false,
+      "state": 4,
+      "remainingMs": 2000,
+      "dualState": 5
+    },
+    {
+      "previousState": 4,
+      "savedParentState": 4,
+      "speedKmh": 100,
+      "speedAllowed": true,
+      "state": 10,
+      "remainingMs": 2000,
+      "dualState": 5
+    },
+    {
+      "previousState": 4,
+      "savedParentState": 4,
+      "speedKmh": 101,
+      "speedAllowed": true,
+      "state": 10,
+      "remainingMs": 2000,
+      "dualState": 5
+    }
+  ],
+  "speedRecovery": [
+    {
+      "previousState": 3,
+      "duration": 3140,
+      "maximum": 1884,
+      "cancelSpeedKmh": 99,
+      "cancelled": {
+        "state": 3,
+        "remainingMs": 1256,
+        "dualState": 5
+      },
+      "recovery": [
+        {
+          "elapsed": 1916,
+          "speedKmh": 101,
+          "classification": 7,
+          "stageReady": true
+        },
+        {
+          "elapsed": 1935,
+          "speedKmh": 101,
+          "classification": 3,
+          "stageReady": false
+        }
+      ]
+    },
+    {
+      "previousState": 4,
+      "duration": 4410,
+      "maximum": 2646,
+      "cancelSpeedKmh": 99,
+      "cancelled": {
+        "state": 4,
+        "remainingMs": 1764,
+        "dualState": 5
+      },
+      "recovery": [
+        {
+          "elapsed": 2678,
+          "speedKmh": 101,
+          "classification": 7,
+          "stageReady": true
+        },
+        {
+          "elapsed": 2697,
+          "speedKmh": 101,
+          "classification": 3,
+          "stageReady": false
+        }
+      ]
+    }
+  ],
+  "cancellationPhase": "Animation uses dual state 5 until reclassification. Parent state and time are checked immediately after cancellation.",
+  "speedGauge": {
+    "cases": [
+      {
+        "name": "ordinary",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.69999694824219,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      },
+      {
+        "name": "draft-off",
+        "input": {
+          "draftTick": 0,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "rate-zero",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 0,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      },
+      {
+        "name": "both-off",
+        "input": {
+          "draftTick": 0,
+          "maxGauge": 3370,
+          "rate": 0,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "below-speed",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 159.999,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "above-speed",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160.001,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.69999694824219,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      },
+      {
+        "name": "small-boost",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 2,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "normal-boost",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 3,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "drift-window",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": true,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "air",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": false,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "rail-air-double",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": false,
+          "doubled": true,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 101.4000015258789,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      },
+      {
+        "name": "ground-double",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": true,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 101.4000015258789,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      },
+      {
+        "name": "infinite-gauge",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 1,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": false
+        }
+      },
+      {
+        "name": "zero-delta",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 100.0,
+          "elapsed": 0.20000000298023224,
+          "marker": true
+        }
+      },
+      {
+        "name": "frame16ms",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.016,
+          "gauge": 100,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 105.5999984741211,
+          "elapsed": 0.2160000056028366,
+          "marker": true
+        }
+      },
+      {
+        "name": "capacity-clamp",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 3369.5,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 3370.0,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      },
+      {
+        "name": "already-full",
+        "input": {
+          "draftTick": 2000,
+          "maxGauge": 3370,
+          "rate": 350,
+          "threshold": 160,
+          "speed": 160,
+          "state": 0,
+          "window": false,
+          "grounded": true,
+          "doubled": false,
+          "delta": 0.002,
+          "gauge": 3370,
+          "elapsed": 0.2
+        },
+        "after": {
+          "gauge": 3370.0,
+          "elapsed": 0.20200000703334808,
+          "marker": true
+        }
+      }
+    ]
+  },
+  "inventory": {
+    "cases": [
+      {
+        "filled": 0,
+        "full": false,
+        "maxGauge": 3370.0,
+        "gaugeBefore": 3369.0,
+        "slotsBefore": [
+          -1,
+          -1
+        ],
+        "gaugeAfter": 3369.0,
+        "slotsAfter": [
+          -1,
+          -1
+        ]
+      },
+      {
+        "filled": 0,
+        "full": true,
+        "maxGauge": 3370.0,
+        "gaugeBefore": 3370.0,
+        "slotsBefore": [
+          -1,
+          -1
+        ],
+        "gaugeAfter": 0.0,
+        "slotsAfter": [
+          6,
+          -1
+        ]
+      },
+      {
+        "filled": 1,
+        "full": false,
+        "maxGauge": 3370.0,
+        "gaugeBefore": 3369.0,
+        "slotsBefore": [
+          6,
+          -1
+        ],
+        "gaugeAfter": 3369.0,
+        "slotsAfter": [
+          6,
+          -1
+        ]
+      },
+      {
+        "filled": 1,
+        "full": true,
+        "maxGauge": 3370.0,
+        "gaugeBefore": 3370.0,
+        "slotsBefore": [
+          6,
+          -1
+        ],
+        "gaugeAfter": 0.0,
+        "slotsAfter": [
+          6,
+          6
+        ]
+      },
+      {
+        "filled": 2,
+        "full": false,
+        "maxGauge": 3370.0,
+        "gaugeBefore": 3369.0,
+        "slotsBefore": [
+          6,
+          6
+        ],
+        "gaugeAfter": 3369.0,
+        "slotsAfter": [
+          6,
+          6
+        ]
+      },
+      {
+        "filled": 2,
+        "full": true,
+        "maxGauge": 3370.0,
+        "gaugeBefore": 3370.0,
+        "slotsBefore": [
+          6,
+          6
+        ],
+        "gaugeAfter": 0.0,
+        "slotsAfter": [
+          6,
+          6
+        ]
+      }
+    ]
+  },
+  "naturalDual": {
+    "normalDuration": 3113,
+    "cases": [
+      {
+        "time": 31640,
+        "before": {
+          "state": 3,
+          "remaining": 1853,
+          "dualState": 2,
+          "mode": 0,
+          "windowRemaining": 0,
+          "speed": 254.14894104003906,
+          "animationSlot": 2
+        },
+        "nativeAfter": {
+          "state": 3,
+          "remaining": 1853,
+          "dualState": 6,
+          "mode": 1
+        },
+        "phase": "classifier-stage-explicit-arm-handoff"
+      },
+      {
+        "time": 32260,
+        "before": {
+          "state": 3,
+          "remaining": 1233,
+          "dualState": 6,
+          "mode": 1,
+          "windowRemaining": 7,
+          "speed": 268.0438537597656,
+          "animationSlot": 4
+        },
+        "nativeAfter": {
+          "state": 10,
+          "remaining": 1233,
+          "dualState": 5,
+          "mode": 3
+        },
+        "phase": "actual-enter-prefix"
+      },
+      {
+        "time": 33500,
+        "before": {
+          "state": 0,
+          "remaining": 0,
+          "dualState": 5,
+          "mode": 3,
+          "windowRemaining": 0,
+          "speed": 201.58140563964844,
+          "animationSlot": 5
+        },
+        "nativeAfter": {
+          "state": 0,
+          "remaining": 0,
+          "dualState": 0,
+          "mode": 3
+        },
+        "phase": "classifier-stage"
+      }
+    ]
+  },
+  "transformStateMatrix": {
+    "cases": [
+      {
+        "state": 0,
+        "slot": 0,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 1,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 2,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 3,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 4,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 5,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 6,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 0,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.0230659246444702,
+          7539.15576171875,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 1,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.0230659246444702,
+          7539.15576171875,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 2,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.2444201707839966,
+          9170.35546875,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 3,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.0230659246444702,
+          7539.15576171875,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 4,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.2444201707839966,
+          9170.35546875,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 5,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.2444201707839966,
+          9170.35546875,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 6,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          1.2444201707839966,
+          9170.35546875,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 0,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 1,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 2,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 3,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 4,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 5,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 6,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 0,
+        "slot": 2,
+        "enabled": false,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 3404.0,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 0
+        },
+        "force": [
+          0.2855134904384613,
+          2104.0,
+          0.0
+        ]
+      },
+      {
+        "state": 1,
+        "slot": 2,
+        "enabled": false,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 3404.0,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 0
+        },
+        "force": [
+          0.7113628387451172,
+          5242.15966796875,
+          0.0
+        ]
+      },
+      {
+        "state": 2,
+        "slot": 2,
+        "enabled": false,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 3404.0,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 0
+        },
+        "force": [
+          0.5891856551170349,
+          4341.814453125,
+          0.0
+        ]
+      },
+      {
+        "state": 3,
+        "slot": 2,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5348238945007324,
+          3941.212890625,
+          0.0
+        ]
+      },
+      {
+        "state": 3,
+        "slot": 5,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5348238945007324,
+          3941.212890625,
+          0.0
+        ]
+      },
+      {
+        "state": 4,
+        "slot": 2,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5348238945007324,
+          3941.212890625,
+          0.0
+        ]
+      },
+      {
+        "state": 4,
+        "slot": 5,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5348238945007324,
+          3941.212890625,
+          0.0
+        ]
+      },
+      {
+        "state": 10,
+        "slot": 2,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5883063077926636,
+          4335.33447265625,
+          0.0
+        ]
+      },
+      {
+        "state": 10,
+        "slot": 5,
+        "enabled": true,
+        "parameters": {
+          "forwardAccel": 2104.0,
+          "boostAccelFactor": 1.5399999618530273,
+          "transAccelFactor": 1.8732000589370728,
+          "dualMulAccelFactor": 1.100000023841858,
+          "driveScale": 1.0,
+          "driftEscapeForce": 4720.0,
+          "driftBoostMulAccelFactor": 1.340000033378601,
+          "startForwardAccelSpeed": 4895.5556640625,
+          "bodyRight": [
+            -1.0,
+            0.00013570033479481936,
+            0.0
+          ],
+          "bodyForward": [
+            0.00013570033479481936,
+            1.0,
+            -2.624033186293673e-07
+          ],
+          "bodyUp": [
+            3.5608217763272165e-11,
+            2.624033186293673e-07,
+            1.0
+          ],
+          "averageNormal": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "useTransformBooster": 1
+        },
+        "force": [
+          0.5883063077926636,
+          4335.33447265625,
+          0.0
+        ]
+      }
+    ]
+  },
+  "teamGauge": {
+    "rate": 0.10000000149011612,
+    "divisor": 1000.0,
+    "cases": [
+      {
+        "config": {
+          "name": "cumulative",
+          "initial": 0,
+          "targets": [
+            0.1
+          ],
+          "times": [
+            10000,
+            10020,
+            10040,
+            10060,
+            10080,
+            10100,
+            10120,
+            10140,
+            10160,
+            10180,
+            10200,
+            10220,
+            10240
+          ],
+          "slots": [
+            6
+          ]
+        },
+        "initialState": {
+          "value": 0.0,
+          "tick": 0,
+          "queueSize": 1,
+          "slots": [
+            {
+              "value": 6,
+              "disabled": false
+            },
+            {
+              "value": -1,
+              "disabled": false
+            }
+          ]
+        },
+        "frames": [
+          {
+            "time": 10000,
+            "value": 0.0,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10020,
+            "value": 0.0020000000949949026,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10040,
+            "value": 0.006000000052154064,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10060,
+            "value": 0.012000000104308128,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10080,
+            "value": 0.019999999552965164,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10100,
+            "value": 0.030000001192092896,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10120,
+            "value": 0.04200000315904617,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10140,
+            "value": 0.0560000017285347,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10160,
+            "value": 0.07200000435113907,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10180,
+            "value": 0.09000000357627869,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10200,
+            "value": 0.10000000149011612,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10220,
+            "value": 0.10000000149011612,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10240,
+            "value": 0.10000000149011612,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "config": {
+          "name": "exact-target",
+          "initial": 0,
+          "targets": [
+            0.002
+          ],
+          "times": [
+            10000,
+            10020,
+            10040
+          ],
+          "slots": []
+        },
+        "initialState": {
+          "value": 0.0,
+          "tick": 0,
+          "queueSize": 1,
+          "slots": [
+            {
+              "value": -1,
+              "disabled": false
+            },
+            {
+              "value": -1,
+              "disabled": false
+            }
+          ]
+        },
+        "frames": [
+          {
+            "time": 10000,
+            "value": 0.0,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10020,
+            "value": 0.0020000000949949026,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10040,
+            "value": 0.0020000000949949026,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "config": {
+          "name": "queued",
+          "initial": 0,
+          "targets": [
+            0.002,
+            0.01
+          ],
+          "times": [
+            10000,
+            10020,
+            10040,
+            10060,
+            10080,
+            10100,
+            10120,
+            10140,
+            10160
+          ],
+          "slots": []
+        },
+        "initialState": {
+          "value": 0.0,
+          "tick": 0,
+          "queueSize": 2,
+          "slots": [
+            {
+              "value": -1,
+              "disabled": false
+            },
+            {
+              "value": -1,
+              "disabled": false
+            }
+          ]
+        },
+        "frames": [
+          {
+            "time": 10000,
+            "value": 0.0,
+            "tick": 10000,
+            "queueSize": 2,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10020,
+            "value": 0.0020000000949949026,
+            "tick": 10000,
+            "queueSize": 2,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10040,
+            "value": 0.0020000000949949026,
+            "tick": 0,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10060,
+            "value": 0.0020000000949949026,
+            "tick": 10060,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10080,
+            "value": 0.004000000189989805,
+            "tick": 10060,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10100,
+            "value": 0.00800000037997961,
+            "tick": 10060,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10120,
+            "value": 0.009999999776482582,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10140,
+            "value": 0.009999999776482582,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10160,
+            "value": 0.009999999776482582,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": -1,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "config": {
+          "name": "full-two",
+          "initial": 0.99,
+          "targets": [
+            1
+          ],
+          "times": [
+            10000,
+            10020,
+            10040,
+            10060
+          ],
+          "slots": [
+            6,
+            6
+          ],
+          "unlock": true
+        },
+        "initialState": {
+          "value": 0.9900000095367432,
+          "tick": 0,
+          "queueSize": 1,
+          "slots": [
+            {
+              "value": 6,
+              "disabled": false
+            },
+            {
+              "value": 6,
+              "disabled": false
+            }
+          ]
+        },
+        "frames": [
+          {
+            "time": 10000,
+            "value": 0.9900000095367432,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": 6,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10020,
+            "value": 0.9919999837875366,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": 6,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10040,
+            "value": 0.9959999918937683,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 6,
+                "disabled": false
+              },
+              {
+                "value": 6,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10060,
+            "value": 0.0,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": true
+              },
+              {
+                "value": 14,
+                "disabled": true
+              }
+            ]
+          }
+        ],
+        "fullDuration": 1000,
+        "unlockFrames": [
+          {
+            "time": 10060,
+            "fullActive": true,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": true
+              },
+              {
+                "value": 14,
+                "disabled": true
+              }
+            ]
+          },
+          {
+            "time": 11059,
+            "fullActive": true,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": true
+              },
+              {
+                "value": 14,
+                "disabled": true
+              }
+            ]
+          },
+          {
+            "time": 11060,
+            "fullActive": false,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": false
+              },
+              {
+                "value": 14,
+                "disabled": false
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "config": {
+          "name": "full-mixed",
+          "initial": 0.99,
+          "targets": [
+            1
+          ],
+          "times": [
+            10000,
+            10020,
+            10040,
+            10060
+          ],
+          "slots": [
+            14
+          ]
+        },
+        "initialState": {
+          "value": 0.9900000095367432,
+          "tick": 0,
+          "queueSize": 1,
+          "slots": [
+            {
+              "value": 14,
+              "disabled": false
+            },
+            {
+              "value": -1,
+              "disabled": false
+            }
+          ]
+        },
+        "frames": [
+          {
+            "time": 10000,
+            "value": 0.9900000095367432,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10020,
+            "value": 0.9919999837875366,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10040,
+            "value": 0.9959999918937683,
+            "tick": 10000,
+            "queueSize": 1,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          },
+          {
+            "time": 10060,
+            "value": 0.0,
+            "tick": 0,
+            "queueSize": 0,
+            "slots": [
+              {
+                "value": 14,
+                "disabled": false
+              },
+              {
+                "value": -1,
+                "disabled": false
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "automaticTransform": {
+    "cases": [
+      {
+        "name": "below",
+        "input": {
+          "speed": 99.9990005493164,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 0,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 0
+      },
+      {
+        "name": "equal",
+        "input": {
+          "speed": 100.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 0,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 0
+      },
+      {
+        "name": "above",
+        "input": {
+          "speed": 100.0009994506836,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 0,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": true,
+        "animationSlot": 1
+      },
+      {
+        "name": "disabled-above",
+        "input": {
+          "speed": 101.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": false,
+          "state": 0,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 0
+      },
+      {
+        "name": "small",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 2,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 0
+      },
+      {
+        "name": "normal",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 3,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": true,
+        "animationSlot": 1
+      },
+      {
+        "name": "team",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": false,
+          "state": 4,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": true,
+        "animationSlot": 1
+      },
+      {
+        "name": "dual",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 10,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": true,
+        "animationSlot": 1
+      },
+      {
+        "name": "state11",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 11,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": true,
+        "animationSlot": 1
+      },
+      {
+        "name": "state12",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 12,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 0
+      },
+      {
+        "name": "play-flame",
+        "input": {
+          "speed": 0.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 18,
+          "animationSlot": 0,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 0
+      },
+      {
+        "name": "restore",
+        "input": {
+          "speed": 99.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 0,
+          "animationSlot": 2,
+          "transformTime": 700
+        },
+        "active": false,
+        "animationSlot": 3
+      },
+      {
+        "name": "reenter",
+        "input": {
+          "speed": 101.0,
+          "autoChargeLowSpeed": 100,
+          "isTransformAutoCharge": true,
+          "state": 0,
+          "animationSlot": 3,
+          "transformTime": 700
+        },
+        "active": true,
+        "animationSlot": 1
+      }
+    ],
+    "configurationIdentity": {
+      "itemId": 905,
+      "internalId": "whiteKnight9",
+      "engineGrade": 6,
+      "resourcePack": "p3553-nine",
+      "behaviorTarget": "P2626"
+    }
+  }
+}
