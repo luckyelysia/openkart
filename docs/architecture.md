@@ -131,6 +131,13 @@ native desktop audio configured through `audio.*`. Unimplemented features
 (`speed-solo`, `speed-team`, `item-solo`, `item-team`, bokbulbok/item rules) are
 explicitly rejected at configuration and launch time.
 
+Race bootstrap passes the resolved vehicle's collision balances and supported
+draft parameters to the native driving owners. Draft stays at 1 until a true peer trail triggers a burst.
+P2626 and P3563 each have a follow classifier, timer, and force calculation.
+P2626 also checks the vehicle's `draftTick` independently when charging the
+speed gauge. The desktop time trial still uses playback-only
+KSV ghosts. Live peer supply for contact and tailwind is part of multiplayer.
+
 Determinism is treated as an invariant rather than an implementation detail:
 
 - Numeric intermediates round explicitly at the f32 boundary where the wire
