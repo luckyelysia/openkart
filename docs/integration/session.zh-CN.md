@@ -1,6 +1,6 @@
 # 本机比赛事件接口
 
-[English](session.md) · [Python 示例](../examples/session.py)
+[English](session.md) · [Python 示例](../../examples/session.py)
 
 需要嵌入实时画面时，单独使用[共享纹理预览](preview.zh-CN.md)，也可以和本页的事件管道一起启用。
 
@@ -104,7 +104,7 @@ openkart schema --protocol openkart.wheels/1 --json
 
 ## 桌面控制与输入
 
-[Unix 示例](../examples/session_control.py) 启动窗口、短按油门、暂停再退出。
+[Unix 示例](../../examples/session_control.py) 启动窗口、短按油门、暂停再退出。
 运行 `python3 examples/session_control.py "$OPENKART" --config "$CONFIG"`。
 事件管道始终单向。启用事件后可用 `--control-v1 ENDPOINT`，再用
 `--input-v1 ENDPOINT` 授予独占驾驶权。[无窗托管比赛](viewers.zh-CN.md)要求同时提供这两个端点。复盘与展厅禁止驾驶输入。

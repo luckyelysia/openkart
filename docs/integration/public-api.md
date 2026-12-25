@@ -1,20 +1,20 @@
 # Integration and compatibility
 
-[简体中文](public-api.zh-CN.md) · [Downstream checks](p00-checks.md) · [Architecture](architecture.md)
+[简体中文](public-api.zh-CN.md) · [Downstream checks](../testing/compatibility.md) · [Architecture](../architecture.md)
 
 The table below maps common tasks to their entry points. For race execution,
-specify the local `Data` directory with `--client`; see the [README](../README.md).
+specify the local `Data` directory with `--client`; see the [README](../../README.md).
 
 ## Choosing an interface
 
 | Task | Entry point | Consumer responsibility |
 |---|---|---|
-| Launch a race, browse resources or manage profiles | [CLI](cli-reference.md) commands `run`, `schema` and `api` | Discover each command. Re-read documents on revision conflicts |
+| Launch a race, browse resources or manage profiles | [CLI](../cli/reference.md) commands `run`, `schema` and `api` | Discover each command. Re-read documents on revision conflicts |
 | Show race progress or a dashboard | [Session](session.md) with `--events-v1` | Choose `lifecycle` for start and finish, `drive` for driving data. Subscribe to HUD and edges as needed |
 | Drive from a controller | [RL](rl-env.md) actions for exact steps, session control and input for live driving | The live channels are experimental. Supply distinct event, control and input endpoints and respect episode and focus changes |
 | Play or inspect a replay | `replay play`, `api replay inspect`, `api replay sample` | Sample at explicit times. Telemetry can coalesce steps and cannot reconstruct exact inputs |
 | Receive live frames | [Preview](preview.md) via `--preview-v1` | Wait for the first frame to confirm support, release each lease and allow event-only fallback |
-| Train or simulate batches | [Rust](../crates/rl/README.md), [C](../crates/rl-ffi/openkart_rl.h), [Python](rl-env.md) | Build `openkart-rl` or the FFI alone for CPU use. Static and dynamic tracks share the step API |
+| Train or simulate batches | [Rust](../../crates/rl/README.md), [C](../../crates/rl-ffi/openkart_rl.h), [Python](rl-env.md) | Build `openkart-rl` or the FFI alone for CPU use. Static and dynamic tracks share the step API |
 
 Check the installed binary without a pack.
 
@@ -39,7 +39,7 @@ the source, forwards controls and resets, and polls for `FieldUpdate`.
 The source must implement `Send + Sync + 'static` so the race can still cross
 thread boundaries. Each update contains the full starting grid. A spectator
 has no input slot.
-A receipt contains official ranks in starting order. See [direct races](../crates/direct/README.md).
+A receipt contains official ranks in starting order. See [direct races](../../crates/direct/README.md).
 
 `RolloutFrame` now carries display data including clock, countdown, camera
 and road normal. Use `..Default::default()` in partial Rust literals.
@@ -69,7 +69,7 @@ When updating Rust callers, review the following changes to internal types.
 
 ## Stability
 
-[Shared race world architecture](multiplayer.md) documents the implemented
+[Shared race world architecture](../engine/multiplayer.md) documents the implemented
 shared world and direct protocol alongside design targets. Their Rust types
 and network settings remain internal. Use matching builds for direct rooms.
 
@@ -103,7 +103,7 @@ upgrade. Rust object layout and dynamic linking are outside this guarantee.
   `InputEdge`, `action` and driving types in `session`. Keep existing resource
   access and type identity with `openkart-renderer` for `HeadlessRaceHost`
   and `RolloutFrame`. Both legacy packages enable desktop dependencies.
-  See the [external caller](../tools/compat/client.rs). On a committed step
+  See the [external caller](../../tools/compat/client.rs). On a committed step
   with a delivery failure, follow the error's `retry_delivery` instruction.
   Resending input can advance another step.
 - Query `okrl_v1_describe` or Python `describe()` for ABI, action bits, widths,
@@ -125,7 +125,7 @@ upgrade. Rust object layout and dynamic linking are outside this guarantee.
    Track CLI, protocol and ABI versions independently. Keep older configs,
    profiles, records and replays readable. Test old files and provide migration
    instructions when changing formats.
-3. Run [downstream checks](p00-checks.md) with unchanged clients and expected
+3. Run [downstream checks](../testing/compatibility.md) with unchanged clients and expected
    values. Check standalone CPU and combined desktop builds separately.
    Keep window, audio and GPU types out of training interfaces. Prefer existing
    commands, messages and Rust types for extensions.

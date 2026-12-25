@@ -33,9 +33,9 @@ openkart session --host hosted --render-size 960x640 --render-fps 60 \
 超过五秒会超时。从控制端 hello 开始每 250 毫秒发送一次心跳。所有者断开或一秒
 未收到心跳时清空驾驶输入并结束会话。
 
-统一内存的 Mac 上可运行 [Unix 宿主示例](../examples/session_control.py)。
+统一内存的 Mac 上可运行 [Unix 宿主示例](../../examples/session_control.py)。
 它使用临时纪录目录，导入首帧、短按油门、暂停并退出。Windows 可参考
-[WinUI 接入骨架](../examples/preview/windows/WinUI.md)。
+[WinUI 接入骨架](../../examples/preview/windows/WinUI.md)。
 
 ```sh
 work=$(mktemp -d)

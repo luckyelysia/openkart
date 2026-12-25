@@ -25,4 +25,4 @@ cargo test -p openkart-race-engine --features desktop per_kart_draft_changes_lon
 cargo test -p openkart-resources parameter_wiring -- --nocapture
 ```
 
-装备和改装、赛道、车辆资源的资源包扫描使用本地 `Data` 目录，通过 `OPENKART_TEST_*_DATA` 环境变量选择输入。各扫描的完整命令、报告路径和可选过滤项见[装备与改装扫描](race-equipment.md)、[赛道扫描](track-sweep.md)和[开发指南](development.md)。
+装备和改装、赛道、车辆资源的资源包扫描使用本地 `Data` 目录，通过 `OPENKART_TEST_*_DATA` 环境变量选择输入。各扫描的完整命令、报告路径和可选过滤项见[装备与改装扫描](../gameplay/race-equipment.md)、[赛道扫描](track-sweep.md)和[开发指南](../development.md)。

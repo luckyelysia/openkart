@@ -1,6 +1,6 @@
 # Driving eras
 
-[简体中文](driving-eras.zh-CN.md) · [CLI reference](cli-reference.md#openkart-run)
+[简体中文](driving-eras.zh-CN.md) · [CLI reference](../cli/reference.md#openkart-run)
 
 ## Defaults by speed
 

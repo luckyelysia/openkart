@@ -272,7 +272,7 @@ order:
 Use `Action::mask` and `Action::from_mask` for packed controls. Bits 0 through 7
 represent forward, brake, left, right, drift, boost, instant boost and swap.
 Rust constructors, `okrl_v1_create`, Python and the player CLI all default
-to `auto`. The [speed table](driving-eras.md#defaults-by-speed) selects the
+to `auto`. The [speed table](../gameplay/driving-eras.md#defaults-by-speed) selects the
 effective era. Standard speed resolves to `modern`. To reproduce a previous
 `peak` run, set `options.era = Era::Peak` in Rust, `"era":"peak"` in C
 configuration or `era="peak"` in Python. Log both speed and era with traces.
@@ -451,7 +451,7 @@ arrays retain their own backing buffer across calls. No callbacks, sockets
 or background service are needed. Keep the handle on its original thread
 and create separate environments in separate processes.
 
-The [versioned C header](../crates/rl-ffi/openkart_rl.h) uses opaque numeric
+The [versioned C header](../../crates/rl-ffi/openkart_rl.h) uses opaque numeric
 handles, UTF-8 JSON and caller-owned buffers. The full configuration for one
 row is shown below. Only `era` is optional in C. In Python only the four
 asset selectors are required. `repeat` is a Python option passed as the STEP

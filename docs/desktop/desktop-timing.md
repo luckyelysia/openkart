@@ -1,7 +1,7 @@
 # Desktop retest guide
 
 Compare release builds on the same machine with the same pack, track,
-equipment, resolution, refresh rate, [race arguments](cli-reference.md#openkart-run)
+equipment, resolution, refresh rate, [race arguments](../cli/reference.md#openkart-run)
 and input sequence. Alternate revisions across fresh processes. Separate
 loading, first draw, steady driving and first boost. Report sample counts,
 medians and P95 by run. Check matching race state before comparing costs.

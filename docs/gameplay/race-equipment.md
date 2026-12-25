@@ -1,6 +1,6 @@
 # Local race equipment
 
-The [player profile](../tutorial/player-profiles.md) stores this entire object under `equipment`. The original flat file still works with `--race-equipment`.
+The [player profile](../../tutorial/player-profiles.md) stores this entire object under `equipment`. The original flat file still works with `--race-equipment`.
 
 A race equipment file selects catalog rows from the local pack. The desktop
 runner and headless runner resolve the same selection from the pack's ItemTable.

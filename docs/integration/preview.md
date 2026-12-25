@@ -1,6 +1,6 @@
 # Shared GPU preview
 
-[简体中文](preview.zh-CN.md) · [Events](session.md) · [Wire header](../examples/preview/openkart_preview.h) · [Metal viewer](../examples/preview/metal.m) · [Vulkan viewer](../examples/preview/vulkan.c) · [DX12 viewer](../examples/preview/windows/src/main.rs)
+[简体中文](preview.zh-CN.md) · [Events](session.md) · [Wire header](../../examples/preview/openkart_preview.h) · [Metal viewer](../../examples/preview/metal.m) · [Vulkan viewer](../../examples/preview/vulkan.c) · [DX12 viewer](../../examples/preview/windows/src/main.rs)
 
 For direct rendering without a game window, see [hosted sessions and viewers](viewers.md). The following mirror mode keeps the game window.
 
@@ -64,7 +64,7 @@ running. Use the event stream alone to avoid allocating any preview textures.
 
 ## Binary contract
 
-Each common frame header is 64 bytes, little-endian. See the [header](../examples/preview/openkart_preview.h).
+Each common frame header is 64 bytes, little-endian. See the [header](../../examples/preview/openkart_preview.h).
 
 | Byte offset | Type | Field | Meaning |
 |---|---|---|---|

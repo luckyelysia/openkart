@@ -3,8 +3,8 @@
 **English** | [简体中文](multiplayer.zh-CN.md)
 
 This document describes the proposed architecture and acceptance criteria for
-multi-participant races. See [architecture](architecture.md) for current
-implementation and the [project roadmap](roadmap.md) for technical priorities.
+multi-participant races. See [architecture](../architecture.md) for current
+implementation and the [project roadmap](../roadmap.md) for technical priorities.
 The design targets below are followed by implementation notes and M7 measurements.
 
 ## Race model
@@ -26,8 +26,8 @@ drifting, boost collection and use, resets, and track collisions. Karts pass thr
 
 ## Engine boundaries
 
-[NativeSession](../crates/race-host/src/host/session.rs) exposes driving inputs
-and observations. [PreparedRace](../crates/race-host/src/lib.rs) reuses parsed
+[NativeSession](../../crates/race-host/src/host/session.rs) exposes driving inputs
+and observations. [PreparedRace](../../crates/race-host/src/lib.rs) reuses parsed
 assets while each training session owns an isolated world. Add participants
 within one world so the course and clock advance once per simulation step.
 
@@ -43,7 +43,7 @@ Validate these boundaries with in-process calls first. Extract `net-protocol`
 for versioning, messages and codecs when there are two consumers. Put prediction
 and connection handling in an optional `net-client`. Physics, standalone
 training and FFI builds do not depend on a network runtime. Keep the
-[local session protocol](session.md) for tools on the same machine.
+[local session protocol](../integration/session.md) for tools on the same machine.
 
 ## Simulation step
 
@@ -144,7 +144,7 @@ in the following frames.
 
 ## Delivery and acceptance
 
-Run the [compatibility checks](p00-checks.md) throughout, covering offline,
+Run the [compatibility checks](../testing/compatibility.md) throughout, covering offline,
 headless and training paths, CLI, session protocols, Rust callers, C ABI,
 Python observations, existing profiles, records and replays.
 
@@ -183,7 +183,7 @@ verifier for recordings containing reconnect masks. Use the matching older
 build to read version 1 recordings or settlement journals. No migration runs
 when opening a file. Local best records and imported ghosts are separate.
 
-The prepared race supplies [MatchRules](../crates/race-host/src/match_rules.rs)
+The prepared race supplies [MatchRules](../../crates/race-host/src/match_rules.rs)
 to logs, checkpoints, load acknowledgments, recordings and settlement.
 For another client, serialize the entire typed `rules` object in declaration
 order as compact UTF-8 JSON. Use decimal integers, explicit nulls for
@@ -213,7 +213,7 @@ journals. Local bests and tagged ghosts use the same physics revision in
 their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
-one trailing zero byte in the prefix. The [test vector](../crates/direct/src/agreement_tests.rs)
+one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
 has digest `22407085eb636e1024c4308bd534f36b1b168a4bc9c9d9d77d4e28e75d5824da`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
@@ -231,9 +231,9 @@ prefix includes one trailing zero. Nested SHA-256 values are 32 raw bytes.
   little-endian order. `params` is compact JSON with integer values in field
   order `capacity`, `boost_ms`, `animal_ms`.
   `tables` is the exact UTF-8 output of
-  [rules_fingerprint](../crates/race-host/src/story/items.rs), including
+  [rules_fingerprint](../../crates/race-host/src/story/items.rs), including
   draw, gear and motion data. Preserve the encoded float bytes.
-  The [local P3563 test](../crates/race-host/src/story/items/motion.rs)
+  The [local P3563 test](../../crates/race-host/src/story/items/motion.rs)
   recomputes both hashes in Python from the loaded data.
 
 For per-seat item rooms, call the above digest `base`. Use seat 1 for
@@ -291,7 +291,7 @@ rules. Direct rooms use the individual or team draw table. Reset, teleport,
 finish and DNF exclude new hits. Teams score 10/8/6/5/4/3/2/1 in
 finish order, zero for DNF. Best rank then lower team ID break ties.
 
-M6 carries these rules through [direct rooms](../crates/direct/README.md),
+M6 carries these rules through [direct rooms](../../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
 grid and team assignments, shared kart, character, protective gear, pet,
 seed and ordered box digest. The standalone client uses version 3
@@ -326,7 +326,7 @@ extrapolating at most two extra ticks. With interaction prediction enabled,
 local pacing allows up to 64 steps beyond the latest baseline. The host still
 rejects inputs more than 20 steps ahead of its own clock. Each datagram carries up to four recent steps. A redundant
 copy must arrive before input freeze to recover a tap. The
-[R0 checks](../crates/direct/README.md#r0-regression-checks) deliberately drop the
+[R0 checks](../../crates/direct/README.md#r0-regression-checks) deliberately drop the
 first packet containing the tap. M7 measurements below predate this change.
 
 ### R1–R4 implementation boundaries
@@ -336,7 +336,7 @@ gate collection and a single simulation revision per step. Direct rooms export
 committed inputs and state digests for fresh-process verification separately
 from settlement recovery.
 
-The [native client](../crates/direct/README.md) forwards controls and manual
+The [native client](../../crates/direct/README.md) forwards controls and manual
 resets to the room. The window draws all cars from one field update. Local
 keyboard drivers collide with each other. Replay ghosts remain non-colliding.
 Local multiplayer leaves solo bests and best ghosts untouched. The race waits
@@ -347,13 +347,13 @@ A local replica confirms those steps in order, forecasts interactions using
 pending local commands and held remote controls, then restores a checkpoint.
 Speculative events stay local. Late joins and divergent replicas use
 authoritative snapshots. Cross-platform determinism remains unverified.
-See the [desktop and verification commands](../crates/direct/README.md#keyboard-and-prediction).
+See the [desktop and verification commands](../../crates/direct/README.md#keyboard-and-prediction).
 See the [current Linux measurements](multiplayer.zh-CN.md#本轮收敛实测) for
 the impaired QUIC matrix, virtual keyboard response and capacity limits.
 
 ### Eight-driver room capacity
 
-The [Linux capacity check](../crates/direct/README.md#room-capacity-on-linux)
+The [Linux capacity check](../../crates/direct/README.md#room-capacity-on-linux)
 starts a fresh process for each of three static and three dynamic trials.
 It checks every room and the entire tier, including peak process RSS.
 The first failing tier ends qualification. The lowest result across all
