@@ -65,6 +65,30 @@ fn actor_weight_changes_at_the_adjacent_rank_boundary() {
 }
 
 #[test]
+fn nine_seat_draw_skips_the_farthest_rank_but_can_pick_the_last_slot() {
+    let cars: [_; 9] = std::array::from_fn(|i| racer(i as u8, if i == 0 { 9. } else { i as f64 }));
+    // The first NPC has zero weight. The remaining weights are 1..=6 and 28.
+    // Roll 2450 % 49 = 0 selects the first positive interval, even though
+    // assigning a minimum weight of one would give 2450 % 50 = 0 to slot 1.
+    assert_eq!(
+        first_decision(4, "Booster", &cars, 469).0,
+        Some((2, Booster, 2))
+    );
+    // Roll 3892 % 49 = 21 lands exactly at the start of slot 8's interval.
+    assert_eq!(
+        first_decision(4, "Booster", &cars, 210).0,
+        Some((8, Booster, 8))
+    );
+    // With slot 8 last, the highest roll belongs to slot 7. A minimum
+    // weight of one would assign 19599 % 50 = 49 to slot 8 instead.
+    let ordered: [_; 9] = std::array::from_fn(|i| racer(i as u8, (9 - i) as f64));
+    assert_eq!(
+        first_decision(4, "Booster", &ordered, 3818).0,
+        Some((7, Booster, 7))
+    );
+}
+
+#[test]
 fn target_draw_and_final_recipient_depend_on_the_item() {
     let cars = [racer(0, 20.), racer(1, 0.), racer(2, 10.)];
     // Target draw 49 picks the player. WaterFly goes to the next kart ahead.
