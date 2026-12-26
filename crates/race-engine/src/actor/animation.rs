@@ -65,6 +65,14 @@ impl<const N: usize> Track<N> {
         self.keys.first().map(|(_, value)| *value)
     }
     pub fn sample(&mut self, time: u32, rotation: bool) -> Result<[f64; N], &'static str> {
+        self.sample_from(time, rotation, &mut 0)
+    }
+    fn sample_from(
+        &mut self,
+        time: u32,
+        rotation: bool,
+        cursor: &mut usize,
+    ) -> Result<[f64; N], &'static str> {
         if self.keys.is_empty() {
             let mut a = [0.; N];
             if N == 4 {
@@ -78,10 +86,16 @@ impl<const N: usize> Track<N> {
             (0., 0.)
         };
         let t = core::controller_time(&self.base, &mut self.state, time, start, stop)?;
-        let mut i = 0;
+        // Rewinding to the current key keeps it. Approaching the same
+        // timestamp from the left holds the previous key until strictly past it.
+        let mut i = *cursor;
+        if t < self.keys[i].0 {
+            i = 0;
+        }
         while i + 1 < self.keys.len() && t > self.keys[i + 1].0 {
             i += 1;
         }
+        *cursor = i;
         let (a, va) = self.keys[i];
         if i + 1 == self.keys.len() || N == 1 {
             return Ok(va);
@@ -121,6 +135,7 @@ const TRACK_COUNT: usize = 24;
 pub struct Clip {
     tracks: Vec<(Track<3>, Track<4>)>,
     root: Track<1>,
+    face_key: usize,
     faces: Vec<f64>,
     pub span: u32,
 }
@@ -131,7 +146,9 @@ impl Clip {
         for _ in 0..TRACK_COUNT {
             tracks.push((Track::read(r)?, Track::read(r)?));
         }
-        let root = Track::read(r)?;
+        // Character face slots are discrete. A later record may step back
+        // in time, and the controller walks the stored order across that step.
+        let root = Track::<1>::read_keys(r, false)?;
         let n = r.count(256)?;
         let mut faces = vec![];
         for _ in 0..n {
@@ -143,6 +160,7 @@ impl Clip {
         Ok(Self {
             tracks,
             root,
+            face_key: 0,
             faces,
             span,
         })
@@ -153,6 +171,7 @@ impl Clip {
             q.reset();
         }
         self.root.reset();
+        self.face_key = 0;
     }
     fn sample(&mut self, time: u32) -> Result<([Pose; TRACK_COUNT], f64, f64), &'static str> {
         // Stage the whole sample before publishing. A late root/face error
@@ -162,7 +181,10 @@ impl Clip {
             pose[..3].copy_from_slice(&p.sample(time, false)?);
             pose[3..].copy_from_slice(&q.sample(time, true)?);
         }
-        let root = self.root.sample(time, false)?[0];
+        let root = self.root.sample_from(time, false, &mut self.face_key)?[0];
+        if root < 0. || root.fract() != 0. {
+            return Err("Character face slot");
+        }
         let face = *self.faces.get(root as usize).ok_or("Character face slot")?;
         Ok((poses, root, face))
     }
@@ -875,6 +897,9 @@ pub mod finish_test_fixture {
         }
     }
 }
+
+#[cfg(test)]
+mod face_keys;
 
 #[cfg(test)]
 mod tests {
