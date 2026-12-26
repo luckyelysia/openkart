@@ -1089,30 +1089,6 @@ pub fn road_rays(world: &mut World, count: u32) -> i32 {
     road_command(world, 33, &[f64::from(count)])
 }
 
-/// Intersect a presentation segment with the sealed course, including walls.
-/// Borrow the grid's candidate cache without publishing a physics query or
-/// replacing the last wheel/contact results. Empty views have no occluders.
-pub fn camera_obstruction(
-    world: &mut World,
-    origin: [f64; 3],
-    direction: [f64; 3],
-) -> Option<(f64, [f64; 3])> {
-    let entity = world.get_resource::<Owner<RoadColumns>>()?.entity();
-    let mut columns = world.get_mut::<RoadColumns>(entity)?;
-    let road = columns
-        .state
-        .as_deref_mut()?
-        .as_mut()
-        .filter(|r| r.sealed)?;
-    let (id, fraction) = road.cast_ray(origin, direction, true).ok()?;
-    (id >= 0.).then(|| {
-        (
-            fraction,
-            crate::v(&road.geometry.triangles, id as usize * 12 + 9),
-        )
-    })
-}
-
 fn primary_count<C: Columns>(world: &World) -> u32 {
     u32::from(
         world
@@ -1560,35 +1536,6 @@ mod world_command_tests {
             batch_in_world(&mut world, &[24], &[]).unwrap(),
             [kart::kart_runtime_layout() as f64]
         );
-    }
-
-    #[test]
-    fn camera_segment_includes_walls_without_publishing_a_physics_query() {
-        let mut world = World::new();
-        prepare_world(&mut world);
-        let from = [0., 1., 0.];
-        let to_wall = [0., 0., 4.];
-        assert_eq!(camera_obstruction(&mut world, from, to_wall), None);
-        batch_in_world(&mut world, &[1], &[1., 1.]).unwrap();
-        let wall = [-2., 0., 2., 2., 0., 2., 0., 4., 2., 0., 0., 1.];
-        buffer_in_world(&mut world, 0, 0, 0, 0, wall.len(), Some(&wall)).unwrap();
-        batch_in_world(&mut world, &[43, 20], &[]).unwrap();
-        let snapshot = |world: &World| {
-            let entity = world.resource::<Owner<RoadColumns>>().entity();
-            let road = world.get::<RoadColumns>(entity).unwrap();
-            (
-                road.access_revision(),
-                road.input().unwrap().to_vec(),
-                road.output().unwrap().to_vec(),
-            )
-        };
-        let before = snapshot(&world);
-        assert_eq!(camera_obstruction(&mut world, from, [0., 0., 1.]), None);
-        assert_eq!(
-            camera_obstruction(&mut world, from, to_wall),
-            Some((0.5, [0., 0., 1.]))
-        );
-        assert_eq!(snapshot(&world), before);
     }
 
     #[test]
