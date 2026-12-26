@@ -60,7 +60,13 @@ def strip_rust_comments(text):
     i=0
     state='code'
     block_depth=0
+    raw_end=None
     while i<len(text):
+        if state=='raw':
+            if text.startswith(raw_end,i):
+                out.extend(raw_end); i+=len(raw_end); state='code'
+            else: out.append(text[i]); i+=1
+            continue
         if state=='string':
             char=text[i]
             out.append(char)
@@ -79,12 +85,41 @@ def strip_rust_comments(text):
                 if block_depth==0: state='code'
                 continue
             out.append('\n' if text[i]=='\n' else ' '); i+=1; continue
+        raw_start=i
+        byte_raw=text.startswith('br',i) and (i==0 or not(text[i-1].isalnum() or text[i-1]=='_'))
+        if byte_raw: raw_start=i+1
+        if text[raw_start]=='r' and (byte_raw or raw_start==0 or not(text[raw_start-1].isalnum() or text[raw_start-1]=='_')):
+            j=raw_start+1
+            while j<len(text) and text[j]=='#': j+=1
+            if j<len(text) and text[j]=='"':
+                raw_end='"'+'#'*(j-raw_start-1)
+                out.extend(text[i:j+1]); i=j+1; state='raw'; continue
         if text.startswith('//',i): state='line'; out.extend('  '); i+=2; continue
         if text.startswith('/*',i): state='block'; block_depth=1; out.extend('  '); i+=2; continue
         if text[i]=='"': state='string'
         out.append(text[i]); i+=1
     if state=='block': raise ValueError('unterminated Rust block comment')
+    if state=='raw': raise ValueError('unterminated Rust raw string')
     return ''.join(out)
+
+
+def require_unique_source_markers(source):
+    markers=(
+        ('items! invocation',r'\bitems!\s*\{',1),
+        ('Item::parse method',r'\bpub\s+fn\s+parse\s*\(name:\s*&str\)',1),
+        ('slot_id method',r'\bpub\s+const\s+fn\s+slot_id\s*\(self\)',1),
+        ('slot_icon method',r'\bpub\s+fn\s+slot_icon\s*\(name:\s*&str\)',1),
+        ('items! macro definition',r'\bmacro_rules!\s+items\b',1),
+    )
+    for label,pattern,count in markers:
+        if len(re.findall(pattern,source))!=count:
+            raise ValueError(f'{label} must appear exactly once')
+    for marker in ('items! {','pub fn parse(name: &str)','pub const fn slot_id(self)','pub fn slot_icon(name: &str)'):
+        position=source.find(marker)
+        if position<0: raise ValueError(f'missing source marker: {marker}')
+        prefix=source[:position].rstrip()
+        if re.search(r'#\s*\[\s*cfg\b.*\]\s*$',prefix,re.S):
+            raise ValueError(f'{marker} is disabled by an immediately preceding cfg attribute')
 
 
 def extract_braced(text, marker):
@@ -124,25 +159,31 @@ def parse_item_macro(body):
 
 def parse_slot_arms(body):
     entry=re.compile(r'\s*(?:"((?:\\.|[^"\\])+)"\s*=>\s*(\d+|Item::[A-Za-z][A-Za-z0-9_]*\.slot_id\(\))\s*,|_\s*=>\s*return\s*(-?\d+(?:\.\d*)?)\s*,)')
-    arms=[]; fallback=[]; pos=0
+    arms=[]; fallback=[]; order=[]; pos=0
     while pos<len(body):
         if body[pos:].strip()=='': pos=len(body); break
         match=entry.match(body,pos)
         if match is None: raise ValueError(f'unparsed or malformed slot_icon match text at offset {pos}')
-        if match.group(1) is not None: arms.append((json.loads('"'+match.group(1)+'"'),match.group(2)))
-        else: fallback.append(match.group(3))
+        if match.group(1) is not None:
+            arms.append((json.loads('"'+match.group(1)+'"'),match.group(2)))
+            order.append('name')
+        else:
+            fallback.append(match.group(3))
+            order.append('fallback')
         pos=match.end()
     if len(arms)!=11 or len(dict(arms))!=11 or dict(arms).keys()!=ICON_NEGATIVES.keys():
         raise ValueError('slot_icon match must contain exactly the 11 canonical unique name arms')
     expected={name:(f'Item::GoldRocket.slot_id()' if name=='goldRocketForBoss' else str(icon_id)) for name,icon_id in ICON_NEGATIVES.items()}
     if dict(arms)!=expected: raise ValueError('slot_icon name/id arms differ from their exact expected expressions')
     if fallback!=['-1.']: raise ValueError('slot_icon unknown-name fallback must remain exactly -1.')
+    if not order or order[-1]!='fallback': raise ValueError('slot_icon unknown-name fallback must be the final match arm')
     return dict(arms)
 
 
 def verify_oracle(doc, source=None, checker_module=None):
     if source is None: source=(Path(__file__).resolve().parents[2]/'crates/rules/src/race_items/identity.rs').read_text()
     clean=strip_rust_comments(source)
+    require_unique_source_markers(clean)
     invocation,_,_=extract_braced(clean,'items!')
     entries=parse_item_macro(invocation)
     playable={name for _,name,_ in entries}
@@ -153,6 +194,9 @@ def verify_oracle(doc, source=None, checker_module=None):
     macro_end=clean.find('\n}',macro_pos)
     if macro_pos<0 or macro_end<0: raise ValueError('items! macro definition is missing')
     macro=clean[macro_pos:macro_end+2]
+    slot_id_body,_,_=extract_braced(macro,'pub const fn slot_id(self) -> u8')
+    if re.fullmatch(r'\s*match\s+self\s*\{\s*\$\(Self::\$kind\s*=>\s*\$slot\),\+\s*\}\s*',slot_id_body) is None:
+        raise ValueError('slot_id macro must return the original $slot expression')
     parse_body,_,_=extract_braced(macro,'pub fn parse(name: &str) -> Option<Self>')
     if re.fullmatch(r'\s*match\s+name\s*\{\s*\$\(\$name\s*=>\s*Some\(Self::\$kind\),\)\+\s*_\s*=>\s*None\s*\}\s*',parse_body) is None:
         raise ValueError('Item::parse match arms or None fallback changed')
