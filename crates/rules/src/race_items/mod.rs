@@ -27,6 +27,7 @@ pub use story_ai::StoryAi;
 mod talisman;
 mod targeting;
 pub use talisman::Talisman;
+pub use targeting::{GridStanding, ProgressKeys};
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures;
 #[cfg(test)]
@@ -767,6 +768,12 @@ pub struct TrapSite {
 /// Route destinations and trap sites use native item coordinates.
 /// None keeps the scenario fallback. An empty list means all road rays missed.
 pub trait ItemCourse {
+    /// Complete progress records in racer order, when the course has them.
+    /// A continuous distance alone cannot recover the two integer keys.
+    fn progress_keys(&self) -> Option<[ProgressKeys; 8]> {
+        None
+    }
+
     /// Per receiver, the roster indices that caused a body response this step.
     /// Scenarios and rooms without pair physics keep their proximity test.
     fn contact_sources(&self) -> Option<[u8; 8]> {
@@ -1105,18 +1112,21 @@ impl ItemState {
         if step < self.step {
             return Err("Item clock moved backwards");
         }
+        let progress = course.progress_keys();
+        let keys = progress.as_ref().map(|rows| rows.as_slice());
         // A driver may have escaped early, or the millisecond deadline may
         // fall inside this step. Release before processing input or new hits.
         for cast in &mut self.casts {
-            if cast.is_anchored_hit() && cast.phase == "escape" {
+            if cast.is_anchored_hit() && (cast.phase == "escape" || cast.item == Item::Thunderbolt)
+            {
                 let life = cast.end.saturating_sub(cast.impact);
                 let motion = cast.item.hit_motion_ms(cast.phase, life);
                 if motion < life && now >= cast.impact + motion {
                     self.cars[cast.target].hit_until = 0;
                     // Retiring the visual later must not release a newer hit.
                     cast.impact_anchor = None;
-                } else if motion < life {
-                    // Story time can cross a step boundary before 600 ms.
+                } else if motion < life || (cast.item == Item::Thunderbolt && now < cast.end) {
+                    // The last partial step can start before the motion deadline.
                     let until = &mut self.cars[cast.target].hit_until;
                     *until = (*until).max(step + 1);
                 }
@@ -1342,10 +1352,10 @@ impl ItemState {
                 }
                 self.doubles += u32::from(paired && !targets.contains(&None));
             } else if item == Item::Thunderbolt {
-                targets.extend(self.lightning_targets(field, i).into_iter().map(Some));
+                targets.extend(self.lightning_targets(field, i, keys).into_iter().map(Some));
             } else if let Some(j) = direct
                 .map(|l| l.target)
-                .or_else(|| self.automatic_target(item, i, field))
+                .or_else(|| self.automatic_target(item, i, field, keys))
             {
                 targets.push(Some(j));
             }
@@ -1775,7 +1785,7 @@ impl ItemState {
                     c.end = now;
                     return;
                 }
-                self.phase(c, "warn", d.life("warn"));
+                self.phase_at(c, "warn", c.start, d.life("warn"));
             } else if item == Item::Snowman {
                 // Shrink is a direct effect. Keep target eligibility, but do
                 // not consume protection or roll defenses on this contact.
@@ -1948,7 +1958,14 @@ impl ItemState {
         }
     }
     fn phase(&mut self, c: &mut Cast, phase: &'static str, life: u32) {
-        self.phase_at(c, phase, self.now, life);
+        // Both lightning outcomes inherit the pre-impact deadline, even
+        // when the update also crossed the end of the warning.
+        let at = if c.item == Item::Thunderbolt && c.phase == "pre" {
+            c.end
+        } else {
+            self.now
+        };
+        self.phase_at(c, phase, at, life);
     }
     fn phase_at(&mut self, c: &mut Cast, phase: &'static str, at: u32, life: u32) {
         c.phase = phase;
@@ -2432,10 +2449,12 @@ impl ItemState {
             car.slot_locks
                 .enter(item, self.now, life.saturating_add(extra));
         }
+        let expired = item == Item::Thunderbolt && c.end <= self.now;
         if target.parameters.contact_drag(item) {
             self.cars[j].contact_until = Some(c.end);
-        } else if matches!(phase_impact(item, phase), Impact::Stun | Impact::Spin) {
-            self.cars[j].hit_until = self.step + steps(item.hit_motion_ms(phase, life));
+        } else if !expired && matches!(phase_impact(item, phase), Impact::Stun | Impact::Spin) {
+            let remaining = c.end.saturating_sub(self.now);
+            self.cars[j].hit_until = self.step + steps(item.hit_motion_ms(phase, remaining));
             c.impact_anchor = Some(target.anchor);
         }
         // Both magnets already resolve the recipient's reward on launch.
@@ -2443,7 +2462,10 @@ impl ItemState {
             self.reward(j, target, b.and_then(|v| v.fired.get(item.recipient_key())));
         }
         self.emit(&field[c.owner], target, item, Outcome::Hit, Some(c.id));
-        actions.push(Action::Impact(self.casts.len()));
+        // An expired cast is not retained, so it cannot supply an impact index.
+        if !expired {
+            actions.push(Action::Impact(self.casts.len()));
+        }
     }
 }
 
