@@ -69,3 +69,187 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
         "item_models":checks.models,"missions":all}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AssetKind, Catalog, EquipmentItem};
+
+    fn model(
+        c: &mut Client<'_>,
+        catalog: &Catalog,
+        kind: AssetKind,
+        id: u16,
+    ) -> Result<String, String> {
+        let name = catalog
+            .resolve_item(kind, &EquipmentItem::Id(id))
+            .map_err(|e| e.split("; examples from").next().unwrap().to_owned())?;
+        let (path, bytes) = match kind {
+            AssetKind::Kart => c.read_kart(&name)?,
+            AssetKind::Character => c.read_character(&name)?,
+            AssetKind::Track => unreachable!(),
+        };
+        openkart_resources::parse_model(&bytes, "model").map_err(|e| format!("{path}: {e}"))?;
+        Ok(path)
+    }
+
+    fn id(node: &Value, key: &str) -> Result<u16, String> {
+        required(node, key)?
+            .parse()
+            .ok()
+            .filter(|n| *n != 0)
+            .ok_or_else(|| format!("invalid {key}"))
+    }
+
+    // Inspect the authored roster before any capacity check. A model can be shared,
+    // but each occurrence still occupies its own slot, including identical pairs.
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn story_p2626_item_resources() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let (mut pack, catalog) = RacePack::discover(Path::new(&data), Region::Cn, &mut |_| {})?;
+        let c = pack.prepared.as_mut().ok_or("missing pack")?;
+        assert!(c.is_p2626());
+        let base = format!("{}/chapter_item", root(c));
+        let steps = document(c, &format!("{base}/scenarioSteps.bml"))?;
+        let mut keys = std::collections::BTreeSet::new();
+        let mut models = std::collections::HashMap::new();
+        let mut missing_karts = 0;
+        let mut missing_routes = 0;
+        let mut variants = 0;
+        for step in rows(&steps, "Step") {
+            let number = required(step, "id")?
+                .parse::<u16>()
+                .map_err(|_| "invalid step")?;
+            assert!((1..=30).contains(&number));
+            assert_eq!(required(step, "type")?, "34");
+            let stage = token(required(step, "readyStage")?)?;
+            assert_eq!(stage, format!("1-{number}"));
+            let doc = document(c, &format!("{base}/{stage}/aiKart.bml"))?;
+            let mode = mission_mode(&doc)?;
+            assert_eq!(mode["name"], "AiKart");
+            assert_eq!(required(mode, "gameType")?, "item");
+            let levels = rows(mode, "LevelContent").collect::<Vec<_>>();
+            assert_eq!(levels.len(), 1);
+            let level = levels[0];
+            assert_eq!(required(level, "level")?, "0");
+            let key = format!("chapter_item:{number}:0");
+            assert!(keys.insert(key.clone()));
+            let track = token(required(mode, "track")?)?;
+            let laps = id(mode, "laps")?;
+            let difficulty = id(level, "aiItemLevel")?;
+            assert_eq!(required(mode, "isFixedChar")?, "true");
+            let player = id(mode, "fixedCharId")?;
+            let kart = (attr(mode, "isFixedKart") == Some("true"))
+                .then(|| id(mode, "fixedKartId"))
+                .transpose()?;
+            let npc = rows(level, "AiKart")
+                .map(|r| Ok((id(r, "kartId")?, id(r, "characterId")?)))
+                .collect::<Result<Vec<_>, String>>()?;
+            assert_eq!(npc.len(), 8);
+            let mut inspect = |kind, item| {
+                models
+                    .entry((kind, item))
+                    .or_insert_with(|| model(c, &catalog, kind, item))
+                    .clone()
+            };
+            let mut seats = Vec::new();
+            let mut missing_kart = false;
+            for (vehicle, driver) in
+                std::iter::once((kart, player)).chain(npc.iter().map(|&(k, d)| (Some(k), d)))
+            {
+                let vehicle_model = vehicle.map(|k| inspect(AssetKind::Kart, k));
+                let character_model = inspect(AssetKind::Character, driver);
+                if let Some(Err(error)) = &vehicle_model {
+                    assert!(error.starts_with("no kart asset matched"), "{key}: {error}");
+                    missing_kart = true;
+                }
+                if driver == 84 {
+                    assert_eq!(
+                        character_model.as_ref().unwrap_err(),
+                        r#"no character asset matched "invisible""#
+                    );
+                } else {
+                    assert!(character_model.is_ok(), "{key}: {character_model:?}");
+                }
+                seats.push(json!({
+                    "kart": vehicle, "character": driver,
+                    "kart_model": vehicle_model, "character_model": character_model,
+                }));
+            }
+            missing_karts += usize::from(missing_kart);
+            if number < 30 {
+                assert_eq!(player, 84);
+            }
+            let item_media = items::StoryItems::load(c, level, track, false).and_then(|items| {
+                if items.bank.media.models.contains_key("cube") {
+                    Ok(())
+                } else {
+                    Err("missing cube model".to_owned())
+                }
+            });
+            let route = track_asset(track);
+            let check = admission::check_track(c, &route);
+            let candidate = track
+                .strip_suffix("_crz")
+                .map(|folder| admission::check_track(c, &format!("{folder}:track_crz")));
+            println!(
+                "RESOURCE {}",
+                json!({
+                    "key": key, "track": track, "laps": laps, "ai": difficulty,
+                    "seats": seats, "route": check, "candidate": candidate, "items": item_media,
+                })
+            );
+            item_media?;
+            let geometry = if let Some(variant) = candidate {
+                variants += 1;
+                assert!(check.is_err());
+                variant?
+            } else if let Err(error) = &check {
+                assert!(
+                    error.starts_with("missing track asset")
+                        || error.starts_with("Missing authored track variant"),
+                    "{key}: {error}"
+                );
+                assert_ne!(number, 30);
+                missing_routes += 1;
+                continue;
+            } else {
+                check?
+            };
+            assert_eq!(geometry["blocks"], json!([]));
+            assert!(geometry["cubes"].as_u64().unwrap() > 0);
+            if number == 30 {
+                assert_eq!(
+                    (track, laps, kart, player, difficulty),
+                    ("transFormer_I01", 2, Some(873), 1, 4)
+                );
+                assert_eq!(
+                    npc,
+                    [116, 117, 124, 128, 130, 134, 137, 144].map(|d| (946, d))
+                );
+                assert!(!missing_kart);
+                assert_eq!(geometry["cubes"], 61);
+            }
+        }
+        assert_eq!(keys.len(), 30);
+        assert_eq!((missing_karts, missing_routes, variants), (16, 4, 4));
+        let wrong = c.read_track("forest_I07:track_nonexistent").err();
+        assert_eq!(
+            wrong.as_deref(),
+            Some("Missing authored track variant forest_I07:track_nonexistent")
+        );
+        let (_, bytes) =
+            c.read_kart(&catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(873))?)?;
+        assert!(openkart_resources::parse_model(&bytes[..bytes.len() / 2], "model").is_err());
+        let capacity = admission::fleet_size(8).unwrap_err();
+        for key in keys {
+            assert_eq!(pack.story_mission(&key).err(), Some(capacity.clone()));
+        }
+        assert_eq!(
+            pack.story_mission("chapter_item:30:1").err().as_deref(),
+            Some("story level missing")
+        );
+        Ok(())
+    }
+}
