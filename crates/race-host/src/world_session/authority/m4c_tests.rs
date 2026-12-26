@@ -2299,11 +2299,16 @@ fn item_continuity_breakpoints() -> Result<(), String> {
             assert!(!media.cues.is_empty());
         }
         media.cues.clear();
-        let mut expected = vec![];
+        // A deterministic loss on disconnect would also recur on rollback.
+        // Compare both runs with uninterrupted neutral input from every seat.
+        let mut connected = Vec::new();
+        for offset in 0..10 {
+            a.advance(RACE, t + offset + 1, &inputs(t + offset, 0))?;
+            connected.push(a.items().unwrap().clone());
+        }
         for replay in [false, true] {
-            if replay {
-                a.restore(&saved)?;
-            }
+            a.restore(&saved)?;
+            assert_eq!(a.items().unwrap().presentation(), first);
             for offset in 0..10 {
                 let missing = offset < 8;
                 let batch = a.advance_reconnecting(
@@ -2328,16 +2333,24 @@ fn item_continuity_breakpoints() -> Result<(), String> {
                 let wire = serde_json::to_vec(&view).unwrap();
                 let received = serde_json::from_slice(&wire).unwrap();
                 assert_eq!(view, received);
-                if replay {
-                    assert_eq!(state, &expected[offset as usize]);
-                } else {
-                    expected.push(state.clone());
-                }
-                for focus in [target, (target + 1) % usize::from(count), target] {
+                assert_eq!(
+                    state, &connected[offset as usize],
+                    "{point} offset={offset} replay={replay}"
+                );
+                // Only the first delivery of a new frame can enqueue fresh cues.
+                // In particular, check the return to the target before draining.
+                for (delivery, focus) in [target, (target + 1) % usize::from(count), target]
+                    .into_iter()
+                    .enumerate()
+                {
                     media.focus = focus;
                     media.accept_view(received.clone(), view.now);
-                    if replay || focus != target {
-                        assert!(media.cues.is_empty());
+                    if replay || delivery != 0 {
+                        assert!(
+                            media.cues.is_empty(),
+                            "{point} offset={offset} delivery={delivery}: {:?}",
+                            media.cues
+                        );
                     }
                     media.cues.clear();
                     media.accept_view(received.clone(), view.now);

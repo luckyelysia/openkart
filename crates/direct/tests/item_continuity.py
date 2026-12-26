@@ -15,7 +15,7 @@ def binaries():
         build = subprocess.check_output(
             ["cargo", "test", "--locked", "--lib", "--no-run", "--message-format=json-render-diagnostics",
              "-p", "openkart-direct", "-p", "openkart-race-host"],
-            env=dict(os.environ, OPENKART_GHOST_DIR=scratch), text=True)
+            env=dict(os.environ, OPENKART_GHOST_DIR=scratch), stderr=subprocess.PIPE, text=True)
     result = {}
     for line in build.splitlines():
         msg = json.loads(line)
@@ -24,18 +24,56 @@ def binaries():
     return result["openkart_direct"], result["openkart_race_host"]
 
 
-def run(binary, env):
+DIRECT = "room::native::tests::item_continuity_cell"
+HOST = "world_session::authority::m4c_tests::item_continuity_breakpoints"
+
+
+def check_output(result, test, count):
+    # Never copy raw diagnostics into the report. Errors can include local paths.
+    lines = result.stdout.splitlines()
+    summaries = [line for line in lines if line.startswith("test result:")]
+    ok = (result.returncode == 0 and lines.count("running 1 test") == 1
+          and lines.count(f"test {test} ... ok") == 1 and len(summaries) == 1
+          and summaries[0].startswith("test result: ok. 1 passed; 0 failed; 0 ignored; "))
+    evidence = []
+    if test == DIRECT:
+        verified = [line for line in lines if line.startswith("verified ")]
+        ok &= verified == ["verified steps=601 pickup=188"]
+        if ok:
+            evidence.extend(verified)
+    else:
+        points = []
+        for line in lines:
+            if line == "fixture lock outside draw pool":
+                evidence.append(line)
+            if line.startswith("observed "):
+                match = re.fullmatch(r"observed (flight|control|gift|lock) step=([1-9][0-9]*) seat=([1-8])", line)
+                if match and int(match[3]) <= count:
+                    points.append(match[1])
+                    evidence.append(line)
+                else:
+                    ok = False
+        ok &= sorted(points) == ["control", "flight", "gift", "lock"]
+    if not ok:
+        reason = "test or evidence failed"
+        if "missing kart item identity" in result.stdout:
+            reason = "missing kart item identity"
+        elif "slotLock: missing story resource" in result.stdout:
+            reason = "missing slotLock definition"
+        elif result.returncode:
+            reason = f"check OPENKART_TEST_DATA and OPENKART_TEST_KART (exit {result.returncode})"
+        evidence.append(f"FAILED ({reason})")
+        print(f"{test}: {reason}", file=sys.stderr)
+    return ok, ", ".join(evidence)
+
+
+def run(binary, test, env):
     with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
         result = subprocess.run(
-            [binary, "item_continuity_", "--ignored", "--nocapture"],
+            [binary, "--exact", test, "--ignored", "--nocapture"],
             env=dict(env, OPENKART_GHOST_DIR=scratch),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    evidence = re.findall(r"(?m)^(?:verified steps=|observed |fixture |Error: ).*", result.stdout)
-    ok = result.returncode == 0 and "1 passed" in result.stdout and bool(evidence)
-    if not ok:
-        print(result.stdout, file=sys.stderr)
-        evidence.append("FAILED")
-    return ok, ", ".join(evidence)
+    return check_output(result, test, int(env["OPENKART_TEST_SEATS"]))
 
 
 def main():
@@ -49,7 +87,7 @@ def main():
     print("pack\tmode\tseats\tokr\tbreakpoints", flush=True)
     for pack in args.packs:
         label, sep, path = pack.partition("=")
-        if not sep or not label or not path:
+        if not sep or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", label) or not path:
             parser.error("expected LABEL=PATH")
         env = dict(os.environ, OPENKART_TEST_DATA=str(Path(path).resolve()),
                    OPENKART_TEST_KART=args.kart)
@@ -59,12 +97,15 @@ def main():
         for team in (0, 1):
             for count in (2, 8):
                 env.update(OPENKART_TEST_TEAM=str(team), OPENKART_TEST_SEATS=str(count))
-                ok, replay = run(direct, env)
-                complete, points = run(host, env)
+                ok, replay = run(direct, DIRECT, env)
+                complete, points = run(host, HOST, env)
                 failed |= not (ok and complete)
                 print(label, ("solo", "team")[team], count, replay, points, sep="\t", flush=True)
     return int(failed)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (OSError, subprocess.CalledProcessError, KeyError, ValueError):
+        sys.exit("Unable to build or run the continuity tests. Check cargo and OPENKART_TEST_DATA.")
