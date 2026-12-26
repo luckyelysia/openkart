@@ -225,6 +225,197 @@ impl Sprite {
 mod tests {
     use super::*;
 
+    const VIEWPORTS: [[u32; 2]; 2] = [[800, 600], [1280, 720]];
+
+    // Geometry and phase selection only. No paired native frames are available.
+    fn held_rocket_frames(
+        viewport: [u32; 2],
+        images: [u32; 3],
+        mut check: impl FnMut(&Sprite, usize, [f64; 2]),
+    ) -> Result<(), String> {
+        use openkart_race_engine::race_camera_binding::race_camera_projection;
+        use openkart_rules::race_items::{test_fixtures::*, Item, ItemState};
+        use openkart_simulation::race_driver::Driver;
+
+        let rules = test_rules(Item::Rocket);
+        let mut cars = [racer(0, 0.), racer(1, 100.)];
+        cars[0].held = true;
+        let mut game = ItemState::new(2, 0, 42);
+        game.cars[0].slot = Some(Item::Rocket);
+        let mut items = crate::item_media::ItemMedia::default();
+        let mut reticle = Reticle {
+            images: images.map(Some),
+            ..Default::default()
+        };
+        let [w, h] = viewport.map(f64::from);
+        // At 100 units forward the half-width is 13.33. Sample both adjacent
+        // floats at the lock boundary, then lose the target at full width.
+        let half = 6.665_f32;
+        for (step, (side, expected)) in [
+            (13.33 * 0.325, Aim::Locked(1)),
+            (half.next_down(), Aim::Locked(1)),
+            (half, Aim::Tracking(1, 0.5_f32.to_bits())),
+            (
+                half.next_up(),
+                Aim::Tracking(1, 0.5_f32.next_up().to_bits()),
+            ),
+            (
+                13.33_f32.next_down(),
+                Aim::Tracking(1, 1_f32.next_down().to_bits()),
+            ),
+            (13.33, Aim::Seeking),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cars[0].pressed = step == 0;
+            let x = f64::from(side);
+            cars[1].pos[0] = x;
+            cars[1].anchor = Driver::kart_anchor_from_client(
+                [x, -100., 0.],
+                [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                false,
+            );
+            game.tick(
+                &rules,
+                &cars,
+                step as u32 * openkart_rules::TICK_MS,
+                step as u64,
+                0,
+                fixed_destination,
+            )?;
+            items.view = game.presentation();
+            assert!(items.view.validate(2, step as u32 + 1, 0));
+            assert_eq!(items.view.aims[0], expected);
+            items.positions = cars.iter().map(|c| c.pos).collect();
+            items.poses = cars.iter().map(|c| c.anchor).collect();
+            for focus in 0..2 {
+                items.focus = focus;
+                let [px, _, pz] = cars[focus].pos;
+                let obs = FrameObservation {
+                    position: cars[focus].pos,
+                    forward: [0., 0., 1.],
+                    up: [0., 1., 0.],
+                    ..Default::default()
+                };
+                // Look down +Z from 12 units behind the focused kart. The
+                // half-turn around Y reverses screen X. At 90 degrees vertical
+                // FOV the focal length is h/2 and anchor depths are 10 and 110.
+                let eye = [px, 4.8, pz - 12., 0., 1., 0., 0., 90., 1., 500.];
+                let projection = race_camera_projection(&eye, &[w, h])
+                    .map_err(msg)?
+                    .try_into()
+                    .unwrap();
+                let mut view = openkart_rules::item_presentation::identity_mat4();
+                view[0] = -1.;
+                view[10] = -1.;
+                view[12..15].copy_from_slice(&[eye[0], -eye[1], eye[2]]);
+                let local = [w / 2., h / 2. + h * 0.165];
+                let target = [w / 2. - h * x / 220., h / 2. + h * 0.015];
+                // Freeze each legal simulation snapshot and sample the independent draw clock.
+                for (now, pulse, degrees) in [
+                    (0, 0., 0.),
+                    (100, 32., 5.),
+                    (199, 63.68, 9.),
+                    (200, 0., 10.),
+                ] {
+                    reticle.update(&items, now);
+                    let [alert, own, second] =
+                        reticle.project(&obs, (view, projection), viewport, 1.);
+                    assert!(second.is_none());
+                    let (sprite, phase, center, size) = if focus == 1 {
+                        assert!(own.is_none());
+                        if expected != Aim::Locked(1) {
+                            assert!(alert.is_none());
+                            continue;
+                        }
+                        (alert.unwrap(), 2, local, 192. + pulse)
+                    } else {
+                        assert!(alert.is_none());
+                        let (phase, center, size) = match expected {
+                            Aim::Seeking => (0, local, 256.),
+                            Aim::Locked(_) => (2, target, 64. + pulse),
+                            Aim::Tracking(_, bits) => {
+                                let t = (f64::from(f32::from_bits(bits)) - 0.1) / 0.9;
+                                (
+                                    1,
+                                    std::array::from_fn(|i| local[i] * t + target[i] * (1. - t)),
+                                    128. * (1. + t.sqrt()),
+                                )
+                            }
+                            Aim::Idle => unreachable!(),
+                        };
+                        (own.unwrap(), phase, center, size)
+                    };
+                    assert_eq!(sprite.image, images[phase]);
+                    assert!((sprite.size - size).abs() < 1e-4);
+                    assert!((sprite.angle.to_degrees() - degrees).abs() < 1e-5);
+                    assert_eq!(sprite.center.map(f64::round), center.map(f64::round));
+                    check(&sprite, phase, center);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn held_rocket_projects_valid_tick_snapshots() -> Result<(), String> {
+        for viewport in VIEWPORTS {
+            held_rocket_frames(viewport, [11, 12, 13], |_, _, _| {})?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an isolated desktop GPU process"]
+    fn held_rocket_offscreen_centers_and_phase_colors() -> Result<(), String> {
+        use openkart_race_engine::race_frame_presentation::FramePass;
+
+        // Solid test textures make the coverage centroid independent of artwork.
+        let colors = [[0, 255, 0, 255], [255, 128, 0, 255], [255, 0, 0, 255]];
+        let flags = [1001, 1001, 1006, 1006];
+        let mut gpu =
+            pollster::block_on(BevyRenderer::offscreen(VIEWPORTS[1], true)).map_err(msg)?;
+        let images = colors.map(|rgba| gpu.port_image(1, 1, &flags, &rgba, false).unwrap());
+        for viewport @ [width, height] in VIEWPORTS {
+            let target = gpu
+                .port_image(width, height, &flags, &[], true)
+                .map_err(msg)?;
+            held_rocket_frames(viewport, images, |sprite, phase, center| {
+                let mut commands = FramePass::Clear
+                    .port_row(target, 0, viewport)
+                    .unwrap()
+                    .to_vec();
+                let mut bytes = vec![0; 256];
+                sprite.append(target, &mut commands, &mut bytes);
+                gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
+                    .unwrap();
+                let (size, pixels) = gpu.read_presented_rgba(target).unwrap();
+                assert_eq!(size, viewport);
+                let mut sum = [0_u64; 2];
+                let mut count = 0;
+                for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+                    if pixel[..3] == [0; 3] {
+                        continue;
+                    }
+                    assert_eq!(pixel, colors[phase]);
+                    sum[0] += i as u64 % u64::from(width);
+                    sum[1] += i as u64 / u64::from(width);
+                    count += 1;
+                }
+                assert!(count > 0);
+                let actual = sum.map(|v| v as f64 / count as f64 + 0.5);
+                assert_eq!(
+                    actual.map(f64::round),
+                    center.map(f64::round),
+                    "{viewport:?} phase {phase}: {actual:?} vs {center:?}"
+                );
+            })?;
+            gpu.port_remove(2, target).map_err(msg)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn magnet_uses_local_offset_even_when_target_faces_across_the_track() {
         let obs = FrameObservation {
@@ -249,10 +440,16 @@ mod tests {
         let mut worst = [0_f64; 3];
         for (now, locked, degrees) in [(0, 64., 0.), (100, 96., 5.), (199, 127.68, 9.)] {
             // At 40 px/unit horizontally and 30 vertically, both origins
-            // move 80 px left and 45 px up. Score 0.325 blends 1/4 toward local.
+            // move 80 px left and 45 px up. Score 0.6625 blends 5/8 toward local.
             for (aim, image, x, y, size) in [
                 (Aim::Seeking, 11, 320., 255., 256.),
-                (Aim::Tracking(1, 0.325f32.to_bits()), 12, 500., 210., 192.),
+                (
+                    Aim::Tracking(1, 0.6625f32.to_bits()),
+                    12,
+                    410.,
+                    232.5,
+                    128. + 128. * 0.625_f64.sqrt(),
+                ),
                 (Aim::Locked(1), 13, 560., 195., locked),
             ] {
                 items.view.aims[0] = aim;
