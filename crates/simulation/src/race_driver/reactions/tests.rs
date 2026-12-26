@@ -423,6 +423,30 @@ fn drag_and_shrink_have_independent_deadlines() {
 }
 
 #[test]
+fn sirens_replace_boost_with_state_eight_without_using_a_charger() {
+    driver_test(|d| {
+        let state = RuntimeField::PhysicsState.word();
+        d.put(kart_word::THROTTLE, &[0.]).unwrap();
+        d.put(state, &[3., 777.]).unwrap();
+        d.item_reaction(ItemReaction::SirenBoost { life_ms: 2000 })
+            .unwrap();
+        assert_eq!(d.values(state, 2).unwrap(), [3., 777.]);
+        for (life_ms, throttle) in [(3000, 1.), (2000, -1.)] {
+            d.put(kart_word::THROTTLE, &[throttle]).unwrap();
+            d.item_reaction(ItemReaction::SirenBoost { life_ms })
+                .unwrap();
+            assert_eq!(d.values(state, 2).unwrap(), [8., f64::from(life_ms)]);
+            for counter in [
+                RuntimeField::ResultBoosterCount,
+                RuntimeField::ChargerBoosterUses,
+            ] {
+                assert_eq!(d.values(counter.word(), 1).unwrap(), [0.]);
+            }
+        }
+    });
+}
+
+#[test]
 fn super_shield_boost_requires_throttle_and_an_available_state() {
     driver_test(|d| {
         let state = RuntimeField::PhysicsState.word();

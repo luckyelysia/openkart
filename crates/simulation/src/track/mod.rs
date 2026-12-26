@@ -383,6 +383,10 @@ fn rcross(a: V, b: V) -> V {
     let c = cross([a[0], f(-a[2]), a[1]], [b[0], f(-b[2]), b[1]]);
     [c[0], c[2], f(-c[1])]
 }
+/// Closed segment against a triangle, in course coordinates.
+pub fn segment_hits_triangle(from: V, to: V, vertices: [V; 3]) -> bool {
+    triangle(vertices.as_flattened(), from, sub(to, from)).is_some()
+}
 fn triangle(t: &[f64], origin: V, direction: V) -> Option<f64> {
     let e1 = sub(v(t, 3), v(t, 0));
     let e2 = sub(v(t, 6), v(t, 0));

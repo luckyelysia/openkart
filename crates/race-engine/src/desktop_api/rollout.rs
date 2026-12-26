@@ -74,6 +74,9 @@ pub struct RolloutFrame {
     /// Local lesson adjudication only, sampled before the next grid step.
     #[serde(skip)]
     pub left_course: bool,
+    /// Sampled locally before consuming an item-race booster.
+    #[serde(skip)]
+    pub item_booster_ready: bool,
     /// Discrete driving feedback for projected HUDs. Older presentation
     /// frames omit the flag, as do new frames when the cue is inactive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -289,9 +292,11 @@ impl RolloutFrame {
         let mut slots = [0.; 3];
         slots[..count].copy_from_slice(&a[240..240 + count]);
         let (drifting, crashes) = physics.driving_events();
+        let feedback = physics.driving_feedback();
         Self {
             pose_clock: None,
             left_course: physics.left_course(),
+            item_booster_ready: feedback.item_booster_ready,
             draft: DraftOutput::default(),
             team_nitro: physics
                 .team_nitro()
@@ -299,7 +304,7 @@ impl RolloutFrame {
                     ratio,
                     settled_at_ms,
                 }),
-            small_boost_ready: physics.driving_feedback().small_boost_ready,
+            small_boost_ready: feedback.small_boost_ready,
             drift_surface: physics.drift_surface(),
             position: vector(0),
             velocity: vector(3),

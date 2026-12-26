@@ -63,8 +63,13 @@ fn attacked(rules: &ItemRules, grid: bool, attack: Item) -> ItemState {
     // The timed bomb explodes around its owner.
     let owner = if attack == TimeInfectedBomb { 0 } else { 1 };
     game.cars[owner].slot = Some(attack);
-    tick(&mut game, rules, grid, 0, Some(owner));
-    tick(&mut game, rules, grid, HIT, None);
+    // Compare all locks at the same hit time. The padlock has no flight.
+    if attack == SlotLock {
+        tick(&mut game, rules, grid, HIT, Some(owner));
+    } else {
+        tick(&mut game, rules, grid, 0, Some(owner));
+        tick(&mut game, rules, grid, HIT, None);
+    }
     assert!(
         game.events
             .iter()
@@ -139,9 +144,8 @@ fn overlay_keeps_the_last_face_but_waits_for_all_display_releases() {
     let rules = rules();
     let mut game = attacked(&rules, true, PumpkinBomb);
     game.cars[1].slot = Some(SlotLock);
-    tick(&mut game, &rules, true, HIT + 512, Some(1));
     let second = HIT * 2 + 512;
-    tick(&mut game, &rules, true, second, None);
+    tick(&mut game, &rules, true, second, Some(1));
     game.cars[0].slot = Some(Angel);
     game.cars[0].reserve[0] = Some(Shield);
     for age in [1000, 2000, 2983] {
@@ -253,9 +257,13 @@ fn last_hit_controls_angel_even_if_its_lock_ends_first() {
     ] {
         let mut game = attacked(&rules, true, first);
         game.cars[1].slot = Some(second);
-        tick(&mut game, &rules, true, HIT + 512, Some(1));
         let second_hit = HIT * 2 + 512;
-        tick(&mut game, &rules, true, second_hit, None);
+        if second == SlotLock {
+            tick(&mut game, &rules, true, second_hit, Some(1));
+        } else {
+            tick(&mut game, &rules, true, HIT + 512, Some(1));
+            tick(&mut game, &rules, true, second_hit, None);
+        }
         assert!(game
             .events
             .iter()
@@ -280,8 +288,7 @@ fn near_deadline_release_is_strict_and_does_not_end_a_new_lock() {
         let mut game = attacked(&rules, false, InfectedBomb);
         // Second attack expires just after the first bomb's normal end.
         game.cars[1].slot = Some(SlotLock);
-        tick(&mut game, &rules, false, 4000 + gap, Some(1));
-        tick(&mut game, &rules, false, HIT + 4000 + gap, None);
+        tick(&mut game, &rules, false, HIT + 4000 + gap, Some(1));
         game.cars[0].slot = Some(Shield);
         tick(&mut game, &rules, false, HIT + 7000, Some(0));
         assert_eq!(game.cars[0].slot.is_none(), gap < 50);
@@ -498,4 +505,64 @@ fn infection_during_talisman_post_revokes_angel_and_survives_its_release() {
     tick(&mut game, &rules, false, second + 7000, Some(0));
     assert_eq!(game.cars[0].slot, None);
     assert!(game.cars[0].slot_locks.empty());
+}
+
+#[test]
+fn padlock_starts_on_press_and_bypasses_defenses() {
+    let mut rules = rules();
+    rules.defs.get_mut(SlotLock.name()).unwrap().use_ms = 2000;
+    for grid in [true, false] {
+        for defense in [Shield, Angel] {
+            let mut game = ItemState::new(2, 0, 42);
+            game.cars[0].slot = Some(defense);
+            tick(&mut game, &rules, grid, 16, Some(0));
+            let guards = game.shields.clone();
+            assert!(!guards.is_empty());
+            game.cars[0].slot = Some(Shield);
+            game.cars[1].slot = Some(SlotLock);
+            game.cars[1].reserve[0] = Some(Angel);
+            tick(&mut game, &rules, grid, 32, Some(1));
+            assert_eq!(game.cars[1].slot, Some(Angel));
+            assert!(game.cars[0].slot_locks.active());
+            assert_eq!(game.shields, guards);
+            for (target, phase, end) in [(1, "use", 2032), (0, "hit", 1032)] {
+                assert!(game.casts.iter().any(|c| c.item == SlotLock
+                    && c.target == target
+                    && c.phase == phase
+                    && c.end == end));
+            }
+            tick(&mut game, &rules, grid, 3031, Some(0));
+            assert_eq!(game.cars[0].slot, Some(Shield));
+            tick(&mut game, &rules, grid, 3032, Some(0));
+            assert_eq!(game.cars[0].slot, None);
+        }
+    }
+}
+
+#[test]
+fn padlock_launch_is_independent_of_opponent_count() -> Result<(), String> {
+    let rules = rules();
+    for teams in [[1, 1, 1], [1, 2, 2]] {
+        let mut game = ItemState::new(3, 0, 17);
+        let mut cars = field();
+        for (car, team) in cars.iter_mut().zip(teams) {
+            car.team = Some(team);
+        }
+        game.cars[0].slot = Some(SlotLock);
+        cars[0].pressed = true;
+        game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].slot, None);
+        assert_eq!(game.casts.iter().filter(|c| c.phase == "use").count(), 1);
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|e| e.outcome == Outcome::Cast)
+                .count(),
+            1
+        );
+        for (car, team) in game.cars.iter().zip(teams) {
+            assert_eq!(car.slot_locks.active(), team != 1);
+        }
+    }
+    Ok(())
 }

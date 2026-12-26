@@ -1018,7 +1018,16 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
                 .filter(|c| c.item == Some(bomb) && c.phase == "set")
                 .map(|c| c.time)
                 .collect::<Vec<_>>();
-            assert_eq!(times, [first * 16, (first + 5) * 16]);
+            // Independent fuses start on presses at 16 and 96 ms. A fly
+            // converted to a timer starts its fuse at the 2016 ms impact.
+            let onset: u32 = match (pickup, bomb) {
+                (WaterBomb, _) => 1016,
+                (TimeBomb, _) => 3016,
+                (WaterbombFly, WaterbombFly) => 3520,
+                _ => 5016,
+            };
+            assert_eq!(times, [onset, onset + 80], "{pickup:?} -> {bomb:?}");
+            assert_eq!(onset.div_ceil(16), first);
             let (key, listener) = if bomb == WaterbombFly {
                 assert!(!bank.media.sounds.contains_key("waterbombFly-set"));
                 ("waterbombFly-set:target".to_owned(), receiver)
@@ -1060,7 +1069,13 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
                     assert!(media.cues.is_empty());
                     assert_eq!(media.released, [0; 8]);
                 }
-                for (age, expected) in [(170, 2), (171, 1), (250, 1), (251, 0)] {
+                // Keep the 250 ms sound limit relative to each true event,
+                // even when the display observes it later in the step.
+                for age in [162, 163, 170, 171, 242, 243, 250, 251] {
+                    let expected = [onset, onset + 80]
+                        .into_iter()
+                        .filter(|&t| last.now + age <= t + 250)
+                        .count();
                     let mut media = fresh();
                     media.accept_view(last.clone(), last.now + age);
                     assert_eq!(
@@ -3370,6 +3385,107 @@ fn scanner_starts_on_press_and_ghost_after_use() -> Result<(), String> {
             fixed_destination,
         )?;
         assert_eq!(offset.presentation().scanned(0).is_some(), now < 9512);
+    }
+    Ok(())
+}
+
+/// Exercise the inventory and authored variants independently of pool weights.
+/// In particular, the two generations of clouds have distinct contact effects.
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<(), String> {
+    use Item::*;
+    let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
+    let mut bank = bank(&mut client)?;
+    let items = [
+        WaterBomb,
+        CokeBomb,
+        SnowBomb,
+        InfectedBomb,
+        PrisonBomb,
+        PumpkinBomb,
+        TimeBomb,
+        TimeCokeBomb,
+        TimeInfectedBomb,
+        TimeSnowBomb,
+        Banana,
+        BigBanana,
+        Oil,
+        ForceZone,
+        Barricade,
+        AbyssBarricade,
+        Siren,
+        SirenShield,
+        Devil,
+        NewDevil,
+        Angel,
+        GoldShield,
+        ProtectShield,
+        SlotLock,
+        Booster,
+        AnimalBooster,
+        Cloud,
+        DarkCloud,
+        RainbowCloud,
+        Cloud2,
+        DarkCloud2,
+        RainbowCloud2,
+    ];
+    bank.load_items(
+        &mut client,
+        items.iter().map(|i| i.name().to_owned()).collect(),
+    )?;
+    for item in items {
+        let name = item.name();
+        if !item.booster() {
+            let def = &bank.rules.defs[name];
+            def.validate(item)?;
+            assert!(model_columns(&mut client, &bank, name)? > 0, "{name}");
+            if item.cloud() {
+                assert_eq!(def.use_ms, 666);
+                assert_eq!(def.life("disappear"), 666);
+                assert_eq!(
+                    def.life("set"),
+                    if item.cloud_profile().is_some() {
+                        10000
+                    } else {
+                        30000
+                    }
+                );
+            }
+        }
+        for teams in [false, true] {
+            let mut state = ItemState::new(3, bank.rules.cubes.len(), 42);
+            state.cars[1].slot = Some(item);
+            let mut cars = field();
+            for car in &mut cars {
+                car.team = teams.then_some(car.slot % 2);
+            }
+            cars[1].pressed = true;
+            let actions = state.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
+            assert_eq!(state.cars[1].slot, None, "{name}, teams={teams}");
+            assert!(
+                state
+                    .events
+                    .iter()
+                    .any(|e| e.item == item && e.owner == 1 && e.outcome == Outcome::Cast),
+                "{name}, teams={teams}"
+            );
+            match item {
+                Booster => assert!(matches!(actions.as_slice(), [Action::Boost(1, 2400)])),
+                AnimalBooster => {
+                    assert!(matches!(actions.as_slice(), [Action::AnimalBoost(1, 3600)]))
+                }
+                _ => assert!(state.casts.iter().any(|c| c.item == item), "{name}"),
+            }
+            cars[1].pressed = false;
+            state.tick(&bank.rules, &cars, 32, 2, 0, fixed_destination)?;
+            assert!(
+                !state.events.iter().any(|e| e.outcome == Outcome::Cast),
+                "{name}"
+            );
+        }
     }
     Ok(())
 }

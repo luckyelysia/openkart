@@ -90,6 +90,7 @@ pub(super) fn advance(
             finish_ms: f.finish_ms,
             active: eligible[i],
             pressed: pressed(&batch[i]),
+            booster_ready: f.item_booster_ready,
             held: batch[i].held & (32 | 128) != 0,
             cancel: batch[i].frame().cancel
                 || matches!(
@@ -106,6 +107,8 @@ pub(super) fn advance(
         .filter_map(|action| {
             Some(match action {
                 Action::Boost(i, life_ms) => (i, ItemReaction::Boost { life_ms }),
+                Action::AnimalBoost(i, life_ms) => (i, ItemReaction::AnimalBoost { life_ms }),
+                Action::SirenBoost(i, life_ms) => (i, ItemReaction::SirenBoost { life_ms }),
                 Action::SuperShieldBoost(i, life_ms) => {
                     (i, ItemReaction::SuperShieldBoost { life_ms })
                 }

@@ -5,6 +5,8 @@ fn scenario_traps_keep_a_single_rear_site() -> Result<(), String> {
     for item in [
         Item::Banana,
         Item::BigBanana,
+        Item::Oil,
+        Item::ForceZone,
         Item::Mine,
         Item::WaterMine,
         Item::DuckMine,
@@ -222,7 +224,7 @@ fn mines_share_egg_defenses_but_only_plain_mines_can_award_lucci() -> Result<(),
 }
 
 #[test]
-fn room_banana_owner_and_slope_contacts() -> Result<(), String> {
+fn room_projected_trap_owner_and_slope_contacts() -> Result<(), String> {
     struct Course;
     impl ItemCourse for Course {
         fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
@@ -242,7 +244,7 @@ fn room_banana_owner_and_slope_contacts() -> Result<(), String> {
             )]))
         }
     }
-    for item in [Item::Banana, Item::BigBanana] {
+    for item in [Item::Banana, Item::BigBanana, Item::Oil, Item::ForceZone] {
         let mut rules = test_rules(item);
         rules.defs.get_mut(item.name()).unwrap().use_ms = 500;
         let mut game = ItemState::new(3, 0, 42);
@@ -250,17 +252,20 @@ fn room_banana_owner_and_slope_contacts() -> Result<(), String> {
         cars[1].pressed = true;
         game.cars[1].slot = Some(item);
         game.tick_on_course(&rules, &cars, 0, 0, 0, &mut Course)?;
+        assert_eq!(game.casts[0].from, [0.; 3], "{item:?}");
         let pose = game.presentation().active[0].ground.unwrap();
+        let grace = item == Item::BigBanana;
         if item == Item::BigBanana {
             assert!((pose[8] - 0.8).abs() < 1e-6 && (pose[10] - 0.6).abs() < 1e-6);
             assert!(pose[0] < -0.59 && pose[5] < -0.99 && pose[2] > 0.79);
         }
         for (time, owner, up, expected) in [
             (499, true, 1., false),
-            (500, true, 1., item == Item::Banana),
-            (1499, true, 1., item == Item::Banana),
+            (500, true, 1., !grace),
+            (1499, true, 1., !grace),
             (1500, true, 1., true),
-            (500, false, -1., false),
+            (500, false, -1., item == Item::ForceZone),
+            (500, false, 0.5, item == Item::ForceZone),
             (500, false, 1., true),
         ] {
             let mut copy = game.clone();
@@ -545,5 +550,92 @@ fn simultaneous_ex_traps_leave_the_second_trap_for_another_driver() -> Result<()
         .iter()
         .any(|e| e.target == 0 && e.item == Item::Banana && e.outcome == Outcome::Hit));
     assert!(game.cars[0].hit_until > 1);
+    Ok(())
+}
+
+#[test]
+fn barricades_sample_the_original_leader_at_deployment_and_hit_independently() -> Result<(), String>
+{
+    for (item, radius, hit) in [
+        (Item::Barricade, 4.3, 500),
+        (Item::AbyssBarricade, 4.5, 2000),
+    ] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.use_ms = 1000;
+        d.use_size = 70.;
+        d.affect_ms = hit;
+        d.radius = 10.;
+        d.blast = radius;
+        d.duration
+            .extend([("set", 266), ("active", 5000), ("disappear", 500)]);
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        game.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        game.tick_story(&rules, &cars, 0, 0, 0, |i, ahead| {
+            assert_eq!((i, ahead), (2, 70.));
+            Ok([0., 0., 92., 0., 0., 1., 0., 1., 0.])
+        })?;
+        assert_eq!(game.casts.len(), 1);
+        assert!(game.cars[1].slot.is_none());
+        cars[1].pressed = false;
+        cars[0].distance = 300.;
+        game.tick_story(&rules, &cars, 1000, 63, 0, |i, ahead| {
+            assert_eq!((i, ahead), (2, 70.));
+            Ok([0., 0., 100., 0., 0., 1., 0., 1., 0.])
+        })?;
+        assert_eq!(game.casts.len(), 3, "{item:?}");
+        for (i, c) in game.casts.iter().enumerate() {
+            assert_eq!(c.phase, "set");
+            assert_eq!(c.end, 1266);
+            cars[i].pos = c.from;
+        }
+        assert_eq!(cars[0].pos, [0., 0., 100.]);
+        assert_eq!(cars[1].pos, [-10., 0., 110.]);
+        assert_eq!(cars[2].pos, [10., 0., 110.]);
+        let before = game.tick(&rules, &cars, 1265, 79, 0, fixed_destination)?;
+        assert!(before.is_empty());
+        let mut idle = game.clone();
+        for shield in [false, true] {
+            let mut one = game.clone();
+            let mut stacked = field();
+            // The first two receivers touch the same post. Its f32 radius
+            // includes this distance, even though f64 would reject it.
+            stacked[0].pos = [radius + 1e-8, 0., 100.];
+            stacked[1].pos = cars[0].pos;
+            if shield {
+                one.cars[0].shield_until = 300;
+            }
+            let actions = one.tick(&rules, &stacked, 1266, 79, 0, fixed_destination)?;
+            assert_eq!(actions.len(), usize::from(!shield));
+            assert_eq!(one.events[0].target, 0);
+            assert_eq!(one.casts.iter().filter(|c| c.phase == "active").count(), 2);
+            assert_eq!(
+                one.casts.iter().filter(|c| c.phase == "disappear").count(),
+                1
+            );
+        }
+        let actions = game.tick(&rules, &cars, 1266, 79, 0, fixed_destination)?;
+        assert_eq!(actions.len(), 3);
+        assert_eq!(
+            game.casts.iter().filter(|c| c.phase == "disappear").count(),
+            3
+        );
+        for action in actions {
+            let Action::Impact(i) = action else {
+                panic!("expected impact")
+            };
+            assert_eq!(game.casts[i].end, 1266 + hit);
+        }
+        cars = field();
+        game.tick(&rules, &cars, 3266, 205, 0, fixed_destination)?;
+        assert!(game.casts.is_empty());
+        idle.tick(&rules, &cars, 6266, 392, 0, fixed_destination)?;
+        assert_eq!(idle.casts.len(), 3);
+        assert!(idle.casts.iter().all(|c| c.phase == "disappear"));
+        idle.tick(&rules, &cars, 6766, 423, 0, fixed_destination)?;
+        assert!(idle.casts.is_empty());
+    }
     Ok(())
 }

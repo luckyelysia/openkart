@@ -216,6 +216,10 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
+Item revision 45 updates course placement, blast timing, slot locks, protection
+expiry and item boost eligibility. It includes barrier lookahead in the item
+table fingerprint. Drivers, spectators and recordings must use matching rules.
+
 Item revision 44 changes automatic target selection, held locks, paired
 launches and the timing of team effects. Grid races use vehicle IDs to break
 ties in standings. Physics revision 5 changes map mine rearming and the last
@@ -246,9 +250,9 @@ prefix includes one trailing zero. Nested SHA-256 values are 32 raw bytes.
   little-endian order. `params` is compact JSON with integer values in field
   order `capacity`, `boost_ms`, `animal_ms`.
   `tables` is the exact UTF-8 output of
-  [rules_fingerprint](../../crates/race-host/src/story/items.rs), including
+  [rules_fingerprint](../../crates/race-host/src/item_digest.rs), including
   draw, gear and motion data. Preserve the encoded float bytes.
-  The [local P3563 test](../../crates/race-host/src/story/items/motion.rs)
+  The [local P3563 test](../../crates/race-host/src/item_motion/tests.rs)
   recomputes both hashes in Python from the loaded data.
 
 For per-seat item rooms, call the above digest `base`. Use seat 1 for

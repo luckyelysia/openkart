@@ -3,7 +3,7 @@
 use super::*;
 
 impl ItemState {
-    pub(super) fn launch_devil(
+    pub(super) fn launch_interference(
         &mut self,
         field: &[Racer],
         owner: usize,
@@ -39,7 +39,19 @@ impl ItemState {
         self.signal_at(item, "use", owner, owner, self.now, Some(id));
         self.casts.push(launch.clone());
         for (target, other) in field.iter().enumerate() {
-            if car.opponent(other) {
+            if !car.opponent(other) {
+                continue;
+            }
+            if item == Item::SlotLock {
+                // Registration is immediate. Use still runs with no recipients.
+                self.casts.push(Cast {
+                    target,
+                    phase: "hit",
+                    hit: false,
+                    end: self.now + d.affect_ms,
+                    ..launch.clone()
+                });
+            } else {
                 if car.team.is_none() {
                     self.signal_at(item, "pre", owner, target, self.now, Some(id));
                 }
@@ -97,10 +109,14 @@ impl ItemState {
         }
         // Both variants use kart parameter 6. Test it before looking for a
         // special shield, even when an ordinary shield or another hit is live.
-        let bonus = bank.bonuses.get(&bank.karts[j]);
-        let chance = roll(&mut self.rng, 100);
+        let kart = bank.karts[j];
+        let bonus = bank.bonuses.get(&kart);
         let d = &bank.defs[item.name()];
-        let resisted = bonus.is_some_and(|b| b.applies("devil", chance))
+        let kart_resisted = kart != 0 && {
+            let chance = roll(&mut self.rng, 100);
+            bonus.is_some_and(|b| b.applies("devil", chance))
+        };
+        let resisted = kart_resisted
             || bank.gear[j]
                 .pet_devil
                 .is_some_and(|p| roll(&mut self.rng, 100) < p);
@@ -161,6 +177,7 @@ mod tests {
             finish_ms: None,
             active: i != 4,
             pressed: i == 0,
+            booster_ready: true,
             held: false,
             cancel: false,
             parameters: ItemParameters::new(2., 2400., 3600.).unwrap(),
@@ -237,6 +254,28 @@ mod tests {
             let hits = tick(&mut game, &bank, &field, now);
             assert_eq!(hits.len(), if now < 4000 { 2 } else { 0 });
             assert!(game.casts.iter().all(|c| (c.impact, c.end) == (1000, 4000)));
+        }
+    }
+
+    #[test]
+    fn missing_kart_skips_its_roll_but_still_checks_the_pet() {
+        for item in [Item::Devil, Item::NewDevil] {
+            let (mut game, mut bank, field) = setup(item);
+            bank.karts[2] = 0;
+            bank.gear[2].pet_devil = Some(100);
+            tick(&mut game, &bank, &field, 31);
+            let mut expected = game.rng;
+            assert!(tick(&mut game, &bank, &field, 1030).is_empty());
+            assert_eq!(game.rng, expected);
+            // Seat 2 rolls only for its pet. Seat 3 rolls only for its kart.
+            roll(&mut expected, 100);
+            roll(&mut expected, 100);
+            assert_eq!(tick(&mut game, &bank, &field, 1031), [3]);
+            assert_eq!(game.rng, expected);
+            assert!(game
+                .casts
+                .iter()
+                .any(|c| c.target == 2 && c.phase == "escape"));
         }
     }
 

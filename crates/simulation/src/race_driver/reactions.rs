@@ -63,7 +63,13 @@ pub enum ItemReaction {
     Shrink {
         until: u32,
     },
+    AnimalBoost {
+        life_ms: u32,
+    },
     Boost {
+        life_ms: u32,
+    },
+    SirenBoost {
         life_ms: u32,
     },
     SuperShieldBoost {
@@ -185,10 +191,28 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 Ok(None)
             }
             ItemReaction::Observe => Ok(self.reactions.hit.map(|h| h.anchor)),
+            ItemReaction::AnimalBoost { life_ms } => {
+                if !self.item_stunned() {
+                    self.kernel.physics(|p| {
+                        p.animal_booster(life_ms);
+                        Ok(())
+                    })?;
+                }
+                Ok(None)
+            }
             ItemReaction::Boost { life_ms } => {
                 if !self.item_stunned() {
                     self.kernel.physics(|p| {
                         p.story_booster(life_ms.into());
+                        Ok(())
+                    })?;
+                }
+                Ok(None)
+            }
+            ItemReaction::SirenBoost { life_ms } => {
+                if !self.item_stunned() {
+                    self.kernel.physics(|p| {
+                        p.siren_boost(life_ms);
                         Ok(())
                     })?;
                 }

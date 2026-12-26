@@ -186,7 +186,23 @@ race_engine! {
         cmd: openkart_rules::scenario_ai::ScenarioRequest,
     ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError>;
     fn story_interaction(&mut self,session:u32,race:u32)->Result<(bool, bool),RuntimeError>;
-    fn story_item_destination(&mut self, session: u32, race: u32, actor: u32,ahead:f64) -> Result<[f64; 3], RuntimeError>;
+    fn story_item_frame(&mut self, session: u32, race: u32, actor: u32,ahead:f64) -> Result<[f64; 9], RuntimeError>;
+    fn story_item_barriers(
+        &mut self,
+        session: u32,
+        race: u32,
+        actor: u32,
+        ahead: f64,
+        spread: f64
+    ) -> Result<Vec<[f64; 16]>, RuntimeError>;
+    fn story_projected_traps(
+        &mut self,
+        session: u32,
+        race: u32,
+        actor: u32,
+        car: &openkart_rules::race_items::Racer,
+        item: openkart_rules::race_items::Item,
+    ) -> Result<Vec<openkart_rules::race_items::TrapSite>, RuntimeError>;
     fn story_fleet_drop(&mut self, id: u32) -> Result<(), RuntimeError>;
     fn simulation_begin(&mut self) -> Result<u32, RuntimeError>;
     fn simulation_end(&mut self, session: u32) -> Result<(), RuntimeError>;

@@ -135,6 +135,7 @@ mod tests {
                     finish_ms: None,
                     active: true,
                     pressed: slot == 0,
+                    booster_ready: true,
                     held: false,
                     cancel: false,
                     parameters,

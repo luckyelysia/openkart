@@ -59,16 +59,20 @@ pub struct Cloud {
 }
 
 impl Cloud {
-    pub(super) fn new(car: &Racer) -> Self {
-        let [x, z] = [car.anchor[0], -car.anchor[1]];
-        let len = x.hypot(z);
-        Self {
-            right: if len > 0. {
-                [x / len, z / len]
-            } else {
-                [1., 0.]
-            },
+    pub(super) fn new(frame: [f64; 9]) -> Result<Self, &'static str> {
+        let [x, z] = [frame[5] as f32, -frame[3] as f32];
+        let len = (x * x + z * z).sqrt();
+        if len == 0. || !len.is_finite() {
+            return Err("Cloud has no horizontal route direction");
+        }
+        Ok(Self {
+            right: [f64::from(x / len), f64::from(z / len)],
             previous: [None; 8],
+        })
+    }
+    pub(super) fn observe(&mut self, field: &[Racer]) {
+        for (prev, car) in self.previous.iter_mut().zip(field) {
+            *prev = car.active.then_some(car.pos);
         }
     }
     pub(super) fn pose(&self, [x, y, z]: Point) -> [f64; 16] {
@@ -77,18 +81,21 @@ impl Cloud {
     }
     pub(super) fn crosses(&mut self, slot: usize, car: &Racer, center: Point) -> bool {
         let before = std::mem::replace(&mut self.previous[slot], car.active.then_some(car.pos));
-        car.active && before.is_some_and(|p| self.intersects(p, car.pos, center))
+        // Scenario AI cars neither remove the old curtain nor receive a screen.
+        car.active
+            && car.parameters.capacity != 0
+            && before.is_some_and(|p| self.intersects(p, car.pos, center))
     }
     fn intersects(&self, p: Point, q: Point, center: Point) -> bool {
-        let [a, b] = self.right;
-        let depth = |v: Point| a * (v[2] - center[2]) - b * (v[0] - center[0]);
-        let (start, end) = (depth(p), depth(q));
-        if start == 0. || (start > 0. && end > 0.) || (start < 0. && end < 0.) {
-            return false;
-        }
-        let t = start / (start - end);
-        let offset = |k: usize| p[k] + (q[k] - p[k]) * t - center[k];
-        (a * offset(0) + b * offset(2)).abs() < 20. && (-1. ..=4.).contains(&offset(1))
+        use openkart_simulation::track::segment_hits_triangle;
+        let [a, b] = self.right.map(|v| v as f32);
+        let [x, y, z] = center.map(|v| v as f32);
+        let corner = |side: f32| [x + side * a, y - 1., z + side * b].map(f64::from);
+        let top = |[x, y, z]: Point| [x, f64::from(y as f32 + 5.), z];
+        let (right, left) = (corner(20.), corner(-20.));
+        let [p, q] = [p, q].map(|point| point.map(|v| f64::from(v as f32)));
+        segment_hits_triangle(p, q, [right, left, top(right)])
+            || segment_hits_triangle(p, q, [top(left), top(right), left])
     }
 }
 
@@ -100,6 +107,115 @@ fn segment_must_cut_the_curtain() {
     };
     let cross = |x, y| c.intersects([x, y, -6.], [x, y, 3.], [0.; 3]);
     assert!(cross(19.99, 0.) && cross(0., 4.));
-    assert!(!cross(20., 0.) && !cross(0., 4.1) && !cross(0., -1.01));
+    assert!(!cross(20.01, 0.) && !cross(0., 4.1) && !cross(0., -1.01));
     assert!(!c.intersects([0., 1., 0.], [4., 1., 0.], [0.; 3]));
+}
+
+#[test]
+fn cloud_contacts_include_closed_edges_and_reject_parallel_motion() {
+    let curtain = Cloud {
+        right: [1., 0.],
+        previous: [None; 8],
+    };
+    for x in [-20., 20.] {
+        assert!(curtain.intersects([x, 0., -1.], [x, 0., 1.], [0.; 3]));
+    }
+    assert!(curtain.intersects([0., 0., 0.], [0., 0., 1.], [0.; 3]));
+    assert!(!curtain.intersects([0., 0., -1e-8], [0., 0., 1e-8], [0.; 3]));
+}
+
+#[test]
+fn each_cloud_uses_the_course_frame_and_expires_on_the_authored_clock() -> Result<(), String> {
+    use super::test_fixtures::*;
+    use Item::*;
+    for item in [
+        Cloud,
+        DarkCloud,
+        RainbowCloud,
+        Cloud2,
+        DarkCloud2,
+        RainbowCloud2,
+    ] {
+        let life = if item.cloud_profile().is_some() {
+            10000
+        } else {
+            30000
+        };
+        let mut bank = test_rules(item);
+        let def = bank.defs.get_mut(item.name()).unwrap();
+        def.use_ms = 666;
+        def.duration.extend([("set", life), ("disappear", 666)]);
+        let mut state = ItemState::new(3, 0, 1);
+        state.cars[1].slot = Some(item);
+        let mut cars = field();
+        cars[1].pressed = true;
+        for now in [0, 672, 688, 666 + life, 1332 + life] {
+            cars[0].pos = [if now < 688 { 4. } else { 6. }, 1., 25.];
+            state.tick_story(&bank, &cars, now, steps(now), 0, |owner, d| {
+                assert_eq!((owner, d), (1, 0.));
+                Ok([5., 1., 5., 1., 0.3, 0., 0., 1., 0.])
+            })?;
+            cars[1].pressed = false;
+            if now == 672 {
+                assert_eq!(
+                    (state.casts[0].impact, state.casts[0].end),
+                    (666, 666 + life)
+                );
+                assert_eq!(state.casts[0].from, [5., 1., 5.]);
+            } else if now == 688 {
+                if let Some(profile) = item.cloud_profile() {
+                    assert_eq!(state.presentation().cloud_screen(0), Some((profile, 688)));
+                    assert_eq!(state.casts[0].phase, "set");
+                } else {
+                    assert_eq!(state.presentation().cloud_screen(0), None);
+                    assert_eq!(
+                        (state.casts[0].phase, state.casts[0].end),
+                        ("disappear", 1354)
+                    );
+                }
+            } else if now == 666 + life {
+                if item.cloud_profile().is_some() {
+                    assert_eq!(state.casts[0].phase, "disappear");
+                } else {
+                    assert!(state.casts.is_empty());
+                }
+            }
+        }
+        assert!(state.casts.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn crossing_on_the_first_set_update_excludes_scenario_bots() -> Result<(), String> {
+    use super::test_fixtures::*;
+    for item in [Item::Cloud, Item::Cloud2] {
+        let mut bank = test_rules(item);
+        let d = bank.defs.get_mut(item.name()).unwrap();
+        d.duration.insert("disappear", 666);
+        for bot in [false, true] {
+            let mut state = ItemState::new(3, 0, 42);
+            state.cars[1].slot = Some(item);
+            let mut cars = field();
+            if bot {
+                cars[2].parameters = ItemParameters::STORY_NPC;
+            }
+            for now in [0, 1488, 1504] {
+                cars[1].pressed = now == 0;
+                if now == 1504 {
+                    cars[2].pos[2] = -1.;
+                }
+                state.tick(&bank, &cars, now, steps(now), 0, fixed_destination)?;
+            }
+            assert_eq!(
+                state.casts[0].phase == "disappear",
+                item == Item::Cloud && !bot
+            );
+            assert_eq!(
+                state.presentation().cloud_screen(2).is_some(),
+                item == Item::Cloud2 && !bot
+            );
+        }
+    }
+    Ok(())
 }

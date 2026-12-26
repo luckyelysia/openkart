@@ -87,7 +87,14 @@ impl Reactions {
         }
         Self {
             tracks,
-            after_boost_ms: profile.state("AfterBoost").and_then(|r| number(r, "life")),
+            // Infected and pumpkin blasts check landing during the slot lock.
+            after_boost_ms: profile
+                .state(if root == "infectedBomb" {
+                    "PostAffect"
+                } else {
+                    "AfterBoost"
+                })
+                .and_then(|r| number(r, "life")),
         }
     }
 

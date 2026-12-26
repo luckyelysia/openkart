@@ -307,7 +307,11 @@ impl ItemMedia {
             Attach::Owner => self.poses[row.owner],
             Attach::Projectile => row.flight.unwrap_or(self.poses[row.owner]),
             // An impact anchor belongs to the target, not to a settled trap.
-            Attach::Ground if row.item.cloud() || matches!(row.phase.as_str(), "use" | "set") => {
+            Attach::Ground
+                if row.item.cloud()
+                    || row.item.barrier()
+                    || matches!(row.phase.as_str(), "use" | "set") =>
+            {
                 row.ground.unwrap_or_else(|| matrix(row.from))
             }
             Attach::Ground => matrix(row.from),

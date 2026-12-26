@@ -551,7 +551,8 @@ fn item_route_samples_use_native_coordinates() {
     core::with_kernel(&mut world, |kernel| {
         let expected = [0., -25., 0.];
         assert_eq!(geometry::route_ahead(kernel, 0, 25.)?, expected);
-        assert_eq!(geometry::cloud_position(kernel, 0, 25.)?, Some(expected));
+        let frame = geometry::route_frame(kernel, 0, 0.)?;
+        assert_eq!(&frame[..6], &[0., 0., 0., 0., 0., 1.]);
         assert_eq!(geometry::stage_route(kernel, [0.; 3], 25.)?, expected);
         Ok(())
     })

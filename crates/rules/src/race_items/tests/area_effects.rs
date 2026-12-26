@@ -49,8 +49,9 @@ fn cloud_screen_is_a_local_segment_event_independent_of_set() -> Result<(), Stri
         let view = game.presentation();
         assert_eq!(view.cloud_screen(0), Some((profile, 688)));
         assert_eq!(view.cloud_screen(1), None);
-        assert_eq!(view.cloud_screen(2), None);
-        assert_eq!(view.active[0].until, 10672);
+        // Both triangles include the outer edge.
+        assert_eq!(view.cloud_screen(2), Some((profile, 688)));
+        assert_eq!(view.active[0].until, 10666);
         for now in [2672, 2688] {
             game.tick(
                 &rules,
@@ -191,7 +192,7 @@ fn goggles_only_shorten_the_wearers_ordinary_cloud_screen() -> Result<(), String
             game.presentation().cloud_screen(0).unwrap().1,
             remote.now + 16
         );
-        assert_eq!(game.casts[0].end, 31504);
+        assert_eq!(game.casts[0].end, 31500);
     }
     Ok(())
 }
@@ -895,5 +896,83 @@ fn emp_does_not_cancel_a_headband_when_a_second_ufo_is_still_flying() -> Result<
         .casts
         .iter()
         .any(|c| c.item == Item::Emp && c.phase == "hit"));
+    Ok(())
+}
+
+const BOMBS: [Item; 10] = [
+    Item::WaterBomb,
+    Item::CokeBomb,
+    Item::InfectedBomb,
+    Item::SnowBomb,
+    Item::PrisonBomb,
+    Item::PumpkinBomb,
+    Item::TimeBomb,
+    Item::TimeCokeBomb,
+    Item::TimeInfectedBomb,
+    Item::TimeSnowBomb,
+];
+
+#[test]
+fn bomb_set_window_starts_at_fuse_end_even_between_updates() -> Result<(), String> {
+    for item in BOMBS {
+        let mut rules = test_rules(item);
+        let def = rules.defs.get_mut(item.name()).unwrap();
+        let fuse = if item.timer() { 3000 } else { 1000 };
+        def.use_ms = fuse;
+        def.duration.insert("set", 1000);
+        let mut cars = [racer(0, 0.), racer(1, 50.)];
+        let mut game = ItemState::new(2, 0, 42);
+        game.cars[0].slot = Some(item);
+        assert!(game.cars[0].insert(Item::Shield, 2, 500));
+        cars[0].pressed = true;
+        game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].slot, Some(Item::Shield));
+        assert_eq!(game.cars[0].usable_at, [500, 0, 0]);
+        cars[0].pressed = false;
+        let due = 16 + fuse;
+        cars[0].pos = [0., 0., 10.];
+        game.tick(&rules, &cars, due + 8, steps(due + 8), 0, fixed_destination)?;
+        let blast = game.casts.iter().find(|c| c.phase == "set").unwrap();
+        assert_eq!((blast.impact, blast.end), (due, due + 1000), "{item:?}");
+        let center = [0., 0., if item.timer() { 10. } else { 20. }];
+        assert_eq!(blast.from, center);
+        cars[1].pos = center;
+        game.tick(
+            &rules,
+            &cars,
+            due + 1000,
+            steps(due + 1000),
+            0,
+            fixed_destination,
+        )?;
+        assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
+        assert!(!game.casts.iter().any(|c| c.phase == "set"));
+    }
+    Ok(())
+}
+
+#[test]
+fn bomb_radius_includes_the_rounded_three_dimensional_boundary() -> Result<(), String> {
+    for item in BOMBS {
+        let mut rules = test_rules(item);
+        let radius = if item.timer() { 15. } else { 10. };
+        rules.defs.get_mut(item.name()).unwrap().radius = radius;
+        let mut cars = [racer(0, 20.), racer(1, 20.), racer(2, 20.)];
+        cars[0].pressed = true;
+        cars[1].pos = [radius, 0.001, 20.];
+        cars[2].pos = [radius, 0.01, 20.];
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[0].slot = Some(item);
+        game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        cars[0].pressed = false;
+        game.tick(&rules, &cars, 1516, 95, 0, fixed_destination)?;
+        let hit = |slot| {
+            game.events
+                .iter()
+                .any(|e| e.outcome == Outcome::Hit && e.target == slot)
+        };
+        assert!(hit(1), "{item:?}");
+        assert!(!hit(2), "{item:?}");
+    }
     Ok(())
 }

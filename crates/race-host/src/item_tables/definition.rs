@@ -133,6 +133,9 @@ pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, 
                     .and_then(|s| s.parse().ok())
                     .unwrap_or_default()
             };
+            if ph == "use" && item.barrier() {
+                d.use_size = size();
+            }
             if ph == "explode" || ph == "active" || (name == "areaUfo" && ph == "bonus") {
                 d.blast = size();
             }

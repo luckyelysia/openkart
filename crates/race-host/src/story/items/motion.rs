@@ -347,6 +347,89 @@ mod tests {
         Ok(bank)
     }
 
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn story_traps_use_the_live_road_for_player_and_npc() -> Result<(), String> {
+        use Item::*;
+        let mut s = running_mission("chapter_tomb:10:0")?;
+        let npc = first_npc(&mut s, ScenarioRequest::observe())?;
+        let items = [
+            Banana,
+            BigBanana,
+            Oil,
+            ForceZone,
+            Barricade,
+            AbyssBarricade,
+            Siren,
+            SirenShield,
+        ];
+        let bank = scripted_items(2, false, &items)?;
+        let mut cars = [racer(0, 0.), racer(1, 20.)];
+        let f = &s.last;
+        cars[0].pos = f.position;
+        cars[0].anchor = kart_pose(f.position, f.right, f.forward, f.up);
+        cars[0].pressed = true;
+        let [x, y, z] = npc.position.values();
+        cars[1].pos = [x, z, -y];
+        cars[1].anchor = npc.kart_anchor(false);
+        cars[1].parameters = npc_parameters(&npc);
+        let mut routes = [0; 8];
+        routes[1] = npc.route_actor;
+        let mut course = StoryCourse {
+            session: &mut s,
+            routes,
+        };
+        for item in items {
+            let mut game = ItemState::new(2, bank.rules.cubes.len(), 42);
+            game.cars[0].slot = Some(item);
+            let actions = game.tick_story_course(&bank.rules, &cars, 0, 0, 0, &mut course)?;
+            assert!(game.cars[0].slot.is_none(), "{item:?}");
+            if item.projected_trap() {
+                let c = &game.casts[0];
+                assert_eq!(
+                    c.owner_trigger_at,
+                    Some(if item == BigBanana { 1500 } else { 500 })
+                );
+                assert_eq!(c.mine_up.is_some(), item != ForceZone);
+                assert!(c.banana_pose.is_some());
+                for axis in [0, 2] {
+                    assert!((c.from[axis] - cars[0].pos[axis]).abs() < 0.01);
+                }
+            } else if item.barrier() {
+                let d = &bank.rules.defs[item.name()];
+                assert_eq!((d.use_size, d.radius, d.life("set")), (70., 10., 266));
+                assert_eq!(d.blast, if item == Barricade { 4.3 } else { 4.5 });
+                cars[0].pressed = false;
+                game.tick_story_course(&bank.rules, &cars, 1008, 63, 0, &mut course)?;
+                assert!((1..=3).contains(&game.casts.len()));
+                assert!(game.casts.iter().all(|c| c.phase == "set" && c.end == 1266));
+                cars[0].pressed = true;
+            } else {
+                let boost = if item == Siren { 3000 } else { 2000 };
+                assert!(actions
+                    .iter()
+                    .any(|a| matches!(a, Action::SirenBoost(0, ms) if *ms == boost)));
+            }
+        }
+        // The NPC draw bypasses inventory and enters the same banana placement.
+        cars[0].pressed = false;
+        let mut game = ItemState::new(2, bank.rules.cubes.len(), 19);
+        game.story_ai = Some(game::StoryAi::new(1, false, "Banana"));
+        for now in [8, 3016] {
+            game.tick_story_course(&bank.rules, &cars, now, u64::from(now / 16), 0, &mut course)?;
+        }
+        let c = &game.casts[0];
+        assert_eq!(
+            (c.owner, c.item, c.owner_trigger_at),
+            (1, Banana, Some(3516))
+        );
+        assert!(c.banana_pose.is_some());
+        for axis in [0, 2] {
+            assert!((c.from[axis] - cars[1].pos[axis]).abs() < 0.01);
+        }
+        Ok(())
+    }
+
     fn devil_hit(rules: &game::ItemRules, item: Item, now: u32) -> Result<Cast, String> {
         let mut cars = [racer(0, 0.), racer(1, 20.)];
         let mut game = ItemState::new(2, rules.cubes.len(), 42);
@@ -744,7 +827,6 @@ mod tests {
         cars[2].pressed = false;
         let mut samples = [0.; 2];
         let mut deadline = 0;
-        let mut received_emp = false;
         let mut o = first_npc(&mut s, ScenarioRequest::observe())?;
         for delta in (0..=1920).step_by(16) {
             let time = now + delta;
@@ -779,21 +861,26 @@ mod tests {
                 0,
                 fixed_destination,
             )?;
+            if delta == 16 && emp {
+                // The pulse is spent but neither the area field nor its
+                // nearby contacts can trigger a recipient effect.
+                assert!(game.cars[0].slot.is_none());
+                assert!(game.casts.iter().any(|c| {
+                    c.item == Item::Emp && c.phase == "use" && c.owner == 0 && c.start == time
+                }));
+            }
             for action in actions {
                 let Action::Impact(index) = action else {
                     continue;
                 };
                 let c = &mut game.casts[index];
+                assert_ne!(c.item, Item::Emp);
                 if c.target != 1 {
                     continue;
                 }
-                if c.item == Item::Emp {
-                    received_emp = true;
-                } else {
-                    assert_eq!(c.phase, "area");
-                    deadline = time + 1000;
-                    assert_eq!(c.end, deadline);
-                }
+                assert_eq!((c.item, c.phase), (Item::AreaUfo, "area"));
+                deadline = time + 1000;
+                assert_eq!(c.end, deadline);
                 bank.motion.0.get_mut(c.item.name()).unwrap().hit(
                     &mut s,
                     id,
@@ -803,7 +890,6 @@ mod tests {
                 )?;
             }
         }
-        assert_eq!(received_emp, emp);
         assert_eq!(deadline, if refresh { 2752 } else { 2512 });
         Ok(samples)
     }

@@ -678,3 +678,32 @@ fn race_rewards_match_classic_gift_vectors() {
         assert_eq!(state.rng, expected_seed, "{id} draw count");
     }
 }
+
+#[test]
+fn blocked_booster_preserves_the_queue_and_draws_nothing() -> Result<(), String> {
+    for item in [Item::Booster, Item::AnimalBooster] {
+        let rules = test_rules(item);
+        let mut cars = [racer(0, 0.)];
+        cars[0].pressed = true;
+        cars[0].booster_ready = false;
+        let mut game = ItemState::new(1, 0, 73);
+        game.cars[0].slot = Some(item);
+        game.cars[0].reserve[0] = Some(Item::Angel);
+        let seed = game.rng;
+        let actions = game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].slot, Some(item));
+        assert_eq!(game.rng, seed);
+        assert!(game.events.is_empty() && actions.is_empty());
+        cars[0].booster_ready = true;
+        let actions = game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+        assert_eq!(game.cars[0].slot, Some(Item::Angel));
+        match item {
+            Item::Booster => assert!(matches!(actions.as_slice(), [Action::Boost(0, 2400)])),
+            Item::AnimalBooster => {
+                assert!(matches!(actions.as_slice(), [Action::AnimalBoost(0, 3600)]))
+            }
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}

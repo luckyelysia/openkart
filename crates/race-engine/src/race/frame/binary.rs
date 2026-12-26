@@ -48,6 +48,7 @@ pub(super) const FLAG_WARP_ACTIVE_OR_PENDING: u32 = 1 << 26;
 // One sequence word after all existing tails. Word 64 is the event time,
 // and HAS_NORMAL_BOOSTER distinguishes a start from a cancellation.
 pub(super) const FLAG_HAS_BOOSTER_HUD_EVENT: u32 = 1 << 27;
+pub(super) const FLAG_ITEM_BOOSTER_READY: u32 = 1 << 28;
 
 fn f(x: f64) -> f64 {
     x as f32 as f64
@@ -155,6 +156,7 @@ fn encode_projected(
     bit(tacho.charger_active, FLAG_CHARGER_ACTIVE);
     bit(tacho.normal_booster.is_some(), FLAG_HAS_NORMAL_BOOSTER);
     bit(event.is_some(), FLAG_HAS_BOOSTER_HUD_EVENT);
+    bit(feedback.item_booster_ready, FLAG_ITEM_BOOSTER_READY);
     bit(feedback.small_boost_ready, FLAG_SMALL_BOOST_READY);
     bit(feedback.small_boost_auto_safe, FLAG_SMALL_BOOST_AUTO_SAFE);
     bit(input.delivery && flag(32), FLAG_SLOT_REORDERED);

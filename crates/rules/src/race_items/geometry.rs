@@ -1,7 +1,7 @@
 //! Route sampling and road projection for room, story and scripted items.
 //! Convert course coordinates to native item coordinates at the same step
 //! as the original projection to preserve rounding and placement order.
-use super::{MineLaunch, Point as V, TrapSite};
+use super::{Item, MineLaunch, Point as V, Racer, TrapSite};
 use openkart_simulation::app_runtime::{Kernel, Result};
 
 fn f(v: f64) -> f64 {
@@ -16,6 +16,13 @@ fn scale(a: V, s: f64) -> V {
 fn native(p: V) -> V {
     [p[0], -p[2], p[1]]
 }
+
+// Round the distance in item coordinates before comparing with the authored radius.
+pub(super) fn in_item_radius(point: V, center: V, radius: f64) -> bool {
+    let [x, y, z] = std::array::from_fn(|i| point[i] as f32 - center[i] as f32);
+    (x * x + z * z + y * y).sqrt() <= radius as f32
+}
+
 // Project the kart and each lateral mine onto the road independently.
 pub(crate) fn ground_item_point(
     p: V,
@@ -108,32 +115,19 @@ pub fn room_mine_placements(
     Ok(sites)
 }
 
-#[cfg(test)]
-// Cloud items sample the current route frame, then apply the authored distance
-// along its horizontal tangent.
-pub fn cloud_position<K: Kernel>(kernel: &mut K, actor: u32, distance: f64) -> Result<Option<V>> {
-    let Some(frame) = kernel.route(|route| route.sample_ahead(actor, 0., 0))? else {
-        return Ok(None);
-    };
-    let forward = [frame[3], 0., frame[5]];
-    let length = f(f(forward[0] * forward[0] + forward[2] * forward[2]).sqrt());
-    if length == 0. {
-        return Err("Cloud has no horizontal route direction");
+/// Position, tangent and normal in course coordinates.
+pub fn route_frame<K: Kernel>(k: &mut K, actor: u32, ahead: f64) -> Result<[f64; 9]> {
+    let frame = k
+        .route(|r| r.sample_ahead(actor, ahead, 0))?
+        .ok_or("Item lacks a route sample")?;
+    if !frame[..3].iter().all(|v| v.is_finite()) {
+        return Err("Invalid item route endpoint");
     }
-    Ok(Some(native(add(
-        frame[..3].try_into().unwrap(),
-        scale(forward.map(|v| f(v / length)), distance),
-    ))))
+    Ok(frame)
 }
 pub fn route_ahead<K: Kernel>(k: &mut K, actor: u32, ahead: f64) -> Result<V> {
-    let point = k
-        .route(|r| r.sample_ahead(actor, ahead, 0))?
-        .ok_or("Water bomb lacks a route sample")?;
-    let p = native([point[0], point[1], point[2]]);
-    if !p.iter().all(|v| v.is_finite()) {
-        return Err("Invalid water bomb route endpoint");
-    }
-    Ok(p)
+    let point = route_frame(k, actor, ahead)?;
+    Ok(native([point[0], point[1], point[2]]))
 }
 #[cfg(test)]
 pub fn stage_route<K: Kernel>(kernel: &mut K, start: V, distance: f64) -> Result<V> {
@@ -202,5 +196,104 @@ fn school_mines_reuse_the_center_projection_and_keep_partial_hits() -> Result<()
         ]
     );
     assert_eq!(sites, [Some([7., -3., 0.]), Some([1., -3., 0.]), None]);
+    Ok(())
+}
+
+/// Room and story drops use the same ray. A miss consumes the item
+/// without spawning a fallback trap behind the kart.
+pub fn projected_traps<K: Kernel>(
+    k: &mut K,
+    actor: u32,
+    car: &Racer,
+    item: Item,
+) -> Result<Vec<TrapSite>> {
+    let [x, y, z] = car.pos;
+    let Some(hit) = k.presentation_ray([x, y + 1., z], [0., -100., 0.])? else {
+        return Ok(Vec::new());
+    };
+    let route = if item == Item::BigBanana {
+        // The route query fills a zero-initialized forward vector.
+        let frame = k
+            .route(|r| r.sample_ahead(actor, 0., 0))?
+            .unwrap_or([0.; 9]);
+        Some(native([frame[3], frame[4], frame[5]]))
+    } else {
+        None
+    };
+    Ok(vec![TrapSite::banana(
+        native(hit.point),
+        native(hit.normal),
+        &car.anchor,
+        route,
+    )])
+}
+
+/// One center post and two further along the tangent. Each post is
+/// projected separately, so a missing shoulder need not remove the center.
+pub(super) fn barrier_poses(
+    frame: [f64; 9],
+    spread: f64,
+    mut project: impl FnMut(V) -> Result<Option<V>>,
+) -> Result<Vec<[f64; 16]>> {
+    use super::mine::{pose, unit_cross};
+    let [x, y, z, a, b, c, ..] = frame;
+    let center = native([x, y, z]);
+    let tangent = native([a, b, c]);
+    let up = [0., 0., 1.];
+    let lateral = unit_cross(tangent, up);
+    let right = lateral.map(|v| -v);
+    let axes = [right, unit_cross(up, right), up];
+    let len = tangent
+        .iter()
+        .map(|&v| (v as f32).powi(2))
+        .sum::<f32>()
+        .sqrt();
+    let forward = if len > 0. {
+        tangent.map(|v| f64::from(v as f32 / len))
+    } else {
+        [1.; 3]
+    };
+    let mut sites = Vec::with_capacity(3);
+    for offset in [0., spread, -spread] {
+        let point = if offset == 0. {
+            center
+        } else {
+            add(center, add(scale(lateral, offset), scale(forward, spread)))
+        };
+        let [x, y, z] = point;
+        if let Some(hit) = project([x, z, -y])? {
+            sites.push(pose(axes, native(hit)));
+        }
+    }
+    Ok(sites)
+}
+
+pub fn barrier_sites<K: Kernel>(
+    k: &mut K,
+    actor: u32,
+    ahead: f64,
+    spread: f64,
+) -> Result<Vec<[f64; 16]>> {
+    let frame = route_frame(k, actor, ahead)?;
+    barrier_poses(frame, spread, |p| {
+        ground_item_point(p, |o, d| Ok(k.presentation_ray(o, d)?.map(|h| h.point)))
+    })
+}
+
+#[test]
+fn barricades_project_each_post_and_follow_a_turn() -> Result<()> {
+    let mut rays = vec![];
+    let sites = barrier_poses([1., 3., 4., 2., 0., 0., 0., 1., 0.], 7., |p| {
+        ground_item_point(p, |origin, direction| {
+            assert_eq!(direction, [0., -100., 0.]);
+            rays.push(origin);
+            Ok((origin[2] > 0.).then_some([origin[0], 2., origin[2]]))
+        })
+    })?;
+    assert_eq!(rays, [[1., 4., 4.], [8., 4., 11.], [8., 4., -3.]]);
+    assert_eq!(sites.len(), 2);
+    assert_eq!(sites[0][12..15], [1., -4., 2.]);
+    assert_eq!(sites[1][12..15], [8., -11., 2.]);
+    assert_eq!(sites[1][4..7], [-1., 0., 0.]);
     Ok(())
 }

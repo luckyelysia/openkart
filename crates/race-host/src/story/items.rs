@@ -629,6 +629,60 @@ impl StoryItems {
     }
 }
 
+struct StoryCourse<'a, E: RaceEngine> {
+    session: &'a mut NativeSession<E>,
+    routes: [u32; 8],
+}
+
+impl<E: RaceEngine> StoryCourse<'_, E> {
+    fn frame(&mut self, owner: usize, ahead: f64) -> Result<[f64; 9], &'static str> {
+        let s = &mut self.session;
+        s.engine
+            .story_item_frame(s.session, s.race, self.routes[owner], ahead)
+            .map_err(|_| "Missing story item route sample")
+    }
+}
+
+impl<E: RaceEngine> game::ItemCourse for StoryCourse<'_, E> {
+    fn ahead(&mut self, owner: usize, ahead: f64) -> Result<Point, &'static str> {
+        let [x, y, z, ..] = self.frame(owner, ahead)?;
+        Ok([x, -z, y])
+    }
+
+    fn cloud_frame(&mut self, owner: usize) -> Result<[f64; 9], &'static str> {
+        self.frame(owner, 0.)
+    }
+
+    fn barriers(
+        &mut self,
+        leader: usize,
+        ahead: f64,
+        spread: f64,
+    ) -> Result<Option<Vec<[f64; 16]>>, &'static str> {
+        let s = &mut self.session;
+        s.engine
+            .story_item_barriers(s.session, s.race, self.routes[leader], ahead, spread)
+            .map(Some)
+            .map_err(|_| "Missing story barricade route sample")
+    }
+
+    fn traps(
+        &mut self,
+        owner: usize,
+        car: &Racer,
+        item: game::Item,
+    ) -> Result<Option<Vec<game::TrapSite>>, &'static str> {
+        if !item.projected_trap() {
+            return Ok(None);
+        }
+        let s = &mut self.session;
+        s.engine
+            .story_projected_traps(s.session, s.race, self.routes[owner], car, item)
+            .map(Some)
+            .map_err(|_| "Story trap projection failed")
+    }
+}
+
 impl StoryItems {
     pub fn step<E: RaceEngine>(
         &mut self,
@@ -676,6 +730,7 @@ impl StoryItems {
                 anchor,
                 distance,
                 pressed,
+                booster_ready: i != 0 || s.last.item_booster_ready,
                 held: i == 0 && s.story_held != 0,
                 cancel: i == 0 && s.story_cancel,
                 slot: i as u8,
@@ -717,26 +772,40 @@ impl StoryItems {
         for key in s.story_directions.drain(..) {
             self.game.talisman_press(0, key, now);
         }
-        let actions = self.game.tick(
+        let actions = self.game.tick_story_course(
             &self.bank.rules,
             &field,
             now,
             u64::from(now / crate::TICK_MS),
             0,
-            |owner, ahead| {
-                s.engine
-                    .story_item_destination(s.session, s.race, routes[owner], ahead)
-                    .map_err(|_| "Missing story item route sample")
-            },
+            &mut StoryCourse { session: s, routes },
         )?;
         for action in actions {
             match action {
+                Action::AnimalBoost(0, life_ms) => {
+                    s.engine
+                        .story_item_reaction(
+                            s.session,
+                            s.race,
+                            openkart_simulation::race_driver::ItemReaction::AnimalBoost { life_ms },
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
                 Action::Boost(0, life_ms) => {
                     s.engine
                         .story_item_reaction(
                             s.session,
                             s.race,
                             openkart_simulation::race_driver::ItemReaction::Boost { life_ms },
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+                Action::SirenBoost(0, life_ms) => {
+                    s.engine
+                        .story_item_reaction(
+                            s.session,
+                            s.race,
+                            openkart_simulation::race_driver::ItemReaction::SirenBoost { life_ms },
                         )
                         .map_err(|e| e.to_string())?;
                 }
@@ -766,7 +835,10 @@ impl StoryItems {
                         .map_err(|e| e.to_string())?;
                 }
                 // Route-driven NPCs use their own timed boost without pedal input.
-                Action::Boost(i, life) | Action::SuperShieldBoost(i, life) => {
+                Action::Boost(i, life)
+                | Action::AnimalBoost(i, life)
+                | Action::SuperShieldBoost(i, life)
+                | Action::SirenBoost(i, life) => {
                     #[cfg(test)]
                     {
                         stats.npc_boost = Some((i, life));

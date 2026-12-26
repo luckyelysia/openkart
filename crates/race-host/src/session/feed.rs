@@ -466,6 +466,7 @@ impl FrameObservation {
         self.gauge_ratio = frame.gauge_ratio;
         self.slots = frame.slots;
         self.booster_state = frame.booster_state;
+        self.item_booster_ready = frame.item_booster_ready;
         self.small_boost_ready = Some(frame.small_boost_ready);
         self.wheel_contact = frame.wheel_contact;
         self.reset_kart_action = frame.reset_kart_action;

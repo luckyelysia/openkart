@@ -91,7 +91,8 @@ fn room_item_taps_respect_pickup_delay_and_the_receivers_boost_duration() -> Res
     bank.draws = Draws::list(&[Item::Booster.name().into()]);
     bank.cubes.push(cars[1].pos);
     bank.cube_ms = 3000;
-    let (mut field, frames) = item_field(bank, &cars);
+    let (mut field, mut frames) = item_field(bank, &cars);
+    frames[1].item_booster_ready = true;
     field.parameters[1] = ItemParameters::new(1., 850., 0.)?;
     let mut state = ItemState::new(3, 1, field.seed);
     // The pickup is at step 1. Steps 32 and 33 are 496 and 512 ms later.

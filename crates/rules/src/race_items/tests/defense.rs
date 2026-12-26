@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn siren_boost_is_independent_of_the_launch_and_contact_clocks() -> Result<(), String> {
+    for (item, launch, boost) in [(Item::SirenShield, 200, 2000), (Item::Siren, 3000, 3000)] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.use_ms = launch;
+        d.affect_ms = 2000;
+        if item == Item::SirenShield {
+            d.duration.insert("siren", 2000);
+        }
+        let mut cars = field();
+        cars[1].pressed = true;
+        let mut run = ItemState::new(3, 0, 42);
+        run.cars[1].slot = Some(item);
+        let actions = run.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        assert!(
+            matches!(actions.as_slice(), [Action::SirenBoost(1, life)] if *life == boost),
+            "{item:?} {actions:?}"
+        );
+        assert!(run.cars[1].slot.is_none());
+        assert_eq!(run.casts[0].impact, launch);
+        if item == Item::SirenShield {
+            assert_eq!(run.cars[1].siren_shield_until, Some(steps(2200)));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn siren_shield_uses_body_contacts_across_launch() -> Result<(), String> {
     struct Course(bool);
     impl ItemCourse for Course {
@@ -102,7 +130,9 @@ fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
             game.cars[0].slot = defense;
             game.cars[1].slot = Some(item);
             let actions = game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
-            assert!(actions.iter().any(|a| matches!(a, Action::Boost(1, _))));
+            assert!(actions
+                .iter()
+                .any(|a| matches!(a, Action::SirenBoost(1, _))));
             let event = game
                 .events
                 .iter()

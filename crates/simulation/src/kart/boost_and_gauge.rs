@@ -320,7 +320,7 @@ impl Kart {
         let duration = max(
             0.0,
             if animal {
-                self.values[kart_word::ANIMAL_BOOSTER_TIME]
+                duration.unwrap_or(self.values[kart_word::ANIMAL_BOOSTER_TIME])
             } else if team {
                 self.values[kart_word::TEAM_BOOSTER_TIME]
             } else {
@@ -329,14 +329,20 @@ impl Kart {
             .trunc(),
         );
         self.values[kart_word::BOOST_DURATION] = duration;
-        if !animal {
-            self.publish_booster_hud_event(Some(uint(duration)));
-        }
-        self.set(RuntimeField::PhysicsState, if team { 4.0 } else { 3.0 });
+        self.publish_booster_hud_event(Some(uint(duration)));
+        let state = if animal {
+            5.0
+        } else if team {
+            4.0
+        } else {
+            3.0
+        };
+        self.set(RuntimeField::PhysicsState, state);
         self.flags[Flag::DualActiveSpeedLocked as usize] = 0;
         self.set(RuntimeField::StateRemainingMs, duration);
         self.values[kart_word::BOOST_SECONDS] = duration * 0.001;
-        if !self.flag(Flag::RaceMotionLocked) {
+        // Only normal and team nitro contribute to the kart's use counter.
+        if !animal && !self.flag(Flag::RaceMotionLocked) {
             self.set(
                 RuntimeField::ResultBoosterCount,
                 uint(self.n(RuntimeField::ResultBoosterCount) + 1.0) as f64,

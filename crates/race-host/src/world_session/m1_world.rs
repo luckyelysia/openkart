@@ -836,7 +836,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
     use items::Item;
     let mut prepared = load("village_R01")?;
     let parameters = ItemParameters::new(3., 640., 960.)?;
-    for (item, duration) in [(Item::Booster, 640), (Item::AnimalBooster, 960)] {
+    for (item, duration, state) in [(Item::Booster, 640, 3), (Item::AnimalBooster, 960, 5)] {
         let mut native = prepared.session()?;
         let mut grid = prepared.world_session(roster(1), POLICY, None)?;
         let source = grid.item_source.as_mut().unwrap();
@@ -895,7 +895,7 @@ fn item_parameters_drive_story_and_grid_boosts() -> Result<(), String> {
                 assert_eq!(native.last.velocity, f.velocity, "{item:?} tick {tick}");
                 if tick > 205 {
                     assert_eq!(native.last.booster_state, f.booster_state, "tick {tick}");
-                    if f.booster_state == 3 {
+                    if f.booster_state == state {
                         active_ms += TICK_MS;
                     }
                 }

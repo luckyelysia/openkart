@@ -166,9 +166,10 @@ fn pack_hit_recovery_rows() -> Result<(), String> {
         for name in ["waterMine", "timeBomb", "infectedBomb", "snowBomb"] {
             let (root, index) = variant(name);
             let doc = table(&mut client, root)?;
-            let bank = Reactions::load(&mut client, &Profile::new(root, index, &doc));
+            let profile = Profile::new(root, index, &doc);
+            let bank = Reactions::load(&mut client, &profile);
             assert_eq!(
-                bank.after_boost_ms,
+                profile.state("AfterBoost").and_then(|r| number(r, "life")),
                 (version != 872 && name != "infectedBomb").then_some(0),
                 "{version} {name}"
             );
@@ -184,7 +185,15 @@ fn pack_hit_recovery_rows() -> Result<(), String> {
                         .map(|ms| (ms, RecoveryGrades::uniform(1)))
                 );
             } else if version != 872 {
-                assert_eq!(recovery.unwrap().0, 0, "{version} {name}");
+                let life = if name == "infectedBomb" {
+                    profile
+                        .state("PostAffect")
+                        .and_then(|r| number(r, "life"))
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                assert_eq!(recovery.unwrap().0, life, "{version} {name}");
             }
         }
     }
@@ -475,6 +484,79 @@ fn pack_ranked_rockets_can_recover_after_full_hits_only() -> Result<(), String> 
         assert_eq!((life, grades.late), (0, Some(0)), "{item:?}");
         assert!(matches!(
             bank.command(item, "small", 0, 1000),
+            ItemReaction::Hit { recovery: None, .. }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_bomb_fuses_contacts_and_recovery() -> Result<(), String> {
+    use crate::item_media::RaceItems;
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let mut bank = RaceItems::field(
+        &mut client,
+        "village_R01",
+        "dragonSaberX",
+        1,
+        &[[1e5; 3]],
+        false,
+    )?;
+    let cases = [
+        (WaterBomb, 1000, 10., 2000, 0, Some((0, 1))),
+        (PrisonBomb, 1000, 10., 2000, 0, Some((0, 1))),
+        (CokeBomb, 1000, 10., 2500, 0, None),
+        (SnowBomb, 1000, 10., 3000, 0, Some((0, 2))),
+        (TimeBomb, 3000, 15., 2000, 0, Some((0, 2))),
+        (TimeCokeBomb, 3000, 15., 2500, 0, None),
+        (TimeSnowBomb, 3000, 15., 3000, 0, None),
+        (TimeInfectedBomb, 3000, 15., 2000, 5000, None),
+        (InfectedBomb, 1000, 10., 2000, 5000, Some((5000, 2))),
+        (PumpkinBomb, 1000, 10., 2000, 5000, Some((5000, 2))),
+    ];
+    bank.load_items(
+        &mut client,
+        cases
+            .iter()
+            .map(|(item, ..)| item.name().to_owned())
+            .collect(),
+    )?;
+    for (item, fuse, radius, hit, post, expected) in cases {
+        let d = &bank.rules.defs[item.name()];
+        assert_eq!(
+            (d.use_ms, d.life("set"), d.radius),
+            (fuse, 1000, radius),
+            "{item:?}"
+        );
+        assert_eq!((d.affect_ms, d.life("post")), (hit, post), "{item:?}");
+        let ItemReaction::Hit {
+            recovery,
+            escape: Some(rule),
+            ..
+        } = bank.motion.command(item, "hit", 0, hit)
+        else {
+            panic!("missing hit for {item:?}");
+        };
+        let delay = if matches!(item, CokeBomb | TimeCokeBomb) {
+            1500
+        } else {
+            hit / 2
+        };
+        assert_eq!(
+            (rule.presses(), rule.delay_ms(hit)),
+            (11, delay),
+            "{item:?}"
+        );
+        assert_eq!(
+            recovery.map(|(life, grades)| (life, grades.late.unwrap())),
+            expected,
+            "{item:?}"
+        );
+        assert!(matches!(
+            bank.motion.command(item, "escape", 0, hit),
             ItemReaction::Hit { recovery: None, .. }
         ));
     }

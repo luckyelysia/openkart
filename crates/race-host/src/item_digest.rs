@@ -24,6 +24,7 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
             (
                 name,
                 &d.duration,
+                d.use_size,
                 d.radius,
                 d.blast,
                 motion.0[name].fingerprint(),
@@ -105,4 +106,18 @@ fn independent_grid_digest_includes_the_driver_and_preserves_seat_order() {
         actual.map(|b| format!("{b:02x}")).concat(),
         "894042e5f450113ef7f88f0d4b6c318c658299131fe2975227e6dbcfcf2ea063"
     );
+}
+
+#[test]
+fn barricade_lookahead_changes_room_admission() -> Result<(), String> {
+    use openkart_rules::race_items::{test_fixtures::test_rules, Item};
+    let item = Item::Barricade;
+    let mut rules = test_rules(item);
+    let mut motion = MotionBank::default();
+    motion.0.insert(item.name().into(), Default::default());
+    rules.defs.get_mut(item.name()).unwrap().use_size = 70.;
+    let original = rules_fingerprint(&rules, &motion)?;
+    rules.defs.get_mut(item.name()).unwrap().use_size = 71.;
+    assert_ne!(original, rules_fingerprint(&rules, &motion)?);
+    Ok(())
 }

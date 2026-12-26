@@ -65,6 +65,13 @@ impl<'a> PhysicsRead<'a> {
     }
 }
 
+pub(crate) fn item_booster_ready(numbers: &[f64; LEN]) -> bool {
+    let state = numbers[RuntimeField::PhysicsState.word()];
+    numbers[kart_word::THROTTLE] > 0.
+        && !(1.0..=11.0).contains(&state)
+        && !(13.0..=16.0).contains(&state)
+}
+
 impl PhysicsRead<'_> {
     pub fn drift_surface(&self) -> Option<crate::app_runtime::DriftSurface> {
         let step = self.step.state.as_deref()?;
@@ -95,6 +102,7 @@ pub struct SlotPresentation<'a> {
 /// Reading it leaves input commands, timers and observation edges untouched.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrivingFeedback {
+    pub item_booster_ready: bool,
     pub small_boost_ready: bool,
     pub small_boost_auto_safe: bool,
     pub secondary_supported: bool,
@@ -107,6 +115,7 @@ impl DrivingFeedback {
         let secondary_active = flags[Flag::InstantAccelerationActive as usize] != 0;
         let gauge_length = numbers[kart_word::INST_ACCEL_GAUGE_LENGTH];
         Self {
+            item_booster_ready: item_booster_ready(numbers),
             small_boost_ready: numbers[RuntimeField::DriftLifecycleB50.word()] > 0.,
             small_boost_auto_safe: numbers[RuntimeField::PhysicsState.word()] == 0.
                 && !secondary_active,

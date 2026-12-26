@@ -35,6 +35,9 @@ impl Definition {
                 radius(name, self.radius)?;
             }
         }
+        if item.barrier() {
+            radius(name, self.use_size)?;
+        }
         if item.barrier() || item == WaterMine {
             require(if item.barrier() { "active" } else { "explode" })?;
             radius(name, self.blast)?;
@@ -119,6 +122,13 @@ mod tests {
         }
         d.blast = 5.;
         d.validate(Item::WaterMine).unwrap();
+        d.duration.insert("active", 5000);
+        for bad in [0., -1., f64::NAN, f64::INFINITY] {
+            d.use_size = bad;
+            assert!(d.validate(Item::Barricade).is_err());
+        }
+        d.use_size = 70.;
+        d.validate(Item::Barricade).unwrap();
     }
 
     #[test]

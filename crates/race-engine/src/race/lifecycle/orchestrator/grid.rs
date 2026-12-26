@@ -23,6 +23,19 @@ impl ItemCourse for ItemSampler<'_, '_, '_> {
         geometry::route_ahead(self.kernel, owner as u32, distance)
     }
 
+    fn cloud_frame(&mut self, owner: usize) -> core::Result<[f64; 9]> {
+        geometry::route_frame(self.kernel, owner as u32, 0.)
+    }
+
+    fn barriers(
+        &mut self,
+        leader: usize,
+        ahead: f64,
+        spread: f64,
+    ) -> core::Result<Option<Vec<[f64; 16]>>> {
+        geometry::barrier_sites(self.kernel, leader as u32, ahead, spread).map(Some)
+    }
+
     fn traps(
         &mut self,
         owner: usize,
@@ -37,28 +50,8 @@ impl ItemCourse for ItemSampler<'_, '_, '_> {
         };
         let axis = |i: usize| [car.anchor[i], car.anchor[i + 2], -car.anchor[i + 1]];
         self.kernel.with_vehicle(binding, |k| {
-            if matches!(item, Item::Banana | Item::BigBanana) {
-                let [x, y, z] = car.pos;
-                let Some(hit) = k.presentation_ray([x, y + 1., z], [0., -100., 0.])? else {
-                    return Ok(Some(Vec::new()));
-                };
-                let route = if item == Item::BigBanana {
-                    // The route query fills a zero-initialized forward vector.
-                    let frame = k
-                        .route(|r| r.sample_ahead(owner as u32, 0., 0))?
-                        .unwrap_or([0.; 9]);
-                    Some([frame[3], -frame[5], frame[4]])
-                } else {
-                    None
-                };
-                let [x, y, z] = hit.point;
-                let [nx, ny, nz] = hit.normal;
-                return Ok(Some(vec![TrapSite::banana(
-                    [x, -z, y],
-                    [nx, -nz, ny],
-                    &car.anchor,
-                    route,
-                )]));
+            if item.projected_trap() {
+                return geometry::projected_traps(k, owner as u32, car, item).map(Some);
             }
             geometry::room_mine_placements(
                 car.pos,

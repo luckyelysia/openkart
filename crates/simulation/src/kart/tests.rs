@@ -52,16 +52,31 @@ mod animal_booster {
         let mut kart = armed(31.0, true);
         kart.values[super::C + 78] = f64::from(4123.9_f32);
         assert_eq!(kart.normal_booster_with_charger(false), 1);
-        assert_eq!(kart.n(RuntimeField::PhysicsState), 3.0);
+        assert_eq!(kart.n(RuntimeField::PhysicsState), 5.0);
         assert_eq!(kart.n(RuntimeField::StateRemainingMs), 4123.0);
         assert_eq!(kart.values[kart_word::SPEED_SLOTS], 31.0);
         assert_eq!(kart.values[kart_word::NITRO_COUNT], 1.0);
         kart.state_timer(4122.0);
-        assert_eq!(kart.n(RuntimeField::PhysicsState), 3.0);
+        assert_eq!(kart.n(RuntimeField::PhysicsState), 5.0);
         assert_eq!(kart.n(RuntimeField::StateRemainingMs), 1.0);
         kart.state_timer(1.0);
         assert_eq!(kart.n(RuntimeField::PhysicsState), 0.0);
         assert_eq!(kart.n(RuntimeField::StateRemainingMs), 0.0);
+    }
+
+    #[test]
+    fn animal_booster_starts_the_hud_without_counting_for_the_charger() {
+        let mut kart = armed(31.0, true);
+        kart.flags[Flag::ChargerEnabled as usize] = 1;
+        kart.set(RuntimeField::CurrentUpdateMs, 120.);
+        assert_eq!(kart.apply_booster(false, true, Some(1920.)), 1);
+        assert_eq!(kart.n(RuntimeField::PhysicsState), 5.);
+        assert_eq!(kart.n(RuntimeField::StateRemainingMs), 1920.);
+        assert_eq!(kart.n(RuntimeField::ResultBoosterCount), 0.);
+        assert_eq!(kart.n(RuntimeField::ChargerBoosterUses), 0.);
+        assert_eq!(kart.n(RuntimeField::ChargerPendingUses), 0.);
+        let event = kart.booster_hud_event.unwrap();
+        assert_eq!((event.at_ms, event.duration_ms), (120, Some(1920)));
     }
 
     #[test]

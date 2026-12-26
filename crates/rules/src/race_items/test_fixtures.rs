@@ -18,6 +18,7 @@ pub fn racer(slot: u8, distance: f64) -> Racer {
         finish_ms: None,
         active: true,
         pressed: false,
+        booster_ready: true,
         held: false,
         cancel: false,
         parameters: ItemParameters::new(2., 2400., 3600.).unwrap(),

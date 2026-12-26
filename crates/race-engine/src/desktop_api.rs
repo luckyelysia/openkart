@@ -284,15 +284,46 @@ impl HeadlessRaceHost {
         })
     }
 
-    pub fn story_item_destination(
+    pub fn story_item_frame(
         &mut self,
         session: u32,
         race: u32,
         actor: u32,
         ahead: f64,
-    ) -> Result<[f64; 3], RuntimeError> {
+    ) -> Result<[f64; 9], RuntimeError> {
         crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
-            openkart_rules::race_items::geometry::route_ahead(driver.kernel(), actor, ahead)
+            openkart_rules::race_items::geometry::route_frame(driver.kernel(), actor, ahead)
+        })
+    }
+
+    pub fn story_item_barriers(
+        &mut self,
+        session: u32,
+        race: u32,
+        actor: u32,
+        ahead: f64,
+        spread: f64,
+    ) -> Result<Vec<[f64; 16]>, RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            openkart_rules::race_items::geometry::barrier_sites(
+                driver.kernel(),
+                actor,
+                ahead,
+                spread,
+            )
+        })
+    }
+
+    pub fn story_projected_traps(
+        &mut self,
+        session: u32,
+        race: u32,
+        actor: u32,
+        car: &openkart_rules::race_items::Racer,
+        item: openkart_rules::race_items::Item,
+    ) -> Result<Vec<openkart_rules::race_items::TrapSite>, RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            openkart_rules::race_items::geometry::projected_traps(driver.kernel(), actor, car, item)
         })
     }
 

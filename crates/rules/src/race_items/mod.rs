@@ -123,6 +123,7 @@ impl ItemParameters {
 
 #[derive(Default)]
 pub struct Definition {
+    pub use_size: f64,
     pub use_ms: u32,
     pub affect_ms: u32,
     pub small_ms: Option<u32>,
@@ -443,15 +444,19 @@ impl Item {
                 | Self::CogWheelMine
         )
     }
+    /// Single traps projected straight down from the kart's release position.
+    pub fn projected_trap(self) -> bool {
+        matches!(
+            self,
+            Self::Oil | Self::ForceZone | Self::Banana | Self::BigBanana
+        )
+    }
     pub fn ground(self) -> bool {
         self.placed_mine()
             || self == Self::WaterMine
             || self.cloud()
             || self.barrier()
-            || matches!(
-                self,
-                Self::Oil | Self::ForceZone | Self::Banana | Self::BigBanana
-            )
+            || self.projected_trap()
     }
     fn allies(self) -> bool {
         matches!(self, Self::Angel | Self::Emp | Self::Scanning)
@@ -469,12 +474,13 @@ impl Item {
         self,
         owner: usize,
         field: &[Racer],
+        use_size: f64,
     ) -> Result<Option<(usize, f64)>, &'static str> {
         if self.bomb() {
             Ok(Some((owner, 200.)))
         } else if self.barrier() {
             let (index, _) = Racer::leader(field).ok_or("Missing active race leader")?;
-            Ok(Some((index, 70.)))
+            Ok(Some((index, use_size)))
         } else {
             Ok(None)
         }
@@ -698,6 +704,8 @@ pub struct Racer {
     pub finish_ms: Option<f64>,
     pub active: bool,
     pub pressed: bool,
+    /// Effective throttle and boost state sampled from the driver.
+    pub booster_ready: bool,
     pub held: bool,
     pub cancel: bool,
     pub parameters: ItemParameters,
@@ -719,8 +727,10 @@ impl Racer {
 #[derive(Debug)]
 pub enum Action {
     Boost(usize, u32),
+    AnimalBoost(usize, u32),
     /// The driver gates this boost independently of the shield itself.
     SuperShieldBoost(usize, u32),
+    SirenBoost(usize, u32),
     /// World-space force for one frame, integrated by the receiving kart.
     Pull(usize, Point),
     Impact(usize),
@@ -752,6 +762,17 @@ pub trait ItemCourse {
     }
 
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str>;
+    fn cloud_frame(&mut self, _owner: usize) -> Result<[f64; 9], &'static str> {
+        Err("Missing cloud course frame")
+    }
+    fn barriers(
+        &mut self,
+        _leader: usize,
+        _ahead: f64,
+        _spread: f64,
+    ) -> Result<Option<Vec<[f64; 16]>>, &'static str> {
+        Ok(None)
+    }
     fn traps(
         &mut self,
         owner: usize,
@@ -762,9 +783,22 @@ pub trait ItemCourse {
 
 // Scenario callers supply route lookahead only and retain their single trap.
 struct Routes<F>(F);
-impl<F: FnMut(usize, f64) -> Result<Point, &'static str>> ItemCourse for Routes<F> {
+impl<F: FnMut(usize, f64) -> Result<[f64; 9], &'static str>> ItemCourse for Routes<F> {
     fn ahead(&mut self, owner: usize, distance: f64) -> Result<Point, &'static str> {
-        (self.0)(owner, distance)
+        let [x, y, z, ..] = (self.0)(owner, distance)?;
+        Ok([x, -z, y])
+    }
+    fn cloud_frame(&mut self, owner: usize) -> Result<[f64; 9], &'static str> {
+        (self.0)(owner, 0.)
+    }
+    fn barriers(
+        &mut self,
+        leader: usize,
+        ahead: f64,
+        spread: f64,
+    ) -> Result<Option<Vec<[f64; 16]>>, &'static str> {
+        let frame = (self.0)(leader, ahead)?;
+        geometry::barrier_poses(frame, spread, |p| Ok(Some(p))).map(Some)
     }
     fn traps(
         &mut self,
@@ -826,7 +860,7 @@ impl ItemState {
     fn angel_active(&self, recipient: usize) -> bool {
         self.shields
             .iter()
-            .any(|s| s.owner == recipient && s.item == Item::Angel && s.until > self.step)
+            .any(|s| s.owner == recipient && s.item == Item::Angel && s.end_ms > self.now)
     }
 
     fn consume_shield(&mut self, owner: usize) {
@@ -989,9 +1023,42 @@ impl ItemState {
         now: u32,
         step: u64,
         offset: usize,
-        sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
+        mut sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
     ) -> Result<Vec<Action>, &'static str> {
-        self.tick_items(bank, field, now, step, offset, &mut Routes(sample), false)
+        // Point-only fixtures use a straight course through the launch position.
+        self.tick_story(bank, field, now, step, offset, |i, distance| {
+            let [x, y, z] = if distance == 0. {
+                field[i].pos
+            } else {
+                let [x, y, z] = sample(i, distance)?;
+                [x, z, -y]
+            };
+            Ok([x, y, z, 0., 0., 1., 0., 1., 0.])
+        })
+    }
+
+    pub fn tick_story(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        offset: usize,
+        sample: impl FnMut(usize, f64) -> Result<[f64; 9], &'static str>,
+    ) -> Result<Vec<Action>, &'static str> {
+        self.tick_story_course(bank, field, now, step, offset, &mut Routes(sample))
+    }
+
+    pub fn tick_story_course(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        offset: usize,
+        course: &mut dyn ItemCourse,
+    ) -> Result<Vec<Action>, &'static str> {
+        self.tick_items(bank, field, now, step, offset, course, false)
     }
 
     pub fn tick_on_course(
@@ -1085,7 +1152,8 @@ impl ItemState {
                     .unwrap_or_default();
             }
         }
-        self.shields.retain(|s| s.until > step && now < s.end_ms);
+        self.shields
+            .retain(|s| now < s.end_ms && (s.item.persistent() || s.until > step));
         let mut contacted = [false; 8];
         let mut new_front = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
@@ -1180,6 +1248,10 @@ impl ItemState {
             {
                 continue;
             }
+            // Failed booster presses leave the front item and its rewards untouched.
+            if direct.is_none() && item.booster() && !car.booster_ready {
+                continue;
+            }
             // These conversions have resources and an aiming handler, but
             // the ordinary room's front-slot action only consumes them.
             if ordinary_room
@@ -1253,8 +1325,12 @@ impl ItemState {
                 self.emit(car, car, item, Outcome::Miss, None);
                 continue;
             }
-            let destination = item
-                .destination(i, field)?
+            let route = item.destination(
+                i,
+                field,
+                bank.defs.get(item.name()).map_or(0., |d| d.use_size),
+            )?;
+            let destination = route
                 .map(|(owner, ahead)| course.ahead(owner, ahead))
                 .transpose()?;
             // Story launches bypass the slot, aim cues and kart rewards.
@@ -1280,14 +1356,11 @@ impl ItemState {
             if item.booster() {
                 let id = self.emit(car, car, item, Outcome::Cast, None);
                 self.signal_at(item, "use", i, i, now, Some(id));
-                actions.push(Action::Boost(
-                    i,
-                    if item == Item::AnimalBooster {
-                        car.parameters.animal_ms
-                    } else {
-                        car.parameters.boost_ms
-                    },
-                ));
+                actions.push(if item == Item::AnimalBooster {
+                    Action::AnimalBoost(i, car.parameters.animal_ms)
+                } else {
+                    Action::Boost(i, car.parameters.boost_ms)
+                });
                 continue;
             }
             let d = bank
@@ -1297,33 +1370,29 @@ impl ItemState {
             if item == Item::SuperShield {
                 actions.push(Action::SuperShieldBoost(i, 3000));
             } else if item.siren() {
-                actions.push(Action::Boost(i, d.use_ms + d.life("siren")));
+                // The boost starts on press. The shield variant's 200 ms
+                // launch contributes to contact time only.
+                let life = if item == Item::Siren { 3000 } else { 2000 };
+                actions.push(Action::SirenBoost(i, life));
             }
-            if matches!(item, Item::Devil | Item::NewDevil) {
-                if car.team.is_some() {
+            if matches!(item, Item::Devil | Item::NewDevil | Item::SlotLock) {
+                if item != Item::SlotLock && car.team.is_some() {
                     first_team_devil.get_or_insert(self.casts.len());
                 }
-                self.launch_devil(field, i, item, d);
+                self.launch_interference(field, i, item, d);
                 continue;
             }
             // Each valid trap has an independent lifetime. A failed road
             // projection removes only that site, not the entire spread.
-            let sites = if item.placed_mine()
-                || matches!(item, Item::WaterMine | Item::Banana | Item::BigBanana)
-            {
+            let sites = if item.placed_mine() || item == Item::WaterMine || item.projected_trap() {
                 course.traps(i, car, item)?
             } else {
                 None
             };
-            if item == Item::SlotLock || item.allies() {
+            if item.allies() {
                 targets.clear();
                 for (k, recipient) in field.iter().enumerate() {
-                    let affected = if item == Item::SlotLock {
-                        car.opponent(recipient)
-                    } else {
-                        recipient.active && !car.opponent(recipient)
-                    };
-                    if affected {
+                    if recipient.active && !car.opponent(recipient) {
                         targets.push(Some(k));
                     }
                 }
@@ -1338,7 +1407,10 @@ impl ItemState {
                     continue;
                 };
                 let site = sites.as_ref().map(|sites| sites[shot]);
-                let dest = if let Some(site) = site {
+                let cloud = item.cloud().then(|| course.cloud_frame(i)).transpose()?;
+                let dest = if let Some([x, y, z, ..]) = cloud {
+                    Some([x, -z, y])
+                } else if let Some(site) = site {
                     Some(site.point)
                 } else if item.ground() && !item.barrier() {
                     Some(rear(car))
@@ -1387,15 +1459,19 @@ impl ItemState {
                 let mut cast = Cast {
                     id,
                     owner: i,
-                    target: k,
+                    // Keep the selected racer through Use. Its position can
+                    // change before the three barricade sites are sampled.
+                    target: route.filter(|_| item.barrier()).map_or(k, |r| r.0),
                     from,
-                    cloud: item.cloud().then(|| Box::new(Cloud::new(car))),
+                    cloud: cloud.map(Cloud::new).transpose()?.map(Box::new),
                     banana_pose: site.and_then(|s| s.fixed).map(Box::new),
                     // Only room sites can be triggered by their owner. Count
                     // the large banana's grace from the authored Set boundary.
                     owner_trigger_at: site
                         .map(|_| impact + if item == Item::BigBanana { 1000 } else { 0 }),
                     mine_up: match site {
+                        // Force zones only check distance, even on an inverted surface.
+                        Some(_) if item == Item::ForceZone => None,
                         Some(s) if item.placed_mine() || s.fixed.is_some() => Some(s.normal),
                         None if item.placed_mine() => {
                             Some(std::array::from_fn(|a| car.anchor[8 + a]))
@@ -1497,6 +1573,23 @@ impl ItemState {
                     continue;
                 }
                 affected[cast.target] = true;
+            }
+            if cast.item.barrier() && !cast.hit && now >= cast.impact {
+                let d = &bank.defs[cast.item.name()];
+                if let Some(sites) = course.barriers(cast.target, d.use_size, d.radius)? {
+                    // One launch branches into independent posts. A failed
+                    // road projection leaves no collision volume behind.
+                    for pose in sites {
+                        let mut post = cast.clone();
+                        post.from = [pose[12], pose[14], -pose[13]];
+                        post.banana_pose = Some(Box::new(pose));
+                        self.advance_cast(bank, field, &mut post, &mut actions, None, false);
+                        if post.end > now {
+                            self.casts.push(post);
+                        }
+                    }
+                    continue;
+                }
             }
             self.advance_cast(
                 bank,
@@ -1600,6 +1693,9 @@ impl ItemState {
                 self.contact(bank, field, c, actions, sources);
             }
             if now < c.impact {
+                if let Some(cloud) = &mut c.cloud {
+                    cloud.observe(field);
+                }
                 if let Some(mine) = &mut c.mine_launch {
                     mine.advance(now - c.start, c.impact - c.start);
                 }
@@ -1622,6 +1718,11 @@ impl ItemState {
                     _ => unreachable!(),
                 }
                 self.hit(bank, field, c, actions, "hit");
+                return;
+            }
+            if item == Item::SlotLock {
+                // Padlocks register directly on the opponent's inventory.
+                self.apply_hit(bank, field, c, actions, "hit");
                 return;
             }
             if matches!(item, Item::Shield | Item::SuperShield) {
@@ -1690,10 +1791,12 @@ impl ItemState {
                     return;
                 }
                 self.phase(c, "countdown", d.life("countdown"));
-            } else if item.bomb() || item.ground() || item.timer() {
+            } else if item.bomb() || item.timer() || item.cloud() || item.barrier() {
                 if item.timer() {
                     c.from = field[i].pos;
                 }
+                self.phase_at(c, "set", c.impact, d.life("set"));
+            } else if item.ground() {
                 self.phase(c, "set", d.life("set"));
             } else {
                 self.resolve_hit(bank, field, c, actions, "hit");
@@ -1730,7 +1833,7 @@ impl ItemState {
             self.phase(c, "set", d.life("set"));
         }
         if c.phase == "set" && item.barrier() && now >= c.end {
-            self.phase(c, "active", d.life("active"));
+            self.phase_at(c, "active", c.end, d.life("active"));
         }
         if c.phase == "set"
             && item == Item::WaterMine
@@ -1743,16 +1846,20 @@ impl ItemState {
         {
             self.phase(c, "explode", d.life("explode"));
         }
-        if c.phase == "set" && now < c.end && item.cloud_profile().is_some() {
+        if c.phase == "set" && now < c.end && item.cloud() {
             if let Some(cloud) = &mut c.cloud {
                 for (slot, car) in field.iter().enumerate() {
-                    if cloud.crosses(slot, car, c.from)
-                        && !self.history.events.iter().any(|cue| {
-                            cue.item == Some(item)
-                                && cue.target == slot
-                                && cue.phase == "cloudScreen"
-                        })
-                    {
+                    if !cloud.crosses(slot, car, c.from) {
+                        continue;
+                    }
+                    if item.cloud_profile().is_none() {
+                        // Legacy curtains are removed by the first crossing.
+                        c.end = now;
+                        break;
+                    }
+                    if !self.history.events.iter().any(|cue| {
+                        cue.item == Some(item) && cue.target == slot && cue.phase == "cloudScreen"
+                    }) {
                         self.signal_at(item, "cloudScreen", i, slot, now, Some(c.id));
                         self.history.events.last_mut().unwrap().cloud_ms =
                             item.screen_override(bank.mode, bank.gear[slot]);
@@ -1777,6 +1884,8 @@ impl ItemState {
             let after = match c.phase {
                 "shield" if item == Item::SuperMagnet => Some("disappear"),
                 "escape" if item == Item::Talisman => None,
+                // Only an active post owns End. The victim expires independently.
+                "hit" if item.barrier() => None,
                 "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
                 "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
                     Some("disappear")
@@ -1786,7 +1895,9 @@ impl ItemState {
             if let Some(phase) = after {
                 // Lock expiry is measured from the actual end of the hit, including
                 // steering escapes. Do not add a tick of rounding at the transition.
-                if item == Item::SuperMagnet && phase == "disappear" {
+                if (item == Item::SuperMagnet || item.cloud() || item.barrier())
+                    && phase == "disappear"
+                {
                     self.phase_at(c, phase, c.end, d.life(phase));
                 } else if item.locks_slots() && phase == "post" {
                     self.phase_at(c, phase, c.end, c.lock_post_ms(d));
@@ -1855,6 +1966,9 @@ impl ItemState {
                 || (item.siren() && !owner.opponent(p))
                 || match pairs {
                     Some(rows) => rows[k] & (1 << c.owner) == 0 || self.cars[k].hit_until > self.step,
+                    None if item.bomb() || item.timer() || item.barrier() || item.projected_trap() => {
+                        !geometry::in_item_radius(p.pos, center, radius)
+                    }
                     None => diff(p.pos, center) > radius * radius,
                 }
                 // AE5996 comiss / jbe rejects equality and unordered results.
@@ -1894,6 +2008,11 @@ impl ItemState {
             }
             if hit.end > self.now {
                 self.casts.push(hit);
+            }
+            if item.barrier() && c.phase == "active" {
+                // Both a shield and a hit retire just this post.
+                self.phase(c, "disappear", d.life("disappear"));
+                break;
             }
             if item.ground() && c.phase == "set" {
                 c.end = self.now;

@@ -383,3 +383,35 @@ fn gold_magnet_shield_expires_between_ticks() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn persistent_guards_use_the_full_millisecond_window() -> Result<(), String> {
+    for (item, life) in [
+        (Item::Angel, 4000),
+        (Item::GoldShield, 2500),
+        (Item::ProtectShield, 4000),
+    ] {
+        let mut rules = test_rules(item);
+        let def = rules.defs.get_mut(item.name()).unwrap();
+        def.use_ms = 500;
+        def.affect_ms = life;
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[0].slot = Some(item);
+        for now in [31, 31 + life - 1, 31 + life, 31 + life + 1] {
+            cars[0].pressed = now == 31;
+            game.tick(
+                &rules,
+                &cars,
+                now,
+                (now / TICK_MS).into(),
+                0,
+                fixed_destination,
+            )?;
+            let live = now < 31 + life;
+            assert_eq!(game.shields.len(), usize::from(live), "{item:?} at {now}");
+            assert_eq!(game.angel_active(0), item == Item::Angel && live);
+        }
+    }
+    Ok(())
+}

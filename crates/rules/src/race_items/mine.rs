@@ -51,7 +51,7 @@ impl MineMotion {
     }
 }
 
-fn unit_cross(a: Point, b: Point) -> Point {
+pub(super) fn unit_cross(a: Point, b: Point) -> Point {
     let [x, y, z] = a.map(|v| v as f32);
     let [u, v, w] = b.map(|v| v as f32);
     let cross = [y * w - z * v, z * u - x * w, x * v - y * u];
@@ -63,7 +63,7 @@ fn unit_cross(a: Point, b: Point) -> Point {
     cross.map(|n| (n / length).into())
 }
 
-fn pose(axes: Basis, point: Point) -> Mat4 {
+pub(super) fn pose(axes: Basis, point: Point) -> Mat4 {
     let mut m = identity_mat4();
     for (i, axis) in axes.iter().enumerate() {
         m[4 * i..4 * i + 3].copy_from_slice(axis);

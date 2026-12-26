@@ -95,15 +95,20 @@ pub fn hit_recovery_profile(
 /// hit profile, including the attached bomb rather than its carrier.
 pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
     use RecoveryProfile::*;
-    // Additional thrown mines and the random rocket share their base
-    // item's full-hit release. Keep early and mid profile gates independent.
-    if matches!(item, 82 | 83 | 127 | 129 | 130) {
+    // Late-only variants keep the original early and mid gates. Pumpkin
+    // uses the slot lock lifetime, prison uses the water bomb's AfterBoost.
+    if matches!(item, 44 | 47 | 82 | 83 | 127 | 129 | 130) {
+        let grade = match item {
+            44 => 2,
+            47 => 1,
+            _ => 0,
+        };
         return Some((
             authored_ms?,
             RecoveryGrades {
                 early: None,
                 mid: None,
-                late: Some(0),
+                late: Some(grade),
             },
         ));
     }
@@ -272,5 +277,28 @@ fn mapped_vehicle_grades_select_the_driver_recovery_profile() {
                 "grade {grade} {label:?}"
             );
         }
+    }
+}
+
+#[test]
+fn bomb_variants_use_their_own_late_landing_gates() {
+    use super::Item::*;
+    for (item, life, grade) in [(PrisonBomb, 0, 1), (PumpkinBomb, 5000, 2)] {
+        assert_eq!(landing_boost(item.hit_id(), None), None);
+        assert_eq!(
+            landing_boost(item.hit_id(), Some(life)),
+            Some((
+                life,
+                RecoveryGrades {
+                    early: None,
+                    mid: None,
+                    late: Some(grade),
+                }
+            )),
+            "{item:?}"
+        );
+    }
+    for item in [CokeBomb, TimeCokeBomb, TimeInfectedBomb, TimeSnowBomb] {
+        assert_eq!(landing_boost(item.hit_id(), Some(0)), None, "{item:?}");
     }
 }
