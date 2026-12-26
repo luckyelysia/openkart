@@ -250,7 +250,7 @@ fn water_escape_needs_both_the_press_count_and_the_delay() {
     });
 }
 // The fixture owns one App World per test thread.
-fn check_water_angel(release: f64, landing: f64, expected: bool) {
+fn check_water_angel(release: f64, press: f64, landing: f64, expected: bool) {
     driver_test(|d| {
         d.put(crate::race_driver::EXTENDED_RECOVERY, &[1.]).unwrap();
         let hit = ItemReaction::Hit {
@@ -269,13 +269,19 @@ fn check_water_angel(release: f64, landing: f64, expected: bool) {
             )),
         };
         assert!(d.item_reaction(hit).unwrap().is_some());
+        d.put(kart_word::GROUNDED, &[0.]).unwrap();
         d.map_handlers(1599., false).unwrap();
         assert!(d.item_stunned());
         d.map_handlers(release, false).unwrap();
         assert!(!d.item_stunned());
         assert!(!d.flag(Flag::FullPhysicsBypass).unwrap());
-        d.map_press(2, landing);
+        d.map_press(2, press);
         d.put(kart_word::THROTTLE, &[1.]).unwrap();
+        if press < landing {
+            d.map_handlers(press, false).unwrap();
+            assert!(!d.flag(Flag::ItemRecoveryBoost).unwrap());
+            assert!(d.driver.reactions.recovery.active());
+        }
         d.put(kart_word::GROUNDED, &[1.]).unwrap();
         d.map_handlers(landing, false).unwrap();
         assert_eq!(
@@ -284,22 +290,40 @@ fn check_water_angel(release: f64, landing: f64, expected: bool) {
             "release={release}, landing={landing}"
         );
         assert!(!d.driver.reactions.recovery.active());
+        d.set_flag(Flag::ItemRecoveryBoost, false).unwrap();
+        d.map_handlers(landing + 1., false).unwrap();
+        assert!(!d.flag(Flag::ItemRecoveryBoost).unwrap());
     });
 }
 
 #[test]
+fn water_angel_held_throttle_boosts_once_before_expiry() {
+    check_water_angel(1600., 2998., 2999., true);
+}
+
+#[test]
+fn water_angel_held_throttle_boosts_once_at_expiry() {
+    check_water_angel(1600., 2998., 3000., true);
+}
+
+#[test]
+fn water_angel_held_throttle_cannot_backdate_late_ground_contact() {
+    check_water_angel(1600., 2998., 3001., false);
+}
+
+#[test]
 fn water_angel_releases_control_without_extending_the_landing_window() {
-    check_water_angel(1608., 3000., true);
+    check_water_angel(1608., 3000., 3000., true);
 }
 
 #[test]
 fn water_angel_rejects_landing_one_millisecond_after_expiry() {
-    check_water_angel(1608., 3001., false);
+    check_water_angel(1608., 3001., 3001., false);
 }
 
 #[test]
 fn water_angel_cannot_restart_recovery_after_skipping_the_whole_window() {
-    check_water_angel(3100., 3101., false);
+    check_water_angel(3100., 3101., 3101., false);
 }
 
 #[test]

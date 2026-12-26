@@ -704,3 +704,143 @@ fn unavailable_boosters_keep_both_slots_through_the_ready_edge() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn angel_expiry_filters_each_devil_axis_before_receiver_rolls() -> Result<(), String> {
+    use Item::*;
+    for (item, longitudinal) in [(Devil, false), (NewDevil, true)] {
+        for target in [0, 2] {
+            for (kart, resistance, pet, special, phase, draws) in [
+                (7, 100, Some(100), true, "escape", 1),
+                (7, 0, Some(100), true, "escape", 2),
+                (7, 0, Some(0), true, "special", 2),
+                (0, 0, Some(0), false, "hit", 1),
+                (0, 0, None, false, "hit", 0),
+            ] {
+                let mut rules = test_rules(item);
+                rules.defs.get_mut(item.name()).unwrap().duration =
+                    BTreeMap::from([("pre", 1000), ("escape", 2000), ("special", 2000)]);
+                rules.defs.insert(
+                    Angel.name().into(),
+                    Definition {
+                        use_ms: 500,
+                        affect_ms: 4000,
+                        ..Default::default()
+                    },
+                );
+                rules.karts[target] = kart;
+                rules
+                    .bonuses
+                    .entry(7)
+                    .or_default()
+                    .chance
+                    .insert("devil".into(), resistance);
+                rules.gear[target].pet_devil = pet;
+                for launch in [4030, 4031, 4032] {
+                    check_devil_recipient(
+                        &rules,
+                        item,
+                        longitudinal,
+                        target,
+                        launch,
+                        special,
+                        (phase, draws),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_devil_recipient(
+    rules: &ItemRules,
+    item: Item,
+    longitudinal: bool,
+    target: usize,
+    launch: u32,
+    special: bool,
+    (phase, draws): (&str, usize),
+) -> Result<(), String> {
+    use Item::Angel;
+    let mut game = ItemState::new(3, 0, 73);
+    let mut cars = field();
+    for (i, car) in cars.iter_mut().enumerate() {
+        car.team = Some(if i == target { 1 } else { 2 });
+    }
+    game.cars[target].slot = Some(Angel);
+    game.cars[1].slot = Some(item);
+    cars[target].pressed = true;
+    game.tick(rules, &cars, 31, 1, 0, fixed_destination)?;
+    cars[target].pressed = false;
+    cars[1].pressed = true;
+    game.tick(
+        rules,
+        &cars,
+        launch,
+        (launch / TICK_MS).into(),
+        0,
+        fixed_destination,
+    )?;
+    cars[1].pressed = false;
+    let selected = launch >= 4031;
+    assert_eq!(game.angel_active(target), !selected);
+    assert_eq!(
+        game.casts
+            .iter()
+            .any(|c| c.item == item && c.target == target && c.phase == "pre"),
+        selected
+    );
+    game.cars[target].shield_until = 500;
+    game.cars[target].special_shield_until = if special { 500 } else { 0 };
+    let mut expected = game.rng;
+    for now in [launch + 999, launch + 1000] {
+        let actions = game.tick(
+            rules,
+            &cars,
+            now,
+            (now / TICK_MS).into(),
+            0,
+            fixed_destination,
+        )?;
+        if selected && now == launch + 1000 {
+            for _ in 0..draws {
+                roll(&mut expected, 100);
+            }
+            let [e] = game.events.as_slice() else {
+                panic!("expected one devil result")
+            };
+            let outcome = if phase == "hit" {
+                Outcome::Hit
+            } else {
+                Outcome::Blocked
+            };
+            assert_eq!(
+                (e.owner, e.target, e.item, e.outcome),
+                (1, target as u8, item, outcome)
+            );
+            let c = game
+                .casts
+                .iter()
+                .find(|c| c.item == item && c.target == target)
+                .unwrap();
+            assert_eq!((c.phase, Some(c.id)), (phase, e.cast));
+            if phase == "hit" {
+                let [Action::Impact(index)] = actions.as_slice() else {
+                    panic!("expected reversal")
+                };
+                let hit = &game.casts[*index];
+                assert_eq!((hit.item, hit.target), (item, target));
+                assert!(phase_impact(hit.item, hit.phase) == Impact::Reverse(longitudinal));
+            } else {
+                assert!(actions.is_empty());
+            }
+        } else {
+            assert!(actions.is_empty() && game.events.is_empty());
+        }
+        assert_eq!(game.rng, expected, "{item:?} {phase} at {now}");
+        assert_eq!(game.cars[target].shield_until, 500);
+    }
+
+    Ok(())
+}

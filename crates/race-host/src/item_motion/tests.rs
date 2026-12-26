@@ -374,7 +374,11 @@ fn pack_water_angel_rolls_choose_motion_and_keep_the_effect_after_release() -> R
                     .unwrap();
                 assert_eq!(hit.phase, phase, "{kart} {item:?} {roll}");
                 let ItemReaction::Hit {
-                    life_ms, escape, ..
+                    at,
+                    life_ms,
+                    escape,
+                    recovery: Some((window, grades)),
+                    ..
                 } = bank
                     .motion
                     .command(item, hit.phase, game.now, hit.end - game.now)
@@ -383,7 +387,25 @@ fn pack_water_angel_rolls_choose_motion_and_keep_the_effect_after_release() -> R
                 };
                 assert_eq!(life_ms, if angel { 600 } else { 2000 });
                 assert_eq!(escape, (!angel).then_some(WaterEscape::Bomb));
-                for age in [599, 600, 1999, 2000] {
+                assert_eq!(
+                    (at, window, grades.late),
+                    (1008, if angel { 1400 } else { 0 }, Some(1))
+                );
+                // Keep the same valid key across both first-ground samples.
+                // Only escape has a fixed deadline for the first landing.
+                for age in [2000, 2001] {
+                    let mut recovery = openkart_simulation::race_driver::Recovery::default();
+                    recovery.start((at + life_ms).into(), window.into(), at.into());
+                    recovery.forward((at + 1999).into());
+                    let landing = f64::from(at + age);
+                    assert_eq!(
+                        recovery.update(landing, true, 2000., true),
+                        !angel || age == 2000,
+                        "{item:?} {kart} {roll} age {age}"
+                    );
+                    assert!(!recovery.update(landing + 1., true, 2000., true));
+                }
+                for age in [599, 600, 1999, 2000, 2001] {
                     let now = 1008 + age;
                     game.tick(
                         &bank.rules,

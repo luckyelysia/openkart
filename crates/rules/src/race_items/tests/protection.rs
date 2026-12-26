@@ -452,10 +452,24 @@ fn single_guards_follow_the_item_clock_even_when_the_step_clock_differs() -> Res
 
 #[test]
 fn simultaneous_flies_only_roll_for_the_unshielded_contact() -> Result<(), String> {
+    check_double_fly(0, true)
+}
+
+#[test]
+fn double_fly_identifies_the_guard_and_the_unprotected_hit_at_expiry() -> Result<(), String> {
+    for target in [0, 2] {
+        check_double_fly(target, false)?;
+    }
+    Ok(())
+}
+
+fn check_double_fly(target: usize, pet_blocks: bool) -> Result<(), String> {
     use Item::*;
+    let shooters = if target == 0 { [1, 2] } else { [0, 1] };
     for (guard, life, persistent) in [
         (Shield, 2000, false),
         (SuperShield, 3000, false),
+        (SirenShield, 2200, false),
         (GoldShield, 2500, true),
         (ProtectShield, 4000, true),
         (Angel, 4000, true),
@@ -470,23 +484,38 @@ fn simultaneous_flies_only_roll_for_the_unshielded_contact() -> Result<(), Strin
                 ..Default::default()
             },
         );
-        rules.gear[0].pet_water_fly = Some(100);
+        if guard == SirenShield {
+            let d = rules.defs.get_mut(guard.name()).unwrap();
+            d.use_ms = 200;
+            d.duration.insert("siren", 2000);
+        }
+        rules.gear[target].pet_water_fly = Some(if pet_blocks { 100 } else { 0 });
+        rules.karts[target] = 7;
+        rules.bonuses.entry(7).or_default();
+        rules
+            .defs
+            .get_mut(WaterFly.name())
+            .unwrap()
+            .duration
+            .extend([("guard", 500), ("special", 500)]);
         for offset in [-1, 0, 1] {
-            let mut cars = field();
-            cars[2] = racer(2, 1.);
-            for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
-                car.team = Some(team);
+            let mut cars = [racer(0, 0.), racer(1, 1.), racer(2, 2.)];
+            cars[target] = racer(target as u8, 20.);
+            for car in &mut cars {
+                car.team = Some(if car.slot as usize == target { 1 } else { 2 });
             }
             let mut game = ItemState::new(3, 0, 73);
             let at = (31 + life).checked_add_signed(offset).unwrap();
             let launch = at - rules.defs[WaterFly.name()].use_ms;
-            game.cars[0].slot = Some(guard);
-            game.cars[1].slot = Some(WaterFly);
-            game.cars[2].slot = Some(WaterFly);
+            game.cars[target].slot = Some(guard);
+            for i in shooters {
+                game.cars[i].slot = Some(WaterFly);
+            }
             for now in [31, launch] {
-                cars[0].pressed = now == 31;
-                cars[1].pressed = now == launch;
-                cars[2].pressed = now == launch;
+                cars[target].pressed = now == 31;
+                for i in shooters {
+                    cars[i].pressed = now == launch;
+                }
                 game.tick(
                     &rules,
                     &cars,
@@ -496,13 +525,35 @@ fn simultaneous_flies_only_roll_for_the_unshielded_contact() -> Result<(), Strin
                     fixed_destination,
                 )?;
             }
+            let [source] = game.shields.as_slice() else {
+                panic!("expected one {guard:?}")
+            };
+            assert_eq!(
+                (source.owner, source.item, source.end_ms),
+                (target, guard, 31 + life)
+            );
+            let source_id = source.cast;
+            let ids = shooters.map(|i| {
+                game.casts
+                    .iter()
+                    .find(|c| c.owner == i && c.item == WaterFly && c.target == target)
+                    .unwrap()
+                    .id
+            });
             let mut expected = game.rng;
-            let draws = if offset >= 0 {
-                2
-            } else if persistent {
+            let protected = if offset >= 0 {
                 0
+            } else if persistent {
+                2
             } else {
                 1
+            };
+            // Unprotected contacts check the pet, then the kart on a miss.
+            // Only the first actual hit gets the two impact rolls.
+            let draws = if pet_blocks {
+                2 - protected
+            } else {
+                (2 - protected) * 2 + 2 * usize::from(protected < 2)
             };
             for _ in 0..draws {
                 roll(&mut expected, 100);
@@ -510,7 +561,7 @@ fn simultaneous_flies_only_roll_for_the_unshielded_contact() -> Result<(), Strin
             for car in &mut cars {
                 car.pressed = false;
             }
-            game.tick(
+            let actions = game.tick(
                 &rules,
                 &cars,
                 at,
@@ -519,16 +570,64 @@ fn simultaneous_flies_only_roll_for_the_unshielded_contact() -> Result<(), Strin
                 fixed_destination,
             )?;
             assert_eq!(game.rng, expected, "{guard:?} at {at}");
-            assert_eq!(
-                game.events
+            assert_eq!(game.events.len(), 2);
+            for (i, e) in game.events.iter().enumerate() {
+                let (outcome, phase) = if i < protected && persistent {
+                    (Outcome::Blocked, Some("special"))
+                } else if i < protected || pet_blocks {
+                    (Outcome::Blocked, Some("guard"))
+                } else if i == protected {
+                    (Outcome::Hit, Some("hit"))
+                } else {
+                    (Outcome::Miss, None)
+                };
+                assert_eq!(
+                    (e.owner, e.target, e.item, e.cast, e.outcome),
+                    (
+                        shooters[i] as u8,
+                        target as u8,
+                        WaterFly,
+                        Some(ids[i]),
+                        outcome
+                    ),
+                    "{guard:?} at {at}"
+                );
+                assert_eq!(
+                    game.casts.iter().find(|c| c.id == ids[i]).map(|c| c.phase),
+                    phase
+                );
+            }
+            let hit = !pet_blocks && protected < 2;
+            assert_eq!(actions.len(), usize::from(hit));
+            if hit {
+                let Action::Impact(index) = actions[0] else {
+                    panic!("expected fly impact")
+                };
+                let c = &game.casts[index];
+                assert_eq!((c.id, c.target), (ids[protected], target));
+            }
+            for (i, car) in game.cars.iter().enumerate() {
+                assert_eq!(car.hit_until != 0, hit && i == target);
+            }
+            assert_eq!(game.shields.len(), usize::from(protected == 2));
+            if protected == 2 {
+                assert_eq!(game.shields[0].cast, source_id);
+            } else if !persistent {
+                assert_eq!(game.cars[target].shield_expiry(), 0);
+                // Siren contact remains independent of its consumed shield.
+                if guard == SirenShield {
+                    continue;
+                }
+                let shield = game
+                    .casts
                     .iter()
-                    .filter(|e| e.item == WaterFly
-                        && e.target == 0
-                        && e.outcome == Outcome::Blocked)
-                    .count(),
-                2
-            );
-            assert_eq!(game.shields.len(), usize::from(offset < 0 && persistent));
+                    .find(|c| c.id == source_id && c.item == guard)
+                    .unwrap();
+                assert_eq!(
+                    shield.phase,
+                    if protected == 1 { "guard" } else { "disappear" }
+                );
+            }
         }
     }
     Ok(())
