@@ -2167,6 +2167,47 @@ fn area_ufo_pools_allow_individual_and_team_rooms() -> Result<(), String> {
     Ok(())
 }
 
+// Only identified pre-lock packs can omit this breakpoint. Check every
+// decoded definition, including item names, before accepting that boundary.
+fn pre_lock_pack(client: &mut crate::assets::Client<'_>, p219: bool) -> Result<bool, String> {
+    let expected = if p219 {
+        36
+    } else if client.is_p872() {
+        56
+    } else {
+        match client.legacy_time_attack().map(|pack| pack.records) {
+            Some("p1141-cn" | "p1243-cn") => 68,
+            Some("p1616-cn") => 76,
+            _ => return Ok(false),
+        }
+    };
+    let mut count = 0;
+    for path in client.entries_with_prefix("item")? {
+        let key = path.to_ascii_lowercase();
+        assert!(!key.starts_with("item/slotlock/"), "{path}");
+        if !key.ends_with("/item.bml") {
+            continue;
+        }
+        let file = client
+            .find_exact(&path)?
+            .ok_or_else(|| format!("missing {path}"))?;
+        assert!(
+            file.source_name.eq_ignore_ascii_case("item.rho"),
+            "{path} {}",
+            file.source_name
+        );
+        let doc = crate::assets::read_pack_document(&file.bytes)?;
+        assert!(
+            !doc.to_string().to_ascii_lowercase().contains("slotlock"),
+            "{path}"
+        );
+        count += 1;
+    }
+    assert_eq!(count, expected);
+    println!("lock N/A item.rho definitions={count} slotLock=absent");
+    Ok(true)
+}
+
 #[test]
 #[ignore = "local Data directory, run through direct/tests/item_continuity.py"]
 fn item_continuity_breakpoints() -> Result<(), String> {
@@ -2182,10 +2223,36 @@ fn item_continuity_breakpoints() -> Result<(), String> {
         options.speed = SpeedGrade::L1;
     }
     let data = env("OPENKART_TEST_DATA")?;
+    let kart = env("OPENKART_TEST_KART")?;
+    // P219 predates the named client indices. Never infer it from a label
+    // or an unsuccessful lookup in an otherwise unknown pack.
+    use sha2::{Digest, Sha256};
+    let index =
+        std::fs::read(std::path::Path::new(&data).join("aaa.pk")).map_err(|e| e.to_string())?;
+    let p219 = format!("{:x}", Sha256::digest(index))
+        == "7850d362ea9b67c7a0bc861ccf70915da7d6d5ebdd790bdf37b79aaaf094d15c";
+    if p219 {
+        let mut client = crate::assets::Client::open_with_region(data.as_ref(), Region::Cn)?;
+        let identity = crate::host::bootstrap::kart_item_identity(&mut client, &kart)?;
+        let param = client.find_parameter(&format!("kart/{kart}"))?;
+        match kart.as_str() {
+            "practice0" => {
+                assert!(identity.is_none() && param.is_none());
+                println!("practice0 unregistered param=absent");
+            }
+            "burst1" | "cotton1" => {
+                let id = if kart == "burst1" { 1 } else { 11 };
+                assert_eq!(identity, Some((id, kart.clone())));
+                assert!(param.is_some());
+                println!("registered {kart} #{id}");
+            }
+            _ => {}
+        }
+    }
     let mut race = PreparedRace::load_room_driver(
         data.as_ref(),
         "village_R01",
-        &env("OPENKART_TEST_KART")?,
+        &kart,
         "dao",
         options,
         Region::Cn,
@@ -2233,17 +2300,31 @@ fn item_continuity_breakpoints() -> Result<(), String> {
         let bank = &mut a.world.item_field.as_mut().unwrap().bank;
         // A mode may omit the padlock from its draw pool. Exercise only
         // the same pack's authored definition, without changing its draws.
-        if item == Item::SlotLock && !bank.defs.contains_key(item.name()) {
+        if item == Item::SlotLock {
             use crate::item_tables::definition::{parse, sources, Profile};
             let mut client = crate::assets::Client::open_with_region(data.as_ref(), Region::Cn)?;
-            let docs = sources(&mut client, item.name())?;
-            let profiles = docs
-                .iter()
-                .map(|(root, index, doc)| Profile::new(root, *index, doc))
-                .collect::<Vec<_>>();
+            let in_pool = bank.defs.contains_key(item.name());
+            if pre_lock_pack(&mut client, p219)? {
+                assert!(!in_pool);
+                continue;
+            }
+            assert_eq!(in_pool, teams, "unexpected slotLock draw pool");
+            if !in_pool {
+                let docs = sources(&mut client, item.name())?;
+                let profiles = docs
+                    .iter()
+                    .map(|(root, index, doc)| Profile::new(root, *index, doc))
+                    .collect::<Vec<_>>();
+                bank.defs
+                    .insert(item.name().into(), parse(item.name(), &profiles)?);
+                println!("fixture lock outside draw pool");
+            } else {
+                println!("team lock in draw pool");
+            }
             bank.defs
-                .insert(item.name().into(), parse(item.name(), &profiles)?);
-            println!("fixture lock outside draw pool");
+                .get(item.name())
+                .ok_or("missing slotLock definition")?
+                .validate(item)?;
         }
         // Force the award branch independently of the selected kart's odds.
         if point == "gift" {

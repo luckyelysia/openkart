@@ -28,7 +28,7 @@ DIRECT = "room::native::tests::item_continuity_cell"
 HOST = "world_session::authority::m4c_tests::item_continuity_breakpoints"
 
 
-def check_output(result, test, count):
+def check_output(result, test, count, team):
     # Never copy raw diagnostics into the report. Errors can include local paths.
     lines = result.stdout.splitlines()
     summaries = [line for line in lines if line.startswith("test result:")]
@@ -42,9 +42,13 @@ def check_output(result, test, count):
         if ok:
             evidence.extend(verified)
     else:
+        evidence.extend(line for line in lines if line in (
+            "registered burst1 #1", "registered cotton1 #11", "practice0 unregistered param=absent"))
         points = []
+        lock_sources = []
         for line in lines:
-            if line == "fixture lock outside draw pool":
+            if line in ("fixture lock outside draw pool", "team lock in draw pool") or line.startswith("lock N/A"):
+                lock_sources.append(line)
                 evidence.append(line)
             if line.startswith("observed "):
                 match = re.fullmatch(r"observed (flight|control|gift|lock) step=([1-9][0-9]*) seat=([1-8])", line)
@@ -53,7 +57,13 @@ def check_output(result, test, count):
                     evidence.append(line)
                 else:
                     ok = False
-        ok &= sorted(points) == ["control", "flight", "gift", "lock"]
+        expected = ["flight", "control", "gift"]
+        if len(lock_sources) == 1 and re.fullmatch(
+                r"lock N/A item\.rho definitions=(36|56|68|76) slotLock=absent", lock_sources[0]):
+            ok &= points == expected
+        else:
+            ok &= points == expected + ["lock"]
+            ok &= lock_sources == ["team lock in draw pool" if team else "fixture lock outside draw pool"]
     if not ok:
         reason = "test or evidence failed"
         if "missing kart item identity" in result.stdout:
@@ -73,7 +83,7 @@ def run(binary, test, env):
             [binary, "--exact", test, "--ignored", "--nocapture"],
             env=dict(env, OPENKART_GHOST_DIR=scratch),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    return check_output(result, test, int(env["OPENKART_TEST_SEATS"]))
+    return check_output(result, test, int(env["OPENKART_TEST_SEATS"]), env["OPENKART_TEST_TEAM"] == "1")
 
 
 def main():

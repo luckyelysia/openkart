@@ -981,6 +981,11 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
         });
         let stock_paint = paints.paint(AssetKind::Character, "bazzi");
         let stock_rider = read_actor_texture(&mut client, rider_root, stock_paint, false)?;
+        let check_flying = pack == "P3563"
+            && categories
+                .as_ref()
+                .is_none_or(|list| list.split(',').any(|name| name.trim() == "flyingPet"));
+        let mut flying_counts = [0usize; 2];
         let mut counts = [0usize; 6];
         for ((category, id), mut item) in std::mem::take(&mut inventory.items) {
             if categories
@@ -1289,6 +1294,25 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                     result.issue("unchanged", "装配结果与原配一致");
                 }
             }
+            if check_flying && category == "flyingPet" {
+                let missing =
+                    matches!(id.parse::<u16>().unwrap(), 20..=24 | 55 | 59 | 68 | 70 | 76);
+                let load_error = result.issues.get("load");
+                assert_eq!(
+                    load_error.is_some(),
+                    missing,
+                    "flyingPet {id}: {load_error:?}"
+                );
+                if missing {
+                    let root = format!("flyingPet_/{}", item.name);
+                    assert!(client.entries_with_prefix(&root)?.is_empty(), "{root}");
+                    assert!(
+                        load_error.unwrap().contains("param.bml"),
+                        "{id}: {load_error:?}"
+                    );
+                }
+                flying_counts[usize::from(missing)] += 1;
+            }
             counts[0] += 1;
             counts[1] += usize::from(!result.ignored && result.issues.is_empty());
             counts[2] += usize::from(result.ignored);
@@ -1323,6 +1347,13 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                         .map(|key| (pack.into(), category.clone(), id.clone(), key)),
                 );
             }
+        }
+        if check_flying {
+            assert_eq!(flying_counts, [126, 10]);
+            eprintln!(
+                "P3563 flyingPet loaded={} missing={}",
+                flying_counts[0], flying_counts[1]
+            );
         }
         for (total, count) in totals.iter_mut().zip(counts) {
             *total += count;
