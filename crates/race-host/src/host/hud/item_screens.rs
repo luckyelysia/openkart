@@ -16,6 +16,7 @@ pub(crate) struct ItemScreens {
     single_cloud: bool,
     cloud_visible: bool,
     cloud_remaining: u32,
+    cloud_crop: Option<(usize, [f32; 4])>,
     arrows: [[Option<u32>; 4]; 4],
     active: Option<(usize, u32)>,
     playing: Option<(usize, u32)>,
@@ -68,6 +69,7 @@ impl ItemScreens {
         }
     }
     pub(crate) fn observe(&mut self, items: &ItemMedia, obs: &FrameObservation) {
+        self.cloud_crop = None;
         let view = &items.view;
         if items.spectator || obs.finished || obs.reset_kart_action {
             self.reset();
@@ -126,6 +128,7 @@ impl ItemScreens {
         self.pickup = None;
         self.slot_lock = None;
         self.cloud_remaining = 0;
+        self.cloud_crop = None;
         self.active = None;
         self.playing = None;
         self.talisman = None;
@@ -151,6 +154,7 @@ impl ItemScreens {
         commands: &mut Vec<u32>,
         bytes: &mut Vec<u8>,
     ) -> Result<(), RuntimeError> {
+        self.cloud_crop = None;
         let [width, height] = [w, h].map(f64::from);
         if self.single_cloud
             && self.cloud_visible
@@ -170,10 +174,8 @@ impl ItemScreens {
                         self.cloud_visible = true;
                     }
                     r.panel_command(view, 0, self.now.into(), 0., 0.)?;
-                    // The camera has a fixed horizontal field of view. A centered
-                    // vertical crop retains the original pixels per world unit.
-                    r.panel_prepare(view, pw.into(), ph.min(h).into())?;
-                    (pw.min(w), ph.min(h))
+                    r.panel_prepare(view, pw.into(), ph.into())?;
+                    (pw, ph)
                 } else {
                     if self.playing != self.active {
                         r.panel_command(view, 1, at.into(), 0., 0.)?;
@@ -186,8 +188,27 @@ impl ItemScreens {
                 let mut clear = [0; 40];
                 clear[..8].copy_from_slice(&[0, target, 2, 0, 0, 0, w, h]);
                 let mut draw = [0; 40];
-                draw[..7].copy_from_slice(&[11, target, view, (w - pw) / 2, (h - ph) / 2, pw, ph]);
+                // Center in top-down coordinates before clipping. Truncate the
+                // origin toward zero, including a negative half-pixel.
+                let left = (w as i32 - pw as i32) / 2;
+                let top = (h as i32 - ph as i32) / 2;
+                let bottom = h as i32 - top - ph as i32;
+                draw[..7].copy_from_slice(&[
+                    11,
+                    target,
+                    view,
+                    left.max(0) as u32,
+                    bottom.max(0) as u32,
+                    pw.min(w),
+                    ph.min(h),
+                ]);
                 commands.extend(clear);
+                if pw > w || ph > h {
+                    self.cloud_crop = Some((
+                        commands.len(),
+                        [left as f32, bottom as f32, pw as f32, ph as f32],
+                    ));
+                }
                 commands.extend(draw);
                 commands.extend(clear);
             }
@@ -223,6 +244,27 @@ impl ItemScreens {
                     bytes.extend(quad);
                 }
             }
+        }
+        Ok(())
+    }
+
+    // The two HUD passes share command rows. Only the native UI pass
+    // receives the float buffer. Attach the original viewport there without
+    // moving the cloud or either depth clear above the other HUD layers.
+    fn bind_cloud_viewport(
+        &mut self,
+        commands: &mut [u32],
+        floats: &mut Vec<f32>,
+    ) -> Result<(), RuntimeError> {
+        if let Some((offset, viewport)) = self.cloud_crop.take() {
+            let row = commands
+                .get_mut(offset..offset + 40)
+                .filter(|row| row[0] == 11 && Some(row[2]) == self.panels[0])
+                .ok_or("Missing cloud draw")?;
+            row[7] = floats.len() as u32;
+            row[8] = 2;
+            floats.extend(viewport);
+            floats.extend([0., 1.]);
         }
         Ok(())
     }

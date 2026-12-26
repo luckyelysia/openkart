@@ -73,7 +73,7 @@ impl ItemMedia {
 
 impl ItemScreens {
     pub(crate) fn emit_opening(
-        &self,
+        &mut self,
         r: &mut BevyRenderer,
         hud: &HudRenderer,
         target: u32,
@@ -82,6 +82,7 @@ impl ItemScreens {
         floats: &mut Vec<f32>,
         semantics: &mut Vec<u8>,
     ) -> Result<(), RuntimeError> {
+        self.bind_cloud_viewport(commands, floats)?;
         let (Some((view, duration)), Some(elapsed), Some(ui)) =
             (self.opening.panel, self.opening.elapsed, hud.ui.as_ref())
         else {

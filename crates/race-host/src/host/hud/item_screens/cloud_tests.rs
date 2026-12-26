@@ -33,6 +33,10 @@ fn draw(
     screens
         .emit(gpu, target, size, &mut commands, &mut bytes)
         .map_err(msg)?;
+    let mut floats = vec![0., 0., 0., 1.];
+    screens
+        .bind_cloud_viewport(&mut commands, &mut floats)
+        .map_err(msg)?;
     if let Some((view, [x, y, w, h])) = expected {
         assert_eq!(commands.len(), 160);
         assert_eq!(
@@ -41,10 +45,23 @@ fn draw(
         );
         assert_eq!(&commands[80..87], &[11, target, view, x, y, w, h]);
         assert_eq!(&commands[40..80], &commands[120..160]);
+        let crop = match size {
+            [640, 480] => Some([-80., -60.]),
+            [799, 599] => Some([0., -1.]),
+            [960, 540] => Some([80., -30.]),
+            _ => None,
+        };
+        if let Some([vx, vy]) = crop {
+            assert_eq!(&commands[87..89], &[4, 2]);
+            assert_eq!(&floats[4..], &[vx, vy, 800., 600., 0., 1.]);
+        } else {
+            assert_eq!(&commands[87..89], &[0, 0]);
+            assert_eq!(floats.len(), 4);
+        }
     } else {
         assert_eq!(commands.len(), 40);
     }
-    gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
+    gpu.port_frame(0., &commands, &floats, &bytes, target, &[], 4)
         .map_err(msg)?;
     let (actual, pixels) = gpu.read_presented_rgba(target).map_err(msg)?;
     assert_eq!(actual, size);
@@ -77,6 +94,8 @@ fn cloud_offscreen() -> Result<(), String> {
     let mut reference = None;
     for (size, rect) in [
         ([800, 600], [0, 0, 800, 600]),
+        ([640, 480], [0, 0, 640, 480]),
+        ([799, 599], [0, 0, 799, 599]),
         ([1024, 768], [0, 0, 1024, 768]),
         ([960, 540], [80, 0, 800, 540]),
     ] {
@@ -100,6 +119,23 @@ fn cloud_offscreen() -> Result<(), String> {
         assert!(later.chunks_exact(4).any(|p| p[..3] != [0; 3]));
         if size == [800, 600] {
             reference = Some(later.clone());
+        }
+        if size[0] < 800 {
+            let [w, h] = size.map(|n| n as usize);
+            let ox = (800 - w) / 2;
+            let oy = (600 - h) / 2;
+            let src = reference.as_ref().unwrap();
+            let mut differing = 0;
+            for (i, row) in later.chunks_exact(w * 4).enumerate() {
+                let start = ((oy + i) * 800 + ox) * 4;
+                differing += row
+                    .iter()
+                    .zip(&src[start..start + w * 4])
+                    .filter(|(a, b)| a.abs_diff(**b) > 2)
+                    .count();
+            }
+            eprintln!("crop {size:?} origin={ox},{oy} diff={differing}");
+            assert_eq!(differing, 0);
         }
         if size == [960, 540] {
             for (row, src) in later
@@ -143,6 +179,52 @@ fn cloud_offscreen() -> Result<(), String> {
             assert_eq!(gpu.panel_state(view).map_err(msg)?[0], 0.);
             media.spectator = false;
             obs = FrameObservation::default();
+        }
+        media.view.cues.clear();
+        receive(&mut media, 70_000);
+        media.view.cues[0].cloud_ms = Some(1400);
+        draw(&mut gpu, &mut screens, &media, &obs, target, size, visible)?;
+        let short = gpu.panel_state(view).map_err(msg)?;
+        assert_eq!(&short[2..4], &[70_000., 1400.]);
+        media.view.now = 71_399;
+        let last = draw(&mut gpu, &mut screens, &media, &obs, target, size, visible)?;
+        assert!(last.chunks_exact(4).any(|p| p[..3] != [0; 3]));
+        assert_eq!(gpu.panel_state(view).map_err(msg)?, short);
+        media.view.now = 71_400;
+        draw(&mut gpu, &mut screens, &media, &obs, target, size, None)?;
+        assert_eq!(gpu.panel_state(view).map_err(msg)?[0], 0.);
+        // The finish frame skips emit. A new hit can arrive before the
+        // first blank frame of the next race.
+        for immediate in [false, true] {
+            receive(&mut media, 80_000);
+            draw(&mut gpu, &mut screens, &media, &obs, target, size, visible)?;
+            media.view.now += 512;
+            let prior = draw(&mut gpu, &mut screens, &media, &obs, target, size, visible)?;
+            assert!(prior == later);
+            let before = gpu.panel_state(view).map_err(msg)?;
+            obs.finished = true;
+            screens.observe(&media, &obs);
+            assert!(screens.active.is_none() && screens.playing.is_none());
+            assert_eq!(gpu.panel_state(view).map_err(msg)?, before);
+            screens.reset();
+            obs.finished = false;
+            media.view.cues.clear();
+            media.view.now = 0;
+            if !immediate {
+                draw(&mut gpu, &mut screens, &media, &obs, target, size, None)?;
+                assert_eq!(gpu.panel_state(view).map_err(msg)?[0], 0.);
+            }
+            receive(&mut media, 16);
+            let fresh = draw(&mut gpu, &mut screens, &media, &obs, target, size, visible)?;
+            assert!(fresh == first);
+            let new = gpu.panel_state(view).map_err(msg)?;
+            assert_eq!(&new[..4], &[1., before[1] + 1., 16., 2000.]);
+            media.view.now += 512;
+            let repeated = draw(&mut gpu, &mut screens, &media, &obs, target, size, visible)?;
+            assert!(repeated == later);
+            assert_eq!(gpu.panel_state(view).map_err(msg)?, new);
+            media.view.now += 2000;
+            draw(&mut gpu, &mut screens, &media, &obs, target, size, None)?;
         }
         gpu.port_remove(2, target).map_err(msg)?;
     }

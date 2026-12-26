@@ -10,6 +10,39 @@ const CUT: [&str; 2] = [
     "stage_/common/cut/right_cut.1s",
 ];
 
+const PLAY_CUT: [&str; 2] = [
+    "stage_/common/cut/playCut.bml",
+    "stage_/common/cut/playCut2.bml",
+];
+
+fn play_cut(client: &mut Client<'_>, table: &str, key: &str) -> Result<String, String> {
+    let file = client
+        .find_exact(table)?
+        .ok_or_else(|| format!("Missing {table}"))?;
+    let doc = crate::assets::read_pack_document(&file.bytes)?;
+    let stem =
+        cut_file(&doc, key).ok_or_else(|| format!("{table}: invalid or missing cut {key}"))?;
+    Ok(format!("stage_/common/cut/{stem}.1s"))
+}
+
+fn cut_file<'a>(doc: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    use crate::assets::table_attr;
+    if doc["name"] != "PlayCutList" {
+        return None;
+    }
+    let mut rows = doc["children"]
+        .as_array()?
+        .iter()
+        .filter(|row| table_attr(row, "name") == Some(key));
+    let row = rows.next()?;
+    // Each split panel has exactly one name and its matching file stem.
+    if row["attributes"].as_array()?.len() != 2 {
+        return None;
+    }
+    let file = table_attr(row, "file")?;
+    (rows.next().is_none() && row["name"] == "Cut" && file == key).then_some(file)
+}
+
 #[derive(Default)]
 pub(super) struct Window {
     view: Option<u32>,
@@ -145,7 +178,7 @@ impl Window {
         &mut self,
         frame: &mut Frame<'_, '_>,
         index: usize,
-        path: &'static str,
+        key: &'static str,
         age: u32,
         camera: Option<[f64; 53]>,
     ) -> Result<(), RuntimeError> {
@@ -195,11 +228,25 @@ impl Window {
             }
             self.last = Some(frame.now);
         }
-        let panel = if let Some(i) = self.panels.iter().position(|(p, _)| *p == path) {
+        // Shared scenes must also share their panel, even when the item changes.
+        let split = !mirror && frame.client.is_p2626();
+        let key = if mirror || split { key } else { CUT[index] };
+        let panel = if let Some(i) = self.panels.iter().position(|(p, _)| *p == key) {
             &self.panels[i].1
         } else {
-            let panel = InsetPanel::load(renderer, frame.client, frame.session, path, image)?;
-            self.panels.push((path, panel));
+            let path = if split {
+                Some(play_cut(frame.client, PLAY_CUT[index], key)?)
+            } else {
+                None
+            };
+            let panel = InsetPanel::load(
+                renderer,
+                frame.client,
+                frame.session,
+                path.as_deref().unwrap_or(key),
+                image,
+            )?;
+            self.panels.push((key, panel));
             &self.panels.last().unwrap().1
         };
         let [width, height] = frame.size;
@@ -326,7 +373,7 @@ impl WorldScene {
             } else {
                 None
             };
-            w.prepare(&mut f, index, CUT[index], age, camera)?;
+            w.prepare(&mut f, index, shot.key, age, camera)?;
         }
         let stress = &mut pip.stress;
         if let Some((age, refresh)) = stress.plan(
@@ -415,7 +462,7 @@ mod tests {
         };
         let refresh = |w: &mut Window, c: &Cuts, now| {
             let (shot, start) = c.windows[LEFT].unwrap();
-            assert_eq!(shot, Shot::follow(1));
+            assert_eq!(shot, Shot::follow("banana", 1));
             w.cut_camera(start, c.serials[LEFT], shot.lens, clock(now))
                 .is_some()
         };
@@ -443,3 +490,7 @@ mod tests {
         .due(Some(0)));
     }
 }
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod render_tests;

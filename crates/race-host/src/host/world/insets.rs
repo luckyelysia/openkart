@@ -1,4 +1,4 @@
-//! P3563 cut-in windows. Events use grid IDs, even when the displayed driver
+//! Race cut-in windows. Events use grid IDs, even when the displayed driver
 //! has been moved to the front of the presentation feed.
 use super::*;
 use crate::host::hud::InsetPanel;
@@ -15,12 +15,14 @@ type Field = [Option<InsetPose>; 8];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Shot {
+    key: &'static str,
     slot: usize,
     lens: InsetShot,
 }
 impl Shot {
-    fn follow(slot: usize) -> Self {
+    fn follow(key: &'static str, slot: usize) -> Self {
         Self {
+            key,
             slot,
             lens: InsetShot::Surround,
         }
@@ -40,7 +42,7 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
             victim
         };
         return (slot != focus && slot < 8 && view.allies[focus] & (1 << slot) != 0)
-            .then_some((RIGHT, Shot::follow(slot)));
+            .then_some((RIGHT, Shot::follow("ufoWarn", slot)));
     }
     if e.owner != focus {
         return None;
@@ -51,6 +53,7 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
     let shot = match (e.item?, e.phase.as_str()) {
         (Magnet | SuperMagnet, "use") => Shot {
             slot: focus,
+            key: "magnet",
             lens: InsetShot::Magnet,
         },
         (item @ (WaterBomb | CokeBomb | InfectedBomb | SnowBomb), "set") => {
@@ -66,24 +69,28 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
             })?;
             Shot {
                 slot: focus,
+                key: "water",
                 lens: InsetShot::Spot {
                     center,
                     degrees: (seed % 360) as u16,
                 },
             }
         }
-        (
-            Banana | BigBanana | Mine | DuckMine | EggMine | GoldEggMine | SpringMine
-            | CogWheelMine | ForceZone | Barricade | Ufo,
-            "hit",
-        ) => Shot::follow(victim),
-        (WaterMine, "hit") if victim != focus => Shot::follow(victim),
+        (Banana | BigBanana, "hit") => Shot::follow("banana", victim),
+        (Mine | DuckMine | EggMine | GoldEggMine | SpringMine | CogWheelMine, "hit") => {
+            Shot::follow("mine", victim)
+        }
+        (ForceZone, "hit") => Shot::follow("forceZone", victim),
+        (Barricade, "hit") => Shot::follow("barricade", victim),
+        (Ufo | AreaUfo, "hit") => Shot::follow("ufo", victim),
+        (WaterMine, "hit") if victim != focus => Shot::follow("water", victim),
         (
             Rocket | CokeRocket | GoldRocket | TigerRocket | LockdownRocket | BlockRocket
             | DinoClawRocket | DeliveryRocket | LionMaskRocket | PantherRocket,
             "hit" | "small",
         ) => Shot {
             slot: victim,
+            key: "missile",
             lens: InsetShot::Gaze {
                 side: seed & 1 != 0,
             },
@@ -96,7 +103,7 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
 #[derive(Default)]
 struct Cuts {
     focus: Option<usize>,
-    last: u64,
+    last: [u64; 2],
     now: u32,
     team: bool,
     podium: Option<u32>,
@@ -114,11 +121,15 @@ impl Cuts {
         self.now = view.now;
 
         for e in &view.cues {
-            if e.serial <= self.last {
+            if e.time > view.now {
                 continue;
             }
-            self.last = e.serial;
             if let Some((window, shot)) = cut(view, focus, e) {
+                // Delivery can interleave the two independent channels.
+                if e.serial <= self.last[window] {
+                    continue;
+                }
+                self.last[window] = e.serial;
                 let age = view.now.saturating_sub(e.time);
                 if age < CUT_MS[window] {
                     self.serials[window] = e.serial;
@@ -135,7 +146,7 @@ impl Cuts {
             let deadline = self.podium.get_or_insert_with(|| now.saturating_add(1000));
             if *deadline != u32::MAX && now >= *deadline {
                 self.serials[RIGHT] = 0;
-                self.windows[RIGHT] = Some((Shot::follow(slot), now));
+                self.windows[RIGHT] = Some((Shot::follow("ufoWarn", slot), now));
                 *deadline = u32::MAX;
             }
         }
@@ -613,7 +624,7 @@ mod tests {
         let mut c = Cuts::default();
         view.cues.push(cue(1, Item::Banana, "hit", 2, 0));
         c.observe(&view, 2, 1200);
-        assert_eq!(c.windows[LEFT], Some((Shot::follow(0), 800)));
+        assert_eq!(c.windows[LEFT], Some((Shot::follow("banana", 0), 800)));
         c.observe(&view, 2, 1350);
         assert_eq!(c.windows[LEFT].unwrap().1, 800);
         view.cues.extend([
@@ -626,18 +637,19 @@ mod tests {
             Some((
                 Shot {
                     slot: 2,
+                    key: "magnet",
                     lens: InsetShot::Magnet
                 },
                 951
             ))
         );
-        assert_eq!(c.windows[RIGHT], Some((Shot::follow(3), 951)));
+        assert_eq!(c.windows[RIGHT], Some((Shot::follow("ufoWarn", 3), 951)));
         c.team = true;
         c.results(1400, Some(1));
         c.results(2399, Some(0));
         assert_eq!(c.windows[RIGHT].unwrap().0.slot, 3);
         c.results(2400, Some(0));
-        assert_eq!(c.windows[RIGHT], Some((Shot::follow(0), 2400)));
+        assert_eq!(c.windows[RIGHT], Some((Shot::follow("ufoWarn", 0), 2400)));
         c.results(4000, Some(1));
         assert_eq!(c.windows[RIGHT].unwrap().0.slot, 0);
         c.observe(&view, 1, 5000);
@@ -649,10 +661,18 @@ mod tests {
         use Item::*;
         let mut v = ItemView::default();
         v.allies[2] = 0b1100;
-        for item in [Banana, ForceZone, Mine, WaterMine, Ufo, Barricade] {
+        for (item, key) in [
+            (Banana, "banana"),
+            (ForceZone, "forceZone"),
+            (Mine, "mine"),
+            (WaterMine, "water"),
+            (Ufo, "ufo"),
+            (AreaUfo, "ufo"),
+            (Barricade, "barricade"),
+        ] {
             assert_eq!(
                 cut(&v, 2, &cue(10, item, "hit", 2, 1)),
-                Some((LEFT, Shot::follow(1)))
+                Some((LEFT, Shot::follow(key, 1)))
             );
             assert_eq!(cut(&v, 2, &cue(10, item, "guard", 2, 1)), None);
         }
@@ -661,7 +681,7 @@ mod tests {
         assert_eq!(cut(&v, 2, &cue(10, Ufo, "use", 1, 0)), None);
         assert_eq!(
             cut(&v, 2, &cue(10, Ufo, "use", 1, 3)),
-            Some((RIGHT, Shot::follow(3)))
+            Some((RIGHT, Shot::follow("ufoWarn", 3)))
         );
         assert_eq!(cut(&v, 2, &cue(10, Magnet, "hit", 2, 1)), None);
         assert_eq!(
@@ -684,6 +704,7 @@ mod tests {
                     LEFT,
                     Shot {
                         slot: 2,
+                        key: "missile",
                         lens: InsetShot::Gaze { .. }
                     }
                 ))
@@ -711,6 +732,6 @@ mod tests {
         v.cues.push(cue(3, Item::Banana, "hit", 1, 0));
         cuts.observe(&v, 1, 2000);
         assert_eq!(cuts.serials[LEFT], 3);
-        assert_eq!(cuts.windows[LEFT], Some((Shot::follow(0), 1400)));
+        assert_eq!(cuts.windows[LEFT], Some((Shot::follow("banana", 0), 1400)));
     }
 }
