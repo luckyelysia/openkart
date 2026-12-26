@@ -148,6 +148,8 @@ impl AudioFrame {
             // The native listener traverses one shared channel per siren kind.
             let [x, y, z] = std::array::from_fn(|i| source[i] as f32 - listener[i] as f32);
             let d = (x * x + z * z + y * y).sqrt();
+            // Same-kind rows retain traversal-order last-write behavior; the
+            // original's precedence for overlapping casts is UNKNOWN.
             self.sirens[channel] = (d <= 25.).then(|| {
                 let gain = 1. - (1. - 0.2) / (25. - 2.) * (d - 2.).max(0.);
                 let [a, b, c] = self.listener_right.map(|v| v as f32);
@@ -296,11 +298,22 @@ mod tests {
             listener_right: [1., 0., 0.],
             ..Default::default()
         };
-        let mut positions = [[0.; 3], [25., 0., 0.]];
+        let mut positions = [[0.; 3], [2., 0., 0.]];
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens[0], Some((1., 0.)));
+        positions[1][0] = 3.;
+        frame.read_sirens(&view, &positions);
+        let (gain, _) = frame.sirens[0].unwrap();
+        assert!(gain < 1. && gain > 0.9);
+        positions[1][0] = 25.;
         frame.read_sirens(&view, &positions);
         let (gain, pan) = frame.sirens[0].unwrap();
         assert!((gain - 0.2).abs() < 1e-6);
         assert_eq!(pan, 1.);
+        positions[1][0] = 25.001;
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens, [None; 2]);
+        positions[1][0] = 25.;
         positions[1][1] = 0.1;
         frame.read_sirens(&view, &positions);
         assert_eq!(frame.sirens, [None; 2]);

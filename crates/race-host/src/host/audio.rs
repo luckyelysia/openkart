@@ -515,7 +515,10 @@ impl AudioEngine {
             // Both variants use the same spatial sample outside the cue index.
             if items.sounds.contains_key("siren") || items.sounds.contains_key("sirenShield-siren")
             {
-                if let Ok(path) = super::map_items::sound(client, "siren", "siren") {
+                if let Some(path) = resolve_optional_siren_path(
+                    super::map_items::sound(client, "siren", "siren"),
+                    &mut self.missing_optional,
+                ) {
                     if let Some(clip) = load_clip(client, &path, &mut self.missing_optional) {
                         output.bank.clips.insert(ClipKind::NearbySiren, clip);
                     }
@@ -1070,6 +1073,19 @@ fn load_clip(
 ) -> Option<SamplesBuffer> {
     let bytes = read_audio(client, path, issues)?;
     decode_bank_clip(path, bytes, issues)
+}
+
+fn resolve_optional_siren_path(
+    path: Result<String, String>,
+    issues: &mut Vec<String>,
+) -> Option<String> {
+    match path {
+        Ok(path) => Some(path),
+        Err(error) => {
+            issues.push(format!("siren: {error}"));
+            None
+        }
+    }
 }
 
 fn decode_bank_clip(path: &str, bytes: Vec<u8>, issues: &mut Vec<String>) -> Option<SamplesBuffer> {
@@ -2234,6 +2250,14 @@ pub(super) fn load_track_metadata(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_optional_siren_lookup_is_reported_without_failing_audio_load() {
+        let mut issues = Vec::new();
+        let path = resolve_optional_siren_path(Err("cue unavailable".into()), &mut issues);
+        assert_eq!(path, None);
+        assert_eq!(issues, ["siren: cue unavailable"]);
+    }
     use crate::host::session::FrameObservation;
     use serde_json::json;
 
