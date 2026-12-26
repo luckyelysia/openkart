@@ -56,107 +56,8 @@ pub struct Launch {
     pub lesson: Option<Box<lessons::Session>>,
 }
 
-enum Choice {
-    Chapter(String),
-    Launch(Event),
-    Disabled,
-    DefinitionError(String),
-}
-
-struct Activities {
-    data: PathBuf,
-    region: Region,
-    progress: PathBuf,
-    rows: Vec<(String, Choice)>,
-    cursor: usize,
-}
-
-impl Activities {
-    fn open(&mut self, key: KeyCode, chapter: Option<&str>) -> Result<(), String> {
-        let mut rows = Vec::new();
-        if key == KeyCode::KeyL {
-            let progress = lessons::Progress::read(&self.progress).map_err(|e| e.to_string())?;
-            for course in lessons::list(&self.data)? {
-                let id = match course.key {
-                    lessons::Id::Exam(id) => format!("Exam 0x{id:02X}"),
-                    lessons::Id::School(id) => format!("School {id}"),
-                };
-                let mut label = format!("{id} · {}", course.title);
-                let choice = if course.kind == lessons::Kind::Unsupported {
-                    Choice::Disabled
-                } else {
-                    if let Some(ms) = progress.completion_ms(&course) {
-                        label.push_str(&format!(" · PASS {ms} ms"));
-                    }
-                    Choice::Launch(Event::Lesson(course.key))
-                };
-                rows.push((label, choice));
-            }
-        } else {
-            rows = Self::story_rows(story::list(&self.data, self.region, chapter)?, chapter)?;
-        }
-        if rows.is_empty() {
-            return Err("No activities in this pack".into());
-        }
-        self.rows = rows;
-        self.cursor = 0;
-        Ok(())
-    }
-
-    fn story_rows(
-        source: Vec<serde_json::Value>,
-        chapter: Option<&str>,
-    ) -> Result<Vec<(String, Choice)>, String> {
-        let mut rows = Vec::new();
-        for row in source {
-            let id = row["id"].as_str().ok_or("Missing story id")?;
-            let title = row["title"].as_str().unwrap_or(id);
-            if chapter.is_none() {
-                rows.push((format!("Story · {title}"), Choice::Chapter(id.into())));
-                continue;
-            }
-            if row["status"] == "definition_error" {
-                let reason = row["error"].as_str().unwrap_or("Invalid story definition");
-                rows.push((
-                    format!("{id} · {title}"),
-                    Choice::DefinitionError(reason.into()),
-                ));
-                continue;
-            }
-            let levels = row["levels"].as_array().ok_or("Missing story levels")?;
-            if levels.is_empty() {
-                rows.push((format!("{id} · {title}"), Choice::Disabled));
-            }
-            for level in levels {
-                let selector = level["launchSelector"]
-                    .as_str()
-                    .ok_or("Missing story selector")?;
-                rows.push((
-                    format!("{selector} · {title}"),
-                    Choice::Launch(Event::Story(selector.into())),
-                ));
-            }
-        }
-        Ok(rows)
-    }
-
-    fn label(&self) -> String {
-        let (title, choice) = &self.rows[self.cursor];
-        let hint = match choice {
-            Choice::Disabled => "Disabled · unsupported",
-            Choice::DefinitionError(reason) => reason.as_str(),
-            Choice::Chapter(_) => "Enter · steps",
-            Choice::Launch(_) => "Enter · start",
-        };
-        format!(
-            "‹ {} / {} ›  {title}  ·  {hint}",
-            self.cursor + 1,
-            self.rows.len()
-        )
-    }
-}
-
-const SHORTCUTS: &str = "L · Lessons     S · Story";
+mod activities;
+use activities::{Activities, Choice};
 
 pub struct Menu {
     pages: [Page; 2],
@@ -186,18 +87,15 @@ impl Menu {
     }
 
     pub fn set_activities(&mut self, data: PathBuf, region: Region, progress: PathBuf) {
-        self.activities = Some(Activities {
-            data,
-            region,
-            progress,
-            rows: Vec::new(),
-            cursor: 0,
-        });
-        self.message = SHORTCUTS.into();
+        self.activities = Some(Activities::new(data, region, progress));
+    }
+
+    fn hall(&self) -> Option<&Activities> {
+        self.activities.as_ref().filter(|a| !a.rows.is_empty())
     }
 
     fn event(&self) -> Result<Event, String> {
-        let Some(a) = self.activities.as_ref().filter(|a| !a.rows.is_empty()) else {
+        let Some(a) = self.hall() else {
             return Ok(Event::TimeAttack);
         };
         match &a.rows[a.cursor].1 {
@@ -224,11 +122,7 @@ impl Menu {
     pub fn confirm(&mut self) -> Option<Action> {
         if self.page == 0 {
             self.page = 1;
-            self.message = if self.activities.is_some() {
-                SHORTCUTS.into()
-            } else {
-                String::new()
-            };
+            self.message.clear();
             None
         } else {
             Some(Action::Start)
@@ -236,48 +130,24 @@ impl Menu {
     }
 
     pub fn returned(&mut self, summary: &Summary) {
-        self.page = 0;
-        if let Some(a) = &mut self.activities {
-            a.rows.clear();
+        if let Some(a) = self.activities.as_mut().filter(|a| !a.rows.is_empty()) {
+            a.returned(summary.story.as_ref(), summary.outcome, summary.elapsed_ms);
+            self.message.clear();
+            return;
         }
+        self.page = 0;
         self.message = format!("{:?}   ·   {} ms", summary.outcome, summary.elapsed_ms);
     }
 
     fn key(&mut self, key: KeyCode) -> Option<Action> {
         use KeyCode::*;
         if let Some(a) = &mut self.activities {
-            if matches!(key, KeyL | KeyS) {
-                a.rows.clear();
-                self.message = a.open(key, None).map_or_else(|e| e, |_| a.label());
-                return None;
-            }
-            if !a.rows.is_empty() {
-                let len = a.rows.len();
-                match key {
-                    Escape => {
-                        a.rows.clear();
-                        self.message = SHORTCUTS.into();
-                        return None;
-                    }
-                    ArrowLeft | ArrowUp => a.cursor = (a.cursor + len - 1) % len,
-                    ArrowRight | ArrowDown => a.cursor = (a.cursor + 1) % len,
-                    Home => a.cursor = 0,
-                    End => a.cursor = len - 1,
-                    Enter | NumpadEnter => match &a.rows[a.cursor].1 {
-                        Choice::Launch(_) => return Some(Action::Start),
-                        Choice::Disabled | Choice::DefinitionError(_) => return None,
-                        Choice::Chapter(chapter) => {
-                            let id = chapter.clone();
-                            if let Err(e) = a.open(KeyS, Some(&id)) {
-                                self.message = e;
-                                return None;
-                            }
-                        }
-                    },
-                    _ => return None,
-                }
-                self.message = a.label();
-                return None;
+            if matches!(key, KeyL | KeyS) || !a.rows.is_empty() {
+                self.message.clear();
+                return a.input(key).unwrap_or_else(|e| {
+                    self.message = e;
+                    None
+                });
             }
         }
         let page = &mut self.pages[self.page];
@@ -293,11 +163,7 @@ impl Menu {
             Escape => return Some(Action::Exit),
             _ => return None,
         }
-        self.message = if self.activities.is_some() {
-            SHORTCUTS.into()
-        } else {
-            String::new()
-        };
+        self.message.clear();
         None
     }
 
@@ -419,8 +285,8 @@ impl Picker<'_> {
         match result {
             Ok(summary) => {
                 self.menu.returned(&summary);
-                if let Some(text) = lesson {
-                    self.menu.message = text;
+                if let (Some(text), Some(a)) = (lesson, &mut self.menu.activities) {
+                    a.lesson_result(text);
                 }
             }
             Err(e) => self.menu.message = e,
@@ -471,6 +337,7 @@ impl ApplicationHandler for Picker<'_> {
                 return;
             }
             WindowEvent::Resized(_) => {
+                view.invalidate_hits();
                 view.window.request_redraw();
                 return;
             }
@@ -501,6 +368,7 @@ impl ApplicationHandler for Picker<'_> {
                             | KeyCode::NumpadEnter
                             | KeyCode::Escape
                             | KeyCode::KeyL
+                            | KeyCode::KeyN
                             | KeyCode::KeyS
                     )
                 {
@@ -511,6 +379,7 @@ impl ApplicationHandler for Picker<'_> {
             _ => None,
         };
         if let Some(key) = key {
+            view.invalidate_hits();
             match self.menu.key(key) {
                 Some(Action::Exit) => events.exit(),
                 Some(Action::Start) => {
@@ -526,25 +395,6 @@ impl ApplicationHandler for Picker<'_> {
             }
         }
     }
-}
-
-#[test]
-fn garage_review_story_definition_error_is_visible() {
-    let rows = Activities::story_rows(vec![
-        serde_json::json!({"id":"1","levels":[],"status":"definition_error","error":"Missing level table"}),
-        serde_json::json!({"id":"2","levels":[],"status":"requires_multiplayer"}),
-    ],Some("chapter")).unwrap();
-    let mut menu = Activities {
-        data: Default::default(),
-        region: Region::Cn,
-        progress: Default::default(),
-        rows,
-        cursor: 0,
-    };
-    assert!(menu.label().contains("Missing level table"));
-    assert!(!menu.label().contains("unsupported"));
-    menu.cursor = 1;
-    assert!(menu.label().contains("unsupported"));
 }
 
 #[test]

@@ -27,6 +27,8 @@ struct Session {
     save: GarageProfile,
     first: Option<(RacePack, Catalog)>,
     rider: String,
+    #[cfg(test)]
+    story_drive: Option<bool>,
 }
 
 fn progress_dir(profile: &Path, rider: &str) -> PathBuf {
@@ -81,6 +83,8 @@ impl Session {
                 save,
                 first: Some((pack, catalog)),
                 rider,
+                #[cfg(test)]
+                story_drive: None,
             },
             menu,
         ))
@@ -136,6 +140,10 @@ impl Session {
             kart: story.is_none().then(|| kart.to_owned()),
             character: self.options.character.clone().filter(|_| story.is_none()),
             story,
+            #[cfg(test)]
+            story_drive: self.story_drive == Some(true),
+            #[cfg(test)]
+            story_idle: self.story_drive == Some(false),
             nickname: player.nickname.clone(),
             rider_color: player.rider_color,
             one_shot: true,
@@ -250,6 +258,14 @@ mod tests {
                 .advance(Default::default(), false, false)?
                 .verdict
                 .is_none());
+            drop(lesson);
+            let reopened = session
+                .prepare(kart, "", Event::Lesson(key))?
+                .lesson
+                .unwrap();
+            assert_eq!(reopened.course().key, key);
+            assert!(reopened.verdict().is_none());
+            assert_eq!(reopened.inventory(), initial);
             let dir = progress_dir(&session.options.profile, &session.rider);
             std::fs::create_dir_all(&dir).unwrap();
             let record = match key {
@@ -261,7 +277,7 @@ mod tests {
             let read = |player: &Session| {
                 lessons::Progress::read(&progress_dir(&player.options.profile, &player.rider))
                     .unwrap()
-                    .completion_ms(lesson.course())
+                    .completion_ms(reopened.course())
             };
             assert_eq!(read(&other), None);
             let (restored, _) = Session::open(options("dao"))?;
@@ -289,11 +305,24 @@ mod tests {
             character: None,
         })?;
         let (kart, track) = menu.selection();
-        let launch = session.prepare(kart, track, Event::Story("chapter_tomb:1:0".into()))?;
-        assert!(launch.lesson.is_none());
-        let summary = launch.race.run_headless(600)?;
-        assert!(summary.story.is_some());
-        assert!(!summary.new_record);
+        for (id, drive, reason) in [
+            ("chapter1:8:0", false, "lostContact"),
+            ("chapter_NewMoonhill:1:0", true, "finishLine"),
+            ("chapter_NewMoonhill:1:0", true, "finishLine"),
+        ] {
+            session.story_drive = Some(drive);
+            let launch = session.prepare(kart, track, Event::Story(id.into()))?;
+            assert!(launch.lesson.is_none());
+            let summary = launch.race.run_headless(37700)?;
+            let report = summary.story.unwrap();
+            eprintln!(
+                "pilot={drive} passed={:?} reason={:?}",
+                report.passed, report.reason
+            );
+            assert_eq!(report.passed, Some(drive));
+            assert_eq!(report.reason, Some(reason));
+            assert!(!summary.new_record);
+        }
         assert_eq!(Profile::load(&profile).unwrap(), player);
         Ok(())
     }
