@@ -163,16 +163,17 @@ impl Activities {
         }
     }
 
-    pub(super) fn lesson_result(&mut self, text: String) {
-        if let Some((Event::Lesson(_), result)) = &mut self.last {
-            *result = text;
-            // Refresh saved completion times without losing the selected course.
-            if let Err(e) = self.open(KeyCode::KeyL, None) {
-                if let Some((_, result)) = &mut self.last {
-                    result.push_str(&format!(" · {e}"));
-                }
+    pub(super) fn lesson_returned(
+        &mut self,
+        run: &super::super::lesson::Run,
+    ) -> Result<(), String> {
+        if run.finished() {
+            if let Choice::Launch(Event::Lesson(key)) = &self.rows[self.cursor].1 {
+                self.last = Some((Event::Lesson(*key), run.summary()));
             }
         }
+        // A previous attempt may have saved a pass before an unfinished retry.
+        self.open(KeyCode::KeyL, None)
     }
 
     pub(super) fn returned(
@@ -189,8 +190,8 @@ impl Activities {
         let verdict = match passed {
             Some(true) => "WIN",
             Some(false) => "LOSS",
-            None if outcome == Outcome::TickLimit => "INCOMPLETE",
-            None => "QUIT",
+            None if outcome == Outcome::Quit => "QUIT",
+            None => "INCOMPLETE",
         };
         if passed == Some(true) && !self.passed.contains(event) {
             self.passed.push(event.clone());
@@ -309,8 +310,10 @@ fn garage_verdict_retry_and_next() {
         assert_eq!(a.input(Enter).unwrap(), Some(Action::Start));
         assert_eq!(a.cursor, 0);
     }
-    a.returned(None, Outcome::TickLimit, 123);
-    assert!(a.hint().starts_with("INCOMPLETE"));
+    for outcome in [Outcome::TickLimit, Outcome::Finished] {
+        a.returned(None, outcome, 123);
+        assert!(a.hint().starts_with("INCOMPLETE"));
+    }
     a.input(Digit2).unwrap();
     assert_eq!(a.cursor, 0);
     a.input(ArrowDown).unwrap();
@@ -372,5 +375,63 @@ fn garage_hall_selection_round_trip() -> Result<(), String> {
         assert_eq!(menu.event()?, target);
         assert_eq!(menu.key(Enter), Some(Action::Start));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires local CN exam pack"]
+fn garage_lesson_first_pass_survives_unfinished_retry() -> Result<(), String> {
+    use openkart_rules::lesson::LessonAction;
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P872_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let mut hall = Activities::new(data.clone(), Region::Cn, dir.path().into());
+    hall.input(KeyCode::KeyL)?;
+    let key = lessons::Id::Exam(0);
+    hall.cursor = hall
+        .rows
+        .iter()
+        .position(|(_, choice)| matches!(choice, Choice::Launch(Event::Lesson(id)) if *id == key))
+        .unwrap();
+    let selected = hall.cursor;
+    assert_eq!(hall.status(selected), "Ready");
+    let mut lesson = lessons::Session::enter(&data, dir.path(), key, "practiceR4", "dao")?;
+    let mut direction = 0;
+    for _ in 0..5000 {
+        let input = crate::session::Action {
+            forward: direction != 1,
+            brake: direction == 1,
+            right: direction == 2,
+            left: direction == 3,
+            ..Default::default()
+        };
+        let frame = lesson.advance(input, false, false)?;
+        for cue in frame.cues {
+            if matches!(cue, LessonAction::PlayOk) {
+                direction += 1;
+            }
+        }
+        if frame.verdict.is_some() {
+            break;
+        }
+    }
+    let first = lesson.verdict().expect("exam must finish");
+    assert!(first.passed);
+    assert_eq!(
+        lessons::Progress::read(dir.path())
+            .unwrap()
+            .completion_ms(lesson.course()),
+        Some(first.elapsed_ms)
+    );
+    let mut run = super::super::lesson::Run::new(Box::new(lesson));
+    run.retry(0.)?;
+    assert!(!run.finished());
+    hall.returned(None, Outcome::Quit, 123);
+    hall.lesson_returned(&run)?;
+    assert_eq!(hall.cursor, selected);
+    assert_eq!(hall.hint(), "QUIT · 123 ms");
+    assert_eq!(hall.status(selected), "PASS");
+    assert!(hall.rows[selected]
+        .0
+        .ends_with(&format!(" · {} ms", first.elapsed_ms)));
     Ok(())
 }

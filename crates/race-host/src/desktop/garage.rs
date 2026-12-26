@@ -274,22 +274,21 @@ impl Picker<'_> {
         };
         let view = self.view.as_mut().expect("race owns a garage window");
         view.gpu = app.entry_renderer.take();
-        let lesson = app
-            .lesson
-            .as_ref()
-            .filter(|l| l.finished())
-            .map(|l| l.summary());
+        let lesson = app.lesson.take();
         self.race = None;
         self.pointer.clear();
         view.pointer(None, false);
         match result {
-            Ok(summary) => {
-                self.menu.returned(&summary);
-                if let (Some(text), Some(a)) = (lesson, &mut self.menu.activities) {
-                    a.lesson_result(text);
-                }
-            }
+            Ok(summary) => self.menu.returned(&summary),
             Err(e) => self.menu.message = e,
+        }
+        if let (Some(run), Some(a)) = (lesson, &mut self.menu.activities) {
+            if let Err(e) = a.lesson_returned(&run) {
+                if !self.menu.message.is_empty() {
+                    self.menu.message.push_str(" · ");
+                }
+                self.menu.message.push_str(&e);
+            }
         }
         events.set_control_flow(ControlFlow::Wait);
         view.window.set_title("OpenKart · Garage");
