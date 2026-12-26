@@ -1,0 +1,481 @@
+//! A lesson owns one fixed-step grid. Scripted attacks enter its ordinary item
+//! resolver, which applies reactions to the same drivers that crossed the gates.
+use super::*;
+use crate::{
+    assets::Client,
+    item_media::{kart_pose, Purpose, RaceItems},
+    item_tables::ItemTables,
+    session::{Observation, DISTANCES},
+};
+use openkart_race_engine::{GridCheckpoint, StaticGrid};
+use openkart_rules::{
+    item_presentation::ItemFlightState,
+    lesson::items::{Attack, Rider, Script},
+    race_items::{self as game, Cast, Draws, Item, ItemParameters, ItemState, Outcome, Racer},
+};
+
+pub(super) struct Field {
+    grid: StaticGrid,
+    initial: GridCheckpoint,
+    pub(super) roster: Roster,
+    exercise: Exercise,
+    limit: u32,
+    bank: RaceItems,
+    parameters: ItemParameters,
+    route: Vec<Option<&'static str>>,
+    launcher: [f64; 16],
+    wave: Vec<[f64; 3]>,
+    state: State,
+}
+
+struct State {
+    script: Script,
+    items: ItemState,
+    previous: [Action; 4],
+    serial: u64,
+}
+
+impl State {
+    fn new(exercise: Exercise, roster: &Roster, cubes: usize) -> Self {
+        let mut items = ItemState::for_grid(roster.entries().iter().map(|e| e.vehicle.0), cubes, 0);
+        if exercise == Exercise::Shield {
+            items.cars[0].slot = Some(Item::Shield);
+        }
+        Self {
+            items,
+            script: Script::new(exercise),
+            previous: Default::default(),
+            serial: 0,
+        }
+    }
+}
+
+fn check_route<'a>(
+    exercise: Exercise,
+    surfaces: impl Iterator<Item = &'a str>,
+) -> Result<Vec<Option<&'static str>>, String> {
+    let route: Vec<_> = surfaces
+        .map(|surface| {
+            if surface.is_empty() {
+                return Ok(None);
+            }
+            item_tag(surface)
+                .map(Some)
+                .ok_or("Unknown item lesson surface")
+        })
+        .collect::<Result<_, _>>()?;
+    // These three linear courses number their gates in section order.
+    let sections = match exercise {
+        Exercise::Escape => 10,
+        Exercise::Shield => 5,
+        Exercise::Team => 18,
+    };
+    let events = route
+        .iter()
+        .enumerate()
+        .filter_map(|(i, tag)| Some((i as u32, (*tag)?)));
+    if route.len() != sections || events.ne(exercise.route().iter().copied()) {
+        return Err("Unexpected item lesson route".into());
+    }
+    Ok(route)
+}
+
+fn rider(roster: &Roster, index: usize) -> Result<Rider, &'static str> {
+    let entry = roster.entries().get(index).ok_or("Unknown lesson rider")?;
+    if entry.participant == DRIVER {
+        return Ok(Rider::Local);
+    }
+    let teams = roster.teams().ok_or("Missing lesson teams")?;
+    let local = roster.index(roster.race(), DRIVER)?;
+    Ok(if teams[local] == teams[index] {
+        Rider::Partner
+    } else {
+        Rider::Rival
+    })
+}
+
+impl Field {
+    pub(super) fn load(
+        race: &mut PreparedRace,
+        data: &Path,
+        course: &Course,
+        exercise: Exercise,
+    ) -> Result<Self, String> {
+        let team = exercise == Exercise::Team;
+        let count = if team { 4 } else { 1 };
+        let entries = (0..count)
+            .map(|slot| Entry {
+                participant: ParticipantId(u64::from(slot) + 1),
+                vehicle: VehicleId(u64::from(slot) + 1),
+                slot,
+            })
+            .collect();
+        let mut roster = Roster::new(RaceId(1), entries)?;
+        if team {
+            roster = roster.with_teams(vec![1, 1, 2, 2])?;
+        }
+        let mut extra: Vec<_> = (1..count).map(|slot| (slot, [0.; 3])).collect();
+        let session = race.session_for_grid(0, &mut extra)?;
+        let surfaces = race
+            .0
+            .legacy()?
+            .preparation
+            .as_ref()
+            .and_then(|p| p.lesson_surfaces())
+            .ok_or("Missing item lesson route")?;
+        let route = check_route(exercise, surfaces)?;
+        let mut parameters = session.item_parameters?;
+        if exercise == Exercise::Shield {
+            parameters.capacity = 1;
+        }
+        let mut grid = session
+            .engine
+            .into_static_grid(
+                session.session,
+                session.race,
+                &extra.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
+            )
+            .map_err(|e| e.to_string())?;
+        grid.configure_item_start(session.item_start)?;
+        let mut client = Client::open_with_region(data, Region::Cn)?;
+        if client.legacy_time_attack().map(|pack| pack.records) != course.legacy_pack {
+            return Err("Item lesson pack changed".into());
+        }
+        let tables = ItemTables::load(
+            &mut client,
+            &course.track,
+            if team { "ItemTeam" } else { "ItemIndi" },
+            None,
+        )?;
+        let pool: &[Item] = match exercise {
+            Exercise::Escape => &[Item::WaterBomb, Item::WaterFly],
+            Exercise::Shield => &[Item::WaterFly, Item::Shield],
+            Exercise::Team => &[Item::TimeBomb, Item::Ufo, Item::Emp],
+        };
+        let names = pool.iter().map(|i| i.name().to_owned()).collect();
+        let kart = race
+            .0
+            .loadout
+            .kart_item_id
+            .ok_or("Missing lesson kart identity")?;
+        let draws = if team {
+            Draws::list(&[Item::Emp.name().to_owned()])
+        } else {
+            Draws::list(&[])
+        };
+        let (mut bank, _) = RaceItems::from_tables(
+            &mut client,
+            &course.track,
+            vec![kart; count as usize],
+            team,
+            Purpose::Grid,
+            tables,
+            (names, draws),
+        )?;
+        bank.load_gear(&mut client)?;
+        bank.equip(race.0.loadout.rider, count as usize)?;
+        if team {
+            let asset = client.read_track(&course.track)?;
+            bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
+            if bank.rules.cubes.is_empty() {
+                return Err("Missing team lesson cubes".into());
+            }
+        }
+        bank.motion.install(&mut grid)?;
+        let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
+        grid.advance(std::iter::repeat_n(neutral.frame(), count as usize))?;
+        let initial = grid.checkpoint()?;
+        // The launcher keeps the original pose. Sample once, before any
+        // driver input can move the origin of the five route distances.
+        let f = grid.frames()[0];
+        let launcher = kart_pose(f.position, f.right, f.forward, f.up);
+        let wave = if exercise == Exercise::Escape {
+            grid.sample_ahead(0, [100., 120., 140., 160., 180.])?
+                .into_iter()
+                .map(|p| p.ok_or("Missing lesson bomb destination"))
+                .collect::<Result<_, _>>()?
+        } else {
+            Vec::new()
+        };
+        let state = State::new(exercise, &roster, bank.rules.cubes.len());
+        Ok(Self {
+            grid,
+            initial,
+            roster,
+            exercise,
+            limit: course.limit_ms.ok_or("Missing lesson limit")?,
+            bank,
+            parameters,
+            route,
+            launcher,
+            wave,
+            state,
+        })
+    }
+
+    pub(super) fn retry(&mut self) -> Result<(), String> {
+        self.grid.restore(&self.initial)?;
+        self.state = State::new(self.exercise, &self.roster, self.bank.rules.cubes.len());
+        Ok(())
+    }
+
+    pub(super) fn observe(&mut self, participant: ParticipantId) -> Result<Observation, String> {
+        let index = self.roster.index(self.roster.race(), participant)?;
+        let points = self.grid.sample_ahead(index, DISTANCES)?;
+        Ok(Observation::project(&self.driver(index), points))
+    }
+
+    fn driver(&self, index: usize) -> crate::RolloutFrame {
+        let mut driver = self.grid.frames()[index];
+        driver.slot_count = self.parameters.capacity as u32;
+        (driver.slots, driver.slot_disabled) = self.state.items.presentation().slots[index];
+        driver
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        local: Action,
+        others: Option<[Action; 3]>,
+        left: bool,
+    ) -> Result<Frame, String> {
+        let [partner, a, b] = others.unwrap_or_default();
+        let controls = [local, partner, a, b];
+        let step = u64::from(self.grid.revision().simulation);
+        let mut inputs = Vec::with_capacity(self.roster.entries().len());
+        let mut pressed = [false; 4];
+        for (i, entry) in self.roster.entries().iter().enumerate() {
+            let mut edges = [InputEdge::default(); 8];
+            let action = controls[i];
+            let input = StepInput::from_edges(
+                self.roster.race(),
+                entry.participant,
+                step,
+                step,
+                action,
+                action.edges(self.state.previous[i], &mut edges),
+            )?;
+            let mut frame = input.frame().clone();
+            frame.edges.retain(|e| {
+                let use_item = crate::action::uses_item(e.action as u32);
+                pressed[i] |= use_item && e.down != 0.;
+                !use_item
+            });
+            inputs.push(frame);
+        }
+        let items = &mut self.state.items;
+        self.grid.advance_with_item_routes(
+            inputs.iter(),
+            [true; 8],
+            |frames, eligible, offset, stunned, route| {
+                let now = frames[0].time_ms as u32;
+                for c in &mut items.casts {
+                    let life = c.end.saturating_sub(c.impact);
+                    if c.is_anchored_hit()
+                        && !stunned[c.target]
+                        && c.item.hit_motion_ms(c.phase, life) == life
+                    {
+                        c.end = c.end.min(now);
+                    }
+                }
+                let cars = frames
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| Racer {
+                        slot: self.roster.entries()[i].slot,
+                        team: self.roster.teams().map(|teams| teams[i]),
+                        pos: f.position,
+                        anchor: kart_pose(f.position, f.right, f.forward, f.up),
+                        distance: f.continuous_distance,
+                        finish_ms: f.finish_ms,
+                        active: eligible[i],
+                        pressed: pressed[i],
+                        booster_ready: f.item_booster_ready,
+                        held: controls[i].boost || controls[i].swap,
+                        cancel: false,
+                        parameters: self.parameters,
+                        balloon: None,
+                    })
+                    .collect::<Vec<_>>();
+                let actions =
+                    items.tick_story_course(&self.bank.rules, &cars, now, step, offset, route)?;
+                actions
+                    .into_iter()
+                    .map(|action| {
+                        let game::Action::Impact(index) = action else {
+                            return Err("Unexpected school item reaction");
+                        };
+                        let c = items.casts.get(index).ok_or("Missing school impact")?;
+                        Ok((
+                            c.target,
+                            self.bank.motion.command(
+                                c.item,
+                                c.phase,
+                                frames[c.target].time_ms as u32,
+                                c.end.saturating_sub(now),
+                            ),
+                        ))
+                    })
+                    .collect()
+            },
+        )?;
+        self.state.previous = controls;
+        let mut cues = Vec::new();
+        let driver = self.driver(0);
+        if driver.phase >= 2 {
+            self.consume(driver.time_ms as u32, &mut cues)?;
+        }
+        let elapsed_ms = driver.elapsed_ms as u32;
+        let verdict = self
+            .state
+            .script
+            .verdict(
+                driver.finish_ms.is_some(),
+                elapsed_ms,
+                self.limit,
+                left || driver.left_course,
+            )
+            .map(|passed| Verdict { passed, elapsed_ms });
+        Ok(Frame {
+            driver,
+            cues,
+            verdict,
+        })
+    }
+
+    fn consume(&mut self, now: u32, cues: &mut Vec<LessonAction>) -> Result<(), String> {
+        // Each receipt belongs to this committed tick. A retry restores the
+        // grid and item clock together, including both event cursors.
+        for gate in self.grid.gate_events() {
+            let index = self
+                .roster
+                .entries()
+                .iter()
+                .position(|e| e.slot == gate.slot)
+                .ok_or("Unknown gate owner")?;
+            let actor = rider(&self.roster, index)?;
+            if gate.pass.finish {
+                let place = gate
+                    .rank
+                    .and_then(|n| n.checked_sub(1))
+                    .ok_or("Missing goal rank")?;
+                self.state.script.goal(actor, place);
+            }
+            let Some(tag) = self
+                .route
+                .get(gate.pass.gate as usize)
+                .ok_or("Unknown lesson gate")?
+            else {
+                continue;
+            };
+            let Some(attack) = self.state.script.enter(actor, tag) else {
+                continue;
+            };
+            let target = if self.exercise == Exercise::Team {
+                index
+            } else {
+                self.roster.index(self.roster.race(), DRIVER)?
+            };
+            let mut launch = |item: Item, start: u32, pos: [f64; 3]| -> Result<(), &'static str> {
+                let d = self
+                    .bank
+                    .rules
+                    .defs
+                    .get(item.name())
+                    .ok_or("Missing school attack definition")?;
+                let flight = item
+                    .flight()
+                    .map(|kind| {
+                        let [x, y, z] = pos;
+                        ItemFlightState::new(
+                            kind,
+                            start.into(),
+                            d.use_ms.into(),
+                            self.launcher,
+                            (item == Item::WaterBomb).then_some([x, -z, y]),
+                        )
+                    })
+                    .transpose()?;
+                // Reserve the high half of the event ordinal for stage casts.
+                let id = gate.id | (1 << 31) | ((self.state.items.casts.len() as u64) << 16);
+                let impact = start + d.use_ms;
+                self.state.items.casts.push(Cast {
+                    id,
+                    item,
+                    start,
+                    impact,
+                    end: impact + d.affect_ms,
+                    from: pos,
+                    target,
+                    owner: target,
+                    launched: false,
+                    warned: false,
+                    hit: false,
+                    phase: "hit",
+                    contacts: 0,
+                    siren_guarded: 0,
+                    flight,
+                    impact_anchor: None,
+                    headband_pending: false,
+                    owner_trigger_at: None,
+                    mine_up: None,
+                    mine_launch: None,
+                    banana_pose: None,
+                    cloud: None,
+                });
+                Ok(())
+            };
+            let pos = self.grid.frames()[target].position;
+            match attack {
+                Attack::Wave => {
+                    for (i, &point) in self.wave.iter().enumerate() {
+                        launch(Item::WaterBomb, now - 400 + 100 * i as u32, point)?;
+                    }
+                }
+                Attack::Fly => launch(Item::WaterFly, now, pos)?,
+                Attack::TimedBomb => launch(Item::TimeBomb, now, pos)?,
+                Attack::Ufo => launch(Item::Ufo, now, pos)?,
+            }
+            if let Some(name) = attack.prompt(self.exercise) {
+                cues.push(LessonAction::ShowAction { name, at_ms: now });
+            }
+        }
+        for event in &self.state.items.events {
+            if event.outcome != Outcome::Hit {
+                continue;
+            }
+            let index = self
+                .roster
+                .entries()
+                .iter()
+                .position(|e| e.slot == event.owner)
+                .ok_or("Unknown item owner")?;
+            if let Some(name) = self
+                .state
+                .script
+                .hit(rider(&self.roster, index)?, event.item)
+            {
+                cues.push(LessonAction::ShowAction { name, at_ms: now });
+            }
+        }
+        // A blocked projectile alone does not identify the defense. Only the
+        // consumed shield itself enters guard. History also retains old cues.
+        for phase in &self.state.items.history.events {
+            if phase.serial <= self.state.serial {
+                continue;
+            }
+            self.state.serial = phase.serial;
+            if phase.item == Some(Item::Shield)
+                && phase.phase == "guard"
+                && self.exercise == Exercise::Shield
+            {
+                self.state
+                    .script
+                    .hit(rider(&self.roster, phase.owner)?, Item::Shield);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,5 @@
 use crate::assets::{document, rows, table_attr as attr, Client};
+use openkart_rules::lesson::items::Exercise;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 
@@ -16,6 +17,7 @@ pub enum Kind {
     Timed,
     SpeedBoosterUse,
     ChangeItem,
+    Items(Exercise),
     Unsupported,
 }
 
@@ -41,9 +43,42 @@ fn number(node: &Value, key: &str) -> Result<u32, String> {
 }
 
 fn legacy_kind(id: u8, row: &Value) -> Kind {
+    let matches_route = |track, time| {
+        attr(row, "track") == Some(track)
+            && attr(row, "time") == Some(time)
+            && attr(row, "lap").unwrap_or("1") == "1"
+            && attr(row, "wrongWayOff") == Some("true")
+            && attr(row, "itemslot1").is_none()
+            && attr(row, "nonLimitItem").is_none()
+            && attr(row, "speed").is_none()
+    };
     match (id, attr(row, "type")) {
         (0, Some("2")) => Kind::Driving,
         (2 | 12, Some("1")) | (4 | 13..=18, Some("2")) => Kind::Timed,
+        (6, Some("1"))
+            if matches_route("village_L03_04", "15000")
+                && attr(row, "itemSlotCnt").is_none()
+                && attr(row, "itemslot0").is_none()
+                && attr(row, "cubeItem").is_none() =>
+        {
+            Kind::Items(Exercise::Escape)
+        }
+        (7, Some("1"))
+            if matches_route("village_L02_03", "10000")
+                && attr(row, "cubeItem").is_none()
+                && attr(row, "itemSlotCnt") == Some("1")
+                && attr(row, "itemslot0") == Some("shield") =>
+        {
+            Kind::Items(Exercise::Shield)
+        }
+        (11, Some("1"))
+            if matches_route("village_L04_05", "22000")
+                && attr(row, "itemslot0").is_none()
+                && attr(row, "itemSlotCnt").is_none()
+                && attr(row, "cubeItem") == Some("emp") =>
+        {
+            Kind::Items(Exercise::Team)
+        }
         (9, Some("1"))
             if attr(row, "track") == Some("village_C107")
                 && attr(row, "itemslot0") == Some("timeBomb")

@@ -1,0 +1,67 @@
+use super::{Attack::*, Exercise::*, Rider::*, *};
+
+#[test]
+fn escape_separates_route_and_hit() {
+    let mut s = Script::new(Escape);
+    assert_eq!(s.enter(Local, "waterfly"), None);
+    assert_eq!(s.enter(Local, "waterbomb"), Some(Wave));
+    assert_eq!(s.enter(Local, "waterbomb"), None);
+    assert_eq!(s.hit(Rival, Item::WaterFly), Some("좌우연타"));
+    s.goal(Partner, 0);
+    assert_eq!(s.verdict(true, 15000, 15000, false), Some(false));
+
+    let mut s = Script::new(Escape);
+    assert_eq!(s.enter(Rival, "waterbomb"), Some(Wave));
+    assert_eq!(s.enter(Rival, "waterfly"), Some(Fly));
+    assert_eq!(Fly.prompt(Escape), None);
+    assert_eq!(s.enter(Local, "waterfly"), None);
+    assert_eq!(s.verdict(false, 15000, 15000, false), None);
+    deadlines(&s, true, 15000);
+}
+
+fn deadlines(s: &Script, finished: bool, limit: u32) {
+    for elapsed in [limit - 1, limit, limit + 1] {
+        assert_eq!(
+            s.verdict(finished, elapsed, limit, false),
+            Some(elapsed <= limit)
+        );
+        assert_eq!(s.verdict(finished, elapsed, limit, true), Some(false));
+    }
+}
+
+#[test]
+fn shield_needs_its_own_hit_even_after_the_prompt() {
+    let mut s = Script::new(Shield);
+    assert_eq!(s.enter(Rival, "waterfly"), None);
+    assert_eq!(s.enter(Local, "waterfly"), Some(Fly));
+    assert_eq!(s.enter(Local, "waterfly"), None);
+    s.hit(Rival, Item::Shield);
+    s.hit(Local, Item::WaterFly);
+    assert_eq!(s.verdict(true, 9999, 10000, false), Some(false));
+
+    // The hit callback itself has no route prerequisite.
+    let mut s = Script::new(Shield);
+    s.hit(Local, Item::Shield);
+    assert_eq!(s.verdict(false, 9999, 10000, false), None);
+    deadlines(&s, true, 10000);
+}
+
+#[test]
+fn team_prompts_never_write_the_finish_flags() {
+    let mut s = Script::new(Team);
+    for rider in [Local, Rival] {
+        assert_eq!(s.enter(rider, "swaterbomb"), None);
+        assert_eq!(s.enter(rider, "ufo"), None);
+    }
+    assert_eq!(s.enter(Partner, "swaterbomb"), Some(TimedBomb));
+    assert_eq!(s.enter(Partner, "ufo"), Some(Ufo));
+    s.goal(Partner, 1);
+    s.goal(Local, 0);
+    assert_eq!(s.verdict(false, 22000, 22000, false), None);
+    assert_eq!(s.verdict(true, 22000, 22000, false), Some(false));
+    let mut s = Script::new(Team);
+    s.goal(Partner, 0);
+    deadlines(&s, false, 22000);
+    s.goal(Rival, 1);
+    assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
+}

@@ -1,6 +1,7 @@
-//! Local single-driver lessons. The caller supplies a private directory per rider.
+//! Local lessons. The caller supplies a private directory per rider.
 //! The grid owns simulation, lap crossings and time. No room mode is registered.
 mod catalog;
+mod items;
 mod progress;
 use crate::{
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
@@ -10,6 +11,7 @@ use crate::{
 pub use catalog::{list, Course, Id, Kind};
 use openkart_rules::lesson::{
     course::{CourseDecision, CourseFrame},
+    items::Exercise,
     Lesson, LessonAction, LessonObservation, LessonProfile, LicenseObjective,
     LicenseObjectiveObservation,
 };
@@ -62,6 +64,7 @@ impl Attempt {
             ..Default::default()
         };
         let objective = match course.kind {
+            Kind::Items(_) => return Err("Missing item lesson events".into()),
             Kind::ChangeItem => Some(LicenseObjective::item_change()),
             Kind::SpeedBoosterUse => Some(LicenseObjective::speed_booster_use()),
             _ => None,
@@ -100,11 +103,18 @@ impl Attempt {
     }
 }
 
+enum Simulation {
+    Solo {
+        world: Box<WorldSession>,
+        initial: Box<RaceCheckpoint>,
+    },
+    Items(Box<items::Field>),
+}
+
 pub struct Session {
     hints: Vec<Option<&'static str>>,
     course: Course,
-    world: WorldSession,
-    initial: RaceCheckpoint,
+    simulation: Simulation,
     attempt: Attempt,
     directory: PathBuf,
     progress: Progress,
@@ -119,6 +129,22 @@ pub struct Frame {
 const DRIVER: ParticipantId = ParticipantId(1);
 
 pub(crate) fn action_name(surface: &str) -> Option<&'static str> {
+    // Track admission asks for a registered consumer. Item tags only dispatch
+    // to the course script. They must never be displayed as driving prompts.
+    item_tag(surface).or_else(|| driving_hint(surface))
+}
+
+fn item_tag(surface: &str) -> Option<&'static str> {
+    match surface {
+        "event:waterbomb" => Some("waterbomb"),
+        "event:waterfly" => Some("waterfly"),
+        "event:swaterbomb" => Some("swaterbomb"),
+        "event:ufo" => Some("ufo"),
+        _ => None,
+    }
+}
+
+fn driving_hint(surface: &str) -> Option<&'static str> {
     Some(match surface.strip_prefix("event:")? {
         "turnLeft" => "\u{c88c}\u{d68c}\u{c804}",
         "turnRight" => "\u{c6b0}\u{d68c}\u{c804}",
@@ -168,49 +194,66 @@ impl Session {
                 .ok_or("Missing lesson preparation")?
                 .lesson_hints = true;
         }
-        let roster = Roster::new(
-            RaceId(1),
-            vec![Entry {
-                participant: DRIVER,
-                vehicle: VehicleId(1),
-                slot: 0,
-            }],
-        )?;
-        let mut world = race.world_session(
-            roster,
-            Policy {
-                ahead: 0,
-                hold_steps: 1,
-            },
-            None,
-        )?;
-        // The grid can only snapshot committed poses. Establish a neutral
-        // countdown frame before accepting the first lesson input.
-        world.advance(&[StepInput::from_edges(
-            world.roster().race(),
-            DRIVER,
-            0,
-            0,
-            Action::default(),
-            &[],
-        )?])?;
-        let initial = world.checkpoint()?;
-        let hints = match &race.0.source {
-            crate::RaceSource::Legacy(pack) => pack
+        let simulation = if let Kind::Items(exercise) = course.kind {
+            Simulation::Items(Box::new(items::Field::load(
+                &mut race, data, &course, exercise,
+            )?))
+        } else {
+            let roster = Roster::new(
+                RaceId(1),
+                vec![Entry {
+                    participant: DRIVER,
+                    vehicle: VehicleId(1),
+                    slot: 0,
+                }],
+            )?;
+            let mut world = race.world_session(
+                roster,
+                Policy {
+                    ahead: 0,
+                    hold_steps: 1,
+                },
+                None,
+            )?;
+            // The grid can only snapshot committed poses. Establish a neutral
+            // countdown frame before accepting the first lesson input.
+            world.advance(&[StepInput::from_edges(
+                world.roster().race(),
+                DRIVER,
+                0,
+                0,
+                Action::default(),
+                &[],
+            )?])?;
+            let initial = world.checkpoint()?;
+            Simulation::Solo {
+                world: Box::new(world),
+                initial: Box::new(initial),
+            }
+        };
+        let hints = if matches!(course.kind, Kind::Items(_)) {
+            Vec::new()
+        } else {
+            race.0
+                .legacy()?
                 .preparation
                 .as_ref()
                 .and_then(|p| p.lesson_surfaces())
                 .ok_or("Missing lesson route")?
-                .map(action_name)
-                .collect(),
-            _ => return Err("Missing lesson pack".into()),
+                .map(|surface| {
+                    if item_tag(surface).is_some() {
+                        Err("Unexpected item script on a driving course")
+                    } else {
+                        Ok(driving_hint(surface))
+                    }
+                })
+                .collect::<Result<_, _>>()?
         };
         Ok(Self {
             hints,
             attempt: Attempt::new(&course),
             course,
-            world,
-            initial,
+            simulation,
             directory: directory.into(),
             progress,
         })
@@ -235,7 +278,10 @@ impl Session {
     }
 
     pub fn retry(&mut self) -> Result<(), String> {
-        self.world.restore(&self.initial)?;
+        match &mut self.simulation {
+            Simulation::Solo { world, initial } => world.restore(initial)?,
+            Simulation::Items(field) => field.retry()?,
+        }
         self.attempt = Attempt::new(&self.course);
         Ok(())
     }
@@ -265,11 +311,55 @@ impl Session {
 
     /// change_pressed is the item-change edge, distinct from the slot-swap button.
     /// left_course may additionally report a boundary violation from the caller.
+    /// Only the local driver receives input here. Use advance_team to drive
+    /// the partner and both opponents in the team exercise.
     pub fn advance(
         &mut self,
         action: Action,
         change_pressed: bool,
         left_course: bool,
+    ) -> Result<Frame, String> {
+        self.step(action, change_pressed, left_course, None)
+    }
+
+    /// Supply controls for the other three drivers on the same clock. The
+    /// original AI policy is UNKNOWN. No synthetic route or goal input exists.
+    pub fn advance_team(
+        &mut self,
+        local: Action,
+        partner: Action,
+        rivals: [Action; 2],
+    ) -> Result<Frame, String> {
+        if self.course.kind != Kind::Items(Exercise::Team) {
+            return Err("Expected a team lesson".into());
+        }
+        self.step(local, false, false, Some([partner, rivals[0], rivals[1]]))
+    }
+
+    /// Participant identities in the same order as the driving controls.
+    pub fn roster(&self) -> &Roster {
+        match &self.simulation {
+            Simulation::Solo { world, .. } => world.roster(),
+            Simulation::Items(field) => &field.roster,
+        }
+    }
+
+    pub fn observe(
+        &mut self,
+        participant: ParticipantId,
+    ) -> Result<crate::session::Observation, String> {
+        match &mut self.simulation {
+            Simulation::Solo { world, .. } => world.observe(participant),
+            Simulation::Items(field) => field.observe(participant),
+        }
+    }
+
+    fn step(
+        &mut self,
+        action: Action,
+        change_pressed: bool,
+        left_course: bool,
+        others: Option<[Action; 3]>,
     ) -> Result<Frame, String> {
         if self.verdict().is_some() {
             return Err("Lesson finished".into());
@@ -279,17 +369,26 @@ impl Session {
         } else {
             action
         };
-        let step = u64::from(self.world.steps());
+        let world = match &mut self.simulation {
+            Simulation::Items(field) => {
+                let frame = field.advance(action, others, left_course)?;
+                self.attempt.result = frame.verdict;
+                self.save()?;
+                return Ok(frame);
+            }
+            Simulation::Solo { world, .. } => world,
+        };
+        let step = u64::from(world.steps());
         let mut edges = [InputEdge::default(); 8];
         let input = StepInput::from_edges(
-            self.world.roster().race(),
+            world.roster().race(),
             DRIVER,
             step,
             step,
             action,
             action.edges(self.attempt.previous, &mut edges),
         )?;
-        let driver = self.world.advance(&[input])?[0];
+        let driver = world.advance(&[input])?[0];
         self.accept_driver(driver, action, change_pressed, left_course)
     }
 

@@ -104,7 +104,7 @@ fn speed_booster_on_short_course() -> Result<(), String> {
         let mut spent = false;
         let mut drifted = false;
         for tick in 0..1800 {
-            let o = s.world.observe(DRIVER)?;
+            let o = s.observe(DRIVER)?;
             // Aim 80 m ahead, ignoring samples that wrap back to the start.
             let lateral = |i: usize| {
                 o.ahead[i]
@@ -413,7 +413,7 @@ fn curve_courses_use_their_own_limits_and_hints() -> Result<(), String> {
         assert_eq!(s.course().limit_ms, Some(limit));
         let mut shown = false;
         for _ in 0..3000 {
-            let o = s.world.observe(DRIVER)?;
+            let o = s.observe(DRIVER)?;
             let x = o.ahead[1].or(o.ahead[0]).unwrap_or_default()[0];
             let f = s.advance(
                 Action {
@@ -489,7 +489,7 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                 .iter()
                 .filter(|c| c.kind != Kind::Unsupported)
                 .count(),
-            11
+            14
         );
         for step in 0..19 {
             let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
@@ -500,7 +500,10 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                 match step {
                     0 => Kind::Driving,
                     2 | 4 | 12..=18 => Kind::Timed,
+                    6 => Kind::Items(Exercise::Escape),
+                    7 => Kind::Items(Exercise::Shield),
                     9 => Kind::ChangeItem,
+                    11 => Kind::Items(Exercise::Team),
                     _ => Kind::Unsupported,
                 }
             );
