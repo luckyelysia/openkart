@@ -29,7 +29,7 @@ fn unrepresentable_phase_deadline_does_not_publish_state() {
     };
     let previous_events = state.history.events.len();
 
-    state.phase_at(&mut cast, "pre", 1504, u32::MAX);
+    assert!(!state.phase_at(&mut cast, "pre", 1504, u32::MAX));
 
     assert_eq!((cast.phase, cast.impact, cast.end), ("old", 7, 99));
     assert_eq!(state.history.events.len(), previous_events);
@@ -1028,6 +1028,40 @@ fn bomb_escape_requires_positive_duration() {
         d.duration.insert("escape", 2000);
         d.validate(item).unwrap();
     }
+}
+
+#[test]
+fn overflowing_escape_deadline_rejects_the_entire_tick() -> Result<(), String> {
+    let item = Item::WaterBomb;
+    let mut rules = test_rules(item);
+    rules
+        .defs
+        .get_mut(item.name())
+        .unwrap()
+        .duration
+        .insert("escape", u32::MAX);
+    rules.karts[0] = 1;
+    rules
+        .bonuses
+        .entry(1)
+        .or_default()
+        .chance
+        .insert("waterAngel".into(), 100);
+    let mut cars = field();
+    cars[1].pressed = true;
+    cars[2].active = false;
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[1].slot = Some(item);
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    let before = game.clone();
+
+    let result = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination);
+
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
+    Ok(())
 }
 
 #[test]

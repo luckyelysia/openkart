@@ -1103,6 +1103,27 @@ impl ItemState {
         course: &mut dyn ItemCourse,
         room: bool,
     ) -> Result<Vec<Action>, &'static str> {
+        let before_tick = self.clone();
+        match self.tick_items_inner(bank, field, now, step, offset, course, room) {
+            Ok(actions) => Ok(actions),
+            Err(error) => {
+                *self = before_tick;
+                Err(error)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tick_items_inner(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        offset: usize,
+        course: &mut dyn ItemCourse,
+        room: bool,
+    ) -> Result<Vec<Action>, &'static str> {
         let ordinary_room = room && bank.mode == ItemMode::Ordinary;
         let pickup_usable_at = if ordinary_room {
             item_usable_at(now)
@@ -1112,6 +1133,7 @@ impl ItemState {
         if step < self.step {
             return Err("Item clock moved backwards");
         }
+        self.history.deadline_overflow = false;
         let progress = course.progress_keys();
         let keys = progress.as_ref().map(|rows| rows.as_slice());
         // A driver may have escaped early, or the millisecond deadline may
@@ -1522,7 +1544,9 @@ impl ItemState {
                         .map(|launch| Box::new(MineMotion::new(launch, &car.anchor, id))),
                     start,
                     impact,
-                    end: impact + d.affect_ms,
+                    end: impact
+                        .checked_add(d.affect_ms)
+                        .ok_or("Item phase deadline overflow")?,
                     item,
                     phase: "hit",
                     hit: false,
@@ -1663,6 +1687,9 @@ impl ItemState {
         }
         if let Some(def) = bank.defs.get("areaUfo") {
             self.area_ufo_contacts(def, field, &mut actions);
+        }
+        if self.history.deadline_overflow {
+            return Err("Item phase deadline overflow");
         }
         Ok(actions)
     }
@@ -1969,6 +1996,7 @@ impl ItemState {
     }
     fn phase_at(&mut self, c: &mut Cast, phase: &'static str, at: u32, life: u32) -> bool {
         let Some(end) = at.checked_add(life) else {
+            self.history.deadline_overflow = true;
             return false;
         };
         c.phase = phase;
@@ -2477,6 +2505,7 @@ impl ItemState {
 pub struct PhaseHistory {
     pub events: Vec<PhaseEvent>,
     serial: u64,
+    deadline_overflow: bool,
 }
 
 #[test]
