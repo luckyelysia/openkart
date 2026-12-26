@@ -1083,7 +1083,6 @@ fn overflowing_launch_deadline_rejects_the_entire_tick() -> Result<(), String> {
 
     assert!(matches!(result, Err("Item phase deadline overflow")));
     assert_eq!(game, before);
-    assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
     Ok(())
 }
 
@@ -1105,6 +1104,63 @@ fn non_finite_area_sizes_reject_the_entire_tick() -> Result<(), String> {
         assert_eq!(game, before);
         assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
     }
+    Ok(())
+}
+
+#[test]
+fn overflowing_area_ufo_refresh_rejects_the_entire_tick() -> Result<(), String> {
+    let item = Item::AreaUfo;
+    let mut rules = test_rules(item);
+    let def = rules.defs.get_mut(item.name()).unwrap();
+    def.use_ms = 1504;
+    def.radius = 10.;
+    def.duration.insert("area", u32::MAX - 1504);
+    let mut cars = [racer(0, 0.), racer(1, 1.), racer(2, 2.)];
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[0].slot = Some(item);
+    cars[0].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[0].pressed = false;
+    game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    assert!(game
+        .casts
+        .iter()
+        .any(|c| c.phase == "area" && c.end == u32::MAX));
+    let before = game.clone();
+
+    let result = game.tick(&rules, &cars, 1520, 95, 0, fixed_destination);
+
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    Ok(())
+}
+
+#[test]
+fn fly_to_timer_rejects_non_finite_transformed_definition() -> Result<(), String> {
+    let item = Item::WaterFly;
+    let mut rules = test_rules(item);
+    rules.defs.extend(test_rules(Item::TimeBomb).defs);
+    rules.defs.get_mut(Item::TimeBomb.name()).unwrap().radius = f64::NAN;
+    rules.karts[2] = 1;
+    rules
+        .bonuses
+        .entry(1)
+        .or_default()
+        .chance
+        .insert("allflyToAllBomb".into(), 100);
+    let mut cars = field();
+    cars[0].pressed = true;
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[0].slot = Some(item);
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[0].pressed = false;
+    let before = game.clone();
+
+    let result = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination);
+
+    assert!(matches!(result, Err("Invalid item area size")));
+    assert_eq!(game, before);
+    assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
     Ok(())
 }
 

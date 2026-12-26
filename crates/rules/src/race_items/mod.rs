@@ -1134,6 +1134,7 @@ impl ItemState {
             return Err("Item clock moved backwards");
         }
         self.history.deadline_overflow = false;
+        self.history.invalid_area_size = false;
         let progress = course.progress_keys();
         let keys = progress.as_ref().map(|rows| rows.as_slice());
         // A driver may have escaped early, or the millisecond deadline may
@@ -1707,10 +1708,13 @@ impl ItemState {
             self.signal_at(item, "guard", owner, owner, now, Some(id));
         }
         if let Some(def) = bank.defs.get("areaUfo") {
-            self.area_ufo_contacts(def, field, &mut actions);
+            self.area_ufo_contacts(def, field, &mut actions)?;
         }
         if self.history.deadline_overflow {
             return Err("Item phase deadline overflow");
+        }
+        if self.history.invalid_area_size {
+            return Err("Invalid item area size");
         }
         Ok(actions)
     }
@@ -1865,6 +1869,10 @@ impl ItemState {
                     // Replace the incoming fly with a fresh self-cast. No
                     // slot use, launch bonus or immediate fly hit.
                     let timer = &bank.defs[bomb.name()];
+                    if !timer.radius.is_finite() || !timer.blast.is_finite() {
+                        self.history.invalid_area_size = true;
+                        return;
+                    }
                     c.id = self.emit(&field[j], &field[j], bomb, Outcome::Cast, None);
                     c.owner = j;
                     c.item = bomb;
@@ -2539,6 +2547,7 @@ pub struct PhaseHistory {
     pub events: Vec<PhaseEvent>,
     serial: u64,
     deadline_overflow: bool,
+    invalid_area_size: bool,
 }
 
 #[test]

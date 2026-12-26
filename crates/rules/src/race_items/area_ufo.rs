@@ -18,7 +18,7 @@ impl ItemState {
         def: &Definition,
         field: &[Racer],
         actions: &mut Vec<Action>,
-    ) {
+    ) -> Result<(), &'static str> {
         // Resolve after the cast queue so a refresh finds the old child in
         // either launch order. Keep the indices already emitted by impacts.
         let mut sources = [None; 8];
@@ -51,19 +51,30 @@ impl ItemState {
             }
         }
         let life = def.life("area");
+        let refresh_end = if sources.iter().any(Option::is_some) {
+            Some(
+                self.now
+                    .checked_add(life)
+                    .ok_or("Item phase deadline overflow")?,
+            )
+        } else {
+            None
+        };
         for (slot, source) in sources.into_iter().enumerate() {
             let Some(source) = source else { continue };
             let index = if let Some(index) = children[slot] {
                 let child = &mut self.casts[index];
-                if child.end == self.now + life {
+                if Some(child.end) == refresh_end {
                     continue;
                 }
-                child.end = self.now + life;
+                child.end = refresh_end.unwrap();
                 index
             } else {
                 let mut child = self.casts[source].clone();
                 child.target = slot;
-                self.phase(&mut child, "area", life);
+                if !self.phase_at(&mut child, "area", self.now, life) {
+                    return Err("Item phase deadline overflow");
+                }
                 self.emit(
                     &field[child.owner],
                     &field[slot],
@@ -76,6 +87,7 @@ impl ItemState {
             };
             actions.push(Action::Impact(index));
         }
+        Ok(())
     }
 }
 
