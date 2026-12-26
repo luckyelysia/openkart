@@ -11,8 +11,9 @@ use openkart_race_engine::{GridCheckpoint, StaticGrid};
 use openkart_rules::{
     item_presentation::ItemFlightState,
     lesson::items::{Attack, Rider, Script},
-    race_items::{self as game, Cast, Draws, Item, ItemParameters, ItemState, Outcome, Racer},
+    race_items::{self as game, Cast, Draws, Item, ItemParameters, ItemState, Racer},
 };
+use openkart_simulation::race_driver::ItemReaction;
 
 pub(super) struct Field {
     grid: StaticGrid,
@@ -52,10 +53,18 @@ impl State {
 
 fn check_route<'a>(
     exercise: Exercise,
+    legacy: bool,
     surfaces: impl Iterator<Item = &'a str>,
 ) -> Result<Vec<Option<&'static str>>, String> {
     let route: Vec<_> = surfaces
-        .map(|surface| {
+        .enumerate()
+        .map(|(i, surface)| {
+            if exercise == Exercise::Pickup && !legacy && i == 3 {
+                // This is a driving hint, never a cube grant.
+                return (surface == "event:booster")
+                    .then_some(None)
+                    .ok_or("Missing booster hint");
+            }
             if surface.is_empty() {
                 return Ok(None);
             }
@@ -64,10 +73,11 @@ fn check_route<'a>(
                 .ok_or("Unknown item lesson surface")
         })
         .collect::<Result<_, _>>()?;
-    // These three linear courses number their gates in section order.
+    // These linear courses number their gates in section order.
     let sections = match exercise {
+        Exercise::Pickup if !legacy => 6,
+        Exercise::Pickup | Exercise::Shield => 5,
         Exercise::Escape => 10,
-        Exercise::Shield => 5,
         Exercise::Team => 18,
     };
     let events = route
@@ -133,9 +143,9 @@ impl Field {
             .as_ref()
             .and_then(|p| p.lesson_surfaces())
             .ok_or("Missing item lesson route")?;
-        let route = check_route(exercise, surfaces)?;
+        let route = check_route(exercise, course.legacy_pack.is_some(), surfaces)?;
         let mut parameters = session.item_parameters?;
-        if exercise == Exercise::Shield {
+        if matches!(exercise, Exercise::Pickup | Exercise::Shield) {
             parameters.capacity = 1;
         }
         let mut grid = session
@@ -158,6 +168,7 @@ impl Field {
             None,
         )?;
         let pool: &[Item] = match exercise {
+            Exercise::Pickup => &[Item::Booster],
             Exercise::Escape => &[Item::WaterBomb, Item::WaterFly],
             Exercise::Shield => &[Item::WaterFly, Item::Shield],
             Exercise::Team => &[Item::TimeBomb, Item::Ufo, Item::Emp],
@@ -168,10 +179,10 @@ impl Field {
             .loadout
             .kart_item_id
             .ok_or("Missing lesson kart identity")?;
-        let draws = if team {
-            Draws::list(&[Item::Emp.name().to_owned()])
-        } else {
-            Draws::list(&[])
+        let draws = match exercise {
+            Exercise::Pickup => Draws::list(&[Item::Booster.name().to_owned()]),
+            Exercise::Team => Draws::list(&[Item::Emp.name().to_owned()]),
+            _ => Draws::list(&[]),
         };
         let (mut bank, _) = RaceItems::from_tables(
             &mut client,
@@ -182,13 +193,21 @@ impl Field {
             tables,
             (names, draws),
         )?;
+        if exercise == Exercise::Pickup {
+            // The school fixes the cube prize independently of kart conversions.
+            if let Some(bonus) = bank.rules.bonuses.get_mut(&kart) {
+                bonus.transforms.remove(Item::Booster.name());
+            }
+        }
         bank.load_gear(&mut client)?;
         bank.equip(race.0.loadout.rider, count as usize)?;
-        if team {
+        if team || exercise == Exercise::Pickup {
             let asset = client.read_track(&course.track)?;
             bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
-            if bank.rules.cubes.is_empty() {
-                return Err("Missing team lesson cubes".into());
+            if bank.rules.cubes.is_empty()
+                || (exercise == Exercise::Pickup && bank.rules.cubes.len() != 5)
+            {
+                return Err("Unexpected item lesson cubes".into());
             }
         }
         bank.motion.install(&mut grid)?;
@@ -306,6 +325,9 @@ impl Field {
                 actions
                     .into_iter()
                     .map(|action| {
+                        if let game::Action::Boost(i, life_ms) = action {
+                            return Ok((i, ItemReaction::Boost { life_ms }));
+                        }
                         let game::Action::Impact(index) = action else {
                             return Err("Unexpected school item reaction");
                         };
@@ -449,19 +471,16 @@ impl Field {
             }
         }
         for event in &self.state.items.events {
-            if event.outcome != Outcome::Hit {
-                continue;
-            }
             let index = self
                 .roster
                 .entries()
                 .iter()
                 .position(|e| e.slot == event.owner)
                 .ok_or("Unknown item owner")?;
-            if let Some(name) = self
-                .state
-                .script
-                .hit(rider(&self.roster, index)?, event.item)
+            if let Some(name) =
+                self.state
+                    .script
+                    .item(rider(&self.roster, index)?, event.item, event.outcome)
             {
                 cues.push(LessonAction::ShowAction { name, at_ms: now });
             }

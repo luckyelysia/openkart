@@ -231,7 +231,7 @@ impl Session {
                 initial: Box::new(initial),
             }
         };
-        let hints = if matches!(course.kind, Kind::Items(_)) {
+        let hints = if matches!(course.kind, Kind::Items(ex) if ex != Exercise::Pickup) {
             Vec::new()
         } else {
             race.0
@@ -345,8 +345,11 @@ impl Session {
         };
         let world = match &mut self.simulation {
             Simulation::Items(field) => {
-                let frame = field.advance(action, left_course)?;
+                let mut frame = field.advance(action, left_course)?;
                 self.attempt.result = frame.verdict;
+                if frame.driver.phase >= 2 && !self.hints.is_empty() {
+                    self.route_hint(&frame.driver, &mut frame.cues);
+                }
                 self.save()?;
                 return Ok(frame);
             }
@@ -364,6 +367,25 @@ impl Session {
         )?;
         let driver = world.advance(&[input])?[0];
         self.accept_driver(driver, action, change_pressed, left_course)
+    }
+
+    fn route_hint(&mut self, driver: &crate::RolloutFrame, cues: &mut Vec<LessonAction>) {
+        let hint = self
+            .hints
+            .get(driver.section as usize)
+            .copied()
+            .flatten()
+            .filter(|_| self.verdict().is_none());
+        if hint != self.attempt.hint {
+            self.attempt.hint = hint;
+            cues.push(match hint {
+                Some(name) => LessonAction::ShowAction {
+                    name,
+                    at_ms: driver.time_ms as u32,
+                },
+                None => LessonAction::ClearActions,
+            });
+        }
     }
 
     fn accept_driver(
@@ -396,22 +418,7 @@ impl Session {
             );
             cues = self.attempt.update(&self.course, &driver, obs)?;
             if self.course.kind != Kind::Driving {
-                let hint = self
-                    .hints
-                    .get(driver.section as usize)
-                    .copied()
-                    .flatten()
-                    .filter(|_| self.verdict().is_none());
-                if hint != self.attempt.hint {
-                    self.attempt.hint = hint;
-                    cues.push(match hint {
-                        Some(name) => LessonAction::ShowAction {
-                            name,
-                            at_ms: driver.time_ms as u32,
-                        },
-                        None => LessonAction::ClearActions,
-                    });
-                }
+                self.route_hint(&driver, &mut cues);
             }
             self.save()?;
         }

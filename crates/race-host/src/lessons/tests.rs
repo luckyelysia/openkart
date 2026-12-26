@@ -18,7 +18,7 @@ fn catalogs() -> Result<(), String> {
     assert_eq!((old.len(), new.len()), (31, 42));
     assert_eq!(
         new.iter().filter(|c| c.kind != Kind::Unsupported).count(),
-        20
+        23
     );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
@@ -54,7 +54,15 @@ fn catalogs() -> Result<(), String> {
     assert_eq!(school(6).limit_ms, Some(25000));
     assert_eq!(school(19).kind, Kind::ChangeItem);
     assert_eq!(school(19).limit_ms, Some(4500));
-    assert_ne!(school(9).kind, Kind::ChangeItem);
+    for (step, exercise, track, ms) in [
+        (2, Exercise::Pickup, "village_L01_02", 10000),
+        (9, Exercise::Shield, "village_L02_03", 8000),
+        (13, Exercise::Escape, "village_L03_04", 13900),
+    ] {
+        assert_eq!(school(step).kind, Kind::Items(exercise));
+        assert_eq!(school(step).track, track);
+        assert_eq!(school(step).limit_ms, Some(ms));
+    }
     assert_eq!(school(21).limit_ms, None);
     assert_eq!(school(35).limit_ms, Some(113380));
     Ok(())
@@ -489,7 +497,7 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                 .iter()
                 .filter(|c| c.kind != Kind::Unsupported)
                 .count(),
-            13
+            14
         );
         for step in 0..19 {
             let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
@@ -499,11 +507,12 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                 course.kind,
                 match step {
                     0 => Kind::Driving,
+                    1 => Kind::Items(Exercise::Pickup),
                     2 | 4 | 12..=18 => Kind::Timed,
                     6 => Kind::Items(Exercise::Escape),
                     7 => Kind::Items(Exercise::Shield),
                     9 => Kind::ChangeItem,
-                    1 | 3 | 5 | 8 | 10 | 11 => Kind::Unsupported,
+                    3 | 5 | 8 | 10 | 11 => Kind::Unsupported,
                     _ => unreachable!(),
                 }
             );

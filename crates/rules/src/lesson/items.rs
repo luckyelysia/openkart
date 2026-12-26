@@ -1,9 +1,10 @@
 //! Scripted school races. Route callbacks request attacks. Only the item
 //! resolver can report a hit, and only the route owner can report a finish.
-use crate::race_items::Item;
+use crate::race_items::{Item, Outcome};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exercise {
+    Pickup,
     Escape,
     Shield,
     Team,
@@ -28,6 +29,7 @@ impl Exercise {
     /// Check the authored route in traversal order before accepting any input.
     pub fn route(self) -> &'static [(u32, &'static str)] {
         match self {
+            Self::Pickup => &[],
             Self::Escape => &[(2, "waterbomb"), (4, "waterfly")],
             Self::Shield => &[(1, "waterfly")],
             Self::Team => &[(4, "swaterbomb"), (12, "ufo")],
@@ -74,6 +76,19 @@ impl Script {
             // These callbacks are independent. Their order comes from the course.
             (Team, Rider::Partner, "swaterbomb") => Some(Attack::TimedBomb),
             (Team, Rider::Partner, "ufo") => Some(Attack::Ufo),
+            _ => None,
+        }
+    }
+
+    /// Only a committed cube grant counts. Contact, use and course hints
+    /// are independent of the inventory receipt.
+    pub fn item(&mut self, first: Rider, item: Item, outcome: Outcome) -> Option<&'static str> {
+        match outcome {
+            Outcome::Pickup(_) if self.exercise == Exercise::Pickup && first == Rider::Local => {
+                self.objective = true;
+                None
+            }
+            Outcome::Hit => self.hit(first, item),
             _ => None,
         }
     }

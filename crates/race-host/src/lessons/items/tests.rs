@@ -1,4 +1,5 @@
 use super::*;
+use game::Outcome;
 
 fn field(s: &Session) -> &Field {
     let Simulation::Items(field) = &s.simulation else {
@@ -19,17 +20,24 @@ fn attack_deadlines_reject_overflow_in_either_phase() {
 
 #[test]
 fn validate_route_in_authored_order() {
+    let pickup = ["", "", "", "event:booster", "", ""];
+    assert!(check_route(Exercise::Pickup, false, pickup.into_iter()).is_ok());
+    assert!(check_route(Exercise::Pickup, true, pickup.into_iter()).is_err());
+    assert!(check_route(Exercise::Pickup, false, [""; 6].into_iter()).is_err());
+    assert!(check_route(Exercise::Pickup, true, [""; 5].into_iter()).is_ok());
+
     let mut route = [""; 18];
     route[4] = "event:swaterbomb";
     route[12] = "event:ufo";
-    assert!(check_route(Exercise::Team, route.into_iter()).is_ok());
+    assert!(check_route(Exercise::Team, true, route.into_iter()).is_ok());
     route.swap(4, 12);
-    assert!(check_route(Exercise::Team, route.into_iter()).is_err());
+    assert!(check_route(Exercise::Team, true, route.into_iter()).is_err());
     route.swap(4, 12);
     route.swap(4, 5);
-    assert!(check_route(Exercise::Team, route.into_iter()).is_err());
+    assert!(check_route(Exercise::Team, true, route.into_iter()).is_err());
     assert!(check_route(
         Exercise::Escape,
+        true,
         ["", "", "event:waterfly", "", "event:waterbomb"].into_iter()
     )
     .is_err());
@@ -58,6 +66,7 @@ fn partner_identity_follows_the_roster() -> Result<(), String> {
 fn retry(s: &mut Session) -> Result<(), String> {
     s.retry()?;
     assert_eq!(s.verdict(), None);
+    assert_eq!(s.attempt.hint, None);
     let f = field(s);
     assert_eq!(f.grid.revision().simulation, 1);
     assert!(f.grid.finishers().is_empty());
@@ -107,9 +116,106 @@ fn hints(f: &Frame) -> impl Iterator<Item = &'static str> + '_ {
     })
 }
 
+// The grid steps in whole ticks. Check the adjacent milliseconds against
+// the objective actually earned on this run and the mounted catalog limit.
+fn check_finish(q: &Field, earned: bool) {
+    let limit = q.limit;
+    assert_eq!(q.state.script.verdict(false, limit, limit, false), None);
+    for ms in [limit - 1, limit, limit + 1] {
+        assert_eq!(
+            q.state.script.verdict(true, ms, limit, false),
+            Some(earned && ms <= limit)
+        );
+    }
+}
+
+fn pickup(s: &mut Session) -> Result<(), String> {
+    assert_eq!(s.course().limit_ms, Some(10000));
+    assert_eq!(s.course().track, "village_L01_02");
+    let modern = s.course().legacy_pack.is_none();
+    let mut unspent = None;
+    for (collect, use_boost) in [(false, true), (true, false), (true, true)] {
+        retry(s)?;
+        let mut closest = f64::MAX;
+        let mut picked = false;
+        let mut spent = false;
+        let mut prompts = Vec::new();
+        for tick in 1..900 {
+            let mut a = drive(s, 1, tick, false)?;
+            if !collect && tick < 350 {
+                // Skim the outside of the row of five boxes.
+                a.left = (225..230).contains(&tick);
+                a.right = false;
+            }
+            a.boost = use_boost && tick == 400;
+            let f = s.advance(a, false, false)?;
+            prompts.extend(hints(&f));
+            let q = field(s);
+            assert_eq!(f.driver.slot_count, 1);
+            for pos in &q.bank.rules.cubes {
+                let d = pos
+                    .iter()
+                    .zip(f.driver.position)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                closest = closest.min(d);
+            }
+            for event in &q.state.items.events {
+                assert_eq!((event.owner, event.item), (0, Item::Booster));
+                assert!(f.verdict.is_none());
+                match event.outcome {
+                    Outcome::Pickup(index) => {
+                        assert!(!picked && index < 5);
+                        picked = true;
+                    }
+                    Outcome::Cast => {
+                        assert!(picked && !spent && a.boost);
+                        spent = true;
+                    }
+                    _ => panic!("unexpected cube event {event:?}"),
+                }
+            }
+            assert_eq!(f.driver.slots[0], if picked && !spent { 6. } else { -1. });
+            if let Some(v) = f.verdict {
+                assert!(f.driver.finish_ms.is_some() && v.elapsed_ms <= 10000);
+                assert_eq!(v.passed, collect);
+                check_finish(q, collect);
+                assert_eq!(closest <= q.bank.rules.radius, collect);
+                assert!(closest < q.bank.rules.radius + 1.);
+                if collect && !use_boost {
+                    unspent = Some(v.elapsed_ms);
+                } else if collect {
+                    assert!(v.elapsed_ms < unspent.unwrap());
+                }
+                eprintln!(
+                    "{:?} pickup collect={collect} use={use_boost} closest={closest:.2} {v:?}",
+                    s.course().legacy_pack
+                );
+                break;
+            }
+        }
+        assert_eq!(picked, collect);
+        assert_eq!(spent, collect && use_boost);
+        assert_eq!(prompts, vec!["부스터아이콘"; usize::from(modern)]);
+        assert_eq!(s.verdict().map(|v| v.passed), Some(collect));
+        assert_eq!(s.progress().completion_ms(s.course()), unspent);
+    }
+    Ok(())
+}
+
 fn escape(s: &mut Session) -> Result<(), String> {
     for alternate in [false, true] {
         retry(s)?;
+        let Simulation::Items(initial) = &mut s.simulation else {
+            unreachable!()
+        };
+        let start = initial.grid.frames()[0];
+        let launcher = kart_pose(start.position, start.right, start.forward, start.up);
+        let points = initial
+            .grid
+            .sample_ahead(0, [100., 120., 140., 160., 180.])?;
+        let mut fly = false;
         let mut hits = Vec::new();
         let mut wave = false;
         for tick in 1..1300 {
@@ -123,9 +229,34 @@ fn escape(s: &mut Session) -> Result<(), String> {
                 for (i, c) in q.state.items.casts.iter().enumerate() {
                     assert_eq!(c.item, Item::WaterBomb);
                     assert_eq!(c.start, f.driver.time_ms as u32 - 400 + i as u32 * 100);
+                    let [x, y, z] = points[i].unwrap();
+                    assert_eq!(c.from, [x, y, z]);
+                    let life = q.bank.rules.defs[c.item.name()].use_ms;
+                    assert_eq!(c.impact, c.start + life);
+                    assert_eq!(
+                        c.flight,
+                        Some(ItemFlightState::new(
+                            c.item.flight().unwrap(),
+                            c.start.into(),
+                            life.into(),
+                            launcher,
+                            Some([x, -z, y]),
+                        )?)
+                    );
                     assert!(!c.hit);
                 }
             }
+            if q.grid.gate_events().iter().any(|e| e.pass.gate == 4) {
+                assert!(wave && !fly);
+                fly = true;
+                let cast = q.state.items.casts.last().unwrap();
+                assert_eq!(
+                    (cast.item, cast.start, cast.target),
+                    (Item::WaterFly, f.driver.time_ms as u32, 0)
+                );
+            }
+            // Check the live objective separately from the physical finish.
+            assert_eq!(q.state.script.verdict(true, 0, q.limit, false), Some(fly));
             let current: Vec<_> = q
                 .state
                 .items
@@ -139,12 +270,13 @@ fn escape(s: &mut Session) -> Result<(), String> {
             );
             hits.extend(current.iter().map(|e| e.item));
             if let Some(v) = f.verdict {
+                check_finish(q, true);
                 assert_eq!(v.passed, alternate);
                 assert_eq!(f.driver.finish_ms.is_some(), alternate);
                 break;
             }
         }
-        assert!(wave);
+        assert!(wave && fly);
         assert_eq!(hits, [Item::WaterBomb, Item::WaterFly]);
         assert_eq!(s.verdict().map(|v| v.passed), Some(alternate));
         assert_eq!(s.progress().completion_ms(s.course()).is_some(), alternate);
@@ -158,6 +290,7 @@ fn escape(s: &mut Session) -> Result<(), String> {
 }
 
 fn shield(s: &mut Session) -> Result<(), String> {
+    let limit = s.course().limit_ms.unwrap();
     for press in [None, Some(395), Some(260)] {
         retry(s)?;
         assert_eq!(field(s).state.items.cars[0].slot, Some(Item::Shield));
@@ -168,8 +301,17 @@ fn shield(s: &mut Session) -> Result<(), String> {
             let mut a = drive(s, 1, tick, true)?;
             a.boost = press == Some(tick);
             let f = s.advance(a, false, false)?;
-            prompts.extend(hints(&f));
             let q = field(s);
+            if q.grid.gate_events().iter().any(|e| e.pass.gate == 1) {
+                assert!(prompts.is_empty());
+                assert_eq!(hints(&f).next(), Some("아이템_실드"));
+                let cast = q.state.items.casts.last().unwrap();
+                assert_eq!(
+                    (cast.item, cast.start, cast.target),
+                    (Item::WaterFly, f.driver.time_ms as u32, 0)
+                );
+            }
+            prompts.extend(hints(&f));
             results.extend(q.state.items.events.iter().map(|e| (e.item, e.outcome)));
             guards += q
                 .state
@@ -184,8 +326,11 @@ fn shield(s: &mut Session) -> Result<(), String> {
                 })
                 .count();
             if let Some(v) = f.verdict {
+                check_finish(q, press == Some(395));
                 assert_eq!(v.passed, press == Some(395));
-                assert!(f.driver.finish_ms.is_some() && v.elapsed_ms <= 10000);
+                let timely = limit == 10000 || v.passed;
+                assert_eq!(f.driver.finish_ms.is_some(), timely);
+                assert_eq!(v.elapsed_ms <= limit, timely);
                 break;
             }
         }
@@ -233,11 +378,12 @@ fn classic_driving() -> Result<(), String> {
             Some("Unsupported course objective"),
             "P{version}"
         );
-        for id in [6, 7] {
+        for id in [1, 6, 7] {
             let mut s =
                 Session::enter(data.as_ref(), dir.path(), Id::School(id), "solid5", "bazzi")?;
             assert_eq!(s.progress().completion_ms(s.course()), None);
             match id {
+                1 => pickup(&mut s)?,
                 6 => escape(&mut s)?,
                 7 => shield(&mut s)?,
                 _ => unreachable!(),
@@ -247,6 +393,33 @@ fn classic_driving() -> Result<(), String> {
                 .completion_ms(s.course())
                 .is_some());
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 CN school pack"]
+fn modern_driving() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for id in [2, 9, 13] {
+        let mut s = Session::enter(
+            data.as_ref(),
+            dir.path(),
+            Id::School(id),
+            "monster10",
+            "bazzi",
+        )?;
+        match id {
+            2 => pickup(&mut s)?,
+            9 => shield(&mut s)?,
+            13 => escape(&mut s)?,
+            _ => unreachable!(),
+        }
+        assert!(Progress::read(dir.path())
+            .unwrap()
+            .completion_ms(s.course())
+            .is_some());
     }
     Ok(())
 }

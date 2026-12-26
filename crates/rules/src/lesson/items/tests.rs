@@ -1,6 +1,27 @@
 use super::{Attack::*, Exercise::*, Rider::*, *};
 
 #[test]
+fn pickup_needs_a_local_grant_then_a_finish() {
+    let mut s = Script::new(Pickup);
+    for other in [Partner, Rival] {
+        s.item(other, Item::Booster, Outcome::Pickup(0));
+    }
+    s.item(Local, Item::Booster, Outcome::Cast);
+    s.hit(Local, Item::Booster);
+    assert_eq!(s.enter(Local, "booster"), None);
+    assert_eq!(s.verdict(true, 9999, 10000, false), Some(false));
+
+    // The cube configuration selects the prize. The callback checks only
+    // the type of receipt and the rider, independently of the prize.
+    for item in [Item::Booster, Item::Shield] {
+        let mut s = Script::new(Pickup);
+        s.item(Local, item, Outcome::Pickup(0));
+        assert_eq!(s.verdict(false, 10000, 10000, false), None);
+        deadlines(&s, true, 10000);
+    }
+}
+
+#[test]
 fn escape_separates_route_and_hit() {
     let mut s = Script::new(Escape);
     assert_eq!(s.enter(Local, "waterfly"), None);
@@ -17,6 +38,7 @@ fn escape_separates_route_and_hit() {
     assert_eq!(s.enter(Local, "waterfly"), None);
     assert_eq!(s.verdict(false, 15000, 15000, false), None);
     deadlines(&s, true, 15000);
+    deadlines(&s, true, 13900);
 }
 
 fn deadlines(s: &Script, finished: bool, limit: u32) {
@@ -37,6 +59,9 @@ fn shield_needs_its_own_hit_even_after_the_prompt() {
     assert_eq!(s.enter(Local, "waterfly"), None);
     s.hit(Rival, Item::Shield);
     s.hit(Local, Item::WaterFly);
+    s.item(Local, Item::Shield, Outcome::Cast);
+    s.item(Local, Item::WaterFly, Outcome::Blocked);
+    assert_eq!(s.verdict(true, 8000, 8000, false), Some(false));
     assert_eq!(s.verdict(true, 9999, 10000, false), Some(false));
 
     // The hit callback itself has no route prerequisite.
@@ -44,6 +69,7 @@ fn shield_needs_its_own_hit_even_after_the_prompt() {
     s.hit(Local, Item::Shield);
     assert_eq!(s.verdict(false, 9999, 10000, false), None);
     deadlines(&s, true, 10000);
+    deadlines(&s, true, 8000);
 }
 
 #[test]

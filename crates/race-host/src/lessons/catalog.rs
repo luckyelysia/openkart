@@ -42,35 +42,46 @@ fn number(node: &Value, key: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("Invalid course field {key}"))
 }
 
-fn legacy_kind(id: u8, row: &Value) -> Kind {
-    let matches_route = |track, time| {
+// The same exercises have different school numbers and deadlines across
+// catalogs. Check both the runner and its authored loadout before admission.
+fn item_kind(row: &Value, runner: u8, legacy: bool) -> Kind {
+    let route = |track, time| {
         attr(row, "track") == Some(track)
             && attr(row, "time") == Some(time)
             && attr(row, "lap").unwrap_or("1") == "1"
-            && attr(row, "wrongWayOff") == Some("true")
+            && attr(row, "wrongWayOff") == Some(if legacy { "true" } else { "TRUE" })
             && attr(row, "itemslot1").is_none()
             && attr(row, "nonLimitItem").is_none()
             && attr(row, "speed").is_none()
     };
-    match (id, attr(row, "type")) {
-        (0, Some("2")) => Kind::Driving,
-        (2 | 12, Some("1")) | (4 | 13..=18, Some("2")) => Kind::Timed,
-        (6, Some("1"))
-            if matches_route("village_L03_04", "15000")
-                && attr(row, "itemSlotCnt").is_none()
-                && attr(row, "itemslot0").is_none()
-                && attr(row, "cubeItem").is_none() =>
+    match (
+        runner,
+        attr(row, "itemSlotCnt"),
+        attr(row, "itemslot0"),
+        attr(row, "cubeItem"),
+    ) {
+        (1, Some("1"), None, Some("booster")) if route("village_L01_02", "10000") => {
+            Kind::Items(Exercise::Pickup)
+        }
+        (6, None, None, None)
+            if route("village_L03_04", if legacy { "15000" } else { "13900" }) =>
         {
             Kind::Items(Exercise::Escape)
         }
-        (7, Some("1"))
-            if matches_route("village_L02_03", "10000")
-                && attr(row, "cubeItem").is_none()
-                && attr(row, "itemSlotCnt") == Some("1")
-                && attr(row, "itemslot0") == Some("shield") =>
+        (7, Some("1"), Some("shield"), None)
+            if route("village_L02_03", if legacy { "10000" } else { "8000" }) =>
         {
             Kind::Items(Exercise::Shield)
         }
+        _ => Kind::Unsupported,
+    }
+}
+
+fn legacy_kind(id: u8, row: &Value) -> Kind {
+    match (id, attr(row, "type")) {
+        (0, Some("2")) => Kind::Driving,
+        (2 | 12, Some("1")) | (4 | 13..=18, Some("2")) => Kind::Timed,
+        (1 | 6 | 7, Some("1")) => item_kind(row, id, true),
         // The original timing for Angel and local protection of a teammate is UNKNOWN.
         (11, _) => Kind::Unsupported,
         (9, Some("1"))
@@ -121,6 +132,10 @@ fn parse(
         Id::School(id) if legacy_pack.is_some() => legacy_kind(id, row),
         Id::School(step) => match (step, number(row, "id")?) {
             (1, 0) => Kind::Driving,
+            (2, 1) => item_kind(row, 1, false),
+            (9, 7) => item_kind(row, 7, false),
+            (13, 6) => item_kind(row, 6, false),
+            (2 | 9 | 13, _) => Kind::Unsupported,
             // Only the ordinary short route is verified. Special finishes remain UNKNOWN.
             (6, 22) if track == "village_L03_03_short" && limit_ms == Some(25000) => {
                 Kind::SpeedBoosterUse
