@@ -71,10 +71,19 @@ impl ItemState {
         owner: usize,
         keys: Option<&[ProgressKeys]>,
     ) -> Vec<usize> {
+        let car = &field[owner];
         let mut targets: Vec<_> = field
             .iter()
             .enumerate()
-            .filter(|(i, p)| field[owner].opponent(p) && self.rank(field, keys, *i, owner).is_lt())
+            .filter(|(i, p)| {
+                // Grid finishers still have a place. Dispatch checks separately
+                // whether each listed car can receive a warning and a hit.
+                let ranked = p.active || (!self.vehicle_ids.is_empty() && p.finish_ms.is_some());
+                ranked
+                    && car.slot != p.slot
+                    && (car.team.is_none() || car.team != p.team)
+                    && self.rank(field, keys, *i, owner).is_lt()
+            })
             .map(|(i, _)| i)
             .collect();
         targets.sort_by(|&a, &b| self.rank(field, keys, a, b));

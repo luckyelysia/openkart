@@ -178,6 +178,49 @@ fn lightning_uses_all_progress_keys_before_vehicle_id() -> Result<(), String> {
 }
 
 #[test]
+fn ranked_finishers_stay_in_the_lightning_list_but_cannot_take_hits() -> Result<(), String> {
+    let bank = rules();
+    for (teams, expected) in [
+        (None, &[0, 2][..]),
+        (Some([2, 1, 1]), &[0]),
+        (Some([1, 1, 2]), &[2]),
+    ] {
+        let mut cars = field();
+        cars[0].active = false;
+        cars[0].finish_ms = Some(900.);
+        cars[0].distance = -1.;
+        cars[1].pressed = true;
+        if let Some(ids) = teams {
+            for (car, team) in cars.iter_mut().zip(ids) {
+                car.team = Some(team);
+            }
+        }
+        let mut game = ItemState::for_grid([12, 7, 41], 0, 42);
+        game.cars[1].slot = Some(Thunderbolt);
+        let start = 960;
+        game.tick_on_course(&bank, &cars, start, steps(start), 0, &mut NoCourse)?;
+        assert_eq!(
+            game.events.iter().map(|e| e.target).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(game.events.iter().all(|e| e.outcome == Outcome::Cast));
+        assert_eq!(game.casts[0].phase, "use");
+        assert!(game.casts.iter().all(|c| c.target != 0));
+        cars[1].pressed = false;
+        let now = start + 1600;
+        let actions = game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+        assert_eq!(actions.len(), usize::from(expected.contains(&2)));
+        assert_eq!(game.events.len(), actions.len());
+        assert!(game
+            .events
+            .iter()
+            .all(|e| e.target == 2 && e.outcome == Outcome::Hit));
+        assert_eq!(game.cars[0].hit_until, 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn equal_finish_times_rank_by_vehicle_id_regardless_of_progress() {
     let left = GridStanding {
         progress: (1, 2, 3.),
@@ -240,6 +283,58 @@ fn team_lightning_checks_angel_at_dispatch_and_again_at_impact() -> Result<(), S
                     }
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn hidden_target_checks_angel_before_dispatch_or_just_before_impact() -> Result<(), String> {
+    const T: u32 = 32;
+    let bank = rules();
+    for (team, angel_at, impact, final_phase) in [
+        (true, T - 16, None, None),
+        (true, T + 1599, Some(Outcome::Blocked), Some("special")),
+        (false, T - 16, Some(Outcome::Blocked), Some("special")),
+        (true, T + 1601, Some(Outcome::Hit), Some("hit")),
+    ] {
+        let mut cars = [racer(0, 20.), racer(1, 0.), racer(2, -20.)];
+        if team {
+            for (car, id) in cars.iter_mut().zip([2, 1, 2]) {
+                car.team = Some(id);
+            }
+        }
+        let mut game = ItemState::for_grid([12, 41, 7], 0, 42);
+        game.cars[0].invisible_until = 200;
+        game.cars[1].slot = Some(Thunderbolt);
+        let angel = if team { 2 } else { 0 };
+        game.cars[angel].slot = Some(Angel);
+        let warned = impact.is_some();
+        for (now, expected, phase) in [
+            (T - 16, None, None),
+            (T, Some(Outcome::Cast), warned.then_some("warn")),
+            (T + 1599, None, warned.then_some("pre")),
+            (T + 1600, impact, final_phase),
+            (T + 1601, None, final_phase),
+        ] {
+            cars[angel].pressed = now == angel_at;
+            cars[1].pressed = now == T;
+            game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+            let mut events = game.events.iter().filter(|e| e.item == Thunderbolt);
+            assert_eq!(
+                events.next().map(|e| (e.target, e.outcome)),
+                expected.map(|o| (0, o))
+            );
+            assert!(events.next().is_none());
+            let child = game
+                .casts
+                .iter()
+                .find(|c| c.item == Thunderbolt && c.target == 0);
+            assert_eq!(
+                child.map(|c| c.phase),
+                phase,
+                "T={T} now={now} angel={angel_at}"
+            );
         }
     }
     Ok(())

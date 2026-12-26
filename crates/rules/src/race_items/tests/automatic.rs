@@ -11,7 +11,17 @@ const FLIES: [Item; 5] = [
 const LEADER: [Item; 4] = [Ufo, AreaUfo, GuideRocket, Talisman];
 
 fn launch(item: Item, cars: &[Racer], hidden: Option<usize>, seed: u32) -> ItemState {
-    let mut game = ItemState::for_grid([30, 20, 40], 0, seed);
+    launch_grid(item, cars, [30, 20, 40], hidden, seed)
+}
+
+fn launch_grid(
+    item: Item,
+    cars: &[Racer],
+    ids: [u64; 3],
+    hidden: Option<usize>,
+    seed: u32,
+) -> ItemState {
+    let mut game = ItemState::for_grid(ids, 0, seed);
     if let Some(j) = hidden {
         game.cars[j].invisible_until = 200;
     }
@@ -92,11 +102,70 @@ fn equal_progress_uses_vehicle_ids_for_both_ends_of_the_list() {
     for car in &mut cars {
         car.distance = 20.;
     }
-    for item in LEADER {
-        check(&launch(item, &cars, None, 42), item, Some(2));
+    // Swap the two other seats while leaving their physical positions alone.
+    for (ids, leader, preceding) in [([30, 20, 40], 2, 0), ([40, 20, 30], 0, 2)] {
+        for (item, target) in LEADER
+            .into_iter()
+            .map(|item| (item, leader))
+            .chain(FLIES.map(|item| (item, preceding)))
+        {
+            check(
+                &launch_grid(item, &cars, ids, Some(target), 42),
+                item,
+                Some(target),
+            );
+        }
+        for (seed, target) in [(0, preceding), (1, leader)] {
+            check(
+                &launch_grid(RandomRocket, &cars, ids, Some(target), seed),
+                RandomRocket,
+                Some(target),
+            );
+        }
     }
-    for item in FLIES {
-        check(&launch(item, &cars, None, 42), item, Some(0));
+}
+
+#[test]
+fn only_the_bomb_carrier_can_use_the_sole_teammate_ahead() {
+    let mut cars = field();
+    cars[1].pressed = true;
+    cars[2].distance = -1.;
+    for (car, team) in cars.iter_mut().zip([1, 1, 2]) {
+        car.team = Some(team);
+    }
+    for item in FLIES.into_iter().chain(LEADER).chain([RandomRocket]) {
+        let game = launch(item, &cars, Some(0), 42);
+        check(&game, item, (item == WaterbombFly).then_some(0));
+        if item != WaterbombFly {
+            assert_eq!(game.rng, 42);
+        }
+    }
+}
+
+#[test]
+fn a_single_hidden_rival_costs_one_random_target_draw_even_behind_an_ally() {
+    let mut cars = field();
+    cars[1].pressed = true;
+    for (car, team) in cars.iter_mut().zip([2, 1, 1]) {
+        car.team = Some(team);
+    }
+    let mut game = ItemState::for_grid([30, 20, 40], 0, 42);
+    game.cars[0].invisible_until = 200;
+    // Isolate the target draw from the separate reward draw on launch.
+    assert_eq!(game.automatic_target(RandomRocket, 1, &cars, None), Some(0));
+    assert_eq!(game.rng, 42 * 214013 + 2531011);
+    check(
+        &launch(RandomRocket, &cars, Some(0), 42),
+        RandomRocket,
+        Some(0),
+    );
+    for item in LEADER {
+        check(&launch(item, &cars, Some(0), 42), item, None);
+    }
+    cars[2].active = false;
+    cars[2].finish_ms = Some(10.);
+    for item in LEADER {
+        check(&launch(item, &cars, Some(0), 42), item, Some(0));
     }
 }
 

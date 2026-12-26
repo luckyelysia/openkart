@@ -290,3 +290,70 @@ fn paired_aims_keep_separate_reservations_and_replay_the_last_locks() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn paired_grid_shots_reserve_tracking_targets_and_never_rescan_on_release() -> Result<(), String> {
+    use Item::*;
+    for (item, key) in [
+        (Rocket, "useTwoRocket"),
+        (GoldRocket, "useTwoGoldRocket"),
+        (FoxTailRocket, "useTwoGoldRocket"),
+    ] {
+        let mut bank = test_rules(item);
+        bank.bonuses
+            .entry(0)
+            .or_default()
+            .chance
+            .insert(key.into(), 0);
+        for (left, right, locks) in [
+            (7., 30., [None, None]),
+            (7., 1., [None, Some(2)]),
+            (1., 7., [Some(0), None]),
+            (1., 1., [Some(0), Some(2)]),
+        ] {
+            let mut game = ItemState::for_grid([12, 7, 41], 0, 42);
+            game.cars[1].slot = Some(item);
+            assert!(game.cars[1].insert(Booster, 2, 500));
+            game.cars[0].invisible_until = 200;
+            let mut cars = field();
+            // Reserve a tracking candidate, then establish two distinct locks
+            // before changing the scores. Both cars center only on release.
+            for (now, a, b) in [
+                (16, 7., 30.),
+                (32, 7., 30.),
+                (48, 0., 2.),
+                (64, left, right),
+                (80, 0., 0.),
+            ] {
+                cars[1].pressed = now == 16;
+                cars[1].held = now < 80;
+                cars[0].pos[0] = a;
+                cars[2].pos[0] = b;
+                game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+                assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+                assert_eq!(game.cars[1].usable_at[0], 500);
+                if now == 32 {
+                    let view = game.presentation();
+                    assert!(matches!(view.aims[1], Aim::Tracking(0, _)));
+                    assert_eq!(view.secondary_aims[1], Aim::Seeking);
+                } else if now == 48 {
+                    let view = game.presentation();
+                    assert_eq!(view.aims[1], Aim::Locked(0));
+                    assert_eq!(view.secondary_aims[1], Aim::Locked(2));
+                }
+            }
+            let expected = locks.map(|k| k.map_or((Outcome::Miss, 1), |j| (Outcome::Cast, j)));
+            assert_eq!(
+                game.events
+                    .iter()
+                    .map(|e| (e.outcome, e.target))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{item:?}"
+            );
+            assert_eq!(game.casts.len(), locks.iter().flatten().count());
+            assert!(game.casts.iter().all(|c| c.start == 80));
+        }
+    }
+    Ok(())
+}

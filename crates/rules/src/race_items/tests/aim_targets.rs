@@ -222,3 +222,154 @@ fn ordinary_cola_slots_are_spent_without_starting_aim() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_hidden_lock_survives_a_centered_challenger_in_either_seat() -> Result<(), String> {
+    for item in AIMED {
+        if matches!(item, CokeRocket | CokeRocketWorldCup) {
+            continue;
+        }
+        let bank = test_rules(item);
+        for (locked, challenger) in [(0, 2), (2, 0)] {
+            let mut cars = field();
+            cars[locked] = racer(locked as u8, 40.);
+            cars[challenger] = racer(challenger as u8, 20.);
+            let mut ids = [41, 7, 41];
+            ids[locked] = 12;
+            let mut game = ItemState::for_grid(ids, 0, 42);
+            game.cars[1].slot = Some(item);
+            for now in [16, 32, 48, 64] {
+                cars[1].pressed = now == 16;
+                cars[1].held = now < 64;
+                cars[challenger].pos[0] = if now < 48 { 30. } else { 0. };
+                if now == 48 {
+                    game.cars[locked].invisible_until = 200;
+                }
+                if now == 64 {
+                    cars[locked].pos[0] = 30.;
+                }
+                game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+                if now == 32 || now == 48 {
+                    assert_eq!(game.presentation().aims[1], Aim::Locked(locked), "{item:?}");
+                }
+            }
+            assert_eq!(game.casts[0].target, locked, "{item:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn held_grid_aim_respects_open_range_and_half_width_lock_boundaries() -> Result<(), String> {
+    let width = 13.33_f32; // At 100 units forward.
+    let half = width / 2.;
+    for item in AIMED {
+        if matches!(item, CokeRocket | CokeRocketWorldCup) {
+            continue;
+        }
+        let mut bank = test_rules(item);
+        if item == SuperMagnet {
+            bank.defs
+                .get_mut(item.name())
+                .unwrap()
+                .duration
+                .insert("shield", 3000);
+        }
+        for (forward, side, expected) in [
+            (3., 0., Aim::Seeking),
+            (3_f32.next_up(), 0., Aim::Locked(0)),
+            (300_f32.next_down(), 0., Aim::Locked(0)),
+            (300., 0., Aim::Seeking),
+            (100., half.next_down(), Aim::Locked(0)),
+            (100., half, Aim::Tracking(0, 0.5_f32.to_bits())),
+            (
+                100.,
+                width.next_down(),
+                Aim::Tracking(0, (width.next_down() / width).to_bits()),
+            ),
+            (100., width, Aim::Seeking),
+        ] {
+            let mut cars = [racer(0, forward.into()), racer(1, 0.)];
+            cars[0].pos[0] = side.into();
+            let mut game = ItemState::for_grid([12, 41], 0, 42);
+            game.cars[1].slot = Some(item);
+            game.cars[0].invisible_until = 200;
+            for now in [16, 32, 48] {
+                cars[1].pressed = now == 16;
+                cars[1].held = now < 48;
+                if now == 48 {
+                    // Only the last held sample may decide whether this fires.
+                    cars[0].pos = [0., 0., 20.];
+                }
+                game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+                assert!(game.cars[1].slot.is_none());
+                if now == 32 {
+                    assert_eq!(
+                        game.presentation().aims[1],
+                        expected,
+                        "{item:?} {forward} {side}"
+                    );
+                }
+            }
+            let locked = expected == Aim::Locked(0);
+            assert_eq!(
+                game.events[0].outcome,
+                if locked { Outcome::Cast } else { Outcome::Miss }
+            );
+            assert_eq!(
+                game.cars[1].shield_expiry() > steps(48),
+                locked && item == SuperMagnet
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn magnet_pulls_only_the_caster_even_after_its_shield_is_spent() -> Result<(), String> {
+    for item in [Magnet, SuperMagnet] {
+        let mut bank = test_rules(item);
+        let def = bank.defs.get_mut(item.name()).unwrap();
+        def.use_ms = 3000;
+        def.affect_ms = 0;
+        def.duration.extend([("shield", 3000), ("guard", 1000)]);
+        bank.defs.extend(test_rules(WaterFly).defs);
+        let mut cars = [racer(0, 20.), racer(1, 0.), racer(2, -10.)];
+        let mut game = ItemState::for_grid([12, 41, 7], 0, 42);
+        game.cars[0].shield_until = 300;
+        game.cars[1].slot = Some(item);
+        if item == SuperMagnet {
+            game.cars[2].slot = Some(WaterFly);
+        }
+        for now in [16, 32, 48, 1548, 3047, 3048] {
+            cars[1].pressed = now == 16;
+            cars[1].held = now < 48;
+            cars[2].pressed = now == 48 && item == SuperMagnet;
+            if now >= 48 {
+                cars[0].pos = [0., 15., 20.];
+            }
+            let actions = game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+            if (48..3048).contains(&now) {
+                assert!(matches!(
+                    actions.as_slice(),
+                    [Action::Pull(1, [0., 2400., 3200.])]
+                ));
+            } else {
+                assert!(actions.is_empty());
+            }
+            assert_eq!(game.cars[0].shield_expiry(), 300);
+            assert_eq!(
+                game.cars[1].shield_expiry() > 0,
+                item == SuperMagnet && now == 48
+            );
+            if now == 1548 && item == SuperMagnet {
+                let e = &game.events[0];
+                assert_eq!(
+                    (e.item, e.target, e.outcome),
+                    (WaterFly, 1, Outcome::Blocked)
+                );
+            }
+        }
+    }
+    Ok(())
+}
