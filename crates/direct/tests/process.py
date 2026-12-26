@@ -18,17 +18,33 @@ if not __debug__:
 n = int(sys.argv[1])
 root = Path(tempfile.mkdtemp(prefix=f"direct-{n}-"))
 print(root, flush=True)
-data = os.environ["OPENKART_TEST_P3563_DATA"]
+pack = sys.argv[sys.argv.index("--pack") + 1] if "--pack" in sys.argv else "P3563"
+assert pack in ("P219", "P2626", "P3563")
+stock = pack != "P3563"
+data = os.environ[f"OPENKART_TEST_{pack}_DATA"]
 assert os.environ["OPENKART_GHOST_DIR"]
 bins = Path("target/release" if "--release" in sys.argv else "target/debug")
 mode = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else None
 if mode is not None:
-    assert n == 4 and mode in ("speed-solo", "speed-team", "item-solo", "item-team")
+    assert n == (2 if stock else 4) and mode in ("speed-solo", "speed-team", "item-solo", "item-team")
     assert not {"--m6", "--dnf", "--slow-rejoin"} & set(sys.argv)
-extended = mode is not None or "--m6" in sys.argv
+extended = not stock and (mode is not None or "--m6" in sys.argv)
 track = "desert_I01" if extended else "village_R01"
 flags = []
-if extended:
+if stock:
+    # Two independent stock clients, using the course's own item boxes.
+    assert mode and (pack != "P219" or mode.startswith("speed-"))
+    track = "desert_I01"
+    rules = root / "rules.json"
+    kart = "practice0" if pack == "P219" else "kart/cotton_9th"
+    rider = {"kart": kart, "character": "dao"}
+    config = {"rider": rider}
+    if mode.endswith("-team"):
+        config["teams"] = [1, 2]
+    if mode.startswith("item-"):
+        config["items"] = {"seed": 1}
+    flags = ["--rules", rules]
+elif extended:
     if not mode:
         assert n in (2, 8)
     rules = root / "rules.json"
@@ -71,7 +87,40 @@ def wait_line(name, prefix, interval=0.05):
     raise RuntimeError((root / name).read_text())
 
 
+def reject_before_ready(name, settings, course, expected, reason):
+    rules.write_text(json.dumps(settings))
+    child = spawn(name, "server", "127.0.0.1:0", "2", course, data, room)
+    assert child.wait(25) != 0
+    log = (root / name).read_text()
+    assert not room.exists() and not re.search(r"^(listen=|ready=|start)", log, re.M), log
+    assert expected in log and reason in log, log
+    print(name, expected, reason, "rejected before ready")
+
+
 try:
+    if stock:
+        if pack == "P219":
+            reject_before_ready(
+                "default", {}, track,
+                "seat=1 source=default kart=dragonSaberX character=bazzi mode=speed-solo",
+                "missing kart asset",
+            )
+            reject_before_ready(
+                "identity", dict(config, items={"seed": 1}), "village_I01",
+                f"seat=1 source=explicit kart=practice0 character=dao mode={mode.replace('speed', 'item')}",
+                "missing kart item identity",
+            )
+        reject_before_ready(
+            "peer", {"riders": [rider, dict(rider, kart="missingKart")], "teams": [1, 2]},
+            "village_R01", "seat=2 source=explicit kart=missingKart character=dao mode=speed-team",
+            "no stock registration" if pack == "P2626" else "missing kart asset",
+        )
+        reject_before_ready(
+            "team", {"rider": rider, "teams": [1, 0]}, track,
+            f"seat=2 source=explicit kart={kart} character=dao mode=speed-team",
+            "one valid ID per racer",
+        )
+        rules.write_text(json.dumps(config))
     # Only the host has this path. Drivers and spectators must be able to
     # connect and rejoin after it disappears, using the frozen invite labels.
     profile = root / "private-player.json"
@@ -104,7 +153,7 @@ try:
         file.write_text(json.dumps(dict(initial, **changes)))
         assert client(1, name, file).wait(15) != 0
 
-    if n == 2:
+    if n == 2 and not stock:
         reject("wrong", token=[0] * 32)
         reject("cross", seat=2)
         reject("old", race=initial["race"] ^ 1)
@@ -167,6 +216,7 @@ try:
         assert (room / "8.json").read_bytes() == current
     assert server.wait(210) == 0
     result = wait_line("server", "result=")
+    assert [line for line in (root / "server").read_text().splitlines() if line.startswith("result=")] == [result]
     finish = json.loads(result[7:])
     ranked = finish["ranked"]
     assert sorted([e["slot"] + 1 for e in ranked] + finish["dnf"]) == list(range(1, n + 1))
@@ -178,7 +228,8 @@ try:
         assert finish["dnf"] == ([8] if 8 not in clients and n == 8 else [])
     for i, child in clients.items():
         assert child.wait(10) == 0
-        assert (root / str(i)).read_text().splitlines().count(result) == 1
+        lines = (root / str(i)).read_text().splitlines()
+        assert [line for line in lines if line.startswith("result=")] == [result]
     if n == 2 or extended:
         watched = (root / ("watch" if mode else "watch-again")).read_text().splitlines()
         assert any(line.startswith("snapshot=") for line in watched)
@@ -243,6 +294,11 @@ try:
         recovered = subprocess.check_output([bins / "direct-server", "--recover", path], text=True)
         assert recovered.strip() == f"race={initial['race']} {result}"
     assert pending.read_bytes() == journal.read_bytes()
+    if stock:
+        recorded = json.loads(replay.read_bytes().split(b"\n", 1)[1])
+        assert recorded["agreement"]["rules"]["mode"] == mode
+        assert len(ranked) == 2 and bool(finish.get("teams")) == ("teams" in config)
+        print(pack, mode, "race", initial["race"], result, "OKR and WAL verified")
     if extended:
         print("race", initial["race"], result)
         teams = config.get("teams")
