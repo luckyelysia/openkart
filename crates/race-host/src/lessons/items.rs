@@ -80,6 +80,16 @@ fn check_route<'a>(
     Ok(route)
 }
 
+fn attack_deadlines(start: u32, use_ms: u32, affect_ms: u32) -> Result<(u32, u32), &'static str> {
+    let impact = start
+        .checked_add(use_ms)
+        .ok_or("Item phase deadline overflow")?;
+    let end = impact
+        .checked_add(affect_ms)
+        .ok_or("Item phase deadline overflow")?;
+    Ok((impact, end))
+}
+
 fn rider(roster: &Roster, index: usize) -> Result<Rider, &'static str> {
     let entry = roster.entries().get(index).ok_or("Unknown lesson rider")?;
     if entry.participant == DRIVER {
@@ -232,14 +242,9 @@ impl Field {
         driver
     }
 
-    pub(super) fn advance(
-        &mut self,
-        local: Action,
-        others: Option<[Action; 3]>,
-        left: bool,
-    ) -> Result<Frame, String> {
-        let [partner, a, b] = others.unwrap_or_default();
-        let controls = [local, partner, a, b];
+    pub(super) fn advance(&mut self, local: Action, left: bool) -> Result<Frame, String> {
+        let mut controls = [Action::default(); 4];
+        controls[self.roster.index(self.roster.race(), DRIVER)?] = local;
         let step = u64::from(self.grid.revision().simulation);
         let mut inputs = Vec::with_capacity(self.roster.entries().len());
         let mut pressed = [false; 4];
@@ -382,6 +387,7 @@ impl Field {
                     .defs
                     .get(item.name())
                     .ok_or("Missing school attack definition")?;
+                let (impact, end) = attack_deadlines(start, d.use_ms, d.affect_ms)?;
                 let flight = item
                     .flight()
                     .map(|kind| {
@@ -397,13 +403,12 @@ impl Field {
                     .transpose()?;
                 // Reserve the high half of the event ordinal for stage casts.
                 let id = gate.id | (1 << 31) | ((self.state.items.casts.len() as u64) << 16);
-                let impact = start + d.use_ms;
                 self.state.items.casts.push(Cast {
                     id,
                     item,
                     start,
                     impact,
-                    end: impact + d.affect_ms,
+                    end,
                     from: pos,
                     target,
                     owner: target,
@@ -428,7 +433,11 @@ impl Field {
             match attack {
                 Attack::Wave => {
                     for (i, &point) in self.wave.iter().enumerate() {
-                        launch(Item::WaterBomb, now - 400 + 100 * i as u32, point)?;
+                        let start = now
+                            .checked_sub(400)
+                            .and_then(|first| first.checked_add(100 * i as u32))
+                            .ok_or("Invalid school wave start")?;
+                        launch(Item::WaterBomb, start, point)?;
                     }
                 }
                 Attack::Fly => launch(Item::WaterFly, now, pos)?,

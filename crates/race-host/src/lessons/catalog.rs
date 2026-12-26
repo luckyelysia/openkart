@@ -71,14 +71,8 @@ fn legacy_kind(id: u8, row: &Value) -> Kind {
         {
             Kind::Items(Exercise::Shield)
         }
-        (11, Some("1"))
-            if matches_route("village_L04_05", "22000")
-                && attr(row, "itemslot0").is_none()
-                && attr(row, "itemSlotCnt").is_none()
-                && attr(row, "cubeItem") == Some("emp") =>
-        {
-            Kind::Items(Exercise::Team)
-        }
+        // The original timing for Angel and local protection of a teammate is UNKNOWN.
+        (11, _) => Kind::Unsupported,
         (9, Some("1"))
             if attr(row, "track") == Some("village_C107")
                 && attr(row, "itemslot0") == Some("timeBomb")

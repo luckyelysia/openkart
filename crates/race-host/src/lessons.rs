@@ -309,33 +309,6 @@ impl Session {
         self.advance(action, change_pressed, false)
     }
 
-    /// change_pressed is the item-change edge, distinct from the slot-swap button.
-    /// left_course may additionally report a boundary violation from the caller.
-    /// Only the local driver receives input here. Use advance_team to drive
-    /// the partner and both opponents in the team exercise.
-    pub fn advance(
-        &mut self,
-        action: Action,
-        change_pressed: bool,
-        left_course: bool,
-    ) -> Result<Frame, String> {
-        self.step(action, change_pressed, left_course, None)
-    }
-
-    /// Supply controls for the other three drivers on the same clock. The
-    /// original AI policy is UNKNOWN. No synthetic route or goal input exists.
-    pub fn advance_team(
-        &mut self,
-        local: Action,
-        partner: Action,
-        rivals: [Action; 2],
-    ) -> Result<Frame, String> {
-        if self.course.kind != Kind::Items(Exercise::Team) {
-            return Err("Expected a team lesson".into());
-        }
-        self.step(local, false, false, Some([partner, rivals[0], rivals[1]]))
-    }
-
     /// Participant identities in the same order as the driving controls.
     pub fn roster(&self) -> &Roster {
         match &self.simulation {
@@ -354,12 +327,13 @@ impl Session {
         }
     }
 
-    fn step(
+    /// change_pressed is the item-change edge, distinct from the slot-swap button.
+    /// left_course may additionally report a boundary violation from the caller.
+    pub fn advance(
         &mut self,
         action: Action,
         change_pressed: bool,
         left_course: bool,
-        others: Option<[Action; 3]>,
     ) -> Result<Frame, String> {
         if self.verdict().is_some() {
             return Err("Lesson finished".into());
@@ -371,7 +345,7 @@ impl Session {
         };
         let world = match &mut self.simulation {
             Simulation::Items(field) => {
-                let frame = field.advance(action, others, left_course)?;
+                let frame = field.advance(action, left_course)?;
                 self.attempt.result = frame.verdict;
                 self.save()?;
                 return Ok(frame);

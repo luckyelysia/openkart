@@ -8,6 +8,16 @@ fn field(s: &Session) -> &Field {
 }
 
 #[test]
+fn attack_deadlines_reject_overflow_in_either_phase() {
+    assert_eq!(
+        attack_deadlines(u32::MAX - 2, 1, 1),
+        Ok((u32::MAX - 1, u32::MAX))
+    );
+    assert!(attack_deadlines(u32::MAX, 1, 0).is_err());
+    assert!(attack_deadlines(u32::MAX - 1, 1, 1).is_err());
+}
+
+#[test]
 fn validate_route_in_authored_order() {
     let mut route = [""; 18];
     route[4] = "event:swaterbomb";
@@ -205,90 +215,31 @@ fn shield(s: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
-fn team(s: &mut Session) -> Result<(), String> {
-    for who in [1, 3, 4, 2] {
-        retry(s)?;
-        let mut prompts = Vec::new();
-        let mut emp = false;
-        for tick in 1..1700 {
-            let mut drivers = [Action::default(); 4];
-            let mut a = drive(s, who, tick, true)?;
-            a.boost = field(s)
-                .state
-                .items
-                .casts
-                .iter()
-                .any(|c| c.item == Item::Ufo);
-            drivers[who as usize - 1] = a;
-            if who == 2 && tick > 435 {
-                for i in [0, 2, 3] {
-                    drivers[i] = drive(s, i as u64 + 1, tick, true)?;
-                }
-            }
-            let f = s.advance_team(drivers[0], drivers[1], [drivers[2], drivers[3]])?;
-            let q = field(s);
-            emp |= q
-                .state
-                .items
-                .events
-                .iter()
-                .any(|e| e.item == Item::Emp && e.outcome == Outcome::Hit);
-            for name in hints(&f) {
-                assert!(f.verdict.is_none());
-                let gate = q.grid.gate_events().iter().find(|e| e.slot == 1).unwrap();
-                let cast = q.state.items.casts.last().unwrap();
-                assert_eq!(cast.target, 1);
-                prompts.push((gate.pass.gate, name, cast.item));
-            }
-            if let Some(v) = f.verdict {
-                assert_eq!(v.passed, who == 2);
-                assert_eq!(f.driver.finish_ms.is_some(), who == 1);
-                if who == 2 {
-                    assert!(q.grid.frames().iter().all(|d| d.continuous_distance > 0.));
-                }
-                let winner = q.grid.finishers().first().unwrap();
-                assert_eq!(winner.slot as u64, who - 1);
-                assert_eq!(winner.rank, Some(1));
-                break;
-            }
-        }
-        assert_eq!(emp, who == 2);
-        if who == 2 {
-            assert_eq!(
-                prompts,
-                [
-                    (4, "아이템_날개", Item::TimeBomb),
-                    (12, "아이템_우주선날림", Item::Ufo)
-                ]
-            );
-        } else {
-            assert!(prompts.is_empty());
-        }
-        assert_eq!(s.verdict().map(|v| v.passed), Some(who == 2));
-        assert_eq!(s.progress().completion_ms(s.course()).is_some(), who == 2);
-        eprintln!(
-            "{:?} team winner={who} {:?}",
-            s.course().legacy_pack,
-            s.verdict()
-        );
-    }
-    retry(s)
-}
-
 #[test]
 #[ignore = "requires three classic CN school packs"]
 fn classic_driving() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
     for version in [1141, 1243, 1616] {
         let data = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
-        for id in [6, 7, 11] {
+        let team = list(data.as_ref())?
+            .into_iter()
+            .find(|c| c.key == Id::School(11))
+            .unwrap();
+        assert_eq!(team.kind, Kind::Unsupported, "P{version}");
+        assert_eq!(
+            Session::enter(data.as_ref(), dir.path(), team.key, "solid5", "bazzi")
+                .err()
+                .as_deref(),
+            Some("Unsupported course objective"),
+            "P{version}"
+        );
+        for id in [6, 7] {
             let mut s =
                 Session::enter(data.as_ref(), dir.path(), Id::School(id), "solid5", "bazzi")?;
             assert_eq!(s.progress().completion_ms(s.course()), None);
             match id {
                 6 => escape(&mut s)?,
                 7 => shield(&mut s)?,
-                11 => team(&mut s)?,
                 _ => unreachable!(),
             }
             assert!(Progress::read(dir.path())

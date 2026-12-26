@@ -489,7 +489,7 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                 .iter()
                 .filter(|c| c.kind != Kind::Unsupported)
                 .count(),
-            14
+            13
         );
         for step in 0..19 {
             let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
@@ -503,12 +503,18 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                     6 => Kind::Items(Exercise::Escape),
                     7 => Kind::Items(Exercise::Shield),
                     9 => Kind::ChangeItem,
-                    11 => Kind::Items(Exercise::Team),
-                    _ => Kind::Unsupported,
+                    1 | 3 | 5 | 8 | 10 | 11 => Kind::Unsupported,
+                    _ => unreachable!(),
                 }
             );
             if course.kind == Kind::Unsupported {
-                assert!(Session::enter(&data, dir.path(), course.key, "solid5", "bazzi").is_err());
+                assert_eq!(
+                    Session::enter(&data, dir.path(), course.key, "solid5", "bazzi")
+                        .err()
+                        .as_deref(),
+                    Some("Unsupported course objective"),
+                    "P{version} lesson {step}"
+                );
                 continue;
             }
             let mut session = Session::enter(&data, dir.path(), course.key, "solid5", "bazzi")?;
