@@ -601,4 +601,81 @@ mod board_tests {
             .iter()
             .any(|patch| { patch.node == 21 && patch.kind == AttributeKind::TextColor2 }));
     }
+
+    #[test]
+    fn eight_seat_overtake_reorders_rows_and_digits_in_one_frame() {
+        let board = Board {
+            rows: (0..8)
+                .map(|slot| Binding {
+                    id: slot.to_string(),
+                    height: 18.,
+                    row: 100 + slot,
+                    rank: Some(200 + slot),
+                    name: Some(300 + slot),
+                    name_text: Some(format!("Driver {slot}")),
+                    marker: None,
+                })
+                .collect(),
+            gap: 2.,
+        };
+        let mut layout = BoardLayout::live();
+        let start: Vec<_> = (0..8)
+            .map(|slot| Row {
+                rank: f64::from(slot + 1),
+                finished: false,
+                out: false,
+            })
+            .collect();
+        let first = board
+            .plan_ranked(&mut layout, &start, false, 100., false)
+            .unwrap();
+        assert_eq!(first.motions.len(), 8);
+        assert_eq!(
+            first
+                .patches
+                .iter()
+                .filter(|patch| patch.kind == AttributeKind::Text)
+                .count(),
+            16
+        );
+
+        let overtaken: Vec<_> = (0..8)
+            .map(|slot| Row {
+                rank: f64::from(8 - slot),
+                finished: false,
+                out: false,
+            })
+            .collect();
+        let frame = board
+            .plan_ranked(&mut layout, &overtaken, false, 116., false)
+            .unwrap();
+        assert_eq!(frame.motions.len(), 8);
+        assert_eq!(
+            frame
+                .patches
+                .iter()
+                .filter(|patch| patch.kind == AttributeKind::Text)
+                .count(),
+            8
+        );
+        for slot in 0..8 {
+            let rank = frame
+                .patches
+                .iter()
+                .find(|patch| patch.node == 200 + slot)
+                .expect("rank text patch");
+            assert_eq!(rank.value, (8 - slot).to_string());
+        }
+        assert!(!frame
+            .patches
+            .iter()
+            .any(|patch| { board.rows.iter().any(|row| row.name == Some(patch.node)) }));
+        for (slot, row) in board.rows.iter().enumerate() {
+            assert_eq!(layout.y[slot], (7 - slot) as f64 * 20.);
+            assert_eq!(
+                row.name_text.as_deref(),
+                Some(format!("Driver {slot}").as_str())
+            );
+        }
+    }
 }
