@@ -83,14 +83,15 @@ pub(crate) fn root(client: &Client<'_>) -> String {
 }
 
 // A step's menu metadata can omit difficulties. Read the selected definition.
-fn definition_kind(step: &Value) -> Option<&'static str> {
-    match attr(step, "type") {
-        Some("1" | "3" | "15") => None,
-        Some("31") => Some("knockout"),
-        Some("32") => Some("checkPoint"),
-        Some("34" | "35") => Some("aiKart"),
+fn definition_kind(step: &Value) -> Result<Option<&'static str>, String> {
+    // A drive definition alone cannot distinguish StayZone from TimeAttack.
+    Ok(match required(step, "type")? {
+        "1" | "3" | "15" => None,
+        "31" => Some("knockout"),
+        "32" => Some("checkPoint"),
+        "34" | "35" => Some("aiKart"),
         _ => Some("drive"),
-    }
+    })
 }
 
 fn game_speed(doc: &Value) -> Option<&str> {
@@ -646,7 +647,7 @@ impl RacePack {
         let node = rows(&steps, "Step")
             .find(|r| attr(r, "id") == Some(step))
             .ok_or("story step missing")?;
-        let path = definition_kind(node).ok_or_else(|| admission::multiplayer(chapter, step))?;
+        let path = definition_kind(node)?.ok_or_else(|| admission::multiplayer(chapter, step))?;
         let stage = token(required(node, "readyStage")?)?;
         let folder = format!("{base}/{stage}");
         let drive = document(c, &format!("{folder}/{path}.bml"))?;
@@ -1042,12 +1043,24 @@ mod tests {
             ("15", None),
             ("31", Some("knockout")),
             ("35", Some("aiKart")),
+            ("37", Some("drive")),
         ] {
             assert_eq!(
                 definition_kind(&json!({"attributes":[{"name":"type","value":kind}]})),
-                expected
+                Ok(expected)
             );
         }
+    }
+
+    #[test]
+    fn missing_step_type_cannot_default_to_a_drive_mission() {
+        let step = json!({"name":"Step","attributes":[
+            {"name":"id","value":"1"}, {"name":"readyStage","value":"stage"}
+        ]});
+        assert_eq!(
+            definition_kind(&step),
+            Err("story field type missing".into())
+        );
     }
 
     #[test]

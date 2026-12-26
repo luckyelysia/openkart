@@ -184,7 +184,7 @@ impl Checks {
             let mut admissions = Vec::new();
             let mut status = "missing_definition";
             let result = (|| -> Result<(), String> {
-                let Some(source) = definition_kind(step) else {
+                let Some(source) = definition_kind(step)? else {
                     status = "requires_multiplayer";
                     return Err(multiplayer(ch, id));
                 };
