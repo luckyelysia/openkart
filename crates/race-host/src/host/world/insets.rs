@@ -262,14 +262,22 @@ struct Stress {
     pose: Option<(InsetPose, [f64; 3])>,
     last: Option<u32>,
 }
-fn due(last: Option<u32>, now: u32) -> bool {
-    last.is_none_or(|t| now.saturating_sub(t) > 100)
+#[derive(Clone, Copy)]
+struct DrawClock {
+    now: u32,
+    zero_is_unset: bool,
 }
+impl DrawClock {
+    fn due(self, last: Option<u32>) -> bool {
+        last.is_none_or(|t| (self.zero_is_unset && t == 0) || self.now.saturating_sub(t) > 100)
+    }
+}
+
 impl Stress {
     fn plan(
         &mut self,
         enabled: bool,
-        now: u32,
+        clock: DrawClock,
         field: &Field,
         focus: usize,
     ) -> Option<(u32, bool)> {
@@ -277,8 +285,8 @@ impl Stress {
             *self = Self::default();
             return None;
         }
-        let age = self.tick(now, field, focus)?;
-        Some((age, due(self.last, now)))
+        let age = self.tick(clock.now, field, focus)?;
+        Some((age, clock.due(self.last)))
     }
     fn tick(&mut self, now: u32, field: &Field, focus: usize) -> Option<u32> {
         let target = rear_target(field, focus, &self.warning);
@@ -495,24 +503,31 @@ mod tests {
         assert_eq!(trailing(&field, 3), Some(2));
         field[5] = pose(6., 4.);
         assert_eq!(trailing(&field, 3), Some(5));
-        assert!(!due(Some(15), 115));
-        assert!(due(Some(15), 116));
     }
 
     #[test]
     fn disabling_mirror_cancels_both_pass_and_panel() {
         let mut stress = Stress::default();
+        let clock = |now| DrawClock {
+            now,
+            zero_is_unset: true,
+        };
         let mut field = [None; 8];
         field[4] = pose(0., 0.);
         field[1] = pose(0., 8.);
         assert!(VideoSettings::default().stress_mirror);
-        assert_eq!(stress.plan(true, 10, &field, 4), Some((0, true)));
+        assert_eq!(stress.plan(true, clock(10), &field, 4), Some((0, true)));
         stress.last = Some(10);
-        assert_eq!(stress.plan(true, 110, &field, 4), Some((100, false)));
-        assert_eq!(stress.plan(false, 111, &field, 4), None);
+        field[1] = pose(1., 8.);
+        assert_eq!(stress.plan(true, clock(109), &field, 4), Some((99, false)));
+        assert_eq!(stress.pose.unwrap().1[0], 0.);
+        assert_eq!(stress.plan(true, clock(110), &field, 4), Some((100, false)));
+        assert_eq!(stress.pose.unwrap().1[0], 1.);
+        assert_eq!(stress.plan(true, clock(111), &field, 4), Some((101, true)));
+        assert_eq!(stress.plan(false, clock(111), &field, 4), None);
         assert!(stress.pose.is_none());
-        assert_eq!(stress.plan(false, 500, &field, 4), None);
-        assert_eq!(stress.plan(true, 501, &field, 4), Some((0, true)));
+        assert_eq!(stress.plan(false, clock(500), &field, 4), None);
+        assert_eq!(stress.plan(true, clock(501), &field, 4), Some((0, true)));
     }
 
     #[test]
@@ -548,7 +563,13 @@ mod tests {
         assert_eq!(s.last, None);
     }
 
-    fn cue(serial: u64, item: Item, phase: &str, owner: usize, target: usize) -> PhaseEvent {
+    pub(super) fn cue(
+        serial: u64,
+        item: Item,
+        phase: &str,
+        owner: usize,
+        target: usize,
+    ) -> PhaseEvent {
         PhaseEvent {
             cloud_ms: None,
             anchor: None,

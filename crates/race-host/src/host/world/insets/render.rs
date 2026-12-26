@@ -113,6 +113,21 @@ impl WarningPanel {
 }
 
 impl Window {
+    fn cut_camera(
+        &mut self,
+        start: u32,
+        serial: u64,
+        lens: InsetShot,
+        clock: DrawClock,
+    ) -> Option<&mut InsetCamera> {
+        if self.started != Some((start, serial)) {
+            self.started = Some((start, serial));
+            self.last = None;
+            self.camera = Some(InsetCamera::new(lens));
+        }
+        self.camera.as_mut().filter(|_| clock.due(self.last))
+    }
+
     pub(super) fn dispose(&mut self, renderer: &mut BevyRenderer) {
         for (_, panel) in self.panels.drain(..) {
             let _ = renderer.remove_view(panel.view);
@@ -270,6 +285,10 @@ impl WorldScene {
             return Ok(());
         }
         let (field, winner) = drivers;
+        let clock = DrawClock {
+            now,
+            zero_is_unset: client.is_p3563(),
+        };
         pip.cuts.results(now, winner);
         let mut f = Frame {
             renderer,
@@ -299,20 +318,11 @@ impl WorldScene {
                 w.started = None;
                 continue;
             };
-            let identity = (start, pip.cuts.serials[index]);
-            if w.started != Some(identity) {
-                w.started = Some(identity);
-                w.last = None;
-                w.camera = Some(InsetCamera::new(shot.lens));
-            }
-            let camera = if due(w.last, now) {
+            let camera = if let Some(camera) =
+                w.cut_camera(start, pip.cuts.serials[index], shot.lens, clock)
+            {
                 pip.passes += 1;
-                Some(
-                    w.camera
-                        .as_mut()
-                        .unwrap()
-                        .sample(f.renderer, now, pose, [0.; 3])?,
-                )
+                Some(camera.sample(f.renderer, now, pose, [0.; 3])?)
             } else {
                 None
             };
@@ -321,7 +331,7 @@ impl WorldScene {
         let stress = &mut pip.stress;
         if let Some((age, refresh)) = stress.plan(
             self.video.stress_mirror && obs.phase == 2,
-            now,
+            clock,
             &field,
             focus,
         ) {
@@ -383,5 +393,53 @@ impl Insets {
         for draw in draws {
             commands.extend(draw);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_hits_restart_even_with_the_same_subject_and_start_time() {
+        let mut window = Window::default();
+        let mut cuts = Cuts::default();
+        let mut view = ItemView {
+            now: 100,
+            ..Default::default()
+        };
+        let hit = |serial| super::super::tests::cue(serial, Item::Banana, "hit", 2, 1);
+        let clock = |now| DrawClock {
+            now,
+            zero_is_unset: true,
+        };
+        let refresh = |w: &mut Window, c: &Cuts, now| {
+            let (shot, start) = c.windows[LEFT].unwrap();
+            assert_eq!(shot, Shot::follow(1));
+            w.cut_camera(start, c.serials[LEFT], shot.lens, clock(now))
+                .is_some()
+        };
+        view.cues.push(hit(1));
+        cuts.observe(&view, 2, 500);
+        assert!(refresh(&mut window, &cuts, 500));
+        window.last = Some(500);
+        cuts.observe(&view, 2, 500);
+        assert!(!refresh(&mut window, &cuts, 500));
+        view.cues.push(hit(2));
+        cuts.observe(&view, 2, 500);
+        assert!(refresh(&mut window, &cuts, 500));
+        assert_eq!(window.started, Some((500, 2)));
+        assert_eq!(window.last, None);
+        window.last = Some(500);
+        for elapsed in [99, 100, 101] {
+            cuts.observe(&view, 2, 500 + elapsed);
+            assert_eq!(refresh(&mut window, &cuts, 500 + elapsed), elapsed == 101);
+        }
+        assert!(clock(1).due(Some(0)));
+        assert!(!DrawClock {
+            now: 1,
+            zero_is_unset: false
+        }
+        .due(Some(0)));
     }
 }

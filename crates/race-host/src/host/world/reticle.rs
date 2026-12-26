@@ -10,8 +10,18 @@ struct Target {
     score: Option<f32>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Profile {
+    P872,
+    P3563,
+    #[default]
+    Other,
+}
+
 #[derive(Default)]
 pub(super) struct Reticle {
+    profile: Profile,
+    kart_aim: bool,
     images: [Option<u32>; 3],
     aiming: bool,
     threatened: bool,
@@ -37,6 +47,13 @@ fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> boo
 
 impl Reticle {
     pub(super) fn load(&mut self, renderer: &mut BevyRenderer, client: &mut Client<'_>) {
+        self.profile = if client.is_p872() {
+            Profile::P872
+        } else if client.is_p3563() {
+            Profile::P3563
+        } else {
+            Profile::Other
+        };
         for (image, suffix) in self.images.iter_mut().zip(['a', 'b', 'c']) {
             let path = format!("item/common/crosshair{suffix}.png");
             let mut load = || {
@@ -62,6 +79,7 @@ impl Reticle {
     pub(super) fn reset(&mut self) {
         *self = Self {
             images: self.images,
+            profile: self.profile,
             ..Default::default()
         };
     }
@@ -72,6 +90,7 @@ impl Reticle {
         }
         self.threatened = rocket_lock(&items.view, items.focus);
         self.aiming = items.view.aim(items.focus).is_some();
+        self.kart_aim = self.profile != Profile::Other && items.targets.is_empty();
         self.targets = [&items.view.aims, &items.view.secondary_aims].map(|aims| {
             let (i, score) = match *aims.get(items.focus)? {
                 Aim::Tracking(i, bits) => (i, Some(f32::from_bits(bits))),
@@ -81,10 +100,15 @@ impl Reticle {
             if i == items.focus || items.view.hidden(items.focus, i) {
                 return None;
             }
-            Some(Target {
-                position: *items.positions.get(i)?,
-                score,
-            })
+            let mut position = *items.positions.get(i)?;
+            if self.kart_aim {
+                // The target's rear and up columns are in client coordinates.
+                let m = items.poses.get(i)?;
+                let rear = [m[4], m[6], -m[5]];
+                let up = [m[8], m[10], -m[9]];
+                position = std::array::from_fn(|j| position[j] + 2. * rear[j] + 1.5 * up[j]);
+            }
+            Some(Target { position, score })
         });
         self.now = now;
     }
@@ -99,20 +123,25 @@ impl Reticle {
         size: [u32; 2],
         scale_factor: f64,
     ) -> [Option<Sprite>; 3] {
-        // P872 projects both endpoints with the local kart's offset.
-        // Apply it in world space before the perspective divide.
-        let anchor =
-            |p: [f64; 3]| std::array::from_fn(|i| p[i] + (1.5 * obs.up[i] - 2. * obs.forward[i]));
-        let origin = anchor(obs.position);
-        let [primary, secondary] = self.targets.map(|target| {
-            target.map(|t| Target {
-                position: anchor(t.position),
-                ..t
+        // Search starts in front of the shooter. An incoming warning is
+        // centered behind the victim, even while that victim is also aiming.
+        let anchor = |p: [f64; 3], distance: f64| {
+            std::array::from_fn(|i| p[i] + distance * obs.forward[i] + 1.5 * obs.up[i])
+        };
+        let origin = anchor(obs.position, if self.kart_aim { 2. } else { -2. });
+        let [primary, secondary] = if self.kart_aim {
+            self.targets
+        } else {
+            self.targets.map(|t| {
+                t.map(|t| Target {
+                    position: anchor(t.position, -2.),
+                    ..t
+                })
             })
-        });
+        };
         let incoming = self
             .threatened
-            .then(|| self.alert(origin, camera, size))
+            .then(|| self.alert(anchor(obs.position, -2.), camera, size))
             .flatten();
         let own = self
             .aiming
@@ -130,6 +159,23 @@ impl Reticle {
             })
         })
     }
+    fn angle(&self) -> f64 {
+        let degrees = (self.now / 20) % 360;
+        let half_turn = 3.141592025756836;
+        match self.profile {
+            Profile::P3563 => f64::from(degrees as f32 * half_turn as f32 / 180.),
+            Profile::P872 => f64::from((f64::from(degrees) * half_turn / 180.) as f32),
+            Profile::Other => f64::from(degrees) * half_turn / 180.,
+        }
+    }
+    fn pulse(&self, base: f64) -> f64 {
+        let elapsed = self.now % 200;
+        match self.profile {
+            Profile::P3563 => f64::from(base as f32 + elapsed as f32 * 64. / 200.),
+            Profile::P872 => f64::from((base + f64::from(elapsed) * 64. / 200.) as f32),
+            Profile::Other => base + f64::from(elapsed) * 64. / 200.,
+        }
+    }
     fn alert(
         &self,
         origin: [f64; 3],
@@ -145,9 +191,13 @@ impl Reticle {
         Some(Sprite {
             image: self.images[2]?,
             center: [w * 0.5 + q.position[0], h * 0.5 - q.position[1]],
-            size: 192. + f64::from(self.now % 200) * 64. / 200.,
+            size: self.pulse(192.),
             screen,
-            angle: f64::from((self.now / 20) % 360).to_radians(),
+            angle: if self.profile == Profile::Other {
+                f64::from((self.now / 20) % 360).to_radians()
+            } else {
+                self.angle()
+            },
         })
     }
     fn sprite(
@@ -172,21 +222,36 @@ impl Reticle {
                 score: Some(score),
             }) => {
                 let end = point(position, 1)?;
-                let blend = f64::from((score - 0.1) / 0.9);
+                // P872 stores the ratio after division. P3563 rounds each
+                // operation, including the square root used by the diameter.
+                let (blend, diameter) = match self.profile {
+                    Profile::P872 => {
+                        let t =
+                            ((f64::from(score) - f64::from(0.1_f32)) / f64::from(0.9_f32)) as f32;
+                        (
+                            f64::from(t),
+                            f64::from((128. + 128. * f64::from(t).sqrt()) as f32),
+                        )
+                    }
+                    Profile::P3563 => {
+                        let t = (score - 0.1) / 0.9;
+                        (f64::from(t), f64::from(128. + 128. * t.sqrt()))
+                    }
+                    Profile::Other => {
+                        let t = f64::from((score - 0.1) / 0.9);
+                        (t, 128. + 128. * t.sqrt())
+                    }
+                };
                 (
                     1,
                     std::array::from_fn(|i| end[i] + (start[i] - end[i]) * blend),
-                    128. + 128. * blend.sqrt(),
+                    diameter,
                 )
             }
             Some(Target {
                 position,
                 score: None,
-            }) => (
-                2,
-                point(position, 2)?,
-                64. + f64::from(self.now % 200) * 64. / 200.,
-            ),
+            }) => (2, point(position, 2)?, self.pulse(64.)),
         };
         Some(Sprite {
             // Each texture carries its own phase color. Loading reports missing assets.
@@ -194,8 +259,7 @@ impl Reticle {
             center,
             size,
             screen,
-            // P872 uses this half-turn constant. Framebuffer Y increases downwards.
-            angle: f64::from((self.now / 20) % 360) * 3.141592025756836 / 180.,
+            angle: self.angle(),
         })
     }
 }
@@ -230,7 +294,10 @@ mod tests {
     // Geometry and phase selection only. No paired native frames are available.
     fn held_rocket_frames(
         viewport: [u32; 2],
+        scale: u32,
+        profile: Profile,
         images: [u32; 3],
+        times: impl Iterator<Item = u32> + Clone,
         mut check: impl FnMut(&Sprite, usize, [f64; 2]),
     ) -> Result<(), String> {
         use openkart_race_engine::race_camera_binding::race_camera_projection;
@@ -244,6 +311,7 @@ mod tests {
         game.cars[0].slot = Some(Item::Rocket);
         let mut items = crate::item_media::ItemMedia::default();
         let mut reticle = Reticle {
+            profile,
             images: images.map(Some),
             ..Default::default()
         };
@@ -300,7 +368,8 @@ mod tests {
                 };
                 // Look down +Z from 12 units behind the focused kart. The
                 // half-turn around Y reverses screen X. At 90 degrees vertical
-                // FOV the focal length is h/2 and anchor depths are 10 and 110.
+                // FOV the focal length is h/2. Search is ahead of the shooter,
+                // whereas both red markers sit behind their respective karts.
                 let eye = [px, 4.8, pz - 12., 0., 1., 0., 0., 90., 1., 500.];
                 let projection = race_camera_projection(&eye, &[w, h])
                     .map_err(msg)?
@@ -310,18 +379,16 @@ mod tests {
                 view[0] = -1.;
                 view[10] = -1.;
                 view[12..15].copy_from_slice(&[eye[0], -eye[1], eye[2]]);
-                let local = [w / 2., h / 2. + h * 0.165];
+                let local = [w / 2., h / 2. + h * 1.65 / 14.];
+                let victim = [w / 2., h / 2. + h * 0.165];
                 let target = [w / 2. - h * x / 220., h / 2. + h * 0.015];
                 // Freeze each legal simulation snapshot and sample the independent draw clock.
-                for (now, pulse, degrees) in [
-                    (0, 0., 0.),
-                    (100, 32., 5.),
-                    (199, 63.68, 9.),
-                    (200, 0., 10.),
-                ] {
+                for now in times.clone() {
+                    let pulse = f64::from(now % 200) * 0.32;
+                    let degrees = f64::from((now % 7200) / 20);
                     reticle.update(&items, now);
                     let [alert, own, second] =
-                        reticle.project(&obs, (view, projection), viewport, 1.);
+                        reticle.project(&obs, (view, projection), viewport, f64::from(scale));
                     assert!(second.is_none());
                     let (sprite, phase, center, size) = if focus == 1 {
                         assert!(own.is_none());
@@ -329,7 +396,7 @@ mod tests {
                             assert!(alert.is_none());
                             continue;
                         }
-                        (alert.unwrap(), 2, local, 192. + pulse)
+                        (alert.unwrap(), 2, victim, 192. + pulse)
                     } else {
                         assert!(alert.is_none());
                         let (phase, center, size) = match expected {
@@ -348,9 +415,15 @@ mod tests {
                         (own.unwrap(), phase, center, size)
                     };
                     assert_eq!(sprite.image, images[phase]);
-                    assert!((sprite.size - size).abs() < 1e-4);
-                    assert!((sprite.angle.to_degrees() - degrees).abs() < 1e-5);
-                    assert_eq!(sprite.center.map(f64::round), center.map(f64::round));
+                    assert!((sprite.size - size * f64::from(scale)).abs() < 1e-4);
+                    let angle = match profile {
+                        Profile::P3563 => degrees as f32 * f32::from_bits(0x40490fd8) / 180.,
+                        _ => (degrees * 3.141592025756836 / 180.) as f32,
+                    };
+                    assert_eq!(sprite.angle, f64::from(angle));
+                    for (actual, expected) in sprite.center.into_iter().zip(center) {
+                        assert!((actual - expected).abs() < 1e-4, "{actual} vs {expected}");
+                    }
                     check(&sprite, phase, center);
                 }
             }
@@ -360,8 +433,20 @@ mod tests {
 
     #[test]
     fn held_rocket_projects_valid_tick_snapshots() -> Result<(), String> {
-        for viewport in VIEWPORTS {
-            held_rocket_frames(viewport, [11, 12, 13], |_, _, _| {})?;
+        for profile in [Profile::P872, Profile::P3563] {
+            for logical in VIEWPORTS {
+                for scale in [1, 2] {
+                    let viewport = logical.map(|n| n * scale);
+                    held_rocket_frames(
+                        viewport,
+                        scale,
+                        profile,
+                        [11, 12, 13],
+                        0..=7200,
+                        |_, _, _| {},
+                    )?;
+                }
+            }
         }
         Ok(())
     }
@@ -371,7 +456,7 @@ mod tests {
     fn held_rocket_offscreen_centers_and_phase_colors() -> Result<(), String> {
         use openkart_race_engine::race_frame_presentation::FramePass;
 
-        // Solid test textures make the coverage centroid independent of artwork.
+        // Solid test textures make the covered samples independent of artwork.
         let colors = [[0, 255, 0, 255], [255, 128, 0, 255], [255, 0, 0, 255]];
         let flags = [1001, 1001, 1006, 1006];
         let mut gpu =
@@ -381,43 +466,166 @@ mod tests {
             let target = gpu
                 .port_image(width, height, &flags, &[], true)
                 .map_err(msg)?;
-            held_rocket_frames(viewport, images, |sprite, phase, center| {
-                let mut commands = FramePass::Clear
-                    .port_row(target, 0, viewport)
-                    .unwrap()
-                    .to_vec();
-                let mut bytes = vec![0; 256];
-                sprite.append(target, &mut commands, &mut bytes);
-                gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
-                    .unwrap();
-                let (size, pixels) = gpu.read_presented_rgba(target).unwrap();
-                assert_eq!(size, viewport);
-                let mut sum = [0_u64; 2];
-                let mut count = 0;
-                for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-                    if pixel[..3] == [0; 3] {
-                        continue;
+            held_rocket_frames(
+                viewport,
+                1,
+                Profile::P3563,
+                images,
+                [0, 19, 20, 100, 199, 200, 7199, 7200].into_iter(),
+                |sprite, phase, center| {
+                    let mut commands = FramePass::Clear
+                        .port_row(target, 0, viewport)
+                        .unwrap()
+                        .to_vec();
+                    let mut bytes = vec![0; 256];
+                    sprite.append(target, &mut commands, &mut bytes);
+                    gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
+                        .unwrap();
+                    let (size, pixels) = gpu.read_presented_rgba(target).unwrap();
+                    assert_eq!(size, viewport);
+                    let (sin, cos) = sprite.angle.sin_cos();
+                    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+                        let x = (i % width as usize) as f64 + 0.5 - center[0];
+                        let y = (i / width as usize) as f64 + 0.5 - center[1];
+                        let distance = (x * cos + y * sin).abs().max((y * cos - x * sin).abs());
+                        let edge = distance - sprite.size * 0.5;
+                        let covered = pixel[..3] != [0; 3];
+                        // Rasterization snaps vertices to a subpixel grid. Test
+                        // every sample except the two 1/256 px units at the edge.
+                        // Rounding the centroid instead loses half-pixel centers.
+                        if edge.abs() > 2. / 256. {
+                            assert_eq!(covered, edge < 0., "{viewport:?} phase {phase} at {x},{y}");
+                        }
+                        if covered {
+                            assert_eq!(pixel, colors[phase]);
+                        }
                     }
-                    assert_eq!(pixel, colors[phase]);
-                    sum[0] += i as u64 % u64::from(width);
-                    sum[1] += i as u64 / u64::from(width);
-                    count += 1;
-                }
-                assert!(count > 0);
-                let actual = sum.map(|v| v as f64 / count as f64 + 0.5);
-                assert_eq!(
-                    actual.map(f64::round),
-                    center.map(f64::round),
-                    "{viewport:?} phase {phase}: {actual:?} vs {center:?}"
-                );
-            })?;
+                },
+            )?;
             gpu.port_remove(2, target).map_err(msg)?;
         }
         Ok(())
     }
 
     #[test]
-    fn magnet_uses_local_offset_even_when_target_faces_across_the_track() {
+    #[ignore = "requires both CN data packs and an isolated desktop GPU process"]
+    fn pack_reticles_render_each_phase_and_clear_on_spectating() -> Result<(), String> {
+        use openkart_race_engine::race_frame_presentation::FramePass;
+        use openkart_rules::item_presentation::identity_mat4;
+
+        let mut gpu =
+            pollster::block_on(BevyRenderer::offscreen([2560, 1440], true)).map_err(msg)?;
+        let obs = FrameObservation {
+            position: [0., -1.5, 0.],
+            forward: [0., 0., 1.],
+            up: [0., 1., 0.],
+            ..Default::default()
+        };
+        let mut items = crate::item_media::ItemMedia::default();
+        items.positions = vec![obs.position, [-5., -1.5, 20.], [5., -1.5, 20.]];
+        items.poses = vec![identity_mat4(); 3];
+        let mut projection = identity_mat4();
+        projection[0] = 0.1;
+        projection[5] = 0.1;
+        projection[10] = 0.01;
+        for (key, profile) in [
+            ("OPENKART_TEST_P872_DATA", Profile::P872),
+            ("OPENKART_TEST_P3563_DATA", Profile::P3563),
+        ] {
+            let data = std::env::var_os(key).ok_or(key)?;
+            let mut client =
+                Client::open_with_region(std::path::Path::new(&data), crate::Region::Cn)?;
+            let mut reticle = Reticle::default();
+            reticle.load(&mut gpu, &mut client);
+            assert!(reticle.profile == profile && reticle.images.iter().all(Option::is_some));
+            for logical in VIEWPORTS {
+                for scale in [1, 2] {
+                    let size @ [width, height] = logical.map(|n| n * scale);
+                    let target = gpu
+                        .port_image(width, height, &[1001, 1001, 1006, 1006], &[], true)
+                        .map_err(msg)?;
+                    use Aim::*;
+                    // Distinct left/right targets, then a victim warning and a
+                    // switch to an observer while both locks remain in the feed.
+                    for (aim, second, victim, spectator, centers) in [
+                        (Seeking, Idle, false, false, &[4][..]),
+                        (Tracking(1, 0.55f32.to_bits()), Idle, false, false, &[3]),
+                        (Locked(1), Idle, false, false, &[2]),
+                        (Locked(1), Locked(2), false, false, &[2, 6]),
+                        (Idle, Idle, true, false, &[4]),
+                        (Locked(1), Locked(2), true, true, &[]),
+                    ] {
+                        items.spectator = spectator;
+                        items.view.aims[0] = aim;
+                        items.view.secondary_aims[0] = second;
+                        items.view.aims[1] = if victim { Locked(0) } else { Idle };
+                        items.view.aiming_rockets = u8::from(aim != Idle) | (u8::from(victim) << 1);
+                        reticle.update(&items, 100);
+                        let sprites = reticle.project(
+                            &obs,
+                            (identity_mat4(), projection),
+                            size,
+                            f64::from(scale),
+                        );
+                        let mut commands =
+                            FramePass::Clear.port_row(target, 0, size).unwrap().to_vec();
+                        let mut bytes = vec![0; 256];
+                        assert_eq!(sprites.iter().flatten().count(), centers.len());
+                        for (s, &eighths) in sprites.iter().flatten().zip(centers) {
+                            let x = f64::from(width) * f64::from(eighths) / 8.;
+                            assert!((s.center[0] - x).abs() < 1e-4);
+                            assert_eq!(s.center[1], f64::from(height) / 2.);
+                            let diameter = match aim {
+                                Seeking => 256.,
+                                Tracking(..) => 128. * (1. + 0.5_f64.sqrt()),
+                                Locked(_) => 96.,
+                                Idle => 224.,
+                            };
+                            assert!((s.size - diameter * f64::from(scale)).abs() < 1e-4);
+                            s.append(target, &mut commands, &mut bytes);
+                        }
+                        gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
+                            .map_err(msg)?;
+                        let (actual, pixels) = gpu.read_presented_rgba(target).map_err(msg)?;
+                        assert_eq!(actual, size);
+                        // Check the artwork's dominant colors, not a comparison
+                        // against an original-client framebuffer.
+                        let mut colors = [[0usize; 3]; 2];
+                        for (i, p) in pixels.chunks_exact(4).enumerate() {
+                            let [r, g, b] = [p[0], p[1], p[2]];
+                            if spectator {
+                                assert_eq!([r, g, b], [0; 3]);
+                                continue;
+                            }
+                            let side = (i % width as usize) * 2 / width as usize;
+                            colors[side][0] += usize::from(g > r && g > b);
+                            colors[side][1] += usize::from(r > g && g > b && g > 32);
+                            colors[side][2] += usize::from(r > 128 && g < 32 && b < 32);
+                        }
+                        let phase = match aim {
+                            Seeking => 0,
+                            Tracking(..) => 1,
+                            _ => 2,
+                        };
+                        for &x in centers {
+                            let side = usize::from(x >= 4);
+                            let counts = colors[side];
+                            assert!(
+                                counts[phase] * 2 > counts.iter().sum::<usize>(),
+                                "{key} {size:?} {aim:?} {counts:?}"
+                            );
+                        }
+                    }
+                    gpu.port_remove(2, target).map_err(msg)?;
+                }
+            }
+            reticle.dispose(&mut gpu);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn magnet_projects_each_kart_in_its_own_basis() {
         let obs = FrameObservation {
             position: [0.; 3],
             forward: [1., 0., 0.],
@@ -434,23 +642,25 @@ mod tests {
             projection[i] = 0.1;
         }
         let mut r = Reticle {
+            profile: Profile::P872,
             images: [Some(11), Some(12), Some(13)],
             ..Default::default()
         };
         let mut worst = [0_f64; 3];
         for (now, locked, degrees) in [(0, 64., 0.), (100, 96., 5.), (199, 127.68, 9.)] {
             // At 40 px/unit horizontally and 30 vertically, both origins
-            // move 80 px left and 45 px up. Score 0.6625 blends 5/8 toward local.
+            // move 45 px up. Only the shooter moves 80 px to the right.
+            // Score 0.6625 blends 5/8 toward local.
             for (aim, image, x, y, size) in [
-                (Aim::Seeking, 11, 320., 255., 256.),
+                (Aim::Seeking, 11, 480., 255., 256.),
                 (
                     Aim::Tracking(1, 0.6625f32.to_bits()),
                     12,
-                    410.,
+                    540.,
                     232.5,
                     128. + 128. * 0.625_f64.sqrt(),
                 ),
-                (Aim::Locked(1), 13, 560., 195., locked),
+                (Aim::Locked(1), 13, 640., 195., locked),
             ] {
                 items.view.aims[0] = aim;
                 r.update(&items, now);
@@ -461,7 +671,7 @@ mod tests {
                 assert_eq!(s.image, image);
                 assert!((s.angle - degrees * 3.141592025756836 / 180.).abs() < 1e-7);
                 let error = (s.center[0] - x).hypot(s.center[1] - y);
-                assert!((s.size - size).abs() < 1e-6);
+                assert_eq!(s.size as f32, size as f32);
                 let index = (image - 11) as usize;
                 worst[index] = worst[index].max(error);
             }
@@ -552,6 +762,7 @@ mod tests {
         view.aims[0] = Aim::Idle;
         assert!(!rocket_lock(&view, 2));
         let r = Reticle {
+            profile: Profile::P3563,
             images: [None, None, Some(13)],
             now: 100,
             ..Default::default()
@@ -562,7 +773,7 @@ mod tests {
             (alert.image, alert.size, alert.center),
             (13, 224., [400., 300.])
         );
-        assert_eq!(alert.angle, 5f64.to_radians());
+        assert_eq!(alert.angle as f32, 0.087266445);
     }
 
     #[test]
