@@ -343,6 +343,107 @@ mod tests {
         }
     }
 
+    fn paired_sirens() -> ItemView {
+        let source = |owner, item, phase: &str, until| Visible {
+            cast: owner as u64,
+            item,
+            phase: phase.into(),
+            owner,
+            target: owner,
+            at: 10,
+            until,
+            flight: None,
+            ground: None,
+            from: [0.; 3],
+        };
+        ItemView {
+            now: 10,
+            active: vec![
+                source(1, Item::Siren, "use", 20),
+                source(2, Item::SirenShield, "siren", 30),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn siren_channels_sample_adjacent_distances_independently() {
+        let view = paired_sirens();
+        let mut frame = AudioFrame {
+            listener_right: [0.6, 0., 0.8],
+            ..Default::default()
+        };
+        // The first float above 2 still rounds to full gain. At 25 the
+        // intermediate f32 operations leave gain just below 0.2.
+        for (d, gain, directional) in [
+            (2_f32.next_down(), 1., false),
+            (2., 1., false),
+            (2_f32.next_up(), 1., false),
+            (2.5, 0.9826087, false),
+            (3_f32.next_down(), 0.9652174, false),
+            (3., 0.9652174, true),
+            (3_f32.next_up(), 0.96521735, true),
+            (25_f32.next_down(), 0.19999999, true),
+            (25., 0.19999993, true),
+        ] {
+            let d = f64::from(d);
+            frame.read_sirens(&view, &[[0.; 3], [d, 0., 0.], [0., 0., -d]]);
+            for (sample, dot) in frame.sirens.into_iter().zip([0.6, -0.8]) {
+                let (volume, pan) = sample.unwrap();
+                assert_eq!(volume, gain, "distance {d}");
+                let expected = if directional { dot } else { 0. };
+                assert!(
+                    (pan - expected).abs() <= f32::EPSILON,
+                    "distance {d}, pan {pan}"
+                );
+            }
+        }
+        let outside = f64::from(25_f32.next_up());
+        for (x, z, live) in [
+            (outside, 2., [None, Some((1., 0.))]),
+            (2., outside, [Some((1., 0.)), None]),
+        ] {
+            frame.read_sirens(&view, &[[0.; 3], [x, 0., 0.], [0., 0., -z]]);
+            assert_eq!(frame.sirens, live);
+        }
+    }
+
+    #[test]
+    fn sirens_follow_listener_and_right_axis_until_each_cast_expires() {
+        let mut view = paired_sirens();
+        let positions = [[0.; 3], [3., 0., 0.], [0., 4., 0.], [3., 4., 0.]];
+        let mut frame = AudioFrame {
+            listener_right: [1., 0., 0.],
+            ..Default::default()
+        };
+        let near = 0.9652174;
+        let far = 0.93043476;
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens, [Some((near, 1.)), Some((far, 0.))]);
+        frame.focus = 3;
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens, [Some((far, 0.)), Some((near, -1.))]);
+        frame.listener_right = [0.6, 0.8, 0.];
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens, [Some((far, -0.8)), Some((near, -0.6))]);
+        for first in 0..2 {
+            view.active[first].until = 20;
+            view.active[1 - first].until = 30;
+            let mut expected = [Some((far, -0.8)), Some((near, -0.6))];
+            for now in [19, 20, 29, 30] {
+                view.now = now;
+                if now == 20 {
+                    expected[first] = None;
+                }
+                if now == 30 {
+                    expected[1 - first] = None;
+                }
+                frame.read_sirens(&view, &positions);
+                assert_eq!(frame.sirens, expected, "first {first}, time {now}");
+            }
+        }
+    }
+
     #[test]
     fn magnet_tracks_only_live_locks_for_the_listener() {
         let mut view = ItemView {

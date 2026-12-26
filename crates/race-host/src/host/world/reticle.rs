@@ -683,6 +683,101 @@ mod tests {
     }
 
     #[test]
+    fn pitched_and_banked_karts_keep_their_own_anchors_when_locks_swap() {
+        use crate::item_media::{kart_pose, ItemMedia};
+        use openkart_rules::item_presentation::identity_mat4;
+
+        let car = |position, pitch: f64, roll: f64| {
+            let (sp, cp) = pitch.sin_cos();
+            let (sr, cr) = roll.sin_cos();
+            FrameObservation {
+                position,
+                forward: [0., sp, cp],
+                right: [cr, sr * cp, -sr * sp],
+                up: [-sr, cr * cp, -cr * sp],
+                ..Default::default()
+            }
+        };
+        let cars = [
+            car([-4., 1., 7.], 0.35, -0.45),
+            car([5., -1., 9.], -0.4, 0.55),
+            car([1., 0.5, 2.], 0.2, 0.25),
+        ];
+        let mut items = ItemMedia::default();
+        items.focus = 2;
+        items.positions = cars.iter().map(|c| c.position).collect();
+        items.poses = cars
+            .iter()
+            .map(|c| kart_pose(c.position, c.right, c.forward, c.up))
+            .collect();
+        items.view.aiming_rockets = 1;
+        items.view.aims[0] = Aim::Locked(2);
+        let mut projection = identity_mat4();
+        projection[0] = 0.125;
+        projection[5] = 0.2;
+        projection[10] = 0.05;
+        projection[11] = 0.0625;
+        let camera = (identity_mat4(), projection);
+
+        for profile in [Profile::P872, Profile::P3563] {
+            let mut reticle = Reticle {
+                profile,
+                images: [Some(1), Some(2), Some(3)],
+                ..Default::default()
+            };
+            for viewport in VIEWPORTS {
+                let [w, h] = viewport.map(f64::from);
+                // Project directly from the input basis, including depth in
+                // the perspective divide, without decoding the pose matrix.
+                let pixel = |seat: usize, offset: f64| {
+                    let c = &cars[seat];
+                    let [x, y, z] = std::array::from_fn(|i| {
+                        c.position[i] + offset * c.forward[i] + 1.5 * c.up[i]
+                    });
+                    let depth = 1. + z / 16.;
+                    [w * (0.5 + x / (16. * depth)), h * (0.5 - y / (10. * depth))]
+                };
+                for scale in [1., 2.] {
+                    let check = |s: &Sprite, center: [f64; 2], image, diameter| {
+                        assert_eq!(s.image, image);
+                        assert_eq!(s.size, diameter * scale);
+                        for (actual, expected) in s.center.into_iter().zip(center) {
+                            assert!(
+                                (actual - expected).abs() < 1e-9,
+                                "got {:?}, expected {center:?}",
+                                s.center
+                            );
+                        }
+                    };
+                    items.view.aims[2] = Aim::Seeking;
+                    items.view.secondary_aims[2] = Aim::Seeking;
+                    reticle.update(&items, 0);
+                    let [Some(alert), Some(search), None] =
+                        reticle.project(&cars[2], camera, viewport, scale)
+                    else {
+                        panic!("missing alert or shared search")
+                    };
+                    check(&alert, pixel(2, -2.), 3, 192.);
+                    check(&search, pixel(2, 2.), 1, 256.);
+                    for (a, b) in [(0, 1), (1, 0)] {
+                        items.view.aims[2] = Aim::Locked(a);
+                        items.view.secondary_aims[2] = Aim::Locked(b);
+                        reticle.update(&items, 0);
+                        let [Some(alert), Some(primary), Some(secondary)] =
+                            reticle.project(&cars[2], camera, viewport, scale)
+                        else {
+                            panic!("missing alert or lock")
+                        };
+                        check(&alert, pixel(2, -2.), 3, 192.);
+                        check(&primary, pixel(a, -2.), 3, 64.);
+                        check(&secondary, pixel(b, -2.), 3, 64.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reticle_turns_clockwise_in_screen_coordinates() {
         let r = Reticle {
             images: [Some(1), None, None],
