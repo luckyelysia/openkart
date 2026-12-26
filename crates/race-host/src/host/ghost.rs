@@ -1439,6 +1439,7 @@ fn standalone_export_never_replaces() {
     assert_eq!(fs::read(path).unwrap(), b"first");
 }
 
+#[cfg(test)]
 fn export_stamps(last_time: usize) -> Vec<f64> {
     let mut stamps = Vec::with_capacity((last_time + 1) * 9);
     for time in 0..=last_time {
@@ -1447,6 +1448,7 @@ fn export_stamps(last_time: usize) -> Vec<f64> {
     stamps
 }
 
+#[cfg(test)]
 fn export_test_competition() -> CompetitionIdentity {
     CompetitionIdentity::new(
         "p3553",
@@ -1516,7 +1518,13 @@ fn explicit_export_preserves_bytes_order_and_existing_file() {
         0., 0., 0., 0., 10000., 0., 0., 0., 0., 2., 0., 0., 0., 10000., 0., 0., 0., 0., 1., 0., 0.,
         0., 10000., 0., 0., 0., 0.,
     ];
-    let error = validate_export_timestamps(&descending).unwrap_err();
+    let error = export_recording_new(
+        &recorder,
+        &root.path().join("descending.ksv"),
+        400,
+        &descending,
+    )
+    .unwrap_err();
     assert!(error.contains("playback order"), "{error}");
 }
 
@@ -1524,18 +1532,42 @@ fn explicit_export_preserves_bytes_order_and_existing_file() {
 fn timestamp_overflow_does_not_block_personal_best_record() {
     let identity = export_test_competition();
     let root = tempfile::tempdir().unwrap();
+    let recorder = BestRecorder::new(identity.clone(), "village_R01");
+    let ghost_path = identity.path_in(root.path()).unwrap();
+    fs::create_dir_all(ghost_path.parent().unwrap()).unwrap();
+    let old_ghost = recorder
+        .encoded(
+            7_000,
+            &[
+                0., 0., 0., 0., 10000., 0., 0., 0., 0., 70., 70., 0., 0., 10000., 0., 0., 0., 0.,
+            ],
+        )
+        .unwrap();
+    fs::write(&ghost_path, &old_ghost).unwrap();
     let stamps = [
-        0., 0., 0., 0., 10000., 0., 0., 0., 0., 32768., 0., 0., 0., 10000., 0., 0., 0., 0.,
+        65536., 0., 0., 0., 10000., 0., 0., 0., 0., 65537., 0., 0., 0., 10000., 0., 0., 0., 0.,
     ];
 
-    let saved = BestRecorder::new(identity.clone(), "village_R01")
-        .save_in(root.path(), 3_276_800, Ok(stamps.to_vec()))
+    let saved = recorder
+        .save_in(root.path(), 6_000, Ok(stamps.to_vec()))
         .unwrap();
 
     assert!(saved.record_written);
     assert!(saved.new_record);
-    assert!(saved.ghost_error.is_some());
-    assert!(identity.load_best_record_in(root.path()).unwrap().is_some());
+    assert!(!saved.ghost_saved);
+    assert!(saved
+        .ghost_error
+        .as_deref()
+        .is_some_and(|error| error.contains("non-negative i16 range")));
+    assert_eq!(fs::read(ghost_path).unwrap(), old_ghost);
+    assert_eq!(
+        identity
+            .load_best_record_in(root.path())
+            .unwrap()
+            .unwrap()
+            .best_time_ms,
+        6_000
+    );
 }
 
 impl BestRecorder {
@@ -1744,6 +1776,7 @@ impl BestRecorder {
             if stamps.len() < 18 {
                 return Err("no complete KSV sample stream was available".into());
             }
+            validate_export_timestamps(&stamps)?;
             let encoded = self.encoded(best_time_ms, &stamps)?;
             replace_ghost_if_faster(&self.competition, root, &encoded, |src, dst| {
                 fs::rename(src, dst)
