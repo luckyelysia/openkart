@@ -126,8 +126,14 @@ pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, 
     let mut d = Definition::default();
     for profile in profiles {
         for (ph, row) in profile.stages(name) {
-            d.duration
-                .insert(ph, number(row, "life").unwrap_or_default());
+            let life = number(row, "life");
+            let duration = if ph == "escape" && matches!(item, Item::WaterBomb | Item::PrisonBomb) {
+                life.filter(|&ms| ms > 0)
+                    .ok_or_else(|| format!("{name}: missing or invalid escape life"))?
+            } else {
+                life.unwrap_or_default()
+            };
+            d.duration.insert(ph, duration);
             let size = || {
                 attr(row, "size")
                     .and_then(|s| s.parse().ok())
@@ -361,6 +367,33 @@ mod tests {
         assert_eq!((d.affect_ms, d.duration["waiting"]), (4000, 0));
         assert_eq!((d.life("escape"), d.life("post")), (500, 500));
         Ok(())
+    }
+
+    #[test]
+    fn bomb_escape_requires_positive_life() {
+        for name in ["waterBomb", "prisonBomb"] {
+            let load = |data: &Value| parse(name, &[Profile::new("waterBomb", 0, data)]);
+            let mut data = doc(&[
+                ("Use", "1000", ""),
+                ("Set", "1000", "10"),
+                ("Affect", "2000", ""),
+                ("AfterBoost", "0", ""),
+                ("EscapeAffect", "2000", ""),
+            ]);
+            assert_eq!(load(&data).unwrap().life("escape"), 2000);
+            for life in ["0", "", "-1", "1.5", "bad", "4294967296"] {
+                data["children"][4]["attributes"][1]["value"] = json!(life);
+                let error = load(&data).err().expect("invalid escape life accepted");
+                assert!(error.contains(name) && error.contains("escape"), "{error}");
+            }
+            data["children"][4]["attributes"]
+                .as_array_mut()
+                .unwrap()
+                .remove(1);
+            assert!(load(&data).err().unwrap().contains("escape"));
+            data["children"].as_array_mut().unwrap().pop();
+            assert!(load(&data).err().unwrap().contains("escape"));
+        }
     }
 
     #[test]

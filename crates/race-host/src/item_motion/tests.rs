@@ -257,6 +257,55 @@ fn pack_fly_hit_recovery_uses_the_attack_or_attached_bomb() -> Result<(), String
 }
 
 #[test]
+fn bomb_landing_windows_use_the_command_durations() {
+    use openkart_simulation::race_driver::Recovery;
+
+    let bank = Reactions {
+        after_boost_ms: Some(0),
+        ..Default::default()
+    };
+    for item in [Item::WaterBomb, Item::PrisonBomb] {
+        for (phase, motion, window) in [("hit", 2000, 0), ("escape", 600, 1400)] {
+            let ItemReaction::Hit {
+                at,
+                life_ms,
+                recovery: Some((duration, grades)),
+                ..
+            } = bank.command(item, phase, 5000, 2000)
+            else {
+                panic!("missing recovery for {item:?} {phase}");
+            };
+            assert_eq!((life_ms, duration, grades.late), (motion, window, Some(1)));
+            let mut recovery = Recovery::default();
+            recovery.start((at + life_ms).into(), duration.into(), at.into());
+            if phase == "escape" {
+                for landing in [7000., 7001.] {
+                    let mut sample = recovery.clone();
+                    sample.forward(landing);
+                    assert_eq!(sample.update(landing, true, 2000., true), landing == 7000.);
+                }
+            } else {
+                // A zero AfterBoost life allows a later first landing.
+                for (offset, accepted) in [
+                    (-2251., false),
+                    (-2250., true),
+                    (2100., true),
+                    (2101., false),
+                ] {
+                    let key = 10000. + offset;
+                    let mut sample = recovery.clone();
+                    if key > 10000. {
+                        assert!(!sample.update(10000., true, 2000., true));
+                    }
+                    sample.forward(key);
+                    assert_eq!(sample.update(key.max(10000.), true, 2000., true), accepted);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hit_recovery_requires_the_item_grade_and_a_full_hit() {
     let bank = Reactions {
         after_boost_ms: Some(0),

@@ -978,6 +978,24 @@ fn bomb_radius_includes_the_rounded_three_dimensional_boundary() -> Result<(), S
 }
 
 #[test]
+fn bomb_escape_requires_positive_duration() {
+    for item in [Item::WaterBomb, Item::PrisonBomb] {
+        let mut d = Definition {
+            use_ms: 1000,
+            affect_ms: 2000,
+            radius: 10.,
+            duration: BTreeMap::from([("use", 1000), ("set", 1000), ("hit", 2000)]),
+            ..Default::default()
+        };
+        assert!(d.validate(item).unwrap_err().contains("escape"));
+        d.duration.insert("escape", 0);
+        assert!(d.validate(item).unwrap_err().contains("escape"));
+        d.duration.insert("escape", 2000);
+        d.validate(item).unwrap();
+    }
+}
+
+#[test]
 fn bomb_water_angel_releases_the_driver_before_the_effect_ends() -> Result<(), String> {
     for item in [Item::WaterBomb, Item::PrisonBomb] {
         let mut rules = test_rules(item);

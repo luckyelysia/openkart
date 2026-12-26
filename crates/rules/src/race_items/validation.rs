@@ -50,7 +50,7 @@ impl Definition {
         }
         match item {
             SuperMagnet => require("shield")?,
-            Talisman => require("escape")?,
+            Talisman | WaterBomb | PrisonBomb => require("escape")?,
             Thunderbolt => require("warn")?,
             SirenShield => require("siren")?,
             _ if item.lockdown() => {
@@ -115,7 +115,7 @@ mod tests {
         };
         for bad in [0., -1., f64::NAN, f64::INFINITY] {
             d.radius = bad;
-            assert!(d.validate(Item::WaterBomb).is_err());
+            assert!(d.validate(Item::WaterBomb).unwrap_err().contains("radius"));
             d.radius = 2.;
             d.blast = bad;
             assert!(d.validate(Item::WaterMine).is_err());
