@@ -1,0 +1,1991 @@
+{
+  "schema": 1,
+  "description": "Sanitized per-item source-state matrix. Direct table membership and closure are distinct; injected test events never establish natural pickup.",
+  "items": [
+    {
+      "name": "scanning",
+      "legacy_id": "道具/scanning",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "thunderbolt",
+      "legacy_id": "道具/thunderbolt",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "tigerGhost",
+      "legacy_id": "道具/tigerGhost",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "guideRocket",
+      "legacy_id": "道具/guideRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "honeyBee",
+      "legacy_id": "道具/honeyBee",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "randomRocket",
+      "legacy_id": "道具/randomRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "waterFly",
+      "legacy_id": "道具/waterFly",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "magnet",
+      "legacy_id": "道具/magnet",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "rocket",
+      "legacy_id": "道具/rocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "snowman",
+      "legacy_id": "道具/snowman",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "superMagnet",
+      "legacy_id": "道具/superMagnet",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "candyRocket",
+      "legacy_id": "道具/candyRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "cokeRocket",
+      "legacy_id": "道具/cokeRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "cokeRocketWorldCup",
+      "legacy_id": "道具/cokeRocketWorldCup",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "deliveryRocket",
+      "legacy_id": "道具/deliveryRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "dinoClawRocket",
+      "legacy_id": "道具/dinoClawRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "dinoEggRocket",
+      "legacy_id": "道具/dinoEggRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "foxTailRocket",
+      "legacy_id": "道具/foxTailRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "goldRocket",
+      "legacy_id": "道具/goldRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "lionMaskRocket",
+      "legacy_id": "道具/lionMaskRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "pantherRocket",
+      "legacy_id": "道具/pantherRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "tigerRocket",
+      "legacy_id": "道具/tigerRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "areaUfo",
+      "legacy_id": "无",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [],
+      "forced_test_status": "not_run",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "blockRocket",
+      "legacy_id": "道具/blockRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "emp",
+      "legacy_id": "道具/emp",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "lockdownRocket",
+      "legacy_id": "道具/lockdownRocket",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "ufo",
+      "legacy_id": "道具/ufo",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "cokeBomb",
+      "legacy_id": "道具/cokeBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "infectedWaterFly",
+      "legacy_id": "道具/infectedWaterFly",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "prisonBomb",
+      "legacy_id": "道具/prisonBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "snowBomb",
+      "legacy_id": "道具/snowBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "snowWaterFly",
+      "legacy_id": "道具/snowWaterFly",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "waterBomb",
+      "legacy_id": "道具/waterBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "waterMine",
+      "legacy_id": "道具/waterMine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "waterbombFly",
+      "legacy_id": "道具/waterbombFly",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "infectedBomb",
+      "legacy_id": "道具/infectedBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "pumpkinBomb",
+      "legacy_id": "道具/pumpkinBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "slotLock",
+      "legacy_id": "道具/slotLock",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "talisman",
+      "legacy_id": "道具/talisman",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "timeBomb",
+      "legacy_id": "道具/timeBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "timeCokeBomb",
+      "legacy_id": "道具/timeCokeBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "timeInfectedBomb",
+      "legacy_id": "道具/timeInfectedBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "timeSnowBomb",
+      "legacy_id": "道具/timeSnowBomb",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "cogWheelMine",
+      "legacy_id": "道具/cogWheelMine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "duckMine",
+      "legacy_id": "道具/duckMine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "eggMine",
+      "legacy_id": "道具/eggMine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "forceZone",
+      "legacy_id": "道具/forceZone",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "goldEggMine",
+      "legacy_id": "道具/goldEggMine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "mine",
+      "legacy_id": "道具/mine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "springMine",
+      "legacy_id": "道具/springMine",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "abyssBarricade",
+      "legacy_id": "道具/abyssBarricade",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "banana",
+      "legacy_id": "道具/banana",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "barricade",
+      "legacy_id": "道具/barricade",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "bigBanana",
+      "legacy_id": "道具/bigBanana",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "oil",
+      "legacy_id": "道具/oil",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "siren",
+      "legacy_id": "道具/siren",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "sirenShield",
+      "legacy_id": "道具/sirenShield",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "angel",
+      "legacy_id": "道具/angel",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "devil",
+      "legacy_id": "道具/devil",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "goldShield",
+      "legacy_id": "道具/goldShield",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "newDevil",
+      "legacy_id": "道具/newDevil",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast",
+        "Hit",
+        "Hit"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "protectShield",
+      "legacy_id": "道具/protectShield",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "shield",
+      "legacy_id": "道具/shield",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "superShield",
+      "legacy_id": "道具/superShield",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "cloud",
+      "legacy_id": "道具/cloud",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [],
+      "forced_test_status": "not_run",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "cloud2",
+      "legacy_id": "道具/cloud2",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "darkCloud",
+      "legacy_id": "道具/darkCloud",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "darkCloud2",
+      "legacy_id": "道具/darkCloud2",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "rainbowCloud",
+      "legacy_id": "道具/rainbowCloud",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [],
+      "forced_test_status": "not_run",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "rainbowCloud2",
+      "legacy_id": "道具/rainbowCloud2",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "team",
+          "status": "not_in_table"
+        },
+        {
+          "mode": "story",
+          "status": "not_in_table"
+        }
+      ],
+      "forced_test_events": [],
+      "forced_test_status": "not_run",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "animalBooster",
+      "legacy_id": "道具/animalBooster",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_closure"
+        },
+        {
+          "mode": "team",
+          "status": "table_closure"
+        },
+        {
+          "mode": "story",
+          "status": "table_closure"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    },
+    {
+      "name": "booster",
+      "legacy_id": "道具/booster",
+      "table_status": [
+        {
+          "mode": "individual",
+          "status": "table_direct"
+        },
+        {
+          "mode": "team",
+          "status": "table_direct"
+        },
+        {
+          "mode": "story",
+          "status": "table_direct"
+        }
+      ],
+      "forced_test_events": [
+        "Cast"
+      ],
+      "forced_test_status": "injected_test_only",
+      "natural_drop": "not_established",
+      "controlled_box": "not_established",
+      "synthetic": "not_evidence",
+      "original_machine": "not_run"
+    }
+  ],
+  "icon_only_negative_examples": [
+    {
+      "name": "teamBooster",
+      "slot_id": 14
+    },
+    {
+      "name": "rocket5",
+      "slot_id": 15
+    },
+    {
+      "name": "ghost",
+      "slot_id": 16
+    },
+    {
+      "name": "rollingBomb",
+      "slot_id": 19
+    },
+    {
+      "name": "rollingCokeBomb",
+      "slot_id": 22
+    },
+    {
+      "name": "drmad",
+      "slot_id": 23
+    },
+    {
+      "name": "rollingInfectedBomb",
+      "slot_id": 29
+    },
+    {
+      "name": "goldRocketForBoss",
+      "slot_id": 32
+    },
+    {
+      "name": "straightRocket",
+      "slot_id": 73
+    },
+    {
+      "name": "waterBombForBoss",
+      "slot_id": 74
+    },
+    {
+      "name": "giantRobot",
+      "slot_id": 133
+    }
+  ]
+}
