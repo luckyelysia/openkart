@@ -2938,7 +2938,8 @@ fn rank_style_pack_substitutions_fail_locked_identity_checks() {
             verify_pack_rank_labels_at(
                 expected,
                 crate::Region::Auto,
-                std::path::Path::new(substitute)
+                std::path::Path::new(substitute),
+                false
             )
             .is_err(),
             "P{expected} accepted a different package"
@@ -2950,7 +2951,7 @@ fn rank_style_pack_substitutions_fail_locked_identity_checks() {
 fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), String> {
     let path =
         std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
-    verify_pack_rank_labels_at(version, region, std::path::Path::new(&path))
+    verify_pack_rank_labels_at(version, region, std::path::Path::new(&path), false)
 }
 
 #[cfg(test)]
@@ -2958,6 +2959,7 @@ fn verify_pack_rank_labels_at(
     version: u32,
     region: crate::Region,
     data: &std::path::Path,
+    composite: bool,
 ) -> Result<(), String> {
     use sha2::{Digest, Sha256};
     const PACKS: [(u32, &str); 7] = [
@@ -3039,7 +3041,29 @@ fn verify_pack_rank_labels_at(
                 assert!(source.ends_with(expected), "P{version} source {source}");
             }
             assert_eq!(row_attr(node, "textRender"), Some(face));
+            let (rect, align, text_align) = match version {
+                219 | 872 | 1141 => ("31 1 204 18", None, None),
+                1243 | 1616 => ("27 1 58 11", Some("vcenter"), None),
+                2626 => (
+                    if slot == "0" {
+                        "45 6 175 28"
+                    } else {
+                        "45 0 175 22"
+                    },
+                    None,
+                    Some("center"),
+                ),
+                3563 => ("58 4 186 35", Some("vcenter"), Some("vcenter")),
+                _ => unreachable!(),
+            };
+            assert_eq!(row_attr(node, "textColor"), Some("white"));
+            assert_eq!(row_attr(node, "windowRect"), Some(rect));
+            assert_eq!(row_attr(node, "align"), align);
+            assert_eq!(row_attr(node, "textAlign"), text_align);
+            assert_eq!(row_attr(node, "valign"), None);
+            assert_eq!(row_attr(node, "anchor"), None);
             let style_keys = [
+                "textAlign",
                 "textRender",
                 "textColor",
                 "textOutline",
@@ -3057,7 +3081,7 @@ fn verify_pack_rank_labels_at(
                 .collect::<Vec<_>>();
             eprintln!("P{version} rider label: {}", style.join("; "));
             let original_attrs = node["attrs"].clone();
-            bind_rank_label(node, &bank, &format!("车手{slot}"), false)?;
+            bind_rank_label(node, &bank, &roster_name(slot.parse().unwrap()), false)?;
             assert_eq!(row_attr(node, "textRender"), Some(face));
             for key in style_keys {
                 let before = original_attrs
@@ -3075,7 +3099,9 @@ fn verify_pack_rank_labels_at(
         }
     }
     assert_eq!(count, if modern { 8 } else { 7 });
-    exercise_live_rows(&doc, modern, &bank)?;
+    if composite {
+        exercise_live_rows(&doc, modern, &bank, version, &mut client)?;
+    }
     let (_, pixels) = bank
         .rasterize_text(face, "赛车手八号", [255; 4], [0, 0, 0, 255])?
         .ok_or("empty roster")?;
@@ -3088,97 +3114,262 @@ fn verify_pack_rank_labels_at(
 #[test]
 #[ignore = "requires all seven OPENKART_TEST_P*_DATA packages"]
 fn seven_pack_rank_board_composites_match_cold_render_across_reorders() -> Result<(), String> {
-    use openkart_native_ui::color::parse_css_color_rgba8;
-
     for version in [219, 872, 1141, 1243, 1616, 2626, 3563] {
-        let path = std::env::var(format!("OPENKART_TEST_P{version}_DATA"))
-            .map_err(|error| error.to_string())?;
-        verify_pack_rank_labels_at(version, crate::Region::Auto, std::path::Path::new(&path))?;
-        let modern = matches!(version, 2626 | 3563);
-        let face = if version == 3563 {
-            "outline16"
-        } else {
-            "outline"
-        };
-        let mut client =
-            Client::open_with_region(std::path::Path::new(&path), crate::Region::Auto)?;
-        let fonts = load_hud_fonts(&mut client, modern, true)?;
-        let mut cache = TextImages::default();
-        let mut texture_pixels = BTreeMap::new();
-        let mut next_texture = 1u32;
-        let (width, height) = (320usize, 240usize);
-        for frame in 0..9usize {
-            let mut cached_board = vec![0u8; width * height * 4];
-            let mut cold_board = vec![0u8; width * height * 4];
-            for rank in 0..8usize {
-                let rider = (rank + frame) % 8;
-                let text = if (frame + rank) % 2 == 0 {
-                    format!("Rider-{rider:02}-P{version}")
-                } else {
-                    format!("R{rider}")
-                };
-                let extra = json!({
-                    "font": face,
-                    "fill": "white",
-                    "outline": "black",
-                    "text": text,
-                });
-                let key = extra.to_string();
-                let mut uploaded = None;
-                let (id, size) = cache
-                    .resolve(&key, &extra, &fonts, |_, rgba| {
-                        uploaded = Some(rgba.to_vec());
-                        Ok(next_texture)
-                    })?
-                    .ok_or("rank label rasterized empty")?;
-                if let Some(pixels) = uploaded {
-                    texture_pixels.insert(id, pixels);
-                    next_texture += 1;
-                }
-                let cached = texture_pixels
-                    .get(&id)
-                    .ok_or("cached texture bytes missing")?;
-                let (cold_size, cold) = fonts
-                    .rasterize_text(
-                        face,
-                        extra["text"].as_str().unwrap_or_default(),
-                        parse_css_color_rgba8("white")?,
-                        parse_css_color_rgba8("black")?,
-                    )?
-                    .ok_or("cold rank label rasterized empty")?;
-                assert_eq!(size, cold_size, "P{version} frame {frame} rank {rank}");
-                let x = 48usize;
-                let y = 8 + rank * 28;
-                composite_rgba(&mut cached_board, width, height, x, y, size, cached);
-                composite_rgba(&mut cold_board, width, height, x, y, cold_size, &cold);
-            }
-            assert_eq!(
-                cached_board, cold_board,
-                "P{version} frame {frame} full board"
-            );
-        }
+        let path =
+            std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
+        verify_pack_rank_labels_at(
+            version,
+            crate::Region::Auto,
+            std::path::Path::new(&path),
+            true,
+        )?;
     }
     Ok(())
 }
 
 #[cfg(test)]
-fn composite_rgba(
-    canvas: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    size: [u32; 2],
-    image: &[u8],
-) {
-    let [iw, ih] = size.map(|v| v as usize);
-    assert_eq!(image.len(), iw * ih * 4);
-    for iy in 0..ih.min(height.saturating_sub(y)) {
-        for ix in 0..iw.min(width.saturating_sub(x)) {
-            let source = (iy * iw + ix) * 4;
-            let target = ((y + iy) * width + x + ix) * 4;
-            canvas[target..target + 4].copy_from_slice(&image[source..source + 4]);
+#[derive(Default)]
+struct BoardPixels {
+    rgba: Vec<u8>,
+    previous: Vec<(u32, Vec<f32>)>,
+}
+
+#[cfg(test)]
+impl BoardPixels {
+    fn update(
+        &mut self,
+        size: [f64; 2],
+        paint: &TestPaint,
+        batches: &[openkart_native_ui::tree_paint::Batch],
+    ) -> Result<(), String> {
+        let [width, height] = size.map(|v| v as usize);
+        self.rgba.resize(width * height * 4, 0);
+        let mut current = vec![];
+        for batch in batches {
+            for quad in openkart_native_ui::quads::expand(&batch.bytes)?.chunks_exact(48) {
+                current.push((batch.image, quad.to_vec()));
+            }
         }
+        // Damage both old and new footprints. Repaint overlapping layers in
+        // snapshot order, leaving all other pixels from the last frame intact.
+        let mut dirty = vec![false; width * height];
+        let bounds = |q: &[f32]| {
+            assert_eq!((q[1], q[0]), (q[13], q[36]));
+            let x0 = q[0].min(q[24]).max(q[8]).floor() as usize;
+            let x1 = q[0].max(q[24]).min(q[10]).ceil() as usize;
+            let y0 = q[1].min(q[25]).max(q[9]).floor() as usize;
+            let y1 = q[1].max(q[25]).min(q[11]).ceil() as usize;
+            (x0..x1.min(width), y0..y1.min(height))
+        };
+        for i in 0..current.len().max(self.previous.len()) {
+            if current.get(i) == self.previous.get(i) {
+                continue;
+            }
+            for (_, q) in current.get(i).into_iter().chain(self.previous.get(i)) {
+                let (xs, ys) = bounds(q);
+                for y in ys {
+                    for x in xs.clone() {
+                        let index = y * width + x;
+                        dirty[index] = true;
+                        self.rgba[index * 4..index * 4 + 4].fill(0);
+                    }
+                }
+            }
+        }
+        for (image, q) in &current {
+            let (_, [w, h], data) = &paint.textures[image];
+            let (xs, ys) = bounds(q);
+            let texel = |p: usize, i: usize, n: u32| {
+                let t = (p as f32 + 0.5 - q[i]) / (q[i + 24] - q[i]);
+                let uv = q[i + 2] + t * (q[i + 26] - q[i + 2]);
+                ((uv * n as f32) as usize).min(n as usize - 1)
+            };
+            for y in ys {
+                for x in xs.clone() {
+                    let index = y * width + x;
+                    if !dirty[index] {
+                        continue;
+                    }
+                    let src = 4 * (texel(y, 1, *h) * *w as usize + texel(x, 0, *w));
+                    let alpha = data[src + 3] as f32 * q[7] / 255.;
+                    let dst = &mut self.rgba[index * 4..index * 4 + 4];
+                    for c in 0..4 {
+                        let value = if c == 3 {
+                            255.
+                        } else {
+                            data[src + c] as f32 * q[4 + c]
+                        };
+                        dst[c] = (alpha * value + (1. - alpha) * dst[c] as f32).round() as u8;
+                    }
+                }
+            }
+        }
+        self.previous = current;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+type TestImages = BTreeMap<String, ([u32; 2], Vec<u8>)>;
+
+// Keep the authored hierarchy, including ancestor transforms, but exclude
+// unrelated HUD windows and their external scene/animation dependencies.
+#[cfg(test)]
+fn paint_source(
+    doc: &openkart_race_hud::document::HudUiDocument,
+    client: &mut Client<'_>,
+    roots: &[&str],
+) -> Result<(Value, TestImages), String> {
+    use openkart_race_hud::document::row_attr;
+    let mut source = doc.source.clone();
+    let nodes = source["nodes"].as_array_mut().unwrap();
+    let mut keep: BTreeSet<_> = nodes
+        .iter()
+        .filter(|n| roots.contains(&row_attr(n, "name").unwrap_or_default()))
+        .map(|n| n["id"].as_u64().unwrap())
+        .collect();
+    assert!(!keep.is_empty());
+    for descendants in [true, false] {
+        loop {
+            let before = keep.len();
+            for n in nodes.iter() {
+                let id = n["id"].as_u64().unwrap();
+                for child in n["children"].as_array().unwrap() {
+                    let child = child.as_u64().unwrap();
+                    let (from, to) = if descendants {
+                        (id, child)
+                    } else {
+                        (child, id)
+                    };
+                    if keep.contains(&from) {
+                        keep.insert(to);
+                    }
+                }
+            }
+            if keep.len() == before {
+                break;
+            }
+        }
+    }
+    nodes.retain(|n| keep.contains(&n["id"].as_u64().unwrap()));
+    let mut images = TestImages::new();
+    for n in nodes {
+        n["children"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|v| keep.contains(&v.as_u64().unwrap()));
+        if let Some(token) = row_attr(n, "texture") {
+            if images.contains_key(token) {
+                continue;
+            }
+            let candidates = doc
+                .images
+                .iter()
+                .find(|i| i.token.as_str() == token)
+                .map(|i| i.candidates.clone())
+                .unwrap_or_else(|| pack_image_candidates(&doc.roots, token));
+            if let Some((path, bytes)) = client.find_ui(&candidates)? {
+                images.insert(
+                    token.to_owned(),
+                    decode_image(&path, &bytes).map_err(|e| e.to_string())?,
+                );
+            }
+        }
+    }
+    for (token, ([w, h], _)) in &images {
+        source["resources"]["assets"][token] = json!({"id":token,"width":w,"height":h});
+    }
+    Ok((source, images))
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct TestPaint {
+    cache: TextImages,
+    textures: BTreeMap<u32, (String, [u32; 2], Vec<u8>)>,
+}
+
+#[cfg(test)]
+impl TestPaint {
+    fn draw(
+        &mut self,
+        world: &mut bevy_ecs::world::World,
+        id: u32,
+        size: [f64; 2],
+        time: f64,
+        images: &TestImages,
+        fonts: &FontBank,
+    ) -> Result<Vec<openkart_native_ui::tree_paint::Batch>, String> {
+        use openkart_native_ui::tree_paint as paint;
+        let [w, h] = size;
+        for _ in 0..12 {
+            let frame = paint::advance(
+                world,
+                id,
+                time,
+                &[w, h, w, h, 1., 0., 0., 0., 1.],
+                &[0; 3],
+                &[],
+            )?;
+            if frame[2] == 0. {
+                let v = frame[1] as u32;
+                let mut batches = vec![];
+                for segment in 0..=paint::paint_barriers(world, id, v)?.len() {
+                    batches.extend_from_slice(
+                        paint::snapshot(world, id, v, segment as u32)?.batches(),
+                    );
+                }
+                paint::finish(world);
+                assert!(!batches.is_empty(), "empty paint");
+                return Ok(batches);
+            }
+            let requests: Vec<Value> =
+                serde_json::from_str(&paint::requests(world, id)?).map_err(|e| e.to_string())?;
+            let mut responses = vec![];
+            for r in requests {
+                let key = r["key"].as_str().unwrap();
+                let next = self.textures.len() as u32 + 1;
+                let (image, size) = match r["kind"].as_str().unwrap() {
+                    "solid" => {
+                        self.textures
+                            .insert(next, (key.into(), [1, 1], vec![255; 4]));
+                        responses.push(encode_solid_response(
+                            key,
+                            next,
+                            r["style"].as_str().unwrap(),
+                        )?);
+                        continue;
+                    }
+                    "textSource" => self
+                        .cache
+                        .resolve(key, &r["extra"], fonts, |size, data| {
+                            self.textures.insert(
+                                next,
+                                (
+                                    r["extra"]["text"].as_str().unwrap().into(),
+                                    size,
+                                    data.to_vec(),
+                                ),
+                            );
+                            Ok(next)
+                        })?
+                        .ok_or("empty label")?,
+                    "source" => {
+                        let token = r["source"].as_str().unwrap_or(key);
+                        let (size, data) = images
+                            .get(token)
+                            .ok_or_else(|| format!("missing image {token}"))?;
+                        self.textures
+                            .insert(next, (token.into(), *size, data.clone()));
+                        (next, *size)
+                    }
+                    _ => return Err(format!("unexpected {r}")),
+                };
+                responses.push(encode_source_response(key, image, size, [1.; 4]));
+            }
+            paint::resolve(world, id, &json!(responses).to_string(), &[], &[])?;
+        }
+        Err("paint did not converge".into())
     }
 }
 
@@ -3488,21 +3679,34 @@ fn ui_fallback_document_errors_only_disable_the_failing_group() {
 }
 
 #[cfg(test)]
+fn roster_name(slot: usize) -> String {
+    if slot % 2 == 0 {
+        format!("车手{slot}号")
+    } else {
+        format!("车手{slot}")
+    }
+}
+
+#[cfg(test)]
 fn exercise_live_rows(
     doc: &openkart_race_hud::document::HudUiDocument,
     modern: bool,
     fonts: &FontBank,
+    version: u32,
+    client: &mut Client<'_>,
 ) -> Result<(), String> {
     use openkart_native_ui::tree;
     use openkart_race_hud::rank::{BoardLayout, Row};
     let mut world = bevy_ecs::world::World::new();
-    let tree_id = tree::create(&mut world, &doc.source.to_string())?;
+    let (source, images) = paint_source(doc, client, &["ranklist"])?;
+    let mut paint = TestPaint::default();
+    let tree_id = openkart_native_ui::tree_paint::create_desktop(&mut world, &source.to_string())?;
     let [w, h] = doc.logical_size;
     let rect = |world: &bevy_ecs::world::World, id| {
         tree::rectangle(world, tree_id, id, &[0., 0., w, h], "")
     };
     let mut sizes = BTreeMap::new();
-    let names = (1..=7).map(|i| format!("车手{i}")).collect::<Vec<_>>();
+    let names = (1..=7).map(roster_name).collect::<Vec<_>>();
     let list = doc
         .classic_rank_list
         .as_ref()
@@ -3515,9 +3719,16 @@ fn exercise_live_rows(
             )
         })
         .transpose()?;
-    let board = bind_rank_board(doc, "车手0", &names, modern, list, &mut sizes, |id| {
-        rect(&world, id)
-    })?;
+    let board = bind_rank_board(
+        doc,
+        &roster_name(0),
+        &names,
+        modern,
+        list,
+        &mut sizes,
+        |id| rect(&world, id),
+    )?;
+    let mut retained = BoardPixels::default();
     let mut layout = BoardLayout::live();
     let mut values = HudNodeValues::default();
     for tick in 0..=8 {
@@ -3549,6 +3760,72 @@ fn exercise_live_rows(
             tree::patch(&mut world, tree_id, wire)?;
             Ok(())
         })?;
+        let batches = paint.draw(&mut world, tree_id, doc.logical_size, time, &images, fonts)?;
+        let mut labels = Vec::new();
+        let mut digits = 0;
+        for batch in &batches {
+            let token = &paint.textures[&batch.image].0;
+            if token.starts_with("车手") {
+                assert_eq!(batch.bytes.len(), openkart_native_ui::quads::STRIDE);
+                labels.push(token.clone());
+            } else if token.starts_with("digit_rank_") {
+                digits += batch.bytes.len() / openkart_native_ui::quads::STRIDE;
+            }
+        }
+        labels.sort();
+        let mut expected = board
+            .rows
+            .iter()
+            .filter_map(|r| r.name_text.clone())
+            .collect::<Vec<_>>();
+        expected.sort();
+        assert_eq!(labels, expected, "P{version} tick {tick}");
+        assert_eq!(
+            board.rows.iter().filter(|r| r.rank.is_some()).count(),
+            if modern { 8 } else { 0 }
+        );
+        // P2626 has bound CharPanels, but the authored rows hide them.
+        assert_eq!(
+            digits,
+            if version == 3563 { 8 } else { 0 },
+            "P{version} tick {tick}"
+        );
+        let mut cold_world = bevy_ecs::world::World::new();
+        let cold_id =
+            openkart_native_ui::tree_paint::create_desktop(&mut cold_world, &source.to_string())?;
+        let cold_frame = board.plan_ranked(&mut BoardLayout::live(), &rows, false, time, true)?;
+        let mut cold_values = HudNodeValues::default();
+        patch_rank_board(cold_frame, &sizes, &mut cold_values.pending_attrs);
+        cold_values.submit(BTreeMap::new(), None, fonts, |wire| {
+            tree::patch(&mut cold_world, cold_id, wire)?;
+            Ok(())
+        })?;
+        let mut cold_paint = TestPaint::default();
+        let fresh = cold_paint.draw(
+            &mut cold_world,
+            cold_id,
+            doc.logical_size,
+            time,
+            &images,
+            fonts,
+        )?;
+        let mut cold = BoardPixels::default();
+        cold.update(doc.logical_size, &cold_paint, &fresh)?;
+        if tick > 0 {
+            assert!(retained.rgba != cold.rgba, "static P{version} tick {tick}");
+        }
+        retained.update(doc.logical_size, &paint, &batches)?;
+        let diff = retained
+            .rgba
+            .chunks_exact(4)
+            .zip(cold.rgba.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(diff, 0, "P{version} tick {tick}");
+        eprintln!(
+            "P{version} tick={tick} names={} digit_quads={digits} diff_pixels={diff}",
+            labels.len()
+        );
         let mut y = 0.;
         for rank in 0..8 {
             let slot = (rank + 8 - tick) % 8;
@@ -3564,7 +3841,7 @@ fn exercise_live_rows(
                 assert_eq!(values.attrs[&(id, "displayText")], (rank + 1).to_string());
             }
             if let Some(id) = row.name {
-                assert_eq!(values.attrs[&(id, "displayText")], format!("车手{slot}"));
+                assert_eq!(values.attrs[&(id, "displayText")], roster_name(slot));
             }
         }
     }
@@ -3614,11 +3891,6 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
         ("item-team", true, false, true),
         ("item-story", true, true, false),
     ];
-    let mut feedback_seen = BTreeMap::from([
-        ("item-personal", false),
-        ("item-team", false),
-        ("item-story", false),
-    ]);
     for family in [
         "dual",
         "v1",
@@ -3657,98 +3929,185 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
                     !items
                 );
             }
+            use openkart_native_ui::{tree, tree_paint};
+            use openkart_race_hud::retained_boost::RetainedNineBoost;
+            let separate = matches!(family, "nine" | "base" | "ht" | "nine_lodi");
+            let node = |key: &str| nodes.iter().find(|n| row_attr(n, "name") == Some(key));
+            let texture = |key: &str| {
+                row_attr(
+                    node(key).unwrap_or_else(|| panic!("{family} missing {key}")),
+                    "texture",
+                )
+                .unwrap()
+            };
+            let mut monitored = BTreeSet::new();
             let mut visible = BTreeMap::new();
-            for node in nodes {
-                let name = row_attr(node, "name").unwrap_or_default();
+            for n in nodes {
+                let name = row_attr(n, "name").unwrap_or_default();
                 if name.starts_with("indiBoost")
                     || name.starts_with("teamBoost")
                     || name.starts_with("boostGauegeBg_")
                     || matches!(name, "boostFeatures" | "boostFrameCover")
                 {
-                    let id = node["id"].as_u64().unwrap() as u32;
-                    visible.insert(id, row_attr(node, "visible") != Some("false"));
+                    visible.insert(
+                        n["id"].as_u64().unwrap() as u32,
+                        row_attr(n, "visible") != Some("false"),
+                    );
+                    if let Some(token) = row_attr(n, "texture") {
+                        monitored.insert(token);
+                    }
                 }
             }
-            if !visible.is_empty() {
+            if separate {
+                assert!(visible.is_empty());
+                assert_eq!(node("gauge").is_some(), !items);
+                monitored.extend([
+                    "n2o_solo_bar",
+                    "nine_n2o_solo_bar",
+                    "n2o_solo",
+                    "nine_n2o_solo",
+                    "n2o_solo_marker",
+                    "nine_n2o_solo_marker",
+                ]);
+            } else {
+                assert!(doc.solo_boost_template.is_none());
+                for key in ["indiBoostBar", "indiBoostGauge", "teamBoostGauge"] {
+                    assert!(monitored.contains(texture(key)));
+                }
                 if items {
-                    assert!(visible.values().all(|v| !v), "{context} {family} initial");
+                    assert!(visible.values().all(|v| !*v));
                 }
             }
-            if let Some(mut dashboard) = Dashboard::bind(&doc.source, tacho, &[])? {
+            let feedback = if matches!(family, "dual" | "v1" | "v1_exceed") {
+                let children = node("n2o").unwrap()["children"].as_array().unwrap();
+                let on = nodes
+                    .iter()
+                    .find(|n| children.contains(&n["id"]) && row_attr(n, "name") == Some("on"))
+                    .unwrap();
+                Some(row_attr(on, "texture").unwrap())
+            } else {
+                None
+            };
+            let (source, images) = paint_source(&doc, &mut client, &["dashboard", "mqBoost"])?;
+            let mut world = bevy_ecs::world::World::new();
+            let tree_id = tree_paint::create_desktop(&mut world, &source.to_string())?;
+            let geometry = tree::geometry(&world, tree_id)?;
+            let mut paint = TestPaint::default();
+            let fonts = FontBank::new();
+            let mut values = HudNodeValues::default();
+            // The base speedometer is embedded in the stage, with a separate solo gauge.
+            let template = tacho.unwrap_or("stage_/speedIndiGame/tachometer.bml");
+            assert!(nodes
+                .iter()
+                .any(|n| row_attr(n, "hudSourceTemplate") == Some(template)));
+            let bind = || -> Result<Dashboard, String> {
+                let mut dashboard = Dashboard::bind(&source, Some(template), &geometry)?
+                    .ok_or("missing dashboard")?;
                 dashboard.set_item_mode(items);
-                for tick in 1..=4 {
+                Ok(dashboard)
+            };
+            let mut dashboard = bind()?;
+            let mut solo = doc
+                .solo_boost_template
+                .map(|path| {
+                    RetainedNineBoost::bind_template(&source, path, &geometry)?
+                        .ok_or("missing solo gauge".to_string())
+                })
+                .transpose()?;
+            let (mut samples, mut main, mut teams, mut boosts) = (0, 0, 0, 0);
+            for tick in 0..=4 {
+                if tick > 0 {
                     if tick == 3 {
-                        dashboard = Dashboard::bind(&doc.source, tacho, &[])?.unwrap();
-                        dashboard.set_item_mode(items);
+                        dashboard = bind()?;
+                        if let Some(g) = &mut solo {
+                            g.reset();
+                        }
                     }
                     let input = Input {
                         frame_tick_ms: tick * 100,
+                        display_speed: 100. + f64::from(tick),
                         state_code: 3,
                         team_booster: tick % 2 == 0,
                         main_ratio: 0.7,
                         team_ratio: 0.5,
                         ..Default::default()
                     };
-                    let (patches, _) = dashboard.plan(&input, tick % 2 == 0)?;
-                    let feedback_node = nodes
-                        .iter()
-                        .find(|node| row_attr(node, "name") == Some("n2o"))
-                        .and_then(|node| node["children"].as_array())
-                        .into_iter()
-                        .flatten()
-                        .find_map(|child| {
-                            nodes
-                                .iter()
-                                .find(|node| node["id"] == *child)
-                                .filter(|node| row_attr(node, "name") == Some("on"))
-                                .and_then(|node| node["id"].as_u64())
-                                .map(|id| id as u32)
-                        });
-                    if let Some(feedback_node) = feedback_node {
-                        if items
-                            && patches.iter().any(|patch| {
-                                patch.node == feedback_node
-                                    && patch.attribute_name() == "visible"
-                                    && patch.value == "true"
-                            })
-                        {
-                            feedback_seen.insert(context, true);
-                        }
+                    let (mut patches, _) = dashboard.plan(&input, false)?;
+                    assert!(!patches.is_empty(), "{family} {context} tick {tick}");
+                    if let Some(g) = &mut solo {
+                        patches.extend(g.patches(input.frame_tick_ms, input.main_ratio, false)?);
                     }
                     for patch in patches {
                         if patch.attribute_name() == "visible" {
-                            if let Some(value) = visible.get_mut(&patch.node) {
-                                *value = patch.value == "true";
+                            if let Some(v) = visible.get_mut(&patch.node) {
+                                *v = patch.value == "true";
                             }
                         }
+                        values
+                            .pending_attrs
+                            .insert((patch.node, patch.attribute_name()), patch.value);
                     }
-                    if items && !visible.is_empty() {
-                        assert!(
-                            visible.values().all(|v| !v),
-                            "{context} {family} tick {tick}"
-                        );
-                    } else if !items {
-                        for key in ["indiBoostBar", "teamBoostGauge"] {
-                            let Some(node) =
-                                nodes.iter().find(|n| row_attr(n, "name") == Some(key))
-                            else {
-                                continue;
-                            };
-                            let id = node["id"].as_u64().unwrap() as u32;
-                            assert_eq!(
-                                visible[&id],
-                                key == "indiBoostBar" || input.team_booster,
-                                "{family} {key} tick {tick}"
-                            );
-                        }
-                    }
+                    values.submit(BTreeMap::new(), None, &fonts, |wire| {
+                        tree::patch(&mut world, tree_id, wire)?;
+                        Ok(())
+                    })?;
                 }
+                let batches = paint.draw(
+                    &mut world,
+                    tree_id,
+                    doc.logical_size,
+                    f64::from(tick) * 100.,
+                    &images,
+                    &fonts,
+                )?;
+                let drawn: BTreeSet<_> = batches
+                    .iter()
+                    .filter(|b| !b.bytes.is_empty())
+                    .map(|b| paint.textures[&b.image].0.as_str())
+                    .collect();
+                if items {
+                    assert!(
+                        visible.values().all(|v| !*v) && drawn.is_disjoint(&monitored),
+                        "{family} {context} tick {tick} {drawn:?}"
+                    );
+                }
+                if tick == 0 {
+                    continue;
+                }
+                samples += 1;
+                if family == "base" {
+                    assert!(drawn.contains(texture("speedGauge")));
+                }
+                if !items {
+                    main += usize::from(drawn.contains(texture(if separate {
+                        "gauge"
+                    } else {
+                        "indiBoostGauge"
+                    })));
+                    if !separate {
+                        assert!(
+                            drawn.contains(texture("indiBoostBar")),
+                            "{family} tick {tick}"
+                        );
+                        let team_drawn = drawn.contains(texture("teamBoostGauge"));
+                        assert_eq!(team_drawn, tick % 2 == 0, "{family} tick {tick}");
+                        teams += usize::from(team_drawn);
+                    }
+                } else if feedback.is_some_and(|token| drawn.contains(token)) {
+                    boosts += 1;
+                }
+            }
+            eprintln!(
+                "{family} {context}: samples={samples} main={main} team={teams} feedback={boosts}"
+            );
+            assert_eq!(samples, 4);
+            if !items {
+                assert_eq!((main, teams), (4, if separate { 0 } else { 2 }), "{family}");
+            }
+            if items && feedback.is_some() {
+                assert_eq!(boosts, 4, "{family} {context}");
             }
         }
     }
-    assert!(
-        feedback_seen.values().all(|seen| *seen),
-        "{feedback_seen:?}"
-    );
     Ok(())
 }
