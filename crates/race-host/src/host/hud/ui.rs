@@ -2666,6 +2666,9 @@ fn p3563_direct_hud_loads_each_authored_room_stage() -> Result<(), String> {
             &[],
         )?;
         assert_eq!(doc.stage_path, format!("stage_/{folder}/mq_window@zz.bml"));
+        if mode.is_item() {
+            assert!(doc.solo_boost_template.is_none(), "{mode:?}");
+        }
         let has = |name| {
             doc.source["nodes"]
                 .as_array()
@@ -2906,7 +2909,7 @@ fn race_roster_binds_one_rank_and_name_per_seat_without_story_actions() -> Resul
 #[ignore = "requires local rank templates and fonts"]
 fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
     let mut errors = Vec::new();
-    for version in [219, 872, 1141, 1243, 3563] {
+    for version in [219, 872, 1141, 1243, 1616, 2626, 3563] {
         if let Err(err) = verify_pack_rank_labels(version, crate::Region::Auto) {
             errors.push(format!("P{version}: {err}"));
         }
@@ -2926,8 +2929,12 @@ fn p1141_rank_rows_ignore_region_override() {
 
 #[cfg(test)]
 fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), String> {
-    let modern = version == 3563;
-    let face = if modern { "outline16" } else { "outline" };
+    let modern = matches!(version, 2626 | 3563);
+    let face = if version == 3563 {
+        "outline16"
+    } else {
+        "outline"
+    };
     let path =
         std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
     let mut client = Client::open_with_region(std::path::Path::new(&path), region)?;
@@ -2955,8 +2962,35 @@ fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), St
                 "P{version}"
             );
             assert_eq!(row_attr(node, "textRender"), Some(face));
+            let style_keys = [
+                "textRender",
+                "textColor",
+                "textOutline",
+                "textOutlineColor",
+                "outline",
+                "outlineColor",
+                "windowRect",
+                "align",
+                "valign",
+                "anchor",
+            ];
+            let style = style_keys
+                .into_iter()
+                .filter_map(|key| row_attr(node, key).map(|value| format!("{key}={value}")))
+                .collect::<Vec<_>>();
+            eprintln!("P{version} rider label: {}", style.join("; "));
+            let original_attrs = node["attrs"].clone();
             bind_rank_label(node, &bank, &format!("车手{slot}"), false)?;
             assert_eq!(row_attr(node, "textRender"), Some(face));
+            for key in style_keys {
+                let before = original_attrs
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|attr| attr[0] == key)
+                    .and_then(|attr| attr[1].as_str());
+                assert_eq!(row_attr(node, key), before, "P{version} {key}");
+            }
             assert!(node["meta"]["font"]["advances"]["车"].as_f64().unwrap() > 0.);
             count += 1;
         } else if name.starts_with("openkartRiderRank") {
@@ -3021,6 +3055,70 @@ fn p2626_binds_rank_only_for_a_roster_with_authored_glyph_cells() {
         assert!(doc.pack_nodes.lap.is_some());
         assert!(doc.pack_nodes.total_lap.is_some());
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_generated_rank_label_uses_the_pack_face_and_preserves_style() -> Result<(), String> {
+    use openkart_race_hud::document::row_attr;
+    let path = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|error| error.to_string())?;
+    let mut client = Client::open(std::path::Path::new(&path))?;
+    let pack = client.resource_version()?.to_owned();
+    let fonts = load_hud_fonts(&mut client, true, true)?;
+    let mut doc = vehicle_document(
+        &[],
+        &mut client,
+        &pack,
+        true,
+        Some("gui_/tachometer/nine/tacho.bml"),
+        7,
+        None,
+        VehicleHudArt::default(),
+        &[],
+    )?;
+    let mut count = 0;
+    for row in doc.source["nodes"]
+        .as_array_mut()
+        .ok_or("Missing rank rows")?
+    {
+        let name = row_attr(row, "name").unwrap_or_default();
+        let Some(slot) = name.strip_prefix("openkartRiderName").map(str::to_owned) else {
+            continue;
+        };
+        assert_eq!(row_attr(row, "textRender"), Some("outline"));
+        assert_eq!(row_attr(row, "textColor"), Some("white"));
+        assert_eq!(
+            row_attr(row, "windowRect"),
+            Some(if slot == "0" {
+                "45 6 175 28"
+            } else {
+                "45 0 175 22"
+            })
+        );
+        eprintln!(
+            "P2626 generated rider label: font={} color={} rect={} align={}",
+            row_attr(row, "textRender").unwrap_or_default(),
+            row_attr(row, "textColor").unwrap_or_default(),
+            row_attr(row, "windowRect").unwrap_or_default(),
+            row_attr(row, "align").unwrap_or_default()
+        );
+        bind_rank_label(row, &fonts, &format!("车手{slot}"), false)?;
+        assert!(row["meta"]["font"]["advances"]["车"].as_f64().unwrap() > 0.);
+        assert_eq!(row_attr(row, "textRender"), Some("outline"));
+        assert_eq!(row_attr(row, "textColor"), Some("white"));
+        assert_eq!(
+            row_attr(row, "windowRect"),
+            Some(if slot == "0" {
+                "45 6 175 28"
+            } else {
+                "45 0 175 22"
+            })
+        );
+        count += 1;
+    }
+    assert_eq!(count, 8);
+    Ok(())
 }
 
 #[test]
@@ -3348,7 +3446,9 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
         let path = format!("gui_/tachometer/{family}/tacho.bml");
         let tacho = (family != "base").then_some(path.as_str());
         for items in [false, true] {
-            let art = VehicleHudArt::modern(tacho, "", "").with_item_mode(items);
+            let art = VehicleHudArt::modern(tacho, "", "")
+                .with_item_mode(items)
+                .with_story_actions(items);
             let doc = vehicle_document(&[], &mut client, &pack, true, tacho, 0, None, art, &[])?;
             let nodes = doc.source["nodes"].as_array().unwrap();
             if matches!(family, "nine" | "base" | "ht" | "nine_lodi") {
