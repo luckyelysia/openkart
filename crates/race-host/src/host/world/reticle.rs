@@ -35,12 +35,6 @@ fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> boo
     })
 }
 
-// Aiming uses the front of the firing kart and the rear of the
-// victim. Their headings need not agree even on a straight.
-fn aim_anchor(p: [f64; 3], forward: [f64; 3], up: [f64; 3], along: f64) -> [f64; 3] {
-    std::array::from_fn(|i| p[i] + along * forward[i] + 1.5 * up[i])
-}
-
 impl Reticle {
     pub(super) fn load(&mut self, renderer: &mut BevyRenderer, client: &mut Client<'_>) {
         for (image, suffix) in self.images.iter_mut().zip(['a', 'b', 'c']) {
@@ -87,15 +81,8 @@ impl Reticle {
             if i == items.focus || items.view.hidden(items.focus, i) {
                 return None;
             }
-            let m = items.poses.get(i)?;
-            let column = |j: usize| [m[j], m[j + 2], -m[j + 1]];
             Some(Target {
-                position: aim_anchor(
-                    *items.positions.get(i)?,
-                    column(4).map(|v| -v),
-                    column(8),
-                    -2.,
-                ),
+                position: *items.positions.get(i)?,
                 score,
             })
         });
@@ -112,20 +99,28 @@ impl Reticle {
         size: [u32; 2],
         scale_factor: f64,
     ) -> [Option<Sprite>; 3] {
-        let front = aim_anchor(obs.position, obs.forward, obs.up, 2.);
-        let rear = aim_anchor(obs.position, obs.forward, obs.up, -2.);
+        // P872 projects both endpoints with the local kart's offset.
+        // Apply it in world space before the perspective divide.
+        let anchor =
+            |p: [f64; 3]| std::array::from_fn(|i| p[i] + (1.5 * obs.up[i] - 2. * obs.forward[i]));
+        let origin = anchor(obs.position);
+        let [primary, secondary] = self.targets.map(|target| {
+            target.map(|t| Target {
+                position: anchor(t.position),
+                ..t
+            })
+        });
         let incoming = self
             .threatened
-            .then(|| self.alert(rear, camera, size))
+            .then(|| self.alert(origin, camera, size))
             .flatten();
         let own = self
             .aiming
-            .then(|| self.sprite(front, self.targets[0], camera, size))
+            .then(|| self.sprite(origin, primary, camera, size))
             .flatten();
         // A second lock or tracking marker has its own score. Both shots
         // share the same search circle while looking for a target.
-        let second =
-            self.targets[1].and_then(|target| self.sprite(front, Some(target), camera, size));
+        let second = secondary.and_then(|target| self.sprite(origin, Some(target), camera, size));
         [incoming, own, second].map(|sprite| {
             sprite.map(|mut s| {
                 // Projection already returns framebuffer coordinates. Only the
@@ -194,11 +189,13 @@ impl Reticle {
             ),
         };
         Some(Sprite {
-            image: self.images[index].or_else(|| self.images.iter().copied().flatten().next())?,
+            // Each texture carries its own phase color. Loading reports missing assets.
+            image: self.images[index]?,
             center,
             size,
             screen,
-            angle: f64::from((self.now / 20) % 360).to_radians(),
+            // P872 uses this half-turn constant. Framebuffer Y increases downwards.
+            angle: f64::from((self.now / 20) % 360) * 3.141592025756836 / 180.,
         })
     }
 }
@@ -229,13 +226,89 @@ mod tests {
     use super::*;
 
     #[test]
-    fn firing_and_receiving_karts_have_distinct_anchors() {
-        let up = [0., 1., 0.];
-        assert_eq!(aim_anchor([0.; 3], [0., 0., -1.], up, 2.), [0., 1.5, -2.]);
-        assert_eq!(
-            aim_anchor([1., 0., -8.], [1., 0., 0.], up, -2.),
-            [-1., 1.5, -8.]
+    fn magnet_uses_local_offset_even_when_target_faces_across_the_track() {
+        let obs = FrameObservation {
+            position: [0.; 3],
+            forward: [1., 0., 0.],
+            up: [0., 1., 0.],
+            ..Default::default()
+        };
+        let mut items = crate::item_media::ItemMedia::default();
+        items.positions = vec![obs.position, [6., 2., 0.]];
+        let identity = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        // The target's longitudinal axis projects along Z, perpendicular to local X.
+        items.poses = vec![identity; 2];
+        let mut projection = identity;
+        for i in [0, 5, 10] {
+            projection[i] = 0.1;
+        }
+        let mut r = Reticle {
+            images: [Some(11), Some(12), Some(13)],
+            ..Default::default()
+        };
+        let mut worst = [0_f64; 3];
+        for (now, locked, degrees) in [(0, 64., 0.), (100, 96., 5.), (199, 127.68, 9.)] {
+            // At 40 px/unit horizontally and 30 vertically, both origins
+            // move 80 px left and 45 px up. Score 0.325 blends 1/4 toward local.
+            for (aim, image, x, y, size) in [
+                (Aim::Seeking, 11, 320., 255., 256.),
+                (Aim::Tracking(1, 0.325f32.to_bits()), 12, 500., 210., 192.),
+                (Aim::Locked(1), 13, 560., 195., locked),
+            ] {
+                items.view.aims[0] = aim;
+                r.update(&items, now);
+                let [_, Some(s), _] = r.project(&obs, (identity, projection), [800, 600], 1.)
+                else {
+                    panic!("missing {aim:?} at {now} ms");
+                };
+                assert_eq!(s.image, image);
+                assert!((s.angle - degrees * 3.141592025756836 / 180.).abs() < 1e-7);
+                let error = (s.center[0] - x).hypot(s.center[1] - y);
+                assert!((s.size - size).abs() < 1e-6);
+                let index = (image - 11) as usize;
+                worst[index] = worst[index].max(error);
+            }
+        }
+        assert!(
+            worst.iter().all(|&e| e <= 1.),
+            "center errors in px: {worst:?}"
         );
+    }
+
+    #[test]
+    fn reticle_turns_clockwise_in_screen_coordinates() {
+        let r = Reticle {
+            images: [Some(1), None, None],
+            now: 1819,
+            ..Default::default()
+        };
+        let m = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        let sprite = r.sprite([0.; 3], None, (m, m), [800, 600]).unwrap();
+        assert_eq!(sprite.angle, 3.141592025756836 / 2.);
+    }
+
+    #[test]
+    fn missing_phase_texture_never_uses_another_color() {
+        let identity = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        let target = |score| {
+            Some(Target {
+                position: [0.; 3],
+                score,
+            })
+        };
+        for (index, phase) in [None, target(Some(0.55)), target(None)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut r = Reticle {
+                images: [Some(1), Some(2), Some(3)],
+                ..Default::default()
+            };
+            r.images[index] = None;
+            assert!(r
+                .sprite([0.; 3], phase, (identity, identity), [800, 600])
+                .is_none());
+        }
     }
 
     #[test]
