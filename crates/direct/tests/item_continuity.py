@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unittest
 
 
 def binaries():
@@ -26,6 +27,7 @@ def binaries():
 
 DIRECT = "room::native::tests::item_continuity_cell"
 HOST = "world_session::authority::m4c_tests::item_continuity_breakpoints"
+LOCK_NA = re.compile(r"lock N/A item\.rho definitions=(36|56|68|76) slotLock=absent")
 
 
 def check_output(result, test, count, team):
@@ -47,10 +49,12 @@ def check_output(result, test, count, team):
         points = []
         lock_sources = []
         for line in lines:
-            if line in ("fixture lock outside draw pool", "team lock in draw pool") or line.startswith("lock N/A"):
+            if line in ("fixture lock outside draw pool", "team lock in draw pool") or LOCK_NA.fullmatch(line):
                 lock_sources.append(line)
                 evidence.append(line)
-            if line.startswith("observed "):
+            elif line.startswith("lock N/A"):
+                ok = False
+            elif line.startswith("observed "):
                 match = re.fullmatch(r"observed (flight|control|gift|lock) step=([1-9][0-9]*) seat=([1-8])", line)
                 if match and int(match[3]) <= count:
                     points.append(match[1])
@@ -58,8 +62,7 @@ def check_output(result, test, count, team):
                 else:
                     ok = False
         expected = ["flight", "control", "gift"]
-        if len(lock_sources) == 1 and re.fullmatch(
-                r"lock N/A item\.rho definitions=(36|56|68|76) slotLock=absent", lock_sources[0]):
+        if len(lock_sources) == 1 and LOCK_NA.fullmatch(lock_sources[0]):
             ok &= points == expected
         else:
             ok &= points == expected + ["lock"]
@@ -68,7 +71,9 @@ def check_output(result, test, count, team):
         reason = "test or evidence failed"
         if "missing kart item identity" in result.stdout:
             reason = "missing kart item identity"
-        elif "slotLock: missing story resource" in result.stdout:
+        elif ('Error: "missing slotLock definition"' in lines
+              or "missing slotLock definition" in lines
+              or "slotLock: missing story resource" in result.stdout):
             reason = "missing slotLock definition"
         elif result.returncode:
             reason = f"check OPENKART_TEST_DATA and OPENKART_TEST_KART (exit {result.returncode})"
@@ -112,6 +117,26 @@ def main():
                 failed |= not (ok and complete)
                 print(label, ("solo", "team")[team], count, replay, points, sep="\t", flush=True)
     return int(failed)
+
+
+class ReportTests(unittest.TestCase):
+    def test_failed_host_does_not_print_path(self):
+        from io import StringIO
+        from unittest.mock import patch
+
+        path = "/tmp/private/pack"
+        direct = subprocess.CompletedProcess([], 0, (
+            f"running 1 test\nverified steps=601 pickup=188\ntest {DIRECT} ... ok\n"
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 filtered out\n"))
+        host = subprocess.CompletedProcess([], 101, f"lock N/A {path}\n")
+        output = StringIO()
+        with patch.dict(globals(), binaries=lambda: ("direct", "host")), \
+                patch.object(subprocess, "run", side_effect=[direct, host] * 4), \
+                patch.object(sys, "argv", ["item_continuity.py", "--kart", "burst1", "219=/tmp"]), \
+                patch.object(sys, "stdout", output), patch.object(sys, "stderr", output):
+            self.assertEqual(main(), 1)
+        self.assertIn("exit 101", output.getvalue())
+        self.assertNotIn(path, output.getvalue())
 
 
 if __name__ == "__main__":
