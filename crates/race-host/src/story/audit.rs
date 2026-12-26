@@ -2,23 +2,6 @@
 use super::*;
 use std::collections::BTreeMap;
 
-fn redact_data_paths(output: &str) -> String {
-    let mut redacted = String::with_capacity(output.len());
-    let mut rest = output;
-    while let Some(data) = rest.find("/Data/") {
-        let path_start = rest[..data]
-            .rfind(|ch: char| {
-                ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | '[' | '{' | ',')
-            })
-            .map_or(0, |boundary| boundary + 1);
-        redacted.push_str(&rest[..path_start]);
-        redacted.push_str("<Data>/");
-        rest = &rest[data + "/Data/".len()..];
-    }
-    redacted.push_str(rest);
-    redacted
-}
-
 pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
     let (mut pack, catalog) = RacePack::discover(data, region, &mut |_| {})?;
     let c = pack.prepared.as_mut().ok_or("missing pack")?;
@@ -90,6 +73,19 @@ pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(test)]
+    fn redact_data_paths(output: &str, data_root: &Path) -> String {
+        let root = data_root.to_string_lossy();
+        let normalized = root.replace('\\', "/");
+        let trimmed = normalized.trim_end_matches('/');
+        let windows = trimmed.replace('/', "\\");
+        output
+            .replace(root.as_ref(), "<Data>")
+            .replace(trimmed, "<Data>")
+            .replace(&windows, "<Data>")
+    }
+
     use crate::{AssetKind, Catalog, EquipmentItem};
 
     fn model(
@@ -134,6 +130,7 @@ mod tests {
         let mut missing_karts = 0;
         let mut missing_routes = 0;
         let mut variants = 0;
+        let mut resource_output = String::new();
         for step in rows(&steps, "Step") {
             let number = required(step, "id")?
                 .parse::<u16>()
@@ -215,7 +212,15 @@ mod tests {
                 "seats": seats, "route": check, "candidate": candidate, "items": item_media,
             })
             .to_string();
-            println!("RESOURCE {}", redact_data_paths(&resource));
+            let resource = redact_data_paths(&resource, Path::new(&data));
+            assert!(
+                !resource.contains(&data),
+                "RESOURCE leaked data root for {key}: {resource}"
+            );
+            resource_output.push_str("RESOURCE ");
+            resource_output.push_str(&resource);
+            resource_output.push('\n');
+            println!("RESOURCE {resource}");
             item_media?;
             let geometry = if let Some(variant) = candidate {
                 variants += 1;
@@ -249,6 +254,11 @@ mod tests {
             }
         }
         assert_eq!(keys.len(), 30);
+        assert_eq!(resource_output.lines().count(), 30);
+        assert!(
+            !resource_output.contains(&data),
+            "RESOURCE output leaked the P2626 data root"
+        );
         assert_eq!((missing_karts, missing_routes, variants), (16, 4, 4));
         let wrong = c.read_track("forest_I07:track_nonexistent").err();
         assert_eq!(
@@ -270,18 +280,30 @@ mod tests {
     }
 
     #[test]
-    fn resource_output_redacts_absolute_data_paths_and_keeps_diagnostics() {
-        let raw = json!({
-            "key": "chapter_item:7:0",
-            "track": "pirate_R02",
-            "route": "missing track asset \"/Users/test/client/Data/track/pirate_R02/course.1s\""
-        })
-        .to_string();
-        let redacted = redact_data_paths(&raw);
-        assert!(!redacted.contains("/Users/test/client/Data"));
-        assert!(redacted.contains("chapter_item:7:0"));
-        assert!(redacted.contains("pirate_R02"));
-        assert!(redacted.contains("missing track asset"));
-        assert!(redacted.contains("<Data>/track/pirate_R02/course.1s"));
+    fn resource_output_redacts_data_roots_and_keeps_diagnostics() {
+        for (root, path) in [
+            ("/Users/example/client/Data", "/Users/example/client/Data:"),
+            (
+                r"C:\Users\Example\Kart Data",
+                r"C:\Users\Example\Kart Data\",
+            ),
+            (
+                "/Users/example/My Kart Pack",
+                "/Users/example/My Kart Pack/",
+            ),
+            (
+                "/Users/example/My Kart Pack/",
+                "/Users/example/My Kart Pack/",
+            ),
+        ] {
+            let output = format!(
+                "{{\"route\":\"missing track asset \\\"{path}track/pirate_R02/course.1s\\\"\",\"key\":\"chapter_item:7:0\"}}"
+            );
+            let redacted = redact_data_paths(&output, Path::new(root));
+            assert!(!redacted.contains(root), "root leaked: {redacted}");
+            assert!(redacted.contains("missing track asset"));
+            assert!(redacted.contains("pirate_R02"));
+            assert!(redacted.contains("chapter_item:7:0"));
+        }
     }
 }
