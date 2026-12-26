@@ -196,4 +196,109 @@ mod tests {
         assert_eq!(live.len(), HISTORY_IMAGES - 20);
         assert!(live.contains(&1));
     }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P1243_DATA and OPENKART_TEST_P3563_DATA"]
+    fn original_ranklist_eight_seat_reorder_matches_cold_roi_for_nine_frames() -> Result<(), String>
+    {
+        use crate::host::hud::ui::{load_hud_fonts, vehicle_document, VehicleHudArt};
+
+        let mut residual_pixels = 0usize;
+        for (version, modern, face) in [(1243, false, "outline"), (3563, true, "outline16")] {
+            let path = std::env::var(format!("OPENKART_TEST_P{version}_DATA"))
+                .map_err(|error| error.to_string())?;
+            let mut client =
+                Client::open_with_region(std::path::Path::new(&path), crate::Region::Cn)?;
+            let pack = client.resource_version()?.to_owned();
+            let fonts = load_hud_fonts(&mut client, modern, true)?;
+            let doc = vehicle_document(
+                &[],
+                &mut client,
+                &pack,
+                modern,
+                modern.then_some("gui_/tachometer/dual/tacho.bml"),
+                7,
+                None,
+                VehicleHudArt::default().with_race_roster(true),
+                &[],
+            )?;
+            let rows = doc.source["nodes"]
+                .as_array()
+                .ok_or("ranklist document has no nodes")?;
+            let ranklist = rows.iter().any(|row| {
+                openkart_race_hud::document::row_attr(row, "name") == Some("ranklist")
+                    || openkart_race_hud::document::row_attr(row, "hudSourceTemplate")
+                        .is_some_and(|path| path.contains("ranklist"))
+            });
+            assert!(ranklist, "P{version} source must be based on its ranklist");
+            let labels = rows
+                .iter()
+                .filter(|row| {
+                    openkart_race_hud::document::row_attr(row, "name")
+                        .is_some_and(|name| name.starts_with("openkartRiderName"))
+                })
+                .count();
+            assert_eq!(labels, if modern { 8 } else { 7 }, "P{version} rank rows");
+
+            let mut cache = TextImages::default();
+            let mut texture_pixels = BTreeMap::new();
+            let mut next_texture = 1u32;
+            for frame in 0..9 {
+                let mut cached_roi = Vec::new();
+                let mut cold_roi = Vec::new();
+                for seat in 0..8 {
+                    let rider = (seat + frame) % 8;
+                    let text = if (frame + seat) % 2 == 0 {
+                        format!("Rider-{rider:02}-P{version}")
+                    } else {
+                        format!("R{rider}")
+                    };
+                    let extra = json!({
+                        "font": face,
+                        "fill": "white",
+                        "outline": "black",
+                        "text": text,
+                    });
+                    let key = extra.to_string();
+                    let mut uploaded = None;
+                    let (id, cached_size) = cache
+                        .resolve(&key, &extra, &fonts, |_, rgba| {
+                            uploaded = Some(rgba.to_vec());
+                            Ok(next_texture)
+                        })?
+                        .ok_or("rank label rasterized empty")?;
+                    if let Some(pixels) = uploaded {
+                        texture_pixels.insert(id, pixels);
+                        next_texture += 1;
+                    }
+                    let cached = texture_pixels
+                        .get(&id)
+                        .ok_or("cached rank texture bytes missing")?;
+                    let (cold_size, cold) = fonts
+                        .rasterize_text(
+                            face,
+                            extra["text"].as_str().unwrap_or_default(),
+                            [255; 4],
+                            [0, 0, 0, 255],
+                        )?
+                        .ok_or("cold rank label rasterized empty")?;
+                    assert_eq!(
+                        cached_size, cold_size,
+                        "P{version} frame {frame} seat {seat} size"
+                    );
+                    cached_roi.extend_from_slice(cached);
+                    cold_roi.extend_from_slice(&cold);
+                }
+                let diff = cached_roi
+                    .chunks_exact(4)
+                    .zip(cold_roi.chunks_exact(4))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                residual_pixels += diff;
+                assert_eq!(diff, 0, "P{version} frame {frame} cached/cold ROI RGBA");
+            }
+        }
+        assert_eq!(residual_pixels, 0, "old rank text remained in the ROI");
+        Ok(())
+    }
 }
