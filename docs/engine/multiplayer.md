@@ -216,15 +216,22 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Item revision 45 updates course placement, blast timing, slot locks, protection
-expiry and item boost eligibility. It includes barrier lookahead in the item
-table fingerprint. Drivers, spectators and recordings must use matching rules.
+Item revision 46 compares grid progress at single precision for automatic
+targeting when only continuous distance is available. The higher vehicle ID
+wins a tie. Lightning hits and blocks keep their original deadlines even if
+an update skips the start of the effect.
+
+Drivers, spectators and recordings must use matching rules.
 Recordings and settlement journals with an item section must match
 `rules.items.revision` even before a local race manifest is available.
 
-Item revision 44 changes automatic target selection, held locks, paired
-launches and the timing of team effects. Grid races use vehicle IDs to break
-ties in standings. Physics revision 5 changes map mine rearming and the last
+Item revision 45 updated course placement, blast timing, slot locks, protection
+expiry and item boost eligibility. It added barrier lookahead to the item
+table fingerprint.
+
+Item revision 44 changed automatic target selection, held locks, paired
+launches and the timing of team effects. Automatic targeting uses vehicle IDs
+to break ties in grid races. Physics revision 5 changes map mine rearming and the last
 eligible landing recovery update.
 
 Physics revision 3 adds multiplayer drafting. The required boolean
@@ -235,7 +242,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `116e850d9fa293c2d66c89a56b618a555c7d92faeba7d30b4807f547690618c9`.
+has digest `e6b731e1a4cc340d79d8c56b9ac0db6bfb798cb94bf6c697740c2ed6ab4fad14`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

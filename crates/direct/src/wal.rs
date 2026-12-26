@@ -227,9 +227,11 @@ mod tests {
             Ok(())
         };
         recover(&pending, None)?;
-        pending.manifest.rules.items.as_mut().unwrap().revision = 44;
-        pending.manifest.rules_digest = pending.manifest.rules.digest();
-        recover(&pending, Some("rules.items.revision"))?;
+        for revision in [44, 45] {
+            pending.manifest.rules.items.as_mut().unwrap().revision = revision;
+            pending.manifest.rules_digest = pending.manifest.rules.digest();
+            recover(&pending, Some("rules.items.revision"))?;
+        }
         pending.manifest = Agreement::from(&manifest);
         pending.result.winning_team = Some(2);
         recover(&pending, Some("team settlement"))?;
