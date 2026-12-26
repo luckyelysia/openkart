@@ -75,15 +75,59 @@ mod tests {
     use super::*;
 
     #[cfg(test)]
-    fn redact_data_paths(output: &str, data_root: &Path) -> String {
-        let root = data_root.to_string_lossy();
-        let normalized = root.replace('\\', "/");
-        let trimmed = normalized.trim_end_matches('/');
-        let windows = trimmed.replace('/', "\\");
-        output
-            .replace(root.as_ref(), "<Data>")
-            .replace(trimmed, "<Data>")
-            .replace(&windows, "<Data>")
+    fn absolute_data_roots(data_root: &Path) -> Result<Vec<String>, String> {
+        let absolute = if data_root.is_absolute() {
+            data_root.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|error| error.to_string())?
+                .join(data_root)
+        };
+        let mut roots = vec![absolute.to_string_lossy().replace('\\', "/")];
+        if let Ok(canonical) = absolute.canonicalize() {
+            roots.push(canonical.to_string_lossy().replace('\\', "/"));
+        }
+        roots.sort();
+        roots.dedup();
+        Ok(roots)
+    }
+
+    #[cfg(test)]
+    fn redact_diagnostic(error: &str, absolute_roots: &[String]) -> String {
+        let mut redacted = error.replace('\\', "/");
+        for root in absolute_roots {
+            let root = root.trim_end_matches('/');
+            if root.is_empty() {
+                continue;
+            }
+            let mut from = 0;
+            while let Some(offset) = redacted[from..].find(root) {
+                let start = from + offset;
+                let end = start + root.len();
+                let boundary = redacted[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| matches!(ch, '/' | ':' | ' ' | '\t' | '"' | '\''));
+                if boundary {
+                    redacted.replace_range(start..end, "<Data>");
+                    from = start + "<Data>".len();
+                } else {
+                    from = end;
+                }
+                if from >= redacted.len() {
+                    break;
+                }
+            }
+        }
+        redacted
+    }
+
+    #[cfg(test)]
+    fn redact_result<T: Clone>(result: &Result<T, String>, roots: &[String]) -> Result<T, String> {
+        result
+            .as_ref()
+            .cloned()
+            .map_err(|error| redact_diagnostic(error, roots))
     }
 
     use crate::{AssetKind, Catalog, EquipmentItem};
@@ -131,6 +175,7 @@ mod tests {
         let mut missing_routes = 0;
         let mut variants = 0;
         let mut resource_output = String::new();
+        let roots = absolute_data_roots(Path::new(&data))?;
         for step in rows(&steps, "Step") {
             let number = required(step, "id")?
                 .parse::<u16>()
@@ -188,7 +233,8 @@ mod tests {
                 }
                 seats.push(json!({
                     "kart": vehicle, "character": driver,
-                    "kart_model": vehicle_model, "character_model": character_model,
+                    "kart_model": vehicle_model.as_ref().map(|result| redact_result(result, &roots)),
+                    "character_model": redact_result(&character_model, &roots),
                 }));
             }
             missing_karts += usize::from(missing_kart);
@@ -209,10 +255,12 @@ mod tests {
                 .map(|folder| admission::check_track(c, &format!("{folder}:track_crz")));
             let resource = json!({
                 "key": key, "track": track, "laps": laps, "ai": difficulty,
-                "seats": seats, "route": check, "candidate": candidate, "items": item_media,
+                "seats": seats,
+                "route": redact_result(&check, &roots),
+                "candidate": candidate.as_ref().map(|result| redact_result(result, &roots)),
+                "items": redact_result(&item_media, &roots),
             })
             .to_string();
-            let resource = redact_data_paths(&resource, Path::new(&data));
             assert!(
                 !resource.contains(&data),
                 "RESOURCE leaked data root for {key}: {resource}"
@@ -281,29 +329,29 @@ mod tests {
 
     #[test]
     fn resource_output_redacts_data_roots_and_keeps_diagnostics() {
-        for (root, path) in [
-            ("/Users/example/client/Data", "/Users/example/client/Data:"),
-            (
-                r"C:\Users\Example\Kart Data",
-                r"C:\Users\Example\Kart Data\",
-            ),
-            (
-                "/Users/example/My Kart Pack",
-                "/Users/example/My Kart Pack/",
-            ),
-            (
-                "/Users/example/My Kart Pack/",
-                "/Users/example/My Kart Pack/",
-            ),
-        ] {
-            let output = format!(
-                "{{\"route\":\"missing track asset \\\"{path}track/pirate_R02/course.1s\\\"\",\"key\":\"chapter_item:7:0\"}}"
+        for data_root in [Path::new("."), Path::new("Data"), Path::new("Data/")] {
+            let roots = absolute_data_roots(data_root).unwrap();
+            let absolute = &roots[0];
+            let windows_path = absolute.replace('/', "\\");
+            let diagnostic =
+                format!("missing track asset \"{windows_path}\\track\\pirate_R02\\course.1s\"");
+            let resource = json!({
+                "key": "chapter_item:7:0",
+                "track": "pirate_R02",
+                "route": redact_diagnostic(&diagnostic, &roots),
+            });
+            let encoded = resource.to_string();
+            let decoded: Value = serde_json::from_str(&encoded).unwrap();
+            let route = decoded["route"].as_str().unwrap();
+            assert!(!route.contains(absolute), "absolute root leaked: {route}");
+            assert!(
+                !route.contains(&windows_path),
+                "Windows root leaked: {route}"
             );
-            let redacted = redact_data_paths(&output, Path::new(root));
-            assert!(!redacted.contains(root), "root leaked: {redacted}");
-            assert!(redacted.contains("missing track asset"));
-            assert!(redacted.contains("pirate_R02"));
-            assert!(redacted.contains("chapter_item:7:0"));
+            assert!(route.contains("missing track asset"));
+            assert!(route.contains("pirate_R02"));
+            assert!(route.contains("course.1s"));
+            assert_eq!(decoded["key"], "chapter_item:7:0");
         }
     }
 }
