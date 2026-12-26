@@ -1598,16 +1598,10 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
                                 [(0, 1, Outcome::Blocked)],
                                 "{sender} {teams} {trigger:?}"
                             );
-                            if trigger.is_some() && trap == Item::Mine {
-                                // A protected pickup retires the mine without an eating effect.
-                                assert!(!state.presentation().cues.iter().any(|c| {
-                                    c.item == Some(trap)
-                                        && matches!(c.phase.as_str(), "eat" | "eatBonus")
-                                }));
-                            } else {
-                                let phase = if trigger.is_some() { "guard" } else { effect };
-                                check_trap_audio(&mut media, state.presentation(), trap, phase);
-                            }
+                            // A protected pickup retires the trap. Only the
+                            // shield itself supplies the receiver's guard cue.
+                            let phase = if trigger.is_some() { "guard" } else { effect };
+                            check_trap_audio(&mut media, state.presentation(), trap, phase);
                             assert_eq!(state.cars[1].shield_expiry(), 0);
                             assert_eq!(
                                 state.cars[1].names().collect::<Vec<_>>(),
@@ -1647,14 +1641,32 @@ fn check_trap_audio(
         .filter(|e| e.item == Some(trap) && e.target == 1)
         .map(|e| e.phase.as_str())
         .collect();
-    assert_eq!(cues, [phase]);
+    if phase == "guard" {
+        assert!(cues.is_empty(), "{trap:?} {cues:?}");
+        assert_eq!(
+            view.cues
+                .iter()
+                .filter(|e| e.item == Some(Item::Shield)
+                    && e.phase == "guard"
+                    && e.owner == 1
+                    && e.target == 1)
+                .count(),
+            1
+        );
+    } else {
+        assert_eq!(cues, [phase]);
+    }
     let now = view.now;
     media.accept_view(view.clone(), now);
     if media.focus == 0 {
         // The sender never hears the receiver's local feedback.
         assert!(media.cues.is_empty(), "{:?}", media.cues);
     } else {
-        let key = format!("{}-{phase}:target", trap.name());
+        let key = if phase == "guard" {
+            "shield-guard:owner".to_owned()
+        } else {
+            format!("{}-{phase}:target", trap.name())
+        };
         assert_eq!(media.cues, [key.as_str()]);
         let sample = if phase == "guard" {
             "shield/shield"

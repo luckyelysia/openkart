@@ -424,7 +424,10 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 let state = &mut self.driver.reactions;
                 state.hit = None;
                 if let Some(life) = hit.after_boost_ms {
-                    state.recovery.start(time, life.into(), hit.at.into());
+                    // A manual escape can start recovery early. A late sample
+                    // cannot extend a timed hit (Water Angel ends at 600 + 1400).
+                    let release = time.min(f64::from(hit.at) + f64::from(hit.life_ms));
+                    state.recovery.start(release, life.into(), hit.at.into());
                     if let Some(key) = hit.forward {
                         state.recovery.forward(key);
                     }

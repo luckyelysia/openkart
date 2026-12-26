@@ -16,6 +16,8 @@ pub struct AudioFrame {
     pub focus: usize,
     /// Active magnetic locks as (owner, cast, target).
     pub magnets: Vec<(usize, u64, usize)>,
+    /// Other drivers' sirens, one (gain, pan) per variant.
+    pub sirens: [Option<(f32, f32)>; 2],
     pub boost_state: u32,
     pub dual_boost: u32,
     pub charger: bool,
@@ -116,6 +118,47 @@ impl AudioFrame {
             frame.boost_state = driver.booster_state;
         }
         frame
+    }
+
+    pub(crate) fn read_sirens(
+        &mut self,
+        view: &openkart_rules::race_items::ItemView,
+        positions: &[[f64; 3]],
+    ) {
+        use openkart_rules::race_items::Item;
+        self.sirens = [None; 2];
+        let Some(listener) = positions.get(self.focus) else {
+            return;
+        };
+        if self.spectating || self.finished || self.retired {
+            return;
+        }
+        for row in &view.active {
+            let channel = match (row.item, row.phase.as_str()) {
+                (Item::Siren, "use") => 0,
+                (Item::SirenShield, "use" | "siren") => 1,
+                _ => continue,
+            };
+            if row.owner == self.focus || !(row.at..row.until).contains(&view.now) {
+                continue;
+            }
+            let Some(source) = positions.get(row.owner) else {
+                continue;
+            };
+            // The native listener traverses one shared channel per siren kind.
+            let [x, y, z] = std::array::from_fn(|i| source[i] as f32 - listener[i] as f32);
+            let d = (x * x + z * z + y * y).sqrt();
+            self.sirens[channel] = (d <= 25.).then(|| {
+                let gain = 1. - (1. - 0.2) / (25. - 2.) * (d - 2.).max(0.);
+                let [a, b, c] = self.listener_right.map(|v| v as f32);
+                let pan = if d < 3. {
+                    0.
+                } else {
+                    (a * x + c * z + b * y) / d
+                };
+                (gain, pan.clamp(-1., 1.))
+            });
+        }
     }
 
     pub(crate) fn read_magnets(
@@ -229,6 +272,62 @@ mod tests {
         );
         assert_eq!(frame.phase, 4);
         assert!(director.frame(&frame).is_empty());
+    }
+
+    #[test]
+    fn siren_proximity_follows_positions_and_excludes_self_and_expired_hits() {
+        let mut view = ItemView {
+            now: 10,
+            active: vec![Visible {
+                cast: 42,
+                item: Item::Siren,
+                phase: "use".into(),
+                owner: 1,
+                target: 1,
+                at: 10,
+                until: 3010,
+                flight: None,
+                ground: None,
+                from: [0.; 3],
+            }],
+            ..Default::default()
+        };
+        let mut frame = AudioFrame {
+            listener_right: [1., 0., 0.],
+            ..Default::default()
+        };
+        let mut positions = [[0.; 3], [25., 0., 0.]];
+        frame.read_sirens(&view, &positions);
+        let (gain, pan) = frame.sirens[0].unwrap();
+        assert!((gain - 0.2).abs() < 1e-6);
+        assert_eq!(pan, 1.);
+        positions[1][1] = 0.1;
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens, [None; 2]);
+        positions[1] = [-2., 0., 0.];
+        frame.read_sirens(&view, &positions);
+        assert_eq!(frame.sirens, [Some((1., 0.)), None]);
+        view.active[0].item = Item::SirenShield;
+        positions[1][0] = -3.;
+        for phase in ["use", "siren"] {
+            view.active[0].phase = phase.into();
+            frame.read_sirens(&view, &positions);
+            assert_eq!(frame.sirens[0], None);
+            assert_eq!(frame.sirens[1].unwrap().1, -1.);
+        }
+        for (phase, now, focus, observer) in [
+            ("siren", 10, 1, false),
+            ("siren", 10, 0, true),
+            ("siren", 3010, 0, false),
+            ("hit", 10, 0, false),
+        ] {
+            view.active[0].phase = phase.into();
+            view.now = now;
+            frame.focus = focus;
+            frame.spectating = observer;
+            frame.read_sirens(&view, &positions);
+            assert_eq!(frame.sirens, [None; 2]);
+        }
     }
 
     #[test]

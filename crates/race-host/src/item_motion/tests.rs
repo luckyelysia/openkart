@@ -555,10 +555,30 @@ fn pack_bomb_fuses_contacts_and_recovery() -> Result<(), String> {
             expected,
             "{item:?}"
         );
-        assert!(matches!(
-            bank.motion.command(item, "escape", 0, hit),
-            ItemReaction::Hit { recovery: None, .. }
-        ));
+        if matches!(item, WaterBomb | PrisonBomb) {
+            assert_eq!(d.life("escape"), 2000);
+            assert!(matches!(
+                bank.motion.command(item, "escape", 0, d.life("escape")),
+                ItemReaction::Hit {
+                    life_ms: 600,
+                    escape: None,
+                    recovery: Some((
+                        1400,
+                        RecoveryGrades {
+                            early: None,
+                            mid: None,
+                            late: Some(1)
+                        }
+                    )),
+                    ..
+                }
+            ));
+        } else {
+            assert!(matches!(
+                bank.motion.command(item, "escape", 0, hit),
+                ItemReaction::Hit { recovery: None, .. }
+            ));
+        }
     }
     Ok(())
 }

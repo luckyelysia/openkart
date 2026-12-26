@@ -306,7 +306,7 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
             .get_mut("banana")
             .unwrap()
             .duration
-            .insert("eat", 2000);
+            .extend([("eat", 2000), ("disappear", 500)]);
         rules.karts[0] = 1;
         let bonus = rules.bonuses.entry(1).or_default();
         bonus.fired.insert("banana".into(), ("booster".into(), 100));
@@ -333,16 +333,16 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
         } else {
             Outcome::Hit
         };
+        assert!(game.casts.iter().all(|c| c.phase != "disappear"));
         assert_eq!(game.events[0].outcome, outcome);
         assert_eq!(game.cars[0].shield_expiry(), 0);
         assert_eq!(
-            game.casts[0].phase,
-            if shield {
-                "guard"
-            } else if resist {
-                "eat"
-            } else {
-                "hit"
+            game.casts.first().map(|c| c.phase),
+            match (shield, resist) {
+                (true, true) => None,
+                (true, false) => Some("guard"),
+                (false, true) => Some("eat"),
+                (false, false) => Some("hit"),
             }
         );
         game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
@@ -394,32 +394,81 @@ fn ground_traps_only_roll_a_configured_hit_reward() -> Result<(), String> {
 }
 
 #[test]
+fn force_zone_skips_only_the_explicit_zero_character_draw() -> Result<(), String> {
+    // Seed 42 yields 8, 57, 22 after launch. The shield prevents impact
+    // draws and still gives guard feedback when resistance fails.
+    for (zero_id, chance, guard, awards, draws) in [
+        (true, 0, true, 0, 2),
+        (true, 100, true, 0, 2),
+        (false, 0, false, 0, 3),
+        (false, 100, false, 1, 2),
+    ] {
+        let mut rules = test_rules(Item::ForceZone);
+        rules.karts[0] = 153;
+        rules
+            .bonuses
+            .entry(153)
+            .or_default()
+            .chance
+            .extend([("eatForceZone".into(), 100), ("forceZone".into(), 23)]);
+        rules.gear[0].zero_character_id = zero_id;
+        rules.gear[0].lucci_force_zone = chance;
+        let wire = serde_json::to_value(rules.gear[0]).unwrap();
+        assert_eq!(
+            wire.get("zero_character_id").and_then(|v| v.as_bool()),
+            zero_id.then_some(true)
+        );
+        let mut game = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[1].pressed = true;
+        game.cars[1].slot = Some(Item::ForceZone);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        game.cars[0].shield_until = 200;
+        let mut expected = game.rng;
+        for _ in 0..draws {
+            roll(&mut expected, 100);
+        }
+        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(game.rng, expected, "{zero_id} {chance}");
+        assert_eq!(game.awards, awards);
+        assert_eq!(
+            game.casts.first().map(|c| c.phase),
+            guard.then_some("guard")
+        );
+        assert_eq!(game.cars[0].shield_expiry(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
     for (eat, character, resist, shield, phase, awards, draws) in [
         // After launch, seed 42 rolls 8, 57, 22. A failed first check
         // skips the character roll, leaving 57 for ordinary resistance.
         // Unblocked hits also take two impact rolls.
-        (8, 100, 57, false, "hit", 0, 4),
-        (8, 100, 58, false, "eat", 0, 2),
-        (9, 57, 22, false, "hit", 0, 5),
-        (9, 57, 23, false, "eat", 0, 3),
-        (9, 58, 0, false, "eatBonus", 1, 2),
-        (9, 57, 23, true, "guard", 0, 3),
-        (9, 58, 0, true, "guard", 1, 2),
-        (0, 100, 100, false, "eat", 0, 2),
-        (100, 0, 0, false, "hit", 0, 5),
-        (100, 0, 100, false, "eat", 0, 3),
-        (100, 100, 0, false, "eatBonus", 1, 2),
-        (100, 100, 100, true, "guard", 1, 2),
-        (0, 0, 100, true, "guard", 0, 2),
+        (8, 100, 57, false, Some("hit"), 0, 4),
+        (8, 100, 58, false, Some("eat"), 0, 2),
+        (9, 57, 22, false, Some("hit"), 0, 5),
+        (9, 57, 23, false, Some("eat"), 0, 3),
+        (9, 58, 0, false, Some("eatBonus"), 1, 2),
+        (9, 57, 23, true, None, 0, 3),
+        (9, 58, 0, true, None, 1, 2),
+        (0, 100, 100, false, Some("eat"), 0, 2),
+        (100, 0, 0, false, Some("hit"), 0, 5),
+        (100, 0, 100, false, Some("eat"), 0, 3),
+        (100, 100, 0, false, Some("eatBonus"), 1, 2),
+        (100, 100, 100, true, None, 1, 2),
+        (0, 0, 100, true, None, 0, 2),
+        (0, 0, 0, true, Some("guard"), 0, 2),
     ] {
         let mut rules = test_rules(Item::ForceZone);
-        rules
-            .defs
-            .get_mut("forceZone")
-            .unwrap()
-            .duration
-            .extend([("eat", 3000), ("eatBonus", 3000)]);
+        rules.defs.get_mut("forceZone").unwrap().duration.extend([
+            ("eat", 3000),
+            ("eatBonus", 3000),
+            ("disappear", 500),
+        ]);
         rules.karts[0] = 1;
         rules
             .bonuses
@@ -442,8 +491,9 @@ fn force_zone_resistance_and_bonus_are_separate_checks() -> Result<(), String> {
             seed.wrapping_mul(1664525).wrapping_add(1013904223)
         });
         let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
-        assert_eq!(game.casts[0].phase, phase);
-        assert_eq!(actions.is_empty(), phase != "hit");
+        assert!(game.casts.iter().all(|c| c.phase != "disappear"));
+        assert_eq!(game.casts.first().map(|c| c.phase), phase);
+        assert_eq!(actions.is_empty(), phase != Some("hit"));
         assert_eq!(
             game.rng, expected_rng,
             "{eat} {character} {resist} {shield}"
@@ -636,6 +686,73 @@ fn barricades_sample_the_original_leader_at_deployment_and_hit_independently() -
         assert!(idle.casts.iter().all(|c| c.phase == "disappear"));
         idle.tick(&rules, &cars, 6766, 423, 0, fixed_destination)?;
         assert!(idle.casts.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn projected_traps_keep_the_launch_deadline_and_draw_for_missing_kart_rows() -> Result<(), String> {
+    for (item, draws) in [
+        (Item::Banana, 1),
+        (Item::BigBanana, 0),
+        (Item::Oil, 0),
+        (Item::ForceZone, 2),
+    ] {
+        for kart in [0, 777] {
+            let mut rules = test_rules(item);
+            rules.karts[0] = kart;
+            rules.defs.get_mut(item.name()).unwrap().use_ms = 500;
+            let mut cars = field();
+            let mut game = ItemState::new(3, 0, 42);
+            cars[1].pressed = true;
+            game.cars[1].slot = Some(item);
+            game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            cars[0] = racer(0, 20.);
+            game.tick(&rules, &cars, 512, 32, 0, fixed_destination)?;
+            assert_eq!((game.casts[0].impact, game.casts[0].end), (500, 30500));
+            // A shield isolates the defensive draws from impact rewards.
+            game.cars[0].shield_until = 300;
+            cars[0] = racer(0, -2.);
+            let mut expected = game.rng;
+            for _ in 0..if kart == 0 { 0 } else { draws } {
+                roll(&mut expected, 100);
+            }
+            game.tick(&rules, &cars, 528, 33, 0, fixed_destination)?;
+            assert_eq!(game.events[0].outcome, Outcome::Blocked);
+            assert_eq!(game.rng, expected, "{item:?} {kart}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn late_siren_samples_do_not_extend_contact() -> Result<(), String> {
+    for (item, launch, deadline) in [(Item::Siren, 3000, 3000), (Item::SirenShield, 200, 2200)] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.use_ms = launch;
+        d.affect_ms = 2000;
+        if item == Item::SirenShield {
+            d.duration.insert("siren", 2000);
+        }
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        game.tick(&rules, &cars, 208, 13, 0, fixed_destination)?;
+        if item == Item::SirenShield {
+            assert_eq!((game.casts[0].impact, game.casts[0].end), (200, deadline));
+        }
+        cars[0] = racer(0, 1.);
+        for (now, hits) in [(deadline - 1, 1), (deadline, 0), (deadline + 1, 0)] {
+            let actions =
+                game.clone()
+                    .tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
+            assert_eq!(actions.len(), hits, "{item:?} {now}");
+        }
     }
     Ok(())
 }

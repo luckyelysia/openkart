@@ -2233,6 +2233,7 @@ impl Desktop {
                         items.focus
                     };
                     frame.read_magnets(&items.view, focus);
+                    frame.read_sirens(&items.view, &items.positions);
                 }
                 audio.update(session, world, &obs, &frame)?;
             }

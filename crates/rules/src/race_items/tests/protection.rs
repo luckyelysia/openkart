@@ -415,3 +415,37 @@ fn persistent_guards_use_the_full_millisecond_window() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn single_guards_follow_the_item_clock_even_when_the_step_clock_differs() -> Result<(), String> {
+    use Item::*;
+    for (item, life) in [(Shield, 2000), (SuperShield, 3000), (SirenShield, 2200)] {
+        let mut rules = test_rules(item);
+        let def = rules.defs.get_mut(item.name()).unwrap();
+        def.use_ms = if item == SirenShield { 200 } else { life };
+        def.affect_ms = 0;
+        if item == SirenShield {
+            def.duration.insert("siren", 2000);
+        }
+        for start in [16, 31] {
+            let mut cars = field();
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[0].slot = Some(item);
+            game.cars[1].shield_until = 500;
+            for now in [start, start + life - 1, start + life, start + life + 1] {
+                cars[0].pressed = now == start;
+                let step = u64::from(now / TICK_MS);
+                game.tick(&rules, &cars, now, step, 0, fixed_destination)?;
+                let live = now < start + life;
+                assert_eq!(game.shields.len(), usize::from(live), "{item:?} at {now}");
+                assert_eq!(
+                    game.cars[0].shield_expiry() > step,
+                    live,
+                    "{item:?} at {now}"
+                );
+                assert_eq!(game.cars[1].shield_until, 500);
+            }
+        }
+    }
+    Ok(())
+}

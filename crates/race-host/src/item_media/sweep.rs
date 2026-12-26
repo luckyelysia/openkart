@@ -49,6 +49,7 @@ fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
         assert_eq!(missions.len(), total);
         let mut active = 0;
         let mut free = 0;
+        let mut dark = 0;
         for id in missions {
             let mut items = pack
                 .story_mission(&id)
@@ -60,7 +61,21 @@ fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
                 .story_ai
                 .unwrap_or_else(|| panic!("P{version} {id}"));
             active += usize::from(ai.items().next().is_some());
-            if ai.items().any(|item| item == Item::Cloud2) {
+            let cloud = ai
+                .items()
+                .find(|item| matches!(item, Item::Cloud2 | Item::DarkCloud2));
+            if let Some(cloud) = cloud {
+                let expected = if version == 3563
+                    && matches!(
+                        id.as_str(),
+                        "extra1:19:0" | "extra1:20:0" | "mecha_2:9:0" | "mecha_3:9:0"
+                    ) {
+                    dark += 1;
+                    Item::DarkCloud2
+                } else {
+                    Item::Cloud2
+                };
+                assert_eq!(cloud, expected, "P{version} {id}");
                 // A trailing player and seed 19 select the first free-pool
                 // entry in every pack, including those with only cloud assets.
                 free += 1;
@@ -82,7 +97,7 @@ fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
                 }
                 assert!(
                     items.game.events.iter().any(|event| event.owner != 0
-                        && event.item == Item::Cloud2
+                        && event.item == expected
                         && event.outcome == Outcome::Cast),
                     "P{version} {id}"
                 );
@@ -92,6 +107,7 @@ fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
         }
         assert_eq!(active, enabled, "P{version}");
         assert_eq!(free, if version == 872 { 29 } else { 59 });
+        assert_eq!(dark, if version == 872 { 0 } else { 4 });
     }
     Ok(())
 }
@@ -948,9 +964,9 @@ fn prison_bomb_checks_water_angel_per_receiver_after_shields() -> Result<(), Str
             let actions = tick(&mut state)?;
             assert_eq!(actions.len(), tick(&mut replay)?.len());
             assert_eq!(state, replay);
-            // Two impact draws per unprotected receiver, without the
-            // ordinary water bomb resistance roll.
-            let draws = if shield { 2 } else { 4 };
+            // One Water Angel draw per unprotected nonzero kart. The
+            // ordinary water bomb's resistance roll is not used here.
+            let draws = if shield { 1 } else { 2 };
             let expected = (0..draws).fold(game.rng, |seed, _| {
                 seed.wrapping_mul(1664525).wrapping_add(1013904223)
             });
@@ -973,12 +989,14 @@ fn prison_bomb_checks_water_angel_per_receiver_after_shields() -> Result<(), Str
             let contact = state.casts.iter().find(|c| c.target == 0).unwrap();
             assert_eq!(contact.phase, phase);
             if !shield {
+                assert_eq!((contact.impact, contact.end), (1024, 3024));
                 assert!(matches!(
                     bank.motion
                         .command(contact.item, phase, state.now, contact.end - state.now),
                     openkart_simulation::race_driver::ItemReaction::Hit {
                         escape: None,
                         life_ms: 600,
+                        recovery: Some((1400, _)),
                         ..
                     }
                 ));
@@ -1975,12 +1993,18 @@ fn banana_resistance_uses_the_receivers_eat_effect_unless_protected() -> Result<
         let media = &mut bank.media;
         media.poses[0] = cars[0].anchor;
         media.accept_view(game.presentation(), 512);
-        let cue = if shield {
-            "banana-guard:target"
-        } else {
-            "banana-eat:target"
-        };
-        assert!(media.cues.iter().any(|key| key == cue), "{:?}", media.cues);
+        assert!(!media.cues.iter().any(|key| key == "banana-guard:target"));
+        assert_eq!(
+            media.cues.iter().any(|key| key == "banana-eat:target"),
+            !shield
+        );
+        if shield {
+            assert!(game.casts.iter().all(|c| c.item != Item::Banana));
+            assert!(game
+                .casts
+                .iter()
+                .any(|c| c.item == Item::Shield && c.phase == "guard"));
+        }
         assert_eq!(
             media.placement("banana-eat", 0, 2511),
             (!shield).then_some((place_world_matrix(cars[0].anchor), Some(512)))
@@ -2023,10 +2047,10 @@ fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), 
         game.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
         cars[2].pressed = false;
         for (character, shield, phase) in [
-            (1, false, "eat"),
-            (1, true, "guard"),
-            (16, false, "eatBonus"),
-            (16, true, "guard"),
+            (1, false, Some("eat")),
+            (1, true, None),
+            (16, false, Some("eatBonus")),
+            (16, true, None),
         ] {
             rules.gear[0] = gear.opponent(
                 &json!({"attributes":[{"name":"characterId","value":character.to_string()}]}),
@@ -2038,8 +2062,10 @@ fn converted_force_zone_respects_protection_and_character_bonus() -> Result<(), 
             assert!(contact
                 .tick(rules, &cars, 528, 33, 0, fixed_destination)?
                 .is_empty());
-            assert_eq!(contact.casts[0].target, 0);
-            assert_eq!(contact.casts[0].phase, phase);
+            assert_eq!(
+                contact.casts.first().map(|c| (c.target, c.phase)),
+                phase.map(|p| (0, p))
+            );
             assert_eq!(contact.cars[0].shield_expiry(), 0);
             assert_eq!(contact.awards, u32::from(character == 16));
         }
@@ -3526,13 +3552,14 @@ fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<
             cars[1].pressed = true;
             let actions = state.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
             assert_eq!(state.cars[1].slot, None, "{name}, teams={teams}");
-            assert!(
-                state
-                    .events
-                    .iter()
-                    .any(|e| e.item == item && e.owner == 1 && e.outcome == Outcome::Cast),
-                "{name}, teams={teams}"
-            );
+            // Slot 1 has no teammate here, so even Angel has just one recipient.
+            let casts = state
+                .events
+                .iter()
+                .filter(|e| e.outcome == Outcome::Cast)
+                .map(|e| (e.item, e.owner))
+                .collect::<Vec<_>>();
+            assert_eq!(casts, [(item, 1)], "{name}, teams={teams}");
             match item {
                 Booster => assert!(matches!(actions.as_slice(), [Action::Boost(1, 2400)])),
                 AnimalBooster => {

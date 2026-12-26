@@ -19,7 +19,7 @@ fn stereo_gains(pan: f32, channels: f32) -> [f32; 2] {
     [(1. - pan.max(0.)) / channels, (1. + pan.min(0.)) / channels]
 }
 
-fn panned(source: impl Source, pan: Arc<AtomicU32>) -> impl Source {
+pub(super) fn panned(source: impl Source, pan: Arc<AtomicU32>) -> impl Source {
     // ChannelVolume sums the input channels before applying the stereo gains.
     let channels = source.channels().get() as f32;
     let initial = stereo_gains(f32::from_bits(pan.load(Ordering::Relaxed)), channels);

@@ -18,6 +18,10 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     panic::{catch_unwind, AssertUnwindSafe},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc,
+    },
 };
 
 /// Ordered BGM theme vocabulary used when a track has no explicit `bgmTheme`.
@@ -507,6 +511,16 @@ impl AudioEngine {
         items: &crate::item_media::ItemMedia,
     ) {
         if let Some(output) = &mut self.output {
+            // The approaching siren is independent of the driver's Use cue.
+            // Both variants use the same spatial sample outside the cue index.
+            if items.sounds.contains_key("siren") || items.sounds.contains_key("sirenShield-siren")
+            {
+                if let Ok(path) = super::map_items::sound(client, "siren", "siren") {
+                    if let Some(clip) = load_clip(client, &path, &mut self.missing_optional) {
+                        output.bank.clips.insert(ClipKind::NearbySiren, clip);
+                    }
+                }
+            }
             // Shared entries (notably flight/warning and full/reduced
             // impacts) retain separate cue IDs but only decode once.
             let mut decoded = BTreeMap::new();
@@ -690,6 +704,7 @@ enum ClipKind {
     Transforming,
     Pressed,
     Magnet,
+    NearbySiren,
     PetJump,
     Countdown,
     Go,
@@ -1073,6 +1088,7 @@ struct StateVoices {
     draft_active: bool,
     vehicle: BTreeMap<ClipKind, Player>,
     magnets: BTreeMap<(usize, u64, usize), Player>,
+    sirens: [Option<(Player, Arc<AtomicU32>)>; 2],
 }
 
 impl StateVoices {
@@ -1087,6 +1103,9 @@ impl StateVoices {
         }
         self.vehicle.clear();
         self.magnets.clear();
+        for (voice, _) in std::mem::take(&mut self.sirens).into_iter().flatten() {
+            voice.stop();
+        }
     }
 
     fn update(&mut self, frame: &AudioFrame, mixer: &Mixer, bank: &AudioBank) {
@@ -1135,6 +1154,26 @@ impl StateVoices {
                     voice.set_volume(gain);
                     voice
                 });
+            }
+        }
+        if let Some(clip) = bank.clip(ClipKind::NearbySiren) {
+            for (slot, state) in self.sirens.iter_mut().zip(frame.sirens) {
+                if let Some((gain, pan)) = state {
+                    let (voice, control) = slot.get_or_insert_with(|| {
+                        let control = Arc::new(AtomicU32::new(pan.to_bits()));
+                        let voice = Player::connect_new(mixer);
+                        voice.set_volume(gain);
+                        voice.append(course::panned(
+                            clip.clone().repeat_infinite(),
+                            control.clone(),
+                        ));
+                        (voice, control)
+                    });
+                    control.store(pan.to_bits(), Ordering::Relaxed);
+                    voice.set_volume(gain);
+                } else if let Some((voice, _)) = slot.take() {
+                    voice.stop();
+                }
             }
         }
         self.magnets.retain(|key, voice| {
@@ -3096,6 +3135,30 @@ mod tests {
     }
 
     #[test]
+    fn siren_channels_loop_move_and_stop_independently() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(2.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.1; 80]);
+        let mut bank = AudioBank::default();
+        bank.clips.insert(ClipKind::NearbySiren, clip);
+        let mut state = StateVoices::default();
+        let mut frame = AudioFrame {
+            sirens: [Some((1., -1.)), Some((0.5, 1.))],
+            ..Default::default()
+        };
+        state.update(&frame, &mixer, &bank);
+        assert!(samples.by_ref().take(640).skip(480).any(|v| v != 0.));
+        let pan = state.sirens[0].as_ref().unwrap().1.clone();
+        frame.sirens = [Some((0.25, 0.5)), None];
+        state.update(&frame, &mixer, &bank);
+        assert!(state.sirens[1].is_none());
+        assert_eq!(state.sirens[0].as_ref().unwrap().0.volume(), 0.25);
+        assert_eq!(pan.load(Ordering::Relaxed), 0.5_f32.to_bits());
+        state.stop();
+        assert!(state.sirens.iter().all(Option::is_none));
+    }
+
+    #[test]
     fn state_voices_hold_edges_stop_on_unlock_focus_pause_reset_and_finish() {
         let (mixer, mut samples) =
             rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
@@ -3595,6 +3658,13 @@ mod tests {
             "{:?}",
             engine.missing_optional
         );
+        assert!(engine
+            .output
+            .as_ref()
+            .unwrap()
+            .bank
+            .clip(ClipKind::NearbySiren)
+            .is_some());
         // Both magnets use the same sustained loop outside the one-shot bank.
         assert_eq!(items.sounds["magnet"], items.sounds["superMagnet"]);
         let clips = &engine.output.as_ref().unwrap().bank.map_clips;

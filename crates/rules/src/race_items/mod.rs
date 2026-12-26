@@ -270,6 +270,9 @@ pub struct Accessories {
     pub lucci_ufo: u32,
     pub lucci_mine: u32,
     pub lucci_force_zone: u32,
+    /// Only an explicit character ID of zero skips the force-zone reward draw.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub zero_character_id: bool,
 }
 
 pub fn diff(a: Point, b: Point) -> f64 {
@@ -420,6 +423,15 @@ impl Item {
                 | Self::Cloud
                 | Self::RainbowCloud
         )
+    }
+    /// Water Angel releases the kart before the bomb's EscapeAffect expires.
+    /// Other water attacks have independent state machines.
+    pub fn hit_motion_ms(self, phase: &str, life: u32) -> u32 {
+        if phase == "escape" && matches!(self, Self::WaterBomb | Self::PrisonBomb) {
+            life.min(600)
+        } else {
+            life
+        }
     }
     fn allows_water_angel(self) -> bool {
         matches!(
@@ -1095,7 +1107,20 @@ impl ItemState {
         }
         // A driver may have escaped early, or the millisecond deadline may
         // fall inside this step. Release before processing input or new hits.
-        for cast in &self.casts {
+        for cast in &mut self.casts {
+            if cast.is_anchored_hit() && cast.phase == "escape" {
+                let life = cast.end.saturating_sub(cast.impact);
+                let motion = cast.item.hit_motion_ms(cast.phase, life);
+                if motion < life && now >= cast.impact + motion {
+                    self.cars[cast.target].hit_until = 0;
+                    // Retiring the visual later must not release a newer hit.
+                    cast.impact_anchor = None;
+                } else if motion < life {
+                    // Story time can cross a step boundary before 600 ms.
+                    let until = &mut self.cars[cast.target].hit_until;
+                    *until = (*until).max(step + 1);
+                }
+            }
             if !cast.hit || cast.end > now {
                 continue;
             }
@@ -1130,30 +1155,34 @@ impl ItemState {
             .as_mut()
             .and_then(|ai| ai.decide(now, field, &mut self.rng));
         let mut actions = Vec::new();
-        // A story clock may be offset from the fixed step grid. Retire the
-        // actual protection on its millisecond boundary, even between ticks.
+        // Item time can lead or lag the fixed step grid. Retire protections
+        // on the item clock, clearing only the step deadlines they supplied.
         for s in &self.shields {
-            if now >= s.end_ms
-                && s.until > step
-                && !s.item.persistent()
-                && s.item != Item::SirenShield
-            {
-                self.cars[s.owner].shield_until = self
-                    .shields
-                    .iter()
-                    .filter(|other| {
-                        other.owner == s.owner
-                            && other.end_ms > now
-                            && !other.item.persistent()
-                            && other.item != Item::SirenShield
-                    })
-                    .map(|other| other.until)
-                    .max()
-                    .unwrap_or_default();
+            if now >= s.end_ms && !s.item.persistent() {
+                let car = &mut self.cars[s.owner];
+                if s.item == Item::SirenShield {
+                    if car.siren_shield_until == Some(s.until) {
+                        car.siren_shield_until = None;
+                    }
+                } else if car.shield_until == s.until {
+                    car.shield_until = 0;
+                }
             }
         }
-        self.shields
-            .retain(|s| now < s.end_ms && (s.item.persistent() || s.until > step));
+        self.shields.retain(|s| now < s.end_ms);
+        // Rebuild overlapping windows, including a final partial step.
+        // A step-only shield supplied independently keeps its own deadline.
+        for s in &mut self.shields {
+            if !s.item.persistent() {
+                s.until = s.until.max(step + 1);
+                let car = &mut self.cars[s.owner];
+                if s.item == Item::SirenShield {
+                    car.siren_shield_until = car.siren_shield_until.max(Some(s.until));
+                } else {
+                    car.shield_until = car.shield_until.max(s.until);
+                }
+            }
+        }
         let mut contacted = [false; 8];
         let mut new_front = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
@@ -1689,7 +1718,7 @@ impl ItemState {
             }
             // Both sirens can strike during launch. On the transition
             // tick the shield variant uses its armed phase below.
-            if item == Item::Siren || (item == Item::SirenShield && now < c.impact) {
+            if item.siren() && now < c.impact {
                 self.contact(bank, field, c, actions, sources);
             }
             if now < c.impact {
@@ -1738,7 +1767,7 @@ impl ItemState {
                 return;
             }
             if item == Item::SirenShield {
-                self.phase(c, "siren", d.life("siren"));
+                self.phase_at(c, "siren", c.impact, d.life("siren"));
             } else if item == Item::Thunderbolt {
                 // Only the team dispatch checks Angel before Warning. Later
                 // defenses are still resolved independently at impact.
@@ -1791,7 +1820,12 @@ impl ItemState {
                     return;
                 }
                 self.phase(c, "countdown", d.life("countdown"));
-            } else if item.bomb() || item.timer() || item.cloud() || item.barrier() {
+            } else if item.bomb()
+                || item.timer()
+                || item.cloud()
+                || item.barrier()
+                || item.projected_trap()
+            {
                 if item.timer() {
                     c.from = field[i].pos;
                 }
@@ -1874,6 +1908,11 @@ impl ItemState {
         };
         if armed && now < c.end {
             self.contact(bank, field, c, actions, sources);
+            // On contact these traps are replaced by their result, or
+            // removed outright. Only an untouched Set times out naturally.
+            if matches!(item, Item::Banana | Item::ForceZone) && c.end == now {
+                return;
+            }
         }
         if now >= c.end {
             if c.headband_pending {
@@ -2101,6 +2140,14 @@ impl ItemState {
             Item::WaterFly => Some((gear.pet_water_fly, item)),
             _ => None,
         };
+        // Trap and water bomb checks draw for any nonzero kart ID,
+        // including those without a matching equipment row.
+        let trap_roll = |rng: &mut u32, key: &str| {
+            kart != 0 && {
+                let value = roll(rng, 100);
+                bonus.is_some_and(|b| b.applies(key, value))
+            }
+        };
         let kart_resists =
             |rng: &mut u32| bonus.is_some_and(|b| b.resists(item.name(), roll(rng, 100)));
         // Prison bombs bypass ordinary water bomb resistance, but still
@@ -2131,7 +2178,11 @@ impl ItemState {
                 }
                 false
             } else {
-                kart_resists(&mut self.rng) && !protected
+                if item == Item::WaterBomb {
+                    trap_roll(&mut self.rng, "onlyWaterBomb")
+                } else {
+                    kart_resists(&mut self.rng) && !protected
+                }
             }
         } else if item.siren() {
             // Existing protection bypasses the kart roll and isn't consumed.
@@ -2139,18 +2190,29 @@ impl ItemState {
                 let chance = roll(&mut self.rng, 100);
                 bonus.is_some_and(|b| b.applies("siren", chance))
             }
+        } else if item == Item::Banana {
+            trap_roll(&mut self.rng, "banana")
         } else if item == Item::ForceZone {
             // The kart first qualifies for a character bonus. Without a
             // bonus, ordinary resistance is a separate kart roll.
-            let award = bonus.is_some_and(|b| b.applies("eatForceZone", roll(&mut self.rng, 100)))
+            let award = trap_roll(&mut self.rng, "eatForceZone")
+                && !gear.zero_character_id
                 && roll(&mut self.rng, 100) < gear.lucci_force_zone;
-            let eats = award || kart_resists(&mut self.rng);
-            // Protection replaces the eating effect but preserves the character reward.
+            let eats = award || trap_roll(&mut self.rng, "forceZone");
             self.awards += u32::from(award);
-            if eats && !protected {
+            if eats {
                 self.emit(&field[c.owner], target, item, Outcome::Blocked, Some(c.id));
-                let phase = if award { "eatBonus" } else { "eat" };
-                self.phase(c, phase, bank.defs[item.name()].life(phase));
+                if protected {
+                    if shield && !immune {
+                        self.consume_shield(c.target);
+                    }
+                    // Only the shield object shows its success. The thrown
+                    // zone retires without a second guard or eating effect.
+                    c.end = self.now;
+                } else {
+                    let phase = if award { "eatBonus" } else { "eat" };
+                    self.phase(c, phase, bank.defs[item.name()].life(phase));
+                }
                 return true;
             }
             false
@@ -2196,17 +2258,17 @@ impl ItemState {
                     target,
                     bonus.and_then(|b| b.fired.get(item.name())),
                 );
-                if !protected {
+                if protected {
+                    if shield && !immune {
+                        self.consume_shield(c.target);
+                    }
+                    c.end = self.now;
+                } else {
                     self.phase(c, "eat", bank.defs[item.name()].life("eat"));
-                    return true;
                 }
+                return true;
             }
-            if shield
-                && !immune
-                && (!resist || item == Item::Banana)
-                && !item.siren()
-                && !item.placed_mine()
-            {
+            if shield && !immune && !resist && !item.siren() && !item.placed_mine() {
                 self.consume_shield(c.target);
             }
             let d = &bank.defs[item.name()];
@@ -2296,6 +2358,17 @@ impl ItemState {
             }
             return self.apply_hit(bank, field, c, actions, phase);
         }
+        if matches!(item, Item::WaterBomb | Item::PrisonBomb) {
+            // The ordinary bomb already rolled resistance. Both variants
+            // make one Water Angel draw for a nonzero kart, even without gear.
+            if bank.karts[j] != 0 {
+                let chance = roll(&mut self.rng, 100);
+                if b.is_some_and(|b| b.applies("waterAngel", chance)) {
+                    phase = "escape";
+                }
+            }
+            return self.apply_hit(bank, field, c, actions, phase);
+        }
         let (bonus_roll, gear) = impact_rolls(&mut self.rng);
         if item == Item::Ufo {
             let accessory = &bank.gear[j];
@@ -2329,6 +2402,11 @@ impl ItemState {
             // The first update strictly past 1700 ms enters HeadBandAffect.
             "hit" | "bonus" if c.headband_pending => 1701,
             "small" => d.small_ms.unwrap_or(d.affect_ms),
+            "escape" if matches!(item, Item::WaterBomb | Item::PrisonBomb) => d
+                .duration
+                .get("escape")
+                .copied()
+                .unwrap_or_else(|| d.affect_ms.min(600)),
             "escape" => d.affect_ms.min(600),
             "sub" | "bonus" => d.life(phase),
             _ => d.affect_ms,
@@ -2357,7 +2435,7 @@ impl ItemState {
         if target.parameters.contact_drag(item) {
             self.cars[j].contact_until = Some(c.end);
         } else if matches!(phase_impact(item, phase), Impact::Stun | Impact::Spin) {
-            self.cars[j].hit_until = self.step + steps(life);
+            self.cars[j].hit_until = self.step + steps(item.hit_motion_ms(phase, life));
             c.impact_anchor = Some(target.anchor);
         }
         // Both magnets already resolve the recipient's reward on launch.

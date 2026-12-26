@@ -138,12 +138,26 @@ impl Reactions {
             .and_then(|track| Some((track.scene?, track.node)));
         let id = item.hit_id();
         let escape = WaterEscape::for_item(id).filter(|_| phase != "escape");
-        let recovery = (phase == "hit")
-            .then(|| openkart_rules::race_items::recovery::landing_boost(id, self.after_boost_ms))
-            .flatten();
+        let motion_ms = item.hit_motion_ms(phase, life_ms);
+        let recovery = if phase == "hit" {
+            openkart_rules::race_items::recovery::landing_boost(id, self.after_boost_ms)
+        } else if motion_ms < life_ms {
+            // Water Angel checks landing during EscapeAffect. It never enters
+            // the normal bomb's open-ended AfterBoost stage.
+            Some((
+                life_ms - motion_ms,
+                openkart_simulation::race_driver::RecoveryGrades {
+                    early: None,
+                    mid: None,
+                    late: Some(1),
+                },
+            ))
+        } else {
+            None
+        };
         ItemReaction::Hit {
             at,
-            life_ms,
+            life_ms: motion_ms,
             motion,
             spin,
             escape,

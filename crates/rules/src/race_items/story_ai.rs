@@ -24,6 +24,8 @@ const TABLE: [(Item, u32, &str); 10] = [
 pub struct StoryAi {
     level: u32,
     weights: [u32; 10],
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    dark_cloud: bool,
     anchor: u32,
 }
 
@@ -41,6 +43,10 @@ pub(super) fn story_roll(seed: &mut u32, bound: u32) -> u32 {
 
 impl StoryAi {
     pub fn new(level: u16, free: bool, list: &str) -> Self {
+        Self::for_pack(level, free, list, true)
+    }
+
+    pub fn for_pack(level: u16, free: bool, list: &str, p3563: bool) -> Self {
         let weights = TABLE.map(|(_, weight, key)| {
             if free || (!key.is_empty() && list.split(';').any(|s| s == key)) {
                 weight
@@ -51,7 +57,17 @@ impl StoryAi {
         Self {
             level: level.into(),
             weights,
+            dark_cloud: p3563 && free && level > 2,
             anchor: 0,
+        }
+    }
+
+    // The same weighted entry selects a different cloud after the draw.
+    fn variant(&self, item: Item) -> Item {
+        if self.dark_cloud && item == Cloud2 {
+            DarkCloud2
+        } else {
+            item
         }
     }
 
@@ -59,7 +75,9 @@ impl StoryAi {
         TABLE
             .iter()
             .zip(self.weights)
-            .filter_map(|(&(item, _, _), w)| (self.level > 0 && w > 0).then_some(item))
+            .filter_map(|(&(item, _, _), w)| {
+                (self.level > 0 && w > 0).then_some(self.variant(item))
+            })
     }
 
     pub(super) fn decide(&mut self, now: u32, field: &[Racer], seed: &mut u32) -> Option<Launch> {
@@ -109,7 +127,7 @@ impl StoryAi {
                 _ => {}
             }
         }
-        let item = TABLE[choose(&weights, &mut draw)?].0;
+        let item = self.variant(TABLE[choose(&weights, &mut draw)?].0);
         let target = match item {
             Rocket => target,
             WaterFly => order[rank[actor] - 1],

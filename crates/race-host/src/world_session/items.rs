@@ -65,7 +65,10 @@ pub(super) fn advance(
     }
     let now = (step * crate::TICK_MS as u64) as u32;
     for c in &mut state.casts {
-        if c.is_anchored_hit() && !stunned[c.target] {
+        // Water Angel can leave a visual and landing window after release.
+        let life = c.end.saturating_sub(c.impact);
+        if c.is_anchored_hit() && !stunned[c.target] && c.item.hit_motion_ms(c.phase, life) == life
+        {
             c.end = c.end.min(now);
         }
     }

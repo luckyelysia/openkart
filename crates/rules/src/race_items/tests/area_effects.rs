@@ -976,3 +976,72 @@ fn bomb_radius_includes_the_rounded_three_dimensional_boundary() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn bomb_water_angel_releases_the_driver_before_the_effect_ends() -> Result<(), String> {
+    for item in [Item::WaterBomb, Item::PrisonBomb] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.duration.extend([("escape", 2000), ("set", 1000)]);
+        rules.karts[0] = 1;
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .insert("waterAngel".into(), 100);
+        let mut cars = field();
+        cars[1].pressed = true;
+        cars[2].active = false;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        // A story hit late in step 94 must still block a new hit
+        // in step 132 until the actual motion deadline.
+        let mut offset = game.clone();
+        for now in [1518u32, 2112, 2116, 2118] {
+            let step = u64::from(now / 16);
+            offset.tick(&rules, &cars, now, step, 0, fixed_destination)?;
+            assert_eq!(
+                offset.cars[0].hit_until > step,
+                now < 2118,
+                "{item:?} at {now}"
+            );
+        }
+        for (kart, shield) in [(0, false), (1, true), (1, false), (2, false)] {
+            let mut state = game.clone();
+            rules.karts[0] = kart;
+            if shield {
+                state.cars[0].shield_until = 120;
+            }
+            state.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+            let mut expected = game.rng;
+            if !shield && kart != 0 {
+                if item == Item::WaterBomb {
+                    roll(&mut expected, 100);
+                }
+                roll(&mut expected, 100);
+            }
+            assert_eq!(state.rng, expected, "{item:?} {kart} {shield}");
+            if shield || kart != 1 {
+                assert!(state.casts.iter().all(|c| c.phase != "escape"));
+                continue;
+            }
+            let hit = state.casts.iter().find(|c| c.phase == "escape").unwrap();
+            assert_eq!((hit.impact, hit.end), (1504, 3504));
+            for now in [2103, 2104] {
+                state.tick(&rules, &cars, now, 131, 0, fixed_destination)?;
+                let effect = state.casts.iter().find(|c| c.phase == "escape").unwrap();
+                assert_eq!(effect.is_anchored_hit(), now < 2104);
+                assert_eq!(state.cars[0].hit_until != 0, now < 2104);
+            }
+            // A later stun belongs to a different impact.
+            state.cars[0].hit_until = 300;
+            state.tick(&rules, &cars, 3504, 219, 0, fixed_destination)?;
+            assert!(state.casts.iter().all(|c| c.phase != "escape"));
+            assert_eq!(state.cars[0].hit_until, 300);
+        }
+    }
+    Ok(())
+}

@@ -163,6 +163,10 @@ fn special_shield_bypasses_siren_but_mines_still_check_the_kart() -> Result<(), 
     for item in [Item::Siren, Item::Mine, Item::EggMine] {
         let run = |resistant: bool| -> Result<_, String> {
             let mut rules = test_rules(item);
+            if item == Item::Siren {
+                // At 1504 ms the real siren is still active and mines have armed.
+                rules.defs.get_mut(item.name()).unwrap().use_ms = 3000;
+            }
             rules.karts[0] = 1;
             if resistant {
                 let bonus = rules.bonuses.entry(1).or_default();

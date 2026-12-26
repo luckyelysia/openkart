@@ -44,7 +44,10 @@ impl Rider {
         id: Option<u16>,
         row: Option<&EquipmentRow<'_>>,
     ) -> Result<Self, String> {
-        let mut gear = Accessories::default();
+        let mut gear = Accessories {
+            zero_character_id: id == Some(0),
+            ..Default::default()
+        };
         for (key, chance) in character_fields(&mut gear) {
             if let Some(raw) = row.and_then(|r| r.row.attr(key)) {
                 *chance = probability(raw).ok_or_else(|| format!("invalid character {key}"))?;
@@ -208,6 +211,7 @@ impl RiderTable {
 
     pub(crate) fn resolve(&self, character: Option<u16>, headband: Option<u16>) -> Accessories {
         Accessories {
+            zero_character_id: character == Some(0),
             headband: headband
                 .and_then(|i| self.bands.get(&i))
                 .copied()
@@ -252,6 +256,21 @@ mod tests {
     fn row(tag: &str, fields: &[(&str, &str)]) -> Value {
         json!({"name": tag, "attributes": fields.iter().map(|(name,value)|
             json!({"name": name, "value": value})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn zero_character_id_is_distinct_from_a_character_without_a_bonus() {
+        let table = RiderTable::default();
+        for id in [0, 1, 777] {
+            let selected = Rider::character(Some(id), None).unwrap();
+            let opponent = table.opponent(&row("actor", &[("characterId", &id.to_string())]));
+            assert_eq!(opponent, selected.gear);
+            assert_eq!(opponent.zero_character_id, id == 0);
+            assert_eq!(opponent.lucci_force_zone, 0);
+            let digest = serde_json::to_value(opponent).unwrap();
+            assert_eq!(digest.get("zero_character_id").is_some(), id == 0);
+        }
+        assert_eq!(table.opponent(&row("actor", &[])), Accessories::default());
     }
 
     #[test]

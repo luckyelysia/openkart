@@ -213,7 +213,7 @@ impl StoryItems {
 
         let mut story = Self::new(bank);
         if !attack && story.bank.rules.karts.len() > 1 {
-            let ai = game::StoryAi::new(
+            let ai = game::StoryAi::for_pack(
                 attr(level, "aiItemLevel")
                     .unwrap_or("0")
                     .parse()
@@ -223,6 +223,7 @@ impl StoryItems {
                     .parse()
                     .map_err(|_| "invalid isAiItemFree")?,
                 attr(level, "item").unwrap_or_default(),
+                c.is_p3563(),
             );
             // Stage-only definitions must not change the player's box draw list.
             story

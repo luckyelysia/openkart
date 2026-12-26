@@ -174,10 +174,7 @@ fn direct_rocket_skips_kart_pair_and_firing_reward() -> Result<(), String> {
     let wire = serde_json::to_value(cast).unwrap();
     assert_eq!(wire["name"], "rocket");
     assert!(wire.get("item").is_none());
-    assert_eq!(
-        (cast.owner, cast.target, cast.item),
-        (1, 0, Item::Rocket)
-    );
+    assert_eq!((cast.owner, cast.target, cast.item), (1, 0, Item::Rocket));
     Ok(())
 }
 
@@ -197,4 +194,25 @@ fn npc_draws_advance_the_same_seed_before_player_pickup() -> Result<(), String> 
     assert_eq!(game.cars[0].slot, Some(Booster));
     assert_eq!(game.rng, 374_257_297);
     Ok(())
+}
+
+#[test]
+fn free_story_cloud_changes_at_level_three_without_an_extra_draw() {
+    let cars = [racer(0, 0.), racer(1, 20.)];
+    for (level, current, expected) in [
+        (2, true, Cloud2),
+        (3, true, DarkCloud2),
+        (4, true, DarkCloud2),
+        (3, false, Cloud2),
+    ] {
+        let mut ai = StoryAi::for_pack(level, true, "", current);
+        assert_eq!(ai.items().next(), Some(expected));
+        let mut seed = 19;
+        assert!(ai.decide(8, &cars, &mut seed).is_none());
+        let cast = ai.decide(3016, &cars, &mut seed).unwrap();
+        assert_eq!((cast.actor, cast.item, cast.target), (1, expected, 1));
+        assert_eq!(seed, 2_205_685_447);
+    }
+    let restricted = StoryAi::new(3, false, "Cloud2;DarkCloud2;Rocket");
+    assert_eq!(restricted.items().collect::<Vec<_>>(), [Rocket]);
 }

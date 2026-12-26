@@ -100,6 +100,7 @@ impl Reactions {
                 }
                 ItemReaction::Hit {
                     motion: Some((scene, node)),
+                    life_ms,
                     spin,
                     ..
                 } => {
@@ -113,7 +114,7 @@ impl Reactions {
                         index,
                         Effect {
                             at: c.impact,
-                            until: c.end,
+                            until: now.saturating_add(life_ms),
                             scene,
                             node,
                             banana: spin,
@@ -122,9 +123,11 @@ impl Reactions {
                         },
                     )
                 }
-                ItemReaction::Hit { motion: None, .. } => {
-                    ScenarioRequest::stop(index, item, now, c.end)
-                }
+                ItemReaction::Hit {
+                    motion: None,
+                    life_ms,
+                    ..
+                } => ScenarioRequest::stop(index, item, now, now.saturating_add(life_ms)),
                 _ => return Err("Invalid story hit reaction".into()),
             };
             s.engine
