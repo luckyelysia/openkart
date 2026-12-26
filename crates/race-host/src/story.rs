@@ -221,7 +221,36 @@ impl StoryFleet {
     }
 }
 
+/// Render-only selectors, kept out of the fleet and item configuration.
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct NpcAppearance {
+    pub uniform: Option<std::num::NonZeroU16>,
+    pub mini: bool,
+}
+
+#[cfg(feature = "desktop")]
+fn npc_appearances(
+    p2626_cn: bool,
+    step: &Value,
+    mode: &Value,
+    level: &Value,
+) -> Vec<NpcAppearance> {
+    if !p2626_cn || attr(step, "type") != Some("34") || mode["name"] != "AiKart" {
+        return Vec::new();
+    }
+    let mini = attr(mode, "miniNpc") == Some("true");
+    rows(level, "AiKart")
+        .map(|seat| NpcAppearance {
+            mini,
+            uniform: attr(seat, "uniformId").and_then(|s| s.parse().ok()),
+        })
+        .collect()
+}
+
 pub struct Mission {
+    #[cfg(feature = "desktop")]
+    pub(crate) npc_appearances: Vec<NpcAppearance>,
     pub test_drive: bool,
     pub test_idle: bool,
     pub(crate) pilot_cap: f64,
@@ -990,6 +1019,13 @@ impl RacePack {
         });
         let mut mission = Mission {
             #[cfg(feature = "desktop")]
+            npc_appearances: npc_appearances(
+                c.is_p2626() && c.pack_region() == "cn" && c.region() == "cn",
+                node,
+                mode,
+                row,
+            ),
+            #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
             screen_image: get("isShowScreenImg") == Some("true"),
@@ -1106,6 +1142,40 @@ fn recording_objective(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn story_appearance_uses_only_the_selected_ordinary_roster() {
+        let step = |kind: &str| json!({"attributes":[{"name":"type","value":kind}]});
+        let mode = json!({"name":"AiKart","attributes":[
+            {"name":"miniNpc","value":"true"},
+            {"name":"fixedUniformId","value":"17"},{"name":"uniformId","value":"18"}
+        ]});
+        let level = json!({"children":[
+            {"name":"AiKart","attributes":[{"name":"uniformId","value":"12"}]},
+            {"name":"AiKart","attributes":[{"name":"uniformId","value":"0"}]},
+            {"name":"AiKart"},
+            {"name":"Other","attributes":[{"name":"uniformId","value":"42"}]},
+            {"name":"AiKart","attributes":[{"name":"uniformId","value":"12"}]}
+        ]});
+        let selected = npc_appearances(true, &step("34"), &mode, &level);
+        assert_eq!(
+            selected
+                .iter()
+                .map(|a| a.uniform.map(u16::from))
+                .collect::<Vec<_>>(),
+            [Some(12), None, None, Some(12)]
+        );
+        assert!(selected.iter().all(|a| a.mini));
+        assert!(
+            npc_appearances(true, &step("34"), &json!({"name":"AiKart"}), &level)
+                .iter()
+                .all(|a| !a.mini)
+        );
+        assert!(npc_appearances(false, &step("34"), &mode, &level).is_empty());
+        assert!(npc_appearances(true, &step("35"), &mode, &level).is_empty());
+        assert!(npc_appearances(true, &step("34"), &json!({"name":"Shadow"}), &level).is_empty());
+    }
 
     #[test]
     fn story_channels_do_not_alias_license_grades() {

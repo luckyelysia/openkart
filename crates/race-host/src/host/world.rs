@@ -2075,6 +2075,7 @@ impl WorldScene {
                                 player: &Value,
                                 recorded: Option<&super::ghost::RecordMetadata>,
                                 story_uniform: Option<u16>,
+                                npc: crate::story::NpcAppearance,
                                 opaque: bool| {
                 let equipment = &player["equipment"];
                 let recorded = recorded.filter(|_| story_uniform.is_none());
@@ -2117,6 +2118,7 @@ impl WorldScene {
                         .map(|name| uploader.client.read_character(name))
                         .transpose()?;
                     let costume = story_uniform
+                        .or(npc.uniform.map(u16::from))
                         .filter(|&id| id != 0)
                         .map(|id| {
                             let (Some(name), Some((path, _))) =
@@ -2172,6 +2174,10 @@ impl WorldScene {
                     } else {
                         boot.driver_options.clone()
                     };
+                    if npc.mini {
+                        // The rider mount is local to the seat and outside the animated rig.
+                        driver_options.character_scale = f64::from(0.1_f32);
+                    }
                     driver_options.disable_character_root = if ghost_character.is_some() {
                         let id = item("character")
                             .and_then(|n| u16::try_from(n).ok())
@@ -2223,7 +2229,15 @@ impl WorldScene {
                     // Local split-screen clones the same kart topology. The
                     // placement index belongs to the new actor's skeleton.
                     None => (
-                        mount_driver(&mut uploader, &Value::Null, None, None, true).0?,
+                        mount_driver(
+                            &mut uploader,
+                            &Value::Null,
+                            None,
+                            None,
+                            Default::default(),
+                            true,
+                        )
+                        .0?,
                         driving_root,
                     ),
                 };
@@ -2237,7 +2251,27 @@ impl WorldScene {
             }
             if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
                 for (i, player) in items.actors.iter().enumerate() {
-                    let (actor, color) = mount_driver(&mut uploader, player, None, None, true);
+                    let npc = items.npc_appearances.get(i).copied().unwrap_or_default();
+                    let (actor, color) = mount_driver(&mut uploader, player, None, None, npc, true);
+                    // A missing or incompatible optional outfit must not reject a race.
+                    let actor = match (actor, npc.uniform) {
+                        (Err(error), Some(id)) => {
+                            eprintln!("Story rider {} uniform {id} unavailable: {error}", i + 1);
+                            mount_driver(
+                                &mut uploader,
+                                player,
+                                None,
+                                None,
+                                crate::story::NpcAppearance {
+                                    uniform: None,
+                                    ..npc
+                                },
+                                true,
+                            )
+                            .0
+                        }
+                        (actor, _) => actor,
+                    };
                     actor_colors.push(color);
                     let actor = actor?;
                     bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
@@ -2253,8 +2287,14 @@ impl WorldScene {
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
                     let story_uniform = playback.story_opponent_uniform().filter(|_| index == 0);
-                    let (appearance, tint) =
-                        mount_driver(&mut uploader, player, recorded, story_uniform, false);
+                    let (appearance, tint) = mount_driver(
+                        &mut uploader,
+                        player,
+                        recorded,
+                        story_uniform,
+                        Default::default(),
+                        false,
+                    );
                     let ghost_actor = match appearance {
                         Ok(actor) => actor,
                         Err(error) => {
