@@ -6,7 +6,7 @@ use transport::Outcome;
 pub(super) fn manifest() -> Manifest {
     // Intentionally use different JSON key order than the canonical encoding.
     let rules = serde_json::from_value(json!({
-        "items": {"revision":3,"seed":0,"layout":vec![8;32],"digest":vec![7;32]},
+        "items": {"revision":openkart_race_host::match_rules::ITEM_REVISION,"seed":0,"layout":vec![8;32],"digest":vec![7;32]},
         "contact":3,"teams":{"ids":[1,2],"revision":2,"points":[10,8,6,5,4,3,2,1]},
         "policy":{"hold_steps":3,"ahead":20},"laps":1,"countdown_ms":3000,"tick_ms":16,
         "source":{"legacy":{"flying_pet_id":1,"pet_id":87,"balloon":"blue","head_band":null,"goggle":5,
@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            13, 90, 68, 8, 165, 47, 231, 245, 65, 29, 253, 214, 0, 241, 154, 218, 144, 198, 168,
-            73, 10, 123, 53, 166, 218, 1, 37, 30, 42, 180, 214, 186
+            17, 110, 133, 13, 159, 162, 147, 194, 214, 108, 137, 165, 107, 97, 138, 85, 92, 125,
+            146, 250, 235, 167, 211, 11, 72, 7, 245, 71, 105, 6, 24, 201
         ]
     );
     let packet = encode(race, &wire)?;

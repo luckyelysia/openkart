@@ -220,8 +220,9 @@ World 内的 `RaceCheckpoint`，包括移动路面、场景矩阵、事件、障
 
 [命令示例和独立进程验收](../../crates/direct/README.zh-CN.md)使用可选的 `--rules FILE`。
 两人及以上的直连房间均采用全场同步。竞速追赶依赖全场进度，即使全员没有尾流能力也需要其他车辆的状态。原生窗口即使在默认房间也接收可靠、有序的全场画面。双方分别从本地配置生成清单，核对
-`dynamic`、`rules.contact`、发车位与队伍。道具赛还核对种子（`rules.items.seed`）、
+`dynamic`、`rules.contact`、发车位与队伍。道具赛还核对道具规则版本（`rules.items.revision`）、种子（`rules.items.seed`）、
 有序箱位摘要（`rules.items.layout`）和道具规则摘要（`rules.items.digest`）。
+读取道具赛录像和结算日志时，即使本地比赛清单尚未生成，也会拒绝不兼容的道具版本。
 任一扩展启用时，各端须使用支持该扩展的同版程序。
 
 扩展比赛的车手与观战端使用同一可靠有序流协议。Start 后的 Baseline

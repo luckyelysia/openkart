@@ -211,32 +211,33 @@ mod tests {
             },
             passes: vec![([0; 3], true); 3],
         };
-        let recover = |p: &Pending, valid: bool| -> Outcome<()> {
+        let recover = |p: &Pending, rejection: Option<&str>| -> Outcome<()> {
             let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
             Wal::open(&path)?.stage(p)?;
             let len = std::fs::metadata(&path)?.len();
-            if valid {
+            if let Some(reason) = rejection {
+                let err = Wal::open(&path).err().unwrap().to_string();
+                assert!(err.contains(reason), "{err}");
+                assert_eq!(std::fs::metadata(&path)?.len(), len);
+            } else {
                 let wal = Wal::open(&path)?;
                 assert_eq!(wal.receipts().next(), Some((race, &p.result)));
-            } else {
-                assert!(Wal::open(&path)
-                    .err()
-                    .unwrap()
-                    .to_string()
-                    .contains("team settlement"));
-                assert_eq!(std::fs::metadata(&path)?.len(), len);
             }
             std::fs::remove_file(path)?;
             Ok(())
         };
-        recover(&pending, true)?;
+        recover(&pending, None)?;
+        pending.manifest.rules.items.as_mut().unwrap().revision = 44;
+        pending.manifest.rules_digest = pending.manifest.rules.digest();
+        recover(&pending, Some("rules.items.revision"))?;
+        pending.manifest = Agreement::from(&manifest);
         pending.result.winning_team = Some(2);
-        recover(&pending, false)?;
+        recover(&pending, Some("team settlement"))?;
         pending.result.teams.reverse();
-        recover(&pending, false)?;
+        recover(&pending, Some("team settlement"))?;
         manifest.rules.items = None;
         pending.manifest = Agreement::from(&manifest);
-        recover(&pending, true)
+        recover(&pending, None)
     }
 
     #[test]

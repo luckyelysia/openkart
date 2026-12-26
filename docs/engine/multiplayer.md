@@ -219,6 +219,8 @@ for these rooms, including individual speed races.
 Item revision 45 updates course placement, blast timing, slot locks, protection
 expiry and item boost eligibility. It includes barrier lookahead in the item
 table fingerprint. Drivers, spectators and recordings must use matching rules.
+Recordings and settlement journals with an item section must match
+`rules.items.revision` even before a local race manifest is available.
 
 Item revision 44 changes automatic target selection, held locks, paired
 launches and the timing of team effects. Grid races use vehicle IDs to break
@@ -233,7 +235,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `0d5a4408a52fe7f5411dfdd600f19ada90c6a8490a7b35a6da01251e2ab4d6ba`.
+has digest `116e850d9fa293c2d66c89a56b618a555c7d92faeba7d30b4807f547690618c9`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

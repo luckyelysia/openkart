@@ -140,6 +140,14 @@ impl Agreement {
         {
             return Err("Incompatible rules.contact".into());
         }
+        if self
+            .rules
+            .items
+            .as_ref()
+            .is_some_and(|items| items.revision != openkart_race_host::match_rules::ITEM_REVISION)
+        {
+            return Err("Incompatible rules.items.revision".into());
+        }
         if let Some(team) = &self.rules.teams {
             if team.revision != openkart_race_host::match_rules::TEAM_REVISION
                 || team.points != openkart_race_host::match_rules::TEAM_POINTS
