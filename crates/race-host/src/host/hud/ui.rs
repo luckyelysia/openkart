@@ -963,6 +963,9 @@ fn build_ui_hud(
     let style = HudStyle::from_modern_layout(modern_layout);
     let mut hud = RaceHud::new(style, doc.pack_nodes, doc.overlay_nodes, groups);
     hud.set_combined_lap(doc.combined_lap);
+    if vehicle.story.is_some_and(|m| m.nine_seat_hud) {
+        hud.set_rank_number_limit(8);
+    }
     if let Some(mut dashboard) = dashboard {
         dashboard.set_item_mode(vehicle.item_mode);
         hud.bind_dashboard(dashboard);
@@ -3109,7 +3112,7 @@ fn verify_pack_rank_labels_at(
     }
     assert_eq!(count, if modern { 8 } else { 7 });
     if composite {
-        exercise_live_rows(&doc, modern, &bank, version, &mut client)?;
+        exercise_live_rows::<8>(&doc, modern, &bank, version, &mut client)?;
     }
     let (_, pixels) = bank
         .rasterize_text(face, "赛车手八号", [255; 4], [0, 0, 0, 255])?
@@ -3697,7 +3700,41 @@ fn roster_name(slot: usize) -> String {
 }
 
 #[cfg(test)]
-fn exercise_live_rows(
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_story_roster_paints_nine_names_through_overtakes() -> Result<(), String> {
+    let path = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open_with_region(std::path::Path::new(&path), crate::Region::Cn)?;
+    assert!(client.is_p2626());
+    let fonts = load_hud_fonts(&mut client, true, true)?;
+    let tacho = Some("gui_/tachometer/nine/tacho.bml");
+    let mut doc = vehicle_document(
+        &[],
+        &mut client,
+        "p2626",
+        true,
+        tacho,
+        8,
+        None,
+        VehicleHudArt::p2626(tacho)
+            .with_race_roster(true)
+            .with_story_actions(true)
+            .with_item_mode(true),
+        &[],
+    )?;
+    for node in doc.source["nodes"].as_array_mut().unwrap() {
+        if let Some(slot) = openkart_race_hud::document::row_attr(node, "name")
+            .and_then(|name| name.strip_prefix("openkartRiderName"))
+        {
+            let slot = slot.parse::<usize>().unwrap();
+            bind_rank_label(node, &fonts, &roster_name(slot), false)?;
+        }
+    }
+    exercise_live_rows::<9>(&doc, true, &fonts, 2626, &mut client)
+}
+
+#[cfg(test)]
+fn exercise_live_rows<const SEATS: usize>(
     doc: &openkart_race_hud::document::HudUiDocument,
     modern: bool,
     fonts: &FontBank,
@@ -3715,7 +3752,7 @@ fn exercise_live_rows(
         tree::rectangle(world, tree_id, id, &[0., 0., w, h], "")
     };
     let mut sizes = BTreeMap::new();
-    let names = (1..=7).map(roster_name).collect::<Vec<_>>();
+    let names = (1..SEATS).map(roster_name).collect::<Vec<_>>();
     let list = doc
         .classic_rank_list
         .as_ref()
@@ -3740,20 +3777,32 @@ fn exercise_live_rows(
     let mut retained = BoardPixels::default();
     let mut layout = BoardLayout::live();
     let mut values = HudNodeValues::default();
-    for tick in 0..=8 {
+    for tick in 0..=SEATS {
         let time = tick as f64 * 16.;
-        // On the first overtake all distances tie. The last vehicle has
-        // the highest ID and should move to the top on every HUD variant.
-        let drivers = std::array::from_fn::<_, 8, _>(|slot| crate::RolloutFrame {
-            grid_vehicle_id: Some((8 - (slot + 1) % 8) as u64),
-            continuous_distance: if tick == 1 {
-                0.
-            } else {
-                (8 - (slot + tick) % 8) as f64
-            },
-            ..Default::default()
-        });
-        let ranks = ParticipantProgress::grid_ranks(&drivers, 0, None, [false; 8]);
+        let distance = |slot| (SEATS - (slot + tick) % SEATS) as f64;
+        let ranks = if SEATS == 9 {
+            let mut progress = ParticipantProgress::new(0, SEATS);
+            for slot in 1..SEATS {
+                progress.story_driver(crate::story::hud::Driver {
+                    distance: distance(slot),
+                    marker: None,
+                });
+            }
+            progress.places(ProgressRow {
+                distance: distance(0),
+                finish: None,
+                out: false,
+            })
+        } else {
+            // On the first overtake all distances tie. The last vehicle has
+            // the highest ID and should move to the top on every HUD variant.
+            let drivers = std::array::from_fn::<_, 8, _>(|slot| crate::RolloutFrame {
+                grid_vehicle_id: Some((8 - (slot + 1) % 8) as u64),
+                continuous_distance: if tick == 1 { 0. } else { distance(slot) },
+                ..Default::default()
+            });
+            ParticipantProgress::grid_ranks(&drivers, 0, None, [false; 8])
+        };
         let rows: Vec<_> = ranks
             .into_iter()
             .map(|rank| Row {
@@ -3763,7 +3812,7 @@ fn exercise_live_rows(
             })
             .collect();
         let frame = board.plan_ranked(&mut layout, &rows, false, time, false)?;
-        assert_eq!(frame.motions.len(), 8);
+        assert_eq!(frame.motions.len(), SEATS);
         patch_rank_board(frame, &sizes, &mut values.pending_attrs);
         values.submit(BTreeMap::new(), None, fonts, |wire| {
             tree::patch(&mut world, tree_id, wire)?;
@@ -3791,12 +3840,12 @@ fn exercise_live_rows(
         assert_eq!(labels, expected, "P{version} tick {tick}");
         assert_eq!(
             board.rows.iter().filter(|r| r.rank.is_some()).count(),
-            if modern { 8 } else { 0 }
+            if modern { SEATS } else { 0 }
         );
         // P2626 has bound CharPanels, but the authored rows hide them.
         assert_eq!(
             digits,
-            if version == 3563 { 8 } else { 0 },
+            if version == 3563 { SEATS } else { 0 },
             "P{version} tick {tick}"
         );
         let mut cold_world = bevy_ecs::world::World::new();
@@ -3836,8 +3885,8 @@ fn exercise_live_rows(
             labels.len()
         );
         let mut y = 0.;
-        for rank in 0..8 {
-            let slot = (rank + 8 - tick) % 8;
+        for rank in 0..SEATS {
+            let slot = (rank + SEATS - tick) % SEATS;
             let row = &board.rows[slot];
             let r = rect(&world, row.row)?;
             assert_eq!(

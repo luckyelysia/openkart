@@ -228,7 +228,10 @@ pub struct Mission {
     knockout: Option<Knockout>,
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
-    pub(crate) distances: Vec<f64>,
+    #[cfg(feature = "desktop")]
+    pub(crate) hud_drivers: Vec<hud::Driver>,
+    #[cfg(feature = "desktop")]
+    pub(crate) nine_seat_hud: bool,
     pub(crate) rider_results: Vec<(u32, FinishOutcome)>,
     pub speed: Option<crate::SpeedGrade>,
     last_tick: Option<(u32, u32)>,
@@ -283,7 +286,7 @@ impl Mission {
     #[cfg(feature = "desktop")]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
-        self.distances.fill(0.);
+        self.hud_drivers.fill(hud::Driver::default());
         self.rider_results.clear();
         if let Some(z) = &mut self.zone {
             z.reset();
@@ -399,8 +402,12 @@ impl Mission {
                     )
                     .map_err(|e| e.to_string())?
                     .into_observations()?;
-                for (distance, o) in self.distances.iter_mut().zip(&opponents) {
-                    *distance = o.route.distance;
+                #[cfg(feature = "desktop")]
+                for (driver, o) in self.hud_drivers.iter_mut().zip(&opponents) {
+                    driver.distance = o.route.distance;
+                    driver.marker = self
+                        .nine_seat_hud
+                        .then(|| hud::marker(o.position, &o.body.matrix));
                 }
                 // The stage checks the local crossing after the entire fleet.
                 // A simultaneous finish supersedes the provisional NPC win,
@@ -918,7 +925,10 @@ impl RacePack {
             initial_limit: limit_ms,
             knockout,
             rivals,
-            distances: vec![0.; actors.len()],
+            #[cfg(feature = "desktop")]
+            hud_drivers: vec![hud::Driver::default(); actors.len()],
+            #[cfg(feature = "desktop")]
+            nine_seat_hud: c.is_p2626() && attr(node, "type") == Some("34") && actors.len() == 8,
             rider_results: Vec::new(),
             actors,
             last_tick: None,

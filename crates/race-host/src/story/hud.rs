@@ -5,13 +5,31 @@ use openkart_native_ui::{
     host_tree::{find_xml_mut, set_xml_attr, xml_attr},
     raster::FontBank,
 };
-use openkart_race_hud::document::row_attr;
+use openkart_race_hud::{document::row_attr, scene::MarkerPose};
+use openkart_rules::ai::{axis, V};
 use openkart_rules::lifecycle_rules::checkpoint::CheckpointPopup;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 mod clock;
 use clock::Layout;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Driver {
+    pub distance: f64,
+    pub marker: Option<MarkerPose>,
+}
+
+// The fleet's second basis vector points backward. The minimap consumes
+// course-space right, forward and up, just like a live driver.
+pub(crate) fn marker(position: V, matrix: &[f64; 9]) -> MarkerPose {
+    MarkerPose {
+        position: position.course().values(),
+        right: axis(matrix, 0).course().values(),
+        forward: axis(matrix, 1).course().values().map(|v| -v),
+        up: axis(matrix, 2).course().values(),
+    }
+}
 
 fn named<'a>(root: &'a mut Value, name: &str) -> Result<&'a mut Value, String> {
     find_xml_mut(root, name).ok_or_else(|| format!("Missing scenario HUD node {name}"))

@@ -69,6 +69,7 @@ pub enum SceneConfig<'a> {
         views: [u32; 2],
         nodes: [usize; 3],
         ghost_count: usize,
+        indexed_depth: bool,
         projection: [f64; 5],
     },
     ClassicBoost {
@@ -99,6 +100,7 @@ impl SceneConfig<'_> {
                 views,
                 nodes: [map, marker, other],
                 ghost_count,
+                indexed_depth,
                 projection,
             } => json!({
                 "kind": "minimap",
@@ -107,6 +109,7 @@ impl SceneConfig<'_> {
                 "marker": marker,
                 "other": other,
                 "participants": 1 + ghost_count,
+                "indexedDepth": indexed_depth,
                 "mapNode": map,
                 "rawScale": true,
                 "projection": projection,

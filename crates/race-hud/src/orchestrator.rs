@@ -386,6 +386,7 @@ pub struct RaceHud {
     retained_boost: Option<crate::retained_boost::RetainedNineBoost>,
     dashboard_patches: Vec<NodePatch>,
     lap_pair: bool,
+    rank_number_limit: Option<u32>,
     pub slot_definitions: SlotDefinitions,
     pub slot_style: SlotStyle,
     pack: PackNodes,
@@ -412,6 +413,7 @@ impl RaceHud {
             retained_boost: None,
             dashboard_patches: Vec::new(),
             lap_pair: false,
+            rank_number_limit: None,
             slot_definitions: style.slot_style().definitions(),
             slot_style: style.slot_style(),
             pack,
@@ -589,6 +591,11 @@ impl RaceHud {
             }
         }
         patches
+    }
+
+    /// Limit only the personal place badge. The roster still receives every rank.
+    pub fn set_rank_number_limit(&mut self, limit: u32) {
+        self.rank_number_limit = Some(limit);
     }
 
     pub fn set_combined_lap(&mut self, combined: bool) {
@@ -819,22 +826,34 @@ impl RaceHud {
                 classic_rank_digit(input.rank),
             );
         }
-        // Only the place and suffix change during the race. The roster size is fixed at load.
-        if let Some(node) = self.overlay.rank_number {
+        let rank = input.rank.max(1);
+        let show_rank = self.rank_number_limit.is_none_or(|limit| rank <= limit);
+        if self.rank_number_limit.is_some() {
             self.push(
                 &mut patches,
-                Some(node),
-                AttributeKind::Text,
-                input.rank.max(1).to_string(),
+                self.overlay.rank_number,
+                AttributeKind::Visible,
+                show_rank.to_string(),
             );
         }
-        if let Some(node) = self.overlay.rank_suffix {
-            self.push(
-                &mut patches,
-                Some(node),
-                AttributeKind::Text,
-                rank_suffix_code(input.rank.max(1)).to_owned(),
-            );
+        // Outside the badge range both text fields retain their previous glyphs.
+        if show_rank {
+            if let Some(node) = self.overlay.rank_number {
+                self.push(
+                    &mut patches,
+                    Some(node),
+                    AttributeKind::Text,
+                    rank.to_string(),
+                );
+            }
+            if let Some(node) = self.overlay.rank_suffix {
+                self.push(
+                    &mut patches,
+                    Some(node),
+                    AttributeKind::Text,
+                    rank_suffix_code(rank).to_owned(),
+                );
+            }
         }
         if let Some(start) = input.countdown_start_ms {
             self.push(
@@ -1366,6 +1385,40 @@ mod tests {
             let plan = hud.plan(&input, &layout).unwrap();
             assert_eq!(find(&plan, 201, AttributeKind::Text), Some(glyph));
             assert_eq!(find(&plan, 202, AttributeKind::Text), Some(glyph));
+        }
+    }
+
+    #[test]
+    fn limited_place_badge_hides_only_the_number_and_recovers_after_retry() {
+        let (pack, overlay) = nodes();
+        let mut hud = RaceHud::new(HudStyle::Modern, pack, overlay, Vec::new());
+        let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], false);
+        let input = |rank| HudInput {
+            rank,
+            ..Default::default()
+        };
+        let unrestricted = hud.plan(&input(9), &layout).unwrap();
+        assert_eq!(find(&unrestricted, 201, AttributeKind::Text), Some("9"));
+        assert_eq!(find(&unrestricted, 201, AttributeKind::Visible), None);
+        hud.set_rank_number_limit(8);
+        for rank in [1, 8, 1] {
+            if rank == 1 {
+                hud.reset();
+            }
+            let shown = hud.plan(&input(rank), &layout).unwrap();
+            assert_eq!(find(&shown, 201, AttributeKind::Visible), Some("true"));
+            assert_eq!(
+                find(&shown, 201, AttributeKind::Text),
+                Some(rank.to_string().as_str())
+            );
+            assert_eq!(
+                find(&shown, 202, AttributeKind::Text),
+                Some(rank_suffix_code(rank))
+            );
+            let hidden = hud.plan(&input(9), &layout).unwrap();
+            assert_eq!(find(&hidden, 201, AttributeKind::Visible), Some("false"));
+            assert_eq!(find(&hidden, 201, AttributeKind::Text), None);
+            assert!(!hidden.patches.iter().any(|p| p.node == 202));
         }
     }
 

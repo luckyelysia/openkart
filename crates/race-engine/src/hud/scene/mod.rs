@@ -47,6 +47,8 @@ pub struct Config {
     #[serde(default = "one")]
     participants: usize,
     #[serde(default)]
+    indexed_depth: bool,
+    #[serde(default)]
     map_node: usize,
     #[serde(default)]
     raw_scale: bool,
@@ -411,11 +413,16 @@ fn marker_body(
         [client(9), client(12).map(neg), client(15)],
     )))
 }
-fn marker_matrix(source: &[f64], position: [f64; 3], columns: [[f64; 3]; 3]) -> [f64; 16] {
+fn marker_matrix(
+    source: &[f64],
+    position: [f64; 3],
+    columns: [[f64; 3]; 3],
+    depth: f64,
+) -> [f64; 16] {
     let pos = [
         f(f(source[0] * 0.5) + f(position[0] - source[2])),
         f(f(source[1] * 0.5) + f(position[1] - source[3])),
-        f(0.2),
+        depth,
     ];
     let forward = a::norm([neg(columns[1][0]), neg(columns[1][1]), 0.]);
     let right = a::norm(a::cross(forward, [0., 0., 1.]));
@@ -527,13 +534,20 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
         scale: source[4],
     };
     let basis = std::array::from_fn(|r| MapVec::new(columns[0][r], columns[1][r], columns[2][r]));
+    let depth = |slot| {
+        if g.config.indexed_depth {
+            map_math::marker_depth(slot).map_err(|e| error(&e))
+        } else {
+            Ok(f(0.2))
+        }
+    };
     let frame = map_math::update_client_frame(
         g.smoothing,
         time,
         &projection,
         MapVec::new(position[0], position[1], position[2]),
         basis,
-        f(0.2),
+        depth(0)?,
     )
     .map_err(|e| error(&e))?;
     g.smoothing = Some(frame.smoothing);
@@ -551,7 +565,8 @@ fn minimap(world: &mut World, g: &mut Group, time: u32) -> Result<[f64; 53], Run
             let matrix = if i == 0 {
                 Some(marker)
             } else {
-                pose.map(|(position, columns)| marker_matrix(source, position, columns))
+                let z = depth(i)?;
+                pose.map(|(position, columns)| marker_matrix(source, position, columns, z))
             };
             markers.push((matrix, g.marker_tints[i]));
         }
@@ -1100,12 +1115,10 @@ mod rewind_tests {
         assert_eq!(crate::ui_widgets::stats(&world), vec![0., 0., 0.]);
     }
 
-    #[test]
-    fn selected_minimap_pose_reaches_native_marker_and_camera_without_restoring_physics() {
+    fn minimap_fixture(participants: usize, indexed_depth: bool) -> (World, u32, Vec<u32>) {
         let mut world = World::new();
         world.init_resource::<crate::simulation::Owner>();
         let session = crate::simulation::begin(&mut world).unwrap();
-        world.init_resource::<crate::views::Handles>();
         world.init_resource::<crate::views::Handles>();
         world.init_resource::<crate::race_lifecycle::Sessions>();
         world.init_resource::<crate::gpu_publication::Queue>();
@@ -1121,9 +1134,9 @@ mod rewind_tests {
         world_scene::get_model_mut(&mut world, views[1])
             .unwrap()
             .instance
-            .hud_markers = (0..2)
+            .hud_markers = (0..participants)
             .map(|root| world_scene::HudMarker {
-                root,
+                root: root.min(1),
                 matrix: [0.; 16],
                 visible: false,
                 tint: None,
@@ -1131,7 +1144,7 @@ mod rewind_tests {
             .collect();
         let config: Config = serde_json::from_value(serde_json::json!({
             "kind":"minimap","views":views,"cameras":[],
-            "projection":[512.,256.,6.,7.,2.],"marker":0,"other":1,"participants":2
+            "projection":[512.,256.,6.,7.,2.],"marker":0,"other":1,"participants":participants,"indexedDepth":indexed_depth
         }))
         .unwrap();
         let id = views[0];
@@ -1148,14 +1161,61 @@ mod rewind_tests {
                 has_frame: false,
                 smoothing: None,
                 snapshot: vec![],
-                marker_handles: vec![0, u32::MAX],
-                marker_tints: vec![-1.; 2],
-                marker_poses: vec![None; 2],
+                marker_handles: std::iter::once(0)
+                    .chain(std::iter::repeat_n(u32::MAX, participants - 1))
+                    .collect(),
+                marker_tints: vec![-1.; participants],
+                marker_poses: vec![None; participants],
                 ht: None,
                 flag_input: None,
                 last_team_full: None,
             },
         );
+        (world, session, views)
+    }
+
+    #[test]
+    fn nine_minimap_markers_keep_seat_depth_and_clear_between_races() {
+        let (mut world, _, views) = minimap_fixture(9, true);
+        let id = views[0];
+        let local = [0., 0., 20., 4., 30., 1., 0., 0., 0., 0., 1., 0., 1., 0.];
+        for step in [0., 1.] {
+            let peers = std::array::from_fn::<_, 8, _>(|i| {
+                Some(openkart_race_hud::scene::MarkerPose {
+                    position: [21. + i as f64 + step, 4., 30.],
+                    right: [1., 0., 0.],
+                    forward: [0., 0., 1.],
+                    up: [0., 1., 0.],
+                })
+            });
+            driver_markers(&mut world, id, &[0], &local, &peers).unwrap();
+            command(&mut world, id, 0, 1000. + step * 16., 0.).unwrap();
+            let markers = &world_scene::get_model(&world, views[1])
+                .unwrap()
+                .instance
+                .hud_markers;
+            assert_eq!(markers.len(), 9);
+            for (slot, m) in markers.iter().enumerate() {
+                assert!(m.visible);
+                let x = 270. + slot as f64 + if slot == 0 { 0. } else { step };
+                assert_eq!(&m.matrix[12..15], &[x, 91., f(10. - slot as f64 * 0.1)]);
+            }
+        }
+        command(&mut world, id, 3, 0., 0.).unwrap();
+        driver_markers(&mut world, id, &[0], &local, &[None; 8]).unwrap();
+        command(&mut world, id, 0, 0., 0.).unwrap();
+        let markers = &world_scene::get_model(&world, views[1])
+            .unwrap()
+            .instance
+            .hud_markers;
+        assert!(markers[0].visible);
+        assert!(markers[1..].iter().all(|m| !m.visible));
+    }
+
+    #[test]
+    fn selected_minimap_pose_reaches_native_marker_and_camera_without_restoring_physics() {
+        let (mut world, session, views) = minimap_fixture(2, false);
+        let id = views[0];
         let physics = |world: &mut World| {
             let (numbers, flags) = crate::physics_observation::snapshot(world).unwrap();
             (numbers.map(f64::to_bits), flags)

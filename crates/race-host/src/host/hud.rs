@@ -282,14 +282,14 @@ impl ParticipantProgress {
             out: false,
         });
     }
-    pub(crate) fn story_driver(&mut self, distance: f64) {
+    pub(crate) fn story_driver(&mut self, driver: crate::story::hud::Driver) {
         // Fleet drivers break ties in grid order, unlike recorded ghosts.
         self.rows.push(ProgressRow {
-            distance,
+            distance: driver.distance,
             finish: None,
             out: false,
         });
-        self.markers.push(None);
+        self.markers.push(driver.marker);
     }
     /// The camera driver is first in both the frame list and the board.
     /// Story and recording comparisons have no admitted vehicle identities.
@@ -712,6 +712,7 @@ impl HudRenderer {
         let observer = dashboard.observer;
         let item_mode = dashboard.item_mode;
         let story = dashboard.story.is_some();
+        let indexed_depth = dashboard.story.is_some_and(|m| m.nine_seat_hud);
         let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
         let ui = load_ui_hud(
             renderer,
@@ -752,6 +753,7 @@ impl HudRenderer {
                             window_rect,
                             minimap_tint,
                             participant_names.len(),
+                            indexed_depth,
                         )
                         .map_err(|err| format!("failed to load HUD minimap: {err}"))?,
                     )
@@ -1341,10 +1343,24 @@ fn story_standings_keep_the_eighth_opponent_in_both_directions() {
     };
     for (last, expected) in [(-1., 9), (10., 1)] {
         let mut progress = ParticipantProgress::new(0, 9);
-        for distance in 1..=7 {
-            progress.story_driver(distance as f64);
+        use openkart_rules::ai::{basis, V};
+        let rotation = basis(V::new(0., 1., 0.), V::new(-1., 0., 0.), V::new(0., 0., 1.));
+        for slot in 1..=8 {
+            let id = f64::from(slot);
+            let marker = crate::story::hud::marker(V::new(id, 20., 30.), &rotation);
+            progress.story_driver(crate::story::hud::Driver {
+                distance: if slot == 8 { last } else { id },
+                marker: Some(marker),
+            });
         }
-        progress.story_driver(last);
+        assert_eq!(progress.markers.len(), 8);
+        for (index, pose) in progress.markers.iter().enumerate() {
+            let pose = pose.unwrap();
+            assert_eq!(pose.position, [(index + 1) as f64, 30., -20.]);
+            assert_eq!(pose.right, [0., 0., -1.]);
+            assert_eq!(pose.forward, [1., 0., 0.]);
+            assert_eq!(pose.up, [0., 1., 0.]);
+        }
         let rows = progress.standings(local);
         assert_eq!(rows.len(), 9);
         assert_eq!(rows[8].1, expected);

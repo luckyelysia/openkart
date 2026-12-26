@@ -702,7 +702,7 @@ pub struct WorldScene {
     diagnostics: bool,
     frame_evidence: Option<serde_json::Value>,
     live_count: usize,
-    story_distances: Vec<f64>,
+    story_drivers: Vec<crate::story::hud::Driver>,
     primary_slot: usize,
     scanned: Vec<Vec<f64>>,
     insets: insets::Insets,
@@ -1201,7 +1201,7 @@ impl WorldScene {
                     .map_err(msg)?;
             }
         }
-        self.story_distances.clone_from(&mission.distances);
+        self.story_drivers.clone_from(&mission.hud_drivers);
         self.hud.update_story(mission, now);
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
@@ -1427,7 +1427,7 @@ impl WorldScene {
         if let Some((split, _)) = &mut self.split {
             split.reset();
         }
-        self.story_distances.fill(0.);
+        self.story_drivers.fill(Default::default());
         self.hud.story_failure_age_ms = None;
         self.reticle.reset();
         self.item_screens.reset();
@@ -2624,7 +2624,7 @@ impl WorldScene {
             diagnostics,
             frame_evidence: None,
             live_count,
-            story_distances: story.map(|m| m.distances.clone()).unwrap_or_default(),
+            story_drivers: story.map(|m| m.hud_drivers.clone()).unwrap_or_default(),
             primary_slot,
             scanned: vec![],
             insets: Default::default(),
@@ -2803,8 +2803,8 @@ impl WorldScene {
                 .progress
                 .sample(renderer, elapsed_ms, total_laps, &mut progress)?;
         }
-        for &distance in &self.story_distances {
-            progress.story_driver(distance);
+        for &driver in &self.story_drivers {
+            progress.story_driver(driver);
         }
         let observer = self.hud.room.observer.is_some();
         // Item rivals and peer frames both retain grid order without the focus.
