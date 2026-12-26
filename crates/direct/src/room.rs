@@ -210,11 +210,11 @@ impl Finish {
 
 // Keep the slot until the caller can resolve the local selectors.
 #[derive(Debug)]
-struct GridError(usize, String);
+struct GridError(Option<usize>, String);
 
 impl std::fmt::Display for GridError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "seat={}: {}", self.0 + 1, self.1)
+        f.write_str(&self.1)
     }
 }
 
@@ -294,31 +294,37 @@ impl Rules {
 
     fn validate_grid(&self, count: u8) -> Result<(), GridError> {
         if !(2..=8).contains(&count) {
-            return Err(GridError(0, "Expected 2–8 driving seats".into()));
+            return Err(GridError(None, "Expected 2–8 driving seats".into()));
         }
         if self.awards.len() > usize::from(count) {
-            return Err(GridError(0, "More awards than room seats".into()));
+            return Err(GridError(None, "More awards than room seats".into()));
         }
         for seat in 0..usize::from(count) {
             if let Some(guild) = self.rider_at(seat).and_then(|r| r.guild.as_deref()) {
-                openkart_race_host::rider_nickname(guild).map_err(|e| GridError(seat, e))?;
+                openkart_race_host::rider_nickname(guild).map_err(|e| GridError(Some(seat), e))?;
             }
         }
-        if self.profile_names.len() > usize::from(count) {
+        let count = usize::from(count);
+        if let Some((slot, _)) = self
+            .profile_names
+            .iter()
+            .enumerate()
+            .skip(count)
+            .find(|(_, name)| name.is_some())
+        {
             return Err(GridError(
-                usize::from(count),
+                Some(slot),
                 "Seat profile outside the room grid".into(),
             ));
         }
-        if self
-            .riders
-            .as_ref()
-            .is_some_and(|r| self.rider.is_some() || r.len() != usize::from(count))
-        {
-            return Err(GridError(
-                0,
-                "Expected one shared rider or one rider per grid slot".into(),
-            ));
+        if let Some(rows) = &self.riders {
+            if self.rider.is_some() || rows.len() != count {
+                let slot = self.rider.is_none().then_some(rows.len().min(count));
+                return Err(GridError(
+                    slot,
+                    "Expected one shared rider or one rider per grid slot".into(),
+                ));
+            }
         }
         Ok(())
     }
@@ -333,10 +339,15 @@ impl Rules {
                 vehicle: VehicleId(slot as u64 + 21),
             })
             .collect();
-        let mut roster = Roster::new(race, entries).map_err(|e| GridError(0, e.into()))?;
+        let mut roster = Roster::new(race, entries).map_err(|e| GridError(None, e.into()))?;
         if let Some(ids) = &self.teams {
             roster = roster.with_teams(ids.clone()).map_err(|e| {
-                let slot = ids.iter().position(|id| !(1..=8).contains(id)).unwrap_or(0);
+                let count = usize::from(count);
+                let slot = ids
+                    .iter()
+                    .take(count)
+                    .position(|id| !(1..=8).contains(id))
+                    .or_else(|| (ids.len() != count).then_some(ids.len().min(count)));
                 GridError(slot, e.into())
             })?;
         }
@@ -367,7 +378,7 @@ impl Rules {
                     .filter(|name| !name.trim().is_empty())
                     .or_else(|| self.profile_names.get(slot)?.as_deref());
                 openkart_race_host::room_nickname(slot, name.unwrap_or_default())
-                    .map_err(|e| GridError(slot, e))
+                    .map_err(|e| GridError(Some(slot), e))
             })
             .collect()
     }
@@ -401,7 +412,7 @@ impl Rules {
         )
     }
 
-    fn preflight_error(&self, source: &Source, track: &str, slot: usize, error: &str) -> String {
+    fn selection_context(&self, source: &Source, slot: usize) -> String {
         let row = self.at(slot);
         let (kart, character) = row.selectors(source);
         let explicit = row.rider.as_ref();
@@ -414,11 +425,31 @@ impl Rules {
             (true, false) => "explicit-kart/default-character",
             (false, true) => "default-kart/explicit-character",
         };
+        format!("source={origin} kart={kart} character={character}")
+    }
+
+    fn preflight_error(
+        &self,
+        source: &Source,
+        track: &str,
+        GridError(slot, error): GridError,
+    ) -> String {
+        let selection = match slot {
+            Some(i) => format!("{} {}", i + 1, self.selection_context(source, i)),
+            None => {
+                let rows = self
+                    .selection_slots(None)
+                    .map(|i| format!("[{} {}]", i + 1, self.selection_context(source, i)))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("all {rows}")
+            }
+        };
         let pack = match source {
             Source::Legacy(_) => "legacy",
             Source::Content { .. } => "content",
         };
-        let hint = match error {
+        let hint = match error.as_str() {
             "missing kart item identity" => {
                 ". Select a kart with a numeric item ID in this pack or use speed mode."
             }
@@ -426,19 +457,23 @@ impl Rules {
             _ => "",
         };
         format!(
-            "Room preflight seat={} source={origin} kart={kart} character={character} mode={} pack={pack} track={track}: {error}{hint}",
-            slot + 1, self.mode().as_str()
+            "Room preflight seat={selection} mode={} pack={pack} track={track}: {error}{hint}",
+            self.mode().as_str()
         )
     }
 
-    pub fn other_drivers(
-        &self,
-        source: &Source,
-        track: &str,
+    pub fn other_drivers<'a>(
+        &'a self,
+        source: &'a Source,
+        track: &'a str,
         focus: usize,
         display: bool,
-    ) -> impl Iterator<Item = Result<PreparedRace, String>> {
+    ) -> impl Iterator<Item = Result<PreparedRace, String>> + 'a {
         self.drivers(source, track, Some(focus), display)
+            .zip(self.selection_slots(Some(focus)))
+            .map(move |(peer, slot)| {
+                peer.map_err(|e| self.preflight_error(source, track, GridError(Some(slot), e)))
+            })
     }
 
     // The presence of per-seat rows decides the selection mode, never
@@ -473,9 +508,7 @@ impl Rules {
             .spawn(move || {
                 let mut grid = GridReader::new(&source, &track, remaining, rules.options());
                 for slot in slots {
-                    let peer = grid
-                        .load(&rules.at(slot), &source, &track, display)
-                        .map_err(|error| rules.preflight_error(&source, &track, slot, &error));
+                    let peer = grid.load(&rules.at(slot), &source, &track, display);
                     let stop = peer.is_err();
                     if send.send(peer).is_err() || stop {
                         break;
@@ -677,21 +710,31 @@ impl Drop for Drivers {
     }
 }
 
-fn prepare(
+fn preflight(
     rules: &Rules,
     source: Source,
     track: &str,
     count: u8,
     race: RaceId,
 ) -> Outcome<(PreparedRace, Authority)> {
-    let roster = rules
-        .roster(count, race)
-        .map_err(|GridError(slot, e)| rules.preflight_error(&source, track, slot, &e))?;
+    prepare(rules, source.clone(), track, count, race)
+        .map_err(|e| rules.preflight_error(&source, track, e).into())
+}
+
+fn prepare(
+    rules: &Rules,
+    source: Source,
+    track: &str,
+    count: u8,
+    race: RaceId,
+) -> Result<(PreparedRace, Authority), GridError> {
+    let roster = rules.roster(count, race)?;
     let mut drivers = rules.drivers(&source, track, None, false);
-    let mut p = drivers.next().ok_or("Missing primary driver")??;
-    let a = configure_grid(&mut p, roster, rules, drivers, |slot, error| {
-        rules.preflight_error(&source, track, slot, error)
-    })?;
+    let mut p = drivers
+        .next()
+        .unwrap_or_else(|| Err("Missing primary driver".into()))
+        .map_err(|e| GridError(Some(0), e))?;
+    let a = configure_grid(&mut p, roster, rules, drivers)?;
     Ok((p, a))
 }
 #[cfg(test)]
@@ -700,50 +743,48 @@ fn build(p: &mut PreparedRace, count: u8, race: RaceId) -> Outcome<Authority> {
 }
 #[cfg(test)]
 fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> Outcome<Authority> {
-    configure_grid(
+    Ok(configure_grid(
         p,
         rules.roster(count, race)?,
         rules,
         std::iter::empty(),
-        |_, error| error.to_owned(),
-    )
+    )?)
 }
 fn configure_grid(
     p: &mut PreparedRace,
     roster: Roster,
     rules: &Rules,
     peers: impl Iterator<Item = Result<PreparedRace, String>>,
-    report: impl Fn(usize, &str) -> String,
-) -> Outcome<Authority> {
-    // The host assembles peers in order. Reader failures already carry their slot.
-    let mut slot = 0;
-    let mut reader_failed = false;
-    let peers = peers.inspect(|peer| {
-        slot += 1;
-        reader_failed = peer.is_err();
+) -> Result<Authority, GridError> {
+    // Only a failed read identifies a peer. Assembly checks can involve any
+    // pair of vehicles, regardless of which row was consumed last.
+    let mut failed = None;
+    let peers = peers.enumerate().map(|(index, peer)| {
+        if peer.is_err() {
+            failed = Some(index + 1);
+        }
+        peer
     });
     let mut a = p
         .authority_with_peers(roster, POLICY, LIMITS, peers)
-        .map_err(|e| if reader_failed { e } else { report(slot, &e) })?;
+        .map_err(|e| GridError(failed, e))?;
     if rules.contact {
-        a.enable_car_contact().map_err(|e| report(0, &e))?;
+        a.enable_car_contact().map_err(|e| GridError(None, e))?;
     }
     if let Some(items) = &rules.items {
         a.enable_items(items.seed, items.boxes.clone())
             .map_err(|err| {
                 // The host reads the primary then peer item IDs in grid order.
-                // Shared rows and course-wide failures use the primary selection.
                 use openkart_race_host::match_rules::RuleSource;
                 let grid = &a.manifest().rules;
                 let slot = if err == "missing kart item identity" {
                     std::iter::once(&grid.source)
                         .chain(grid.peers.iter().map(|peer| &peer.source))
                         .position(|row| matches!(row, RuleSource::Legacy { kart_id: None, .. }))
-                        .unwrap_or(0)
                 } else {
-                    0
+                    None
                 };
-                report(slot, &err)
+                GridError(slot, err)
             })?;
     }
     Ok(a)
@@ -897,7 +938,7 @@ pub fn server() -> Outcome<()> {
         let n = n.parse()?;
         rules
             .validate_grid(n)
-            .map_err(|GridError(slot, e)| rules.preflight_error(&source, track, slot, &e))?;
+            .map_err(|e| rules.preflight_error(&source, track, e))?;
         rooms.push((source, bind, n, track, dir));
         remaining = next;
     }
@@ -1049,9 +1090,9 @@ fn serve(
 ) -> Outcome<Vec<(u128, u128)>> {
     let nicknames = rules
         .nicknames(n)
-        .map_err(|GridError(slot, e)| rules.preflight_error(&source, track, slot, &e))?;
+        .map_err(|e| rules.preflight_error(&source, track, e))?;
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
-    let (_, mut a) = prepare(rules, source, track, n, race)?;
+    let (_, mut a) = preflight(rules, source, track, n, race)?;
     let rt = runtime()?;
     let _guard = rt.enter();
     let (ep, cert) = transport::server(bind.parse()?)?;
@@ -1557,7 +1598,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     }
     #[cfg(test)]
     let loading = Instant::now();
-    let (mut p, a) = prepare(&rules, source, &track, invite.count, race)?;
+    let (mut p, a) = preflight(&rules, source, &track, invite.count, race)?;
     #[cfg(test)]
     let loaded = loading.elapsed();
     if let Some(grid) = grid {
@@ -2309,7 +2350,7 @@ mod tests {
             ..Rules::default()
         }
         .with_defaults("kart/cotton_9th", "dao");
-        let error = prepare(&rules, Source::legacy(data), "village_R01", 2, RaceId(42))
+        let error = preflight(&rules, Source::legacy(data), "village_R01", 2, RaceId(42))
             .err()
             .unwrap()
             .to_string();

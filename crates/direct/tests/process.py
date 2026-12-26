@@ -18,12 +18,55 @@ if not __debug__:
 n = int(sys.argv[1])
 root = Path(tempfile.mkdtemp(prefix=f"direct-{n}-"))
 print(root, flush=True)
+assert os.environ["OPENKART_GHOST_DIR"]
+bins = Path("target/release" if "--release" in sys.argv else "target/debug")
+
+
+def check_preflight():
+    # Make only the first two spawns overlap. Extra drivers must not take the blame.
+    content = root / "content"
+    script = Path("docs/content-v1/example.md").read_text().split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    subprocess.run([sys.executable, "-c", script, content], check=True, stdout=subprocess.DEVNULL)
+    route = content / "tracks/ring/route.json"
+    doc = json.loads(route.read_text())
+    doc["spawns"][1] = [-4, 0, -57.5]
+    route.write_text(json.dumps(doc))
+    profile = root / "profile.json"
+    profile.write_text(json.dumps({"format": "openkart.profile/1", "nickname": "Eight"}))
+    rules = root / "rules.json"
+    errors = []
+    for name, count, settings, seat, cause in [
+        ("profile", 2, {}, "8", "Seat profile outside"),
+        ("row", 2, {"riders": [{}]}, "2", "one rider per grid slot"),
+        ("team", 2, {"teams": [1]}, "2", "one valid ID per racer"),
+        ("reader", 3, {"riders": [{}, {"kart": "missing"}, {}]}, "2", "kart=missing"),
+        *[(f"overlap-{n}", n, {"riders": [{}] * n}, "all", "Grid footprints overlap") for n in (3, 8)],
+    ]:
+        rules.write_text(json.dumps(settings))
+        extra = ["--seat-profile", "8", profile] if name == "profile" else []
+        room = root / name
+        result = subprocess.run(
+            [bins / "direct-server", "--rules", rules, *extra, "--content", content,
+             "--kart", "box", "--character", "pilot", "127.0.0.1:0", str(count), "ring", room],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15,
+        )
+        log = result.stdout
+        assert result.returncode and not room.exists() and not re.search(r"^(listen=|ready=|start)", log, re.M), log
+        print(name, log.splitlines()[0])
+        if f"seat={seat} " not in log or cause not in log:
+            errors.append(name)
+    assert not errors, errors
+
+
+if "--preflight" in sys.argv:
+    check_preflight()
+    sys.exit(0)
+
+
 pack = sys.argv[sys.argv.index("--pack") + 1] if "--pack" in sys.argv else "P3563"
 assert pack in ("P219", "P2626", "P3563")
 stock = pack != "P3563"
 data = os.environ[f"OPENKART_TEST_{pack}_DATA"]
-assert os.environ["OPENKART_GHOST_DIR"]
-bins = Path("target/release" if "--release" in sys.argv else "target/debug")
 mode = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else None
 if mode is not None:
     assert n == (2 if stock else 4) and mode in ("speed-solo", "speed-team", "item-solo", "item-team")
