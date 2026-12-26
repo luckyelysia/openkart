@@ -545,6 +545,7 @@ fn build_ui_hud(
         slot_item_ids.push(31);
     }
     let (mut windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
+    let story_start = windows.len();
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
     }
@@ -616,11 +617,16 @@ fn build_ui_hud(
     if let Some(icon) = vehicle.animal_icon {
         openkart_race_hud::assets::prefer_animal_booster(&mut doc.images, icon);
     }
-    if vehicle
-        .story
-        .is_some_and(|m| m.report.kind.starts_with("ItemAttack"))
-    {
-        doc.roots.push("stage_/snItemAttackGame".into());
+    if let Some(mission) = vehicle.story {
+        if client.is_p872() {
+            doc.roots.push("stage_/challengeItem".into());
+        }
+        if mission.report.collision_limit.is_some() {
+            doc.roots.push("stage_/common/icon".into());
+        }
+        if mission.report.kind.starts_with("ItemAttack") {
+            doc.roots.push("stage_/snItemAttackGame".into());
+        }
     }
     if diagnostics {
         eprintln!(
@@ -761,7 +767,7 @@ fn build_ui_hud(
             }
         }
     }
-    let story = crate::story::hud::Panels::bind(&mut doc.source, &fonts)?;
+    let story = crate::story::hud::Panels::bind(&mut doc.source, &fonts, client)?;
     let scan_rows = scanner::bind(&doc.source)?;
     let mut assets_map = serde_json::Map::new();
     for image in &doc.images {
@@ -823,6 +829,9 @@ fn build_ui_hud(
             uploaded_images,
             diagnostics,
         )?;
+    }
+    if let Some(mission) = vehicle.story {
+        story.verify(mission, &windows[story_start..base], &assets_map)?;
     }
     doc.source["resources"]["assets"] = Value::Object(assets_map);
     let finish = doc.pack_nodes.finish_nodes();
