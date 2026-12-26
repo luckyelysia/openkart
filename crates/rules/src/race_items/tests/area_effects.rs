@@ -1032,35 +1032,79 @@ fn bomb_escape_requires_positive_duration() {
 
 #[test]
 fn overflowing_escape_deadline_rejects_the_entire_tick() -> Result<(), String> {
+    for item in [Item::WaterBomb, Item::PrisonBomb] {
+        let mut rules = test_rules(item);
+        rules
+            .defs
+            .get_mut(item.name())
+            .unwrap()
+            .duration
+            .insert("escape", u32::MAX);
+        rules.karts[0] = 1;
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .insert("waterAngel".into(), 100);
+        let mut cars = field();
+        cars[1].pressed = true;
+        cars[2].active = false;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        let before = game.clone();
+
+        let result = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination);
+
+        assert!(
+            matches!(result, Err("Item phase deadline overflow")),
+            "{item:?}"
+        );
+        assert_eq!(game, before, "{item:?}");
+        assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
+    }
+    Ok(())
+}
+
+#[test]
+fn overflowing_launch_deadline_rejects_the_entire_tick() -> Result<(), String> {
     let item = Item::WaterBomb;
     let mut rules = test_rules(item);
-    rules
-        .defs
-        .get_mut(item.name())
-        .unwrap()
-        .duration
-        .insert("escape", u32::MAX);
-    rules.karts[0] = 1;
-    rules
-        .bonuses
-        .entry(1)
-        .or_default()
-        .chance
-        .insert("waterAngel".into(), 100);
+    rules.defs.get_mut(item.name()).unwrap().use_ms = 1000;
     let mut cars = field();
     cars[1].pressed = true;
-    cars[2].active = false;
     let mut game = ItemState::new(3, 0, 42);
     game.cars[1].slot = Some(item);
-    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
-    cars[1].pressed = false;
     let before = game.clone();
 
-    let result = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination);
+    let result = game.tick(&rules, &cars, u32::MAX - 500, 94, 0, fixed_destination);
 
     assert!(matches!(result, Err("Item phase deadline overflow")));
     assert_eq!(game, before);
     assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
+    Ok(())
+}
+
+#[test]
+fn non_finite_area_sizes_reject_the_entire_tick() -> Result<(), String> {
+    for size in [f64::NAN, f64::INFINITY] {
+        let item = Item::WaterBomb;
+        let mut rules = test_rules(item);
+        rules.defs.get_mut(item.name()).unwrap().radius = size;
+        let mut cars = field();
+        cars[1].pressed = true;
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        let before = game.clone();
+
+        let result = game.tick(&rules, &cars, 0, 0, 0, fixed_destination);
+
+        assert!(matches!(result, Err("Invalid item area size")));
+        assert_eq!(game, before);
+        assert!(!game.events.iter().any(|e| e.outcome == Outcome::Hit));
+    }
     Ok(())
 }
 

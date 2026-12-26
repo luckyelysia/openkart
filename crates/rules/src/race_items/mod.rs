@@ -1143,7 +1143,7 @@ impl ItemState {
             {
                 let life = cast.end.saturating_sub(cast.impact);
                 let motion = cast.item.hit_motion_ms(cast.phase, life);
-                if motion < life && now >= cast.impact + motion {
+                if motion < life && cast.impact.checked_add(motion).is_some_and(|at| now >= at) {
                     self.cars[cast.target].hit_until = 0;
                     // Retiring the visual later must not release a newer hit.
                     cast.impact_anchor = None;
@@ -1428,6 +1428,9 @@ impl ItemState {
                 .defs
                 .get(item.name())
                 .ok_or("Missing active item definition")?;
+            if !d.radius.is_finite() || !d.blast.is_finite() {
+                return Err("Invalid item area size");
+            }
             if item == Item::SuperShield {
                 actions.push(Action::SuperShieldBoost(i, 3000));
             } else if item.siren() {
@@ -1481,7 +1484,9 @@ impl ItemState {
                 let id =
                     pulse.unwrap_or_else(|| self.emit(car, &field[k], item, Outcome::Cast, None));
                 let start = now;
-                let impact = start + d.use_ms;
+                let impact = start
+                    .checked_add(d.use_ms)
+                    .ok_or("Item phase deadline overflow")?;
                 if item.defense() || item == Item::SirenShield || item == Item::SuperMagnet {
                     // Angel and gold shield spawn the recipient's Affect
                     // immediately, in parallel with the caster's Use.
@@ -1491,7 +1496,9 @@ impl ItemState {
                     } else if item.persistent() {
                         d.affect_ms
                     } else {
-                        d.use_ms + d.affect_ms.max(d.life("siren"))
+                        d.use_ms
+                            .checked_add(d.affect_ms.max(d.life("siren")))
+                            .ok_or("Item phase deadline overflow")?
                     };
                     let until = step + steps(life);
                     self.shields.push(Protection {
@@ -1499,7 +1506,9 @@ impl ItemState {
                         owner,
                         cast: id,
                         until,
-                        end_ms: now + life,
+                        end_ms: now
+                            .checked_add(life)
+                            .ok_or("Item phase deadline overflow")?,
                     });
                     if item == Item::SirenShield {
                         self.cars[i].siren_shield_until =
@@ -1529,7 +1538,12 @@ impl ItemState {
                     // Only room sites can be triggered by their owner. Count
                     // the large banana's grace from the authored Set boundary.
                     owner_trigger_at: site
-                        .map(|_| impact + if item == Item::BigBanana { 1000 } else { 0 }),
+                        .map(|_| {
+                            impact
+                                .checked_add(if item == Item::BigBanana { 1000 } else { 0 })
+                                .ok_or("Item phase deadline overflow")
+                        })
+                        .transpose()?,
                     mine_up: match site {
                         // Force zones only check distance, even on an inverted surface.
                         Some(_) if item == Item::ForceZone => None,
@@ -1579,6 +1593,9 @@ impl ItemState {
                 }
                 // The gold magnet's consumable shield is independent of the
                 // beam. They share a launch ID but can end at different times.
+                let shield_end = start
+                    .checked_add(d.life("shield"))
+                    .ok_or("Item phase deadline overflow")?;
                 let protection =
                     (item == Item::SuperMagnet && d.life("shield") > 0).then(|| Cast {
                         target: i,
@@ -1586,7 +1603,7 @@ impl ItemState {
                         launched: true,
                         phase: "shield",
                         impact: start,
-                        end: start + d.life("shield"),
+                        end: shield_end,
                         ..cast.clone()
                     });
                 self.casts.push(cast);
@@ -1676,7 +1693,11 @@ impl ItemState {
                 c.hit = true;
                 c.phase = "guard";
                 c.impact = now;
-                c.end = now + bank.defs[c.item.name()].life("guard");
+                let Some(end) = now.checked_add(bank.defs[c.item.name()].life("guard")) else {
+                    self.history.deadline_overflow = true;
+                    return Err("Item phase deadline overflow");
+                };
+                c.end = end;
                 if c.end > now {
                     guards.push((c.item, c.owner, c.id));
                 }
@@ -1771,14 +1792,18 @@ impl ItemState {
             c.hit = true;
             c.flight = None;
             if item == Item::Emp || item == Item::Scanning || item == Item::TigerGhost {
-                let remaining = (c.impact + d.affect_ms).saturating_sub(now);
+                let Some(affect_end) = c.impact.checked_add(d.affect_ms) else {
+                    self.history.deadline_overflow = true;
+                    return;
+                };
+                let remaining = affect_end.saturating_sub(now);
                 if remaining == 0 {
                     c.end = now;
                     return;
                 }
                 let until = self.step + steps(remaining);
                 match item {
-                    Item::Scanning => self.cars[j].scan_until_ms = c.impact + d.affect_ms,
+                    Item::Scanning => self.cars[j].scan_until_ms = affect_end,
                     Item::TigerGhost => self.cars[j].invisible_until = until,
                     Item::Emp => (),
                     _ => unreachable!(),
@@ -1845,8 +1870,16 @@ impl ItemState {
                     c.item = bomb;
                     c.from = field[j].pos;
                     c.start = now;
-                    c.impact = now + timer.use_ms;
-                    c.end = c.impact + timer.affect_ms;
+                    let Some(impact) = now.checked_add(timer.use_ms) else {
+                        self.history.deadline_overflow = true;
+                        return;
+                    };
+                    let Some(end) = impact.checked_add(timer.affect_ms) else {
+                        self.history.deadline_overflow = true;
+                        return;
+                    };
+                    c.impact = impact;
+                    c.end = end;
                     c.hit = false;
                     c.warned = false;
                     self.signal_at(bomb, "use", j, j, now, Some(c.id));
