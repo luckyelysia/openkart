@@ -1,9 +1,9 @@
 # Downstream compatibility checks
 
-[Public interfaces and migration rules](public-api.md) · [简体中文](public-api.zh-CN.md)
+[Public interfaces and migration rules](../integration/public-api.md) · [简体中文](../integration/public-api.zh-CN.md)
 
 Check each CPU package separately before Cargo combines desktop features.
-[CI](../.github/workflows/ci.yml) checks normal and build dependencies for
+[CI](../../.github/workflows/ci.yml) checks normal and build dependencies for
 desktop adapters, rendering, windows and audio, then runs the CPU library tests.
 
 ```sh
@@ -15,15 +15,15 @@ done
 A combined build checks type identity across the desktop and training APIs.
 Compare CLI output, exit codes, session events, stored profiles, records and
 replays under identical inputs. Test desktop audio, preview, focus, finish and
-restart on each supported OS. See [development](development.md) for fixture
-and pack tests and [desktop timing](desktop-timing.md) for performance checks.
+restart on each supported OS. See [development](../development.md) for fixture
+and pack tests and [desktop timing](../desktop/desktop-timing.md) for performance checks.
 
 ## External callers
 
-Run [the Linux downstream check](../tools/compat/check.sh) from the repository
+Run [the Linux downstream check](../../tools/compat/check.sh) from the repository
 root with Cargo, Python 3 and a C11 compiler. CI runs the same command without a pack.
-It builds the CPU shared library in isolation, links a [C caller](../tools/compat/client.c)
-and builds a [Rust caller](../tools/compat/client.rs) in a separate Cargo package
+It builds the CPU shared library in isolation, links a [C caller](../../tools/compat/client.c)
+and builds a [Rust caller](../../tools/compat/client.rs) in a separate Cargo package
 using the workspace lockfile as a starting point. The caller depends only on
 the three legacy package names. Keep the caller fixed across migrations.
 
@@ -61,9 +61,9 @@ must match their starting values. Share only the immutable graph across
 threads and register a local lease on each thread. Keep pack data and
 manifests local.
 
-The [lease tests](../crates/race-engine/src/asset/resources/lease_tests.rs) also
+The [lease tests](../../crates/race-engine/src/asset/resources/lease_tests.rs) also
 exercise the reverse drop order, failed edits, stale handles and active races.
-The [core tests](../crates/race-core/src/scene/manifest.rs) check repeated
+The [core tests](../../crates/race-core/src/scene/manifest.rs) check repeated
 offline sampling with an existing scene. For the browser math path, install
 the wasm32-unknown-unknown target and run
 `cargo check --locked -p openkart-race-core --target wasm32-unknown-unknown --features browser-host`.
@@ -89,11 +89,11 @@ cargo build --locked -p openkart-rl-ffi
 (cd crates/rl-ffi/python && python3 -m unittest test_openkart_rl)
 ```
 
-The [pack suite](../crates/rl/tests/pack.rs) compares published and training
+The [pack suite](../../crates/rl/tests/pack.rs) compares published and training
 frames on static and dynamic tracks, including restart and checkpoint behavior.
 After an incomplete committed restart, rebuild the rollout session. Only
 `NativeSession` exposes `retry_delivery`.
 
 For a separate profile-guided build, install `llvm-tools-preview` and run
-[`bash tools/build-rl-pgo.sh`](../tools/build-rl-pgo.sh) with the same P3563
+[`bash tools/build-rl-pgo.sh`](../../tools/build-rl-pgo.sh) with the same P3563
 data. Its output stays under `target/rl-pgo`.

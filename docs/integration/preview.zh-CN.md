@@ -1,6 +1,6 @@
 # 启动器共享纹理预览
 
-[English](preview.md) · [事件管道](session.zh-CN.md) · [消息头](../examples/preview/openkart_preview.h) · [Metal 接收端](../examples/preview/metal.m) · [Vulkan 接收端](../examples/preview/vulkan.c) · [DX12 接收端](../examples/preview/windows/src/main.rs)
+[English](preview.md) · [事件管道](session.zh-CN.md) · [消息头](../../examples/preview/openkart_preview.h) · [Metal 接收端](../../examples/preview/metal.m) · [Vulkan 接收端](../../examples/preview/vulkan.c) · [DX12 接收端](../../examples/preview/windows/src/main.rs)
 
 无游戏窗口直接渲染请看[托管模式与预览](viewers.zh-CN.md)。以下介绍保留游戏窗口的镜像模式。
 
@@ -38,7 +38,7 @@ $env:OPENKART_GHOST_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 
 ## 二进制约定
 
-每帧的公共消息头固定为 64 字节，小端。偏移单位为字节。参考[头文件](../examples/preview/openkart_preview.h)。
+每帧的公共消息头固定为 64 字节，小端。偏移单位为字节。参考[头文件](../../examples/preview/openkart_preview.h)。
 
 | 偏移 | 类型 | 字段 | 含义 |
 |---|---|---|---|

@@ -10,7 +10,7 @@
 
 ## 抗撞与尾流的触发条件
 
-每辆车的普通抗撞和充能抗撞参数写入该车的 peer-driving 配置，两辆车发生接触时由碰撞响应读取。尾流的持续时间和倍率也随车装载。当前[尾流受力测试](../crates/race-engine/src/race/slipstream.rs)提供合成前车轨迹，将[规则核心](../crates/rules/src/slipstream.rs)的倍率写入测试车，核对进入和离开加速期的纵向力。[四种多人比赛的实包测试](../crates/race-host/src/world_session/authority/m2_authority.rs)另行验证正式同场推进中的加速、结束和冷却。详见驾驶清单。
+每辆车的普通抗撞和充能抗撞参数写入该车的 peer-driving 配置，两辆车发生接触时由碰撞响应读取。尾流的持续时间和倍率也随车装载。当前[尾流受力测试](../../crates/race-engine/src/race/slipstream.rs)提供合成前车轨迹，将[规则核心](../../crates/rules/src/slipstream.rs)的倍率写入测试车，核对进入和离开加速期的纵向力。[四种多人比赛的实包测试](../../crates/race-host/src/world_session/authority/m2_authority.rs)另行验证正式同场推进中的加速、结束和冷却。
 
 ## 复跑
 
@@ -26,4 +26,4 @@ cargo test -p openkart-race-engine --features desktop per_kart_draft_changes_lon
 cargo test -p openkart-resources parameter_wiring -- --nocapture
 ```
 
-装备和改装、赛道、车辆资源的资源包扫描使用本地 `Data` 目录，通过 `OPENKART_TEST_*_DATA` 环境变量选择输入。各扫描的完整命令、报告路径和可选过滤项见[装备与改装扫描](race-equipment.md)、[赛道扫描](track-sweep.md)和[开发指南](development.md)。
+装备和改装、赛道、车辆资源的资源包扫描使用本地 `Data` 目录，通过 `OPENKART_TEST_*_DATA` 环境变量选择输入。各扫描的完整命令、报告路径和可选过滤项见[装备与改装扫描](../gameplay/race-equipment.md)、[赛道扫描](track-sweep.md)和[开发指南](../development.md)。

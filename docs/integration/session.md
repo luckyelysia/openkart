@@ -1,6 +1,6 @@
 # Local race events
 
-[简体中文](session.zh-CN.md) · [Python example](../examples/session.py)
+[简体中文](session.zh-CN.md) · [Python example](../../examples/session.py)
 
 For a live image, use the separate [GPU preview](preview.md) with or without this event pipe.
 
@@ -160,7 +160,7 @@ writer budgets 512 KiB per wall second for ordinary extra samples. Read
 
 ## Desktop control and input
 
-The [Unix example](../examples/session_control.py) starts a window, taps the
+The [Unix example](../../examples/session_control.py) starts a window, taps the
 throttle, pauses and exits. Run `python3 examples/session_control.py "$OPENKART" --config "$CONFIG"`.
 The event pipe stays one-way. Pass `--control-v1 ENDPOINT` with events, then
 optionally `--input-v1 ENDPOINT` for exclusive external driving. For [hosted races](viewers.md) both channels are mandatory. Viewers reject driving input. Use distinct inherited decimal descriptors for unnamed

@@ -40,9 +40,9 @@ readiness. Continued backpressure or missing confirmation times out after five
 seconds. Send a heartbeat every 250 ms starting at control hello. Loss of the
 owner or one second without heartbeats clears driving input and ends the session.
 
-Try the [Unix owner](../examples/session_control.py) on a unified-memory Mac.
+Try the [Unix owner](../../examples/session_control.py) on a unified-memory Mac.
 This smoke test imports the texture, taps throttle, pauses and exits. It uses
-a temporary records directory. For Windows see the [WinUI sketch](../examples/preview/windows/WinUI.md).
+a temporary records directory. For Windows see the [WinUI sketch](../../examples/preview/windows/WinUI.md).
 
 ```sh
 work=$(mktemp -d)
