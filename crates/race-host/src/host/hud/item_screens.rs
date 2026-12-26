@@ -13,6 +13,9 @@ pub(crate) struct ItemScreens {
     pickup: Option<u8>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     panels: [Option<u32>; 3],
+    single_cloud: bool,
+    cloud_visible: bool,
+    cloud_remaining: u32,
     arrows: [[Option<u32>; 4]; 4],
     active: Option<(usize, u32)>,
     playing: Option<(usize, u32)>,
@@ -35,7 +38,10 @@ impl ItemScreens {
         for name in items.models.keys() {
             if let Some(i) = Item::parse(name).and_then(Item::cloud_profile) {
                 match cloud(r, c, session, i) {
-                    Ok(view) => self.panels[i] = Some(view),
+                    Ok(view) => {
+                        self.panels[i] = Some(view);
+                        self.single_cloud |= c.is_p2626() && i == 0;
+                    }
                     Err(e) => eprintln!("cloud2 panel {i}: {e}"),
                 }
             }
@@ -92,17 +98,42 @@ impl ItemScreens {
                 }
             });
         self.active = view.cloud_screen(items.focus);
+        if self.single_cloud {
+            if let Some((0, at)) = self.active {
+                // Only the animation uses the remaining time. Visibility is
+                // owned by cloud_screen, including receiver-specific expiry.
+                let duration = view
+                    .cues
+                    .iter()
+                    .rev()
+                    .find(|cue| {
+                        cue.target == items.focus
+                            && cue.time == at
+                            && cue.phase == "cloudScreen"
+                            && cue.item == Some(Item::Cloud2)
+                    })
+                    .and_then(|cue| cue.cloud_ms)
+                    .unwrap_or(2000);
+                self.cloud_remaining = duration.saturating_sub(view.now - at);
+            } else {
+                self.playing = None;
+            }
+        }
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }
     pub(crate) fn reset(&mut self) {
         self.opening.elapsed = None;
         self.pickup = None;
         self.slot_lock = None;
+        self.cloud_remaining = 0;
         self.active = None;
         self.playing = None;
         self.talisman = None;
     }
     pub(crate) fn dispose(&mut self, r: &mut BevyRenderer) {
+        self.reset();
+        self.single_cloud = false;
+        self.cloud_visible = false;
         self.opening.dispose(r);
         for view in self.panels.iter_mut().filter_map(Option::take) {
             let _ = r.panel_remove(view);
@@ -121,20 +152,41 @@ impl ItemScreens {
         bytes: &mut Vec<u8>,
     ) -> Result<(), RuntimeError> {
         let [width, height] = [w, h].map(f64::from);
+        if self.single_cloud
+            && self.cloud_visible
+            && (self.playing.is_none() || !matches!(self.active, Some((0, _))))
+        {
+            if let Some(view) = self.panels[0] {
+                r.panel_command(view, 2, self.now.into(), 0., 0.)?;
+            }
+            self.cloud_visible = false;
+        }
         if let Some((i, at)) = self.active {
             if let Some(view) = self.panels[i] {
-                if self.playing != self.active {
-                    r.panel_command(view, 1, at.into(), 0., 0.)?;
-                }
-                r.panel_command(view, 0, self.now.into(), 0., 0.)?;
-                // The panel camera only needs the aspect ratio. The port
-                // viewport below spans the entire physical back buffer.
-                let scale = (width.max(height) / 1024.).max(1.);
-                r.panel_prepare(view, width / scale, height / scale)?;
+                let (pw, ph) = if self.single_cloud && i == 0 {
+                    let (pw, ph) = if w == 1024 { (1024, 768) } else { (800, 600) };
+                    if !self.cloud_visible {
+                        r.panel_command(view, 1, self.now.into(), self.cloud_remaining.into(), 0.)?;
+                        self.cloud_visible = true;
+                    }
+                    r.panel_command(view, 0, self.now.into(), 0., 0.)?;
+                    // The camera has a fixed horizontal field of view. A centered
+                    // vertical crop retains the original pixels per world unit.
+                    r.panel_prepare(view, pw.into(), ph.min(h).into())?;
+                    (pw.min(w), ph.min(h))
+                } else {
+                    if self.playing != self.active {
+                        r.panel_command(view, 1, at.into(), 0., 0.)?;
+                    }
+                    r.panel_command(view, 0, self.now.into(), 0., 0.)?;
+                    let scale = (width.max(height) / 1024.).max(1.);
+                    r.panel_prepare(view, width / scale, height / scale)?;
+                    (w, h)
+                };
                 let mut clear = [0; 40];
                 clear[..8].copy_from_slice(&[0, target, 2, 0, 0, 0, w, h]);
                 let mut draw = [0; 40];
-                draw[..7].copy_from_slice(&[11, target, view, 0, 0, w, h]);
+                draw[..7].copy_from_slice(&[11, target, view, (w - pw) / 2, (h - ph) / 2, pw, ph]);
                 commands.extend(clear);
                 commands.extend(draw);
                 commands.extend(clear);
@@ -175,20 +227,43 @@ impl ItemScreens {
         Ok(())
     }
 }
+fn cloud_panel(doc: &Value, single: bool, i: usize) -> Option<&Value> {
+    let children = doc["children"].as_array()?;
+    if single {
+        return (i == 0
+            && doc["name"] == "Play1SPanel"
+            && children.is_empty()
+            && table_attr(doc, "name") == Some("cloud2Effect")
+            && table_attr(doc, "defaultCameraPos") == Some("0.0 -70.0 0.0")
+            && table_attr(doc, "scene").is_some_and(|s| !s.is_empty()))
+        .then_some(doc);
+    }
+    if doc["name"] == "Play1SPanel" {
+        return None;
+    }
+    let name = format!("cloud2Effect_{i}");
+    children
+        .iter()
+        .find(|row| row["name"] == "Play1SPanel" && table_attr(row, "name") == Some(name.as_str()))
+}
+
 fn cloud(r: &mut BevyRenderer, c: &mut Client<'_>, session: u32, i: usize) -> Result<u32, String> {
     let file = c
         .find_exact("item/cloud2/cloud2Effect.bml")?
         .ok_or("Missing cloud2Effect")?;
+    if c.is_p2626() {
+        // The single panel has no named child to select. Pin its authored
+        // scene, camera, size, alignment and playback flags together.
+        use sha2::{Digest, Sha256};
+        if c.region() != "cn"
+            || format!("{:x}", Sha256::digest(&file.bytes))
+                != "49925e6f4c9b041337e832f4f1bfa42c6338a9d774c54e22c9afe2f14c66893c"
+        {
+            return Err("Unexpected single cloud panel".into());
+        }
+    }
     let doc = read_pack_document(&file.bytes)?;
-    let name = format!("cloud2Effect_{i}");
-    let panel = doc["children"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter().find(|row| {
-                row["name"] == "Play1SPanel" && table_attr(row, "name") == Some(name.as_str())
-            })
-        })
-        .ok_or("Missing cloud panel")?;
+    let panel = cloud_panel(&doc, c.is_p2626(), i).ok_or("Missing cloud panel")?;
     let position = table_attr(panel, "defaultCameraPos")
         .ok_or("Missing cloud camera")?
         .split_whitespace()
@@ -197,18 +272,23 @@ fn cloud(r: &mut BevyRenderer, c: &mut Client<'_>, session: u32, i: usize) -> Re
         .map_err(|e| e.to_string())?;
     let config = json!({"position":position,"stop":true,"loop":false,"playTickMs":0,"delayedPlayMs":0,"near":1.,"far":1000.,"fieldOfViewDegrees":75});
     let scene = table_attr(panel, "scene").ok_or("Missing cloud scene")?;
-    let view = scene::panel_view(
-        r,
-        c,
-        session,
-        &format!("item/cloud2/{scene}.1s"),
-        "item/cloud2",
-    )?;
+    let path = cloud_scene(c, scene)?;
+    let view = scene::panel_view(r, c, session, &path, "item/cloud2")?;
     if let Err(e) = r.panel_create(view, &config.to_string(), 0.) {
         let _ = r.remove_view(view);
         return Err(msg(e));
     }
     Ok(view)
+}
+
+fn cloud_scene(c: &mut Client<'_>, scene: &str) -> Result<String, String> {
+    let path = format!("item/cloud2/{scene}.1s");
+    if c.is_p2626()
+        && !matches!(c.find_ui(std::slice::from_ref(&path))?, Some((actual, _)) if actual==path)
+    {
+        return Err("Missing cloud scene".into());
+    }
+    Ok(path)
 }
 
 #[test]
@@ -233,3 +313,6 @@ fn slot_lock_samples_only_the_focused_driver_and_clears_on_reset() {
     screens.observe(&media, &obs);
     assert!(screens.slot_lock.is_none());
 }
+
+#[cfg(test)]
+mod cloud_tests;
