@@ -209,7 +209,9 @@ impl Item {
             } else {
                 None
             };
-            self.hit = Some(Hit {
+            // An ordinary placed mine releases directly to Set. It has
+            // no personal escape or landing window to collect inputs for.
+            self.hit = (self.kind != MapItemKind::Mine).then_some(Hit {
                 start: time,
                 escape_at,
                 strokes: 0,
@@ -235,12 +237,19 @@ impl Item {
     fn end<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
         if self.call(driver.kernel(), MapCommand::StopEffect, 0., 0.)? != 0 {
             self.affect(driver, false)?;
+            // Placed water mines share the receiving kart's recovery gate
+            // with thrown ones. Releasing control itself is unconditional.
+            let water = self.kind == MapItemKind::WaterMine;
+            if water
+                && self.hit.is_some()
+                && !driver
+                    .kernel
+                    .physics(|p| Ok(RecoveryGrades::uniform(1).accepts(p.values())))?
+            {
+                self.hit = None;
+            }
             if let Some(hit) = &mut self.hit {
-                let phase = if self.kind == MapItemKind::WaterMine {
-                    8
-                } else {
-                    3
-                };
+                let phase = if water { 8 } else { 3 };
                 let life = driver
                     .kernel
                     .route(|track| track.map_lifetime(self.id, phase))?;
@@ -571,10 +580,18 @@ mod tests {
     #[test]
     fn water_escape_releases_only_the_hit_at_half_life() {
         let mut world = World::new();
-        for (count, release) in [(10, 2100.), (11, 1100.)] {
+        for (count, release, grade) in [
+            (10, 7000., 0.),
+            (10, 7000., 1.),
+            (10, 7000., 2.),
+            (11, 6000., 0.),
+            (11, 6000., 1.),
+            (11, 6000., 2.),
+        ] {
             let mut state = map_fixture(&mut world);
             let mut kernel = state.get_mut(&mut world);
             set_flag_with(&mut kernel, Flag::ItemRecoveryBoost, false).unwrap();
+            put_with(&mut kernel, EXTENDED_RECOVERY, &[grade]).unwrap();
             kernel.buffer(3, 10, 0, 8, 1, Some(&[2.])).unwrap();
             kernel
                 .buffer(3, 11, 0, 2, 2, Some(&[3000., 2000.]))
@@ -588,11 +605,11 @@ mod tests {
                 affect_basis: &mut basis,
                 interaction: &true,
             };
-            mine.slot12(&mut ctx, 100.).unwrap();
-            mine.slot13(&mut ctx, 100.).unwrap();
-            mine.slot13(&mut ctx, 100.).unwrap();
+            mine.slot12(&mut ctx, 5000.).unwrap();
+            mine.slot13(&mut ctx, 5000.).unwrap();
+            mine.slot13(&mut ctx, 5000.).unwrap();
             for i in 0..count {
-                mine.press(0, 200. + i as f64);
+                mine.press(0, 5100. + i as f64);
             }
             mine.slot12(&mut ctx, release - 1.).unwrap();
             assert!(ctx.flag(Flag::FullPhysicsBypass).unwrap());
@@ -610,7 +627,11 @@ mod tests {
             put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
             put_with(ctx.kernel, kart_word::THROTTLE, &[1.]).unwrap();
             mine.slot12(&mut ctx, release + 10.).unwrap();
-            assert!(ctx.flag(Flag::ItemRecoveryBoost).unwrap());
+            assert_eq!(
+                ctx.flag(Flag::ItemRecoveryBoost).unwrap(),
+                grade != 0.,
+                "grade={grade}, presses={count}"
+            );
             assert!(mine.hit.is_none());
             core::in_world(&mut world, || {
                 crate::track::track_dispose();
@@ -621,10 +642,11 @@ mod tests {
     #[test]
     fn map_recovery_uses_first_ground_and_vehicle_window_once() {
         let mut world = World::new();
-        for kind in [MapItemKind::Mine, MapItemKind::HiddenMine] {
+        for (kind, next_phase) in [(MapItemKind::Mine, 1.), (MapItemKind::HiddenMine, 3.)] {
             for (extended, offset, accepted) in [
                 (false, -251., false),
                 (false, -250., true),
+                (false, 0., true),
                 (false, 100., true),
                 (false, 101., false),
                 (true, -2250., true),
@@ -654,20 +676,36 @@ mod tests {
                 };
                 mine.slot12(&mut ctx, 100.).unwrap();
                 mine.contact(&mut ctx, 100., false).unwrap();
-                if offset < 0. {
-                    mine.press(2, 2400. + offset);
+                let press = 2400. + offset;
+                if press < 2100. {
+                    mine.press(2, press);
                 }
+                mine.slot12(&mut ctx, 2099.).unwrap();
+                assert_eq!(mine.state(ctx.kernel).unwrap().phase, 2.);
+                assert!(ctx.flag(Flag::FullPhysicsBypass).unwrap());
                 mine.slot12(&mut ctx, 2100.).unwrap();
-                assert_eq!(mine.state(ctx.kernel).unwrap().phase, 3.);
+                assert_eq!(
+                    mine.state(ctx.kernel).unwrap().phase,
+                    next_phase,
+                    "{kind:?}"
+                );
+                assert!(!ctx.flag(Flag::FullPhysicsBypass).unwrap());
                 assert!(!ctx.flag(Flag::ItemRecoveryBoost).unwrap());
+                if (2100.0..=2400.0).contains(&press) {
+                    mine.press(2, press);
+                }
                 put_with(ctx.kernel, kart_word::GROUNDED, &[1.]).unwrap();
                 mine.slot12(&mut ctx, 2400.).unwrap();
-                if offset > 0. {
-                    mine.press(2, 2400. + offset);
-                    mine.slot12(&mut ctx, 2400. + offset).unwrap();
+                if press > 2400. {
+                    mine.press(2, press);
+                    mine.slot12(&mut ctx, press).unwrap();
                 }
-                assert_eq!(ctx.flag(Flag::ItemRecoveryBoost).unwrap(), accepted);
-                if accepted {
+                assert_eq!(
+                    ctx.flag(Flag::ItemRecoveryBoost).unwrap(),
+                    kind == MapItemKind::HiddenMine && accepted,
+                    "{kind:?}, offset={offset}, extended={extended}"
+                );
+                if kind == MapItemKind::Mine || accepted {
                     assert!(mine.hit.is_none());
                 }
                 core::in_world(&mut world, || {

@@ -181,6 +181,56 @@ fn water_escape_needs_both_the_press_count_and_the_delay() {
     });
 }
 #[test]
+fn water_recovery_checks_the_final_tick_then_retires() {
+    driver_test(|d| {
+        d.put(crate::race_driver::EXTENDED_RECOVERY, &[2.]).unwrap();
+        for (press, tick, grounded, expected) in [
+            (7999., 7999., true, true),
+            (8000., 8000., true, true),
+            (8001., 8001., true, false),
+            (8000., 8000., false, false),
+            (7999., 8001., true, true),
+            (7999., 8001., false, false),
+        ] {
+            d.set_flag(Flag::ItemRecoveryBoost, false).unwrap();
+            let hit = ItemReaction::Hit {
+                at: 5000,
+                life_ms: 1000,
+                motion: None,
+                escape: Some(WaterEscape::Fly),
+                spin: false,
+                recovery: Some((
+                    2000,
+                    RecoveryGrades {
+                        early: None,
+                        mid: None,
+                        late: Some(2),
+                    },
+                )),
+            };
+            assert!(d.item_reaction(hit).unwrap().is_some());
+            d.map_handlers(6000., false).unwrap();
+            if grounded {
+                d.put(kart_word::GROUNDED, &[1.]).unwrap();
+            }
+            d.map_handlers(6500., false).unwrap();
+            d.map_press(2, press);
+            d.put(kart_word::THROTTLE, &[1.]).unwrap();
+            if tick > 8000. {
+                d.put(kart_word::GROUNDED, &[1.]).unwrap();
+            }
+            d.map_handlers(tick, false).unwrap();
+            assert_eq!(
+                d.flag(Flag::ItemRecoveryBoost).unwrap(),
+                expected,
+                "press={press}, tick={tick}, grounded={grounded}"
+            );
+            assert!(!d.driver.reactions.recovery.active());
+        }
+    });
+}
+
+#[test]
 fn repeated_reversals_preserve_deadlines_in_the_driver_snapshot() {
     driver_test(|d| {
         for (until, longitudinal) in [(3000, false), (2000, false), (5000, true)] {
@@ -369,5 +419,47 @@ fn drag_and_shrink_have_independent_deadlines() {
         );
         d.map_handlers(3000., false).unwrap();
         assert_eq!(d.values(drag, 1).unwrap()[0], 3.);
+    });
+}
+
+#[test]
+fn super_shield_boost_requires_throttle_and_an_available_state() {
+    driver_test(|d| {
+        let state = RuntimeField::PhysicsState.word();
+        for (previous, throttle, allowed) in [
+            (0., 0., false),
+            (0., -1., false),
+            (1., 1., false),
+            (2., 1., false),
+            (3., 1., false),
+            (8., 1., false),
+            (11., 1., false),
+            (12., 1., true),
+            (13., 1., false),
+            (16., 1., false),
+            (17., 1., true),
+            (0., 0.25, true),
+        ] {
+            d.put(kart_word::THROTTLE, &[throttle]).unwrap();
+            d.put(state, &[previous, 777.]).unwrap();
+            d.item_reaction(ItemReaction::SuperShieldBoost { life_ms: 3000 })
+                .unwrap();
+            let expected = if allowed {
+                [8., 3000.]
+            } else {
+                [previous, 777.]
+            };
+            assert_eq!(
+                d.values(state, 2).unwrap(),
+                expected,
+                "{previous} {throttle}"
+            );
+            for counter in [
+                RuntimeField::ResultBoosterCount,
+                RuntimeField::ChargerBoosterUses,
+            ] {
+                assert_eq!(d.values(counter.word(), 1).unwrap(), [0.]);
+            }
+        }
     });
 }

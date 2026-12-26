@@ -268,3 +268,118 @@ fn recast_protection_survives_earlier_expiry() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn gold_magnet_loses_the_protection_but_keeps_pulling_on_contact() -> Result<(), String> {
+    use Item::*;
+    let mut rules = test_rules(SuperMagnet);
+    let magnet = rules.defs.get_mut(SuperMagnet.name()).unwrap();
+    magnet.use_ms = 3000;
+    magnet.affect_ms = 0;
+    magnet.duration = BTreeMap::from([("shield", 3000), ("guard", 1000), ("disappear", 500)]);
+    rules.defs.extend(test_rules(WaterFly).defs);
+    let mut cars = [racer(0, 30.), racer(1, 10.), racer(2, 0.)];
+    let mut game = ItemState::new(3, 0, 17);
+    game.cars[1].slot = Some(SuperMagnet);
+    game.cars[2].slot = Some(WaterFly);
+    cars[1].pressed = true;
+    cars[2].pressed = true;
+    let start = game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+    assert!(matches!(start.as_slice(), [Action::Pull(1, _)]));
+    assert_eq!(game.cars[1].shield_expiry(), 189);
+    cars[1].pressed = false;
+    cars[2].pressed = false;
+    let mut replay = game.clone();
+    replay.casts.reverse();
+    for run in [&mut game, &mut replay] {
+        for step in [95u32, 158, 188, 189, 252] {
+            let now = step * 16;
+            let actions = run.tick(&rules, &cars, now, step.into(), 0, fixed_destination)?;
+            assert_eq!(run.cars[1].shield_expiry(), 0);
+            if step == 95 {
+                assert_eq!(run.events[0].outcome, Outcome::Blocked);
+                assert!(run
+                    .casts
+                    .iter()
+                    .any(|c| c.item == SuperMagnet && c.phase == "guard" && c.target == 1));
+            }
+            assert_eq!(
+                matches!(actions.as_slice(), [Action::Pull(1, _)]),
+                now < 3016
+            );
+            assert!(!run
+                .events
+                .iter()
+                .any(|e| e.item == SuperMagnet && e.outcome == Outcome::Hit));
+            if now >= 3016 {
+                assert!(!run.casts.iter().any(|c| c.item == SuperMagnet));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn consumed_shields_show_guard_and_unused_shields_disappear() -> Result<(), String> {
+    for item in [Item::Shield, Item::SuperShield] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.use_ms = 2000;
+        d.affect_ms = 0;
+        d.duration = BTreeMap::from([("guard", 1000), ("disappear", 500)]);
+        rules.defs.extend(test_rules(Item::WaterFly).defs);
+        for attacked in [false, true] {
+            let mut cars = field();
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[0].slot = Some(item);
+            game.cars[1].slot = Some(Item::WaterFly);
+            cars[0].pressed = true;
+            cars[1].pressed = attacked;
+            game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+            cars[0].pressed = false;
+            cars[1].pressed = false;
+            let (step, phase, life) = if attacked {
+                (95, "guard", 1000)
+            } else {
+                (126, "disappear", 500)
+            };
+            let at = step * 16;
+            game.tick(&rules, &cars, at, step.into(), 0, fixed_destination)?;
+            assert_eq!(game.cars[0].shield_expiry(), 0);
+            let c = game.casts.iter().find(|c| c.item == item).unwrap();
+            assert_eq!((c.phase, c.impact, c.end), (phase, at, at + life));
+            game.tick(
+                &rules,
+                &cars,
+                at + life,
+                steps(at + life),
+                0,
+                fixed_destination,
+            )?;
+            assert!(!game.casts.iter().any(|c| c.item == item));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gold_magnet_shield_expires_between_ticks() -> Result<(), String> {
+    let mut rules = test_rules(Item::SuperMagnet);
+    let d = rules.defs.get_mut("superMagnet").unwrap();
+    d.use_ms = 3000;
+    d.affect_ms = 0;
+    d.duration = BTreeMap::from([("shield", 3000), ("guard", 1000), ("disappear", 500)]);
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[1].slot = Some(Item::SuperMagnet);
+    for now in [16u32, 3015, 3016, 3516] {
+        cars[1].pressed = now == 16;
+        game.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+        assert_eq!(game.cars[1].shield_expiry() != 0, now < 3016);
+        assert_eq!(
+            game.casts.iter().any(|c| c.phase == "disappear"),
+            now == 3016
+        );
+    }
+    Ok(())
+}

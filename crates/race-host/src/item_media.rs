@@ -384,10 +384,14 @@ impl RaceItems {
                 .collect();
             let def = definition::parse(&name, &profiles)?;
             if matches!(self.purpose, Purpose::Story | Purpose::Grid) {
-                // For waterbombFly the attached bomb is the last profile and supplies the hit.
-                let source = profiles
-                    .last()
-                    .ok_or_else(|| format!("{name}: missing hit profile"))?;
+                // Only the attached fly bomb replaces the main reaction.
+                // A magnet's additional shield has no victim motion.
+                let source = if name == "waterbombFly" {
+                    profiles.last()
+                } else {
+                    profiles.first()
+                }
+                .ok_or_else(|| format!("{name}: missing hit profile"))?;
                 self.motion
                     .0
                     .insert(name.clone(), crate::item_motion::Reactions::load(c, source));

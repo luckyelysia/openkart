@@ -15,6 +15,7 @@ pub fn racer(slot: u8, distance: f64) -> Racer {
         pos,
         anchor,
         distance,
+        finish_ms: None,
         active: true,
         pressed: false,
         held: false,

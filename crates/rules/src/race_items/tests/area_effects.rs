@@ -198,22 +198,67 @@ fn goggles_only_shorten_the_wearers_ordinary_cloud_screen() -> Result<(), String
 
 #[test]
 fn emp_reaches_the_owner_and_active_teammates_only() -> Result<(), String> {
-    let rules = test_rules(Item::Emp);
-    for active in [true, false] {
+    let mut rules = test_rules(Item::Emp);
+    rules.defs.get_mut("emp").unwrap().use_ms = 500;
+    rules.defs.extend(test_rules(Item::Ufo).defs);
+    rules.defs.get_mut("ufo").unwrap().use_ms = 100;
+    for (owner, active, launched) in [
+        (0, true, true),
+        (2, true, true),
+        (0, false, true),
+        (0, true, false),
+    ] {
         let mut cars = field();
-        cars[0].team = Some(1);
-        cars[1].team = Some(1);
-        cars[2].team = Some(2);
-        cars[1].active = active;
-        cars[0].pressed = true;
+        for (car, team) in cars.iter_mut().zip([1, 2, 1]) {
+            car.team = Some(team);
+        }
         let mut game = ItemState::new(3, 0, 42);
-        game.cars[0].slot = Some(Item::Emp);
-        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
-        cars[0].pressed = false;
-        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
-        assert!(game.cars[0].emp_until > 94);
-        assert_eq!(game.cars[1].emp_until > 94, active);
-        assert_eq!(game.cars[2].emp_until, 0);
+        if launched {
+            game.cars[1].slot = Some(Item::Ufo);
+            cars[1].pressed = true;
+            game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+        }
+        cars[2].active = active;
+        cars[owner].pressed = true;
+        game.cars[owner].slot = Some(Item::Emp);
+        let actions = game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        let cleared = active && launched;
+        let uses: Vec<_> = game
+            .events
+            .iter()
+            .filter(|e| e.item == Item::Emp && e.outcome == Outcome::Cast)
+            .map(|e| (e.owner, e.target))
+            .collect();
+        assert_eq!(uses, [(owner as u8, owner as u8)]);
+        assert_eq!(actions.len(), usize::from(cleared));
+        assert_eq!(
+            game.casts.iter().any(|c| c.item == Item::Ufo),
+            launched && !active
+        );
+        let phases: Vec<_> = game
+            .casts
+            .iter()
+            .filter(|c| c.item == Item::Emp)
+            .map(|c| (c.phase, c.target, c.impact, c.end))
+            .collect();
+        let mut expected = vec![("use", owner, 16, 516)];
+        if cleared {
+            expected.push(("hit", 2, 16, 1516));
+        }
+        assert_eq!(phases, expected);
+        if active {
+            cars[owner].pressed = false;
+            game.cars[1].slot = Some(Item::Ufo);
+            cars[1].pressed = true;
+            game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            game.tick(&rules, &cars, 144, 9, 0, fixed_destination)?;
+            assert!(game
+                .events
+                .iter()
+                .any(|e| e.item == Item::Ufo && e.target == 2 && e.outcome == Outcome::Hit));
+        }
     }
     Ok(())
 }
@@ -807,5 +852,48 @@ fn lightning_checks_a_late_shield_after_crossing_both_warning_deadlines() -> Res
         .collect::<Vec<_>>();
     assert_eq!(phases, [(2, "hit", 1616, 3116), (0, "special", 1616, 2616)]);
     assert_eq!(game.cars[0].shield_until, 0);
+    Ok(())
+}
+
+#[test]
+fn emp_does_not_cancel_a_headband_when_a_second_ufo_is_still_flying() -> Result<(), String> {
+    let mut rules = test_rules(Item::Ufo);
+    rules.defs.extend(test_rules(Item::Emp).defs);
+    rules
+        .defs
+        .get_mut("ufo")
+        .unwrap()
+        .duration
+        .insert("headband", 1500);
+    rules.gear[2].headband = 100;
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    for (step, input) in [
+        (0, Some((0, Item::Ufo))),
+        (94, None),
+        (190, Some((1, Item::Ufo))),
+        (201, Some((2, Item::Emp))),
+    ] {
+        if let Some((seat, item)) = input {
+            game.cars[seat].slot = Some(item);
+            cars[seat].pressed = true;
+        }
+        game.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+        for car in &mut cars {
+            car.pressed = false;
+        }
+    }
+    assert!(game
+        .casts
+        .iter()
+        .any(|c| c.item == Item::Ufo && c.owner == 0 && c.phase == "headband"));
+    assert!(!game
+        .casts
+        .iter()
+        .any(|c| c.item == Item::Ufo && c.owner == 1));
+    assert!(game
+        .casts
+        .iter()
+        .any(|c| c.item == Item::Emp && c.phase == "hit"));
     Ok(())
 }

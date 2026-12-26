@@ -216,8 +216,10 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Item revision 43 updates lightning targeting and landing boosts after water hits.
-Grid races use vehicle IDs to break ties in lightning targeting.
+Item revision 44 changes automatic target selection, held locks, paired
+launches and the timing of team effects. Grid races use vehicle IDs to break
+ties in standings. Physics revision 5 changes map mine rearming and the last
+eligible landing recovery update.
 
 Physics revision 3 adds multiplayer drafting. The required boolean
 `kart_draft` follows `physics` and records the primary kart's draft capability.

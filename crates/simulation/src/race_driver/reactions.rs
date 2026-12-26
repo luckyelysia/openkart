@@ -66,6 +66,9 @@ pub enum ItemReaction {
     Boost {
         life_ms: u32,
     },
+    SuperShieldBoost {
+        life_ms: u32,
+    },
     Pull {
         force: [f64; 3],
     },
@@ -191,6 +194,13 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 }
                 Ok(None)
             }
+            ItemReaction::SuperShieldBoost { life_ms } => {
+                self.kernel.physics(|p| {
+                    p.super_shield_boost(life_ms);
+                    Ok(())
+                })?;
+                Ok(None)
+            }
             ItemReaction::Pull { force } => {
                 if force.iter().any(|v| !v.is_finite()) {
                     return Err("Invalid item force");
@@ -216,8 +226,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 until,
                 longitudinal,
             } => {
-                let expiry =
-                    &mut self.reactions.reverse_until[usize::from(longitudinal)];
+                let expiry = &mut self.reactions.reverse_until[usize::from(longitudinal)];
                 *expiry = until.max(*expiry);
                 Ok(None)
             }

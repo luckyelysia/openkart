@@ -132,6 +132,7 @@ mod tests {
                     pos: [0., 0., slot as f64],
                     anchor: identity_mat4(),
                     distance: slot as f64,
+                    finish_ms: None,
                     active: true,
                     pressed: slot == 0,
                     held: false,

@@ -25,6 +25,7 @@ use slot_lock::SlotLocks;
 mod story_ai;
 pub use story_ai::StoryAi;
 mod talisman;
+mod targeting;
 pub use talisman::Talisman;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod test_fixtures;
@@ -237,6 +238,12 @@ pub struct Cast {
 }
 
 impl Cast {
+    fn can_dispel(&self, now: u32) -> bool {
+        self.item == Item::Ufo
+            && self.start <= now
+            && (!self.hit || (self.end > now && matches!(self.phase, "hit" | "bonus")))
+    }
+
     /// Only hits with a kart pose can release the stun when they end.
     pub fn is_anchored_hit(&self) -> bool {
         self.hit && self.impact_anchor.is_some()
@@ -314,9 +321,9 @@ pub enum Impact {
 fn impact(item: Item) -> Impact {
     use Item::*;
     match item {
-        Shield | Magnet | Angel | Booster | GoldShield | ProtectShield | SuperShield
-        | AnimalBooster | Oil | Cloud | RainbowCloud | DarkCloud | Cloud2 | DarkCloud2
-        | RainbowCloud2 | TigerGhost | Scanning | SlotLock => Impact::Other,
+        Shield | Magnet | SuperMagnet | Angel | Booster | GoldShield | ProtectShield
+        | SuperShield | AnimalBooster | Oil | Cloud | RainbowCloud | DarkCloud | Cloud2
+        | DarkCloud2 | RainbowCloud2 | TigerGhost | Scanning | SlotLock => Impact::Other,
         Emp => Impact::ClearUfo,
         ForceZone => Impact::Push,
         Devil | NewDevil => Impact::Reverse(item == NewDevil),
@@ -327,10 +334,10 @@ fn impact(item: Item) -> Impact {
         Rocket | WaterFly | WaterBomb | CandyRocket | CokeBomb | CokeRocket
         | CokeRocketWorldCup | DinoEggRocket | FoxTailRocket | GoldRocket | InfectedBomb
         | InfectedWaterFly | LockdownRocket | BlockRocket | PrisonBomb | PumpkinBomb | SnowBomb
-        | SnowWaterFly | SuperMagnet | Talisman | Thunderbolt | WaterbombFly | GuideRocket
-        | Mine | WaterMine | DuckMine | GoldEggMine | EggMine | SpringMine | CogWheelMine
-        | Barricade | AbyssBarricade | TimeBomb | TimeCokeBomb | TimeInfectedBomb
-        | TimeSnowBomb | RandomRocket => Impact::Stun,
+        | SnowWaterFly | Talisman | Thunderbolt | WaterbombFly | GuideRocket | Mine | WaterMine
+        | DuckMine | GoldEggMine | EggMine | SpringMine | CogWheelMine | Barricade
+        | AbyssBarricade | TimeBomb | TimeCokeBomb | TimeInfectedBomb | TimeSnowBomb
+        | RandomRocket => Impact::Stun,
     }
 }
 
@@ -449,9 +456,6 @@ impl Item {
     fn allies(self) -> bool {
         matches!(self, Self::Angel | Self::Emp | Self::Scanning)
     }
-    fn curse(self) -> bool {
-        matches!(self, Self::Devil | Self::NewDevil | Self::SlotLock)
-    }
     fn fly(self) -> bool {
         self.name().ends_with("Fly") || self == Self::HoneyBee
     }
@@ -511,6 +515,8 @@ pub struct ItemEvent {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct Inventory {
     pub aim: Aim,
+    #[serde(skip_serializing_if = "Aim::idle")]
+    secondary_aim: Aim,
     // Held separately so pickups and the next slot survive release.
     #[serde(skip_serializing_if = "Option::is_none")]
     held_item: Option<Item>,
@@ -538,9 +544,8 @@ pub struct Inventory {
     contact_until: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     talisman: Option<Talisman>,
-    pub scan_until: u64,
+    pub scan_until_ms: u32,
     invisible_until: u64,
-    emp_until: u64,
     pub balloon_ready: u64,
     pub pop_until: u64,
 }
@@ -622,6 +627,7 @@ struct Protection {
     owner: usize,
     cast: u64,
     until: u64,
+    end_ms: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -688,6 +694,8 @@ pub struct Racer {
     pub pos: Point,
     pub anchor: [f64; 16],
     pub distance: f64,
+    /// A finisher still has a place, even though it cannot take new hits.
+    pub finish_ms: Option<f64>,
     pub active: bool,
     pub pressed: bool,
     pub held: bool,
@@ -711,6 +719,8 @@ impl Racer {
 #[derive(Debug)]
 pub enum Action {
     Boost(usize, u32),
+    /// The driver gates this boost independently of the shield itself.
+    SuperShieldBoost(usize, u32),
     /// World-space force for one frame, integrated by the receiving kart.
     Pull(usize, Point),
     Impact(usize),
@@ -774,55 +784,9 @@ pub fn steps(ms: u32) -> u64 {
     u64::from(ms.div_ceil(TICK_MS))
 }
 
-fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Option<usize> {
-    let car = &field[i];
-    if item.defense()
-        || item.booster()
-        || item.bomb()
-        || item.siren()
-        || item.ground()
-        || item.timer()
-        || item.allies()
-        || item.curse()
-        || item == Item::TigerGhost
-    {
-        return Some(i);
-    }
-    let visible = |j: usize| state.cars[j].invisible_until <= state.step;
-    if matches!(
-        item,
-        Item::Ufo | Item::AreaUfo | Item::GuideRocket | Item::Talisman
-    ) {
-        return Racer::leader(field)
-            .filter(|(j, p)| car.opponent(p) && visible(*j))
-            .map(|(j, _)| j);
-    }
-    let others = field
-        .iter()
-        .enumerate()
-        .filter(|(j, p)| car.opponent(p) && visible(*j));
-    if item == Item::RandomRocket {
-        let options = others
-            .filter(|(_, p)| p.distance > car.distance)
-            .collect::<Vec<_>>();
-        if options.is_empty() {
-            return None;
-        }
-        return Some(options[roll(&mut state.rng, options.len() as u32) as usize].0);
-    }
-    if item.fly() {
-        return others
-            .filter(|(_, p)| p.distance > car.distance)
-            .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(a.slot.cmp(&b.slot)))
-            .map(|(j, _)| j);
-    }
-    match aim_at(car, field, state) {
-        Aim::Locked(j) => Some(j),
-        _ => None,
-    }
-}
-
-fn aim_at(car: &Racer, field: &[Racer], state: &ItemState) -> Aim {
+fn aim_at(item: Item, car: &Racer, field: &[Racer], previous: Aim, other: Aim) -> Aim {
+    let current = previous.candidate();
+    let reserved = other.candidate();
     let mut body = [0.; 15];
     body[0..3].copy_from_slice(&car.pos);
     let m = place_world_matrix(car.anchor);
@@ -834,10 +798,21 @@ fn aim_at(car: &Racer, field: &[Racer], state: &ItemState) -> Aim {
     field
         .iter()
         .enumerate()
-        .filter(|(j, p)| car.opponent(p) && state.cars[*j].invisible_until <= state.step)
+        .filter(|(j, p)| {
+            reserved != Some(*j)
+                && p.active
+                && p.slot != car.slot
+                && (item.magnet()
+                    || matches!(item, Item::CokeRocket | Item::CokeRocketWorldCup)
+                    || car.opponent(p))
+        })
         .map(|(j, p)| (j, aim.aim(p.pos), diff(p.pos, car.pos)))
         .filter(|(_, score, _)| *score < 1.)
-        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+        .min_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| (current == Some(b.0)).cmp(&(current == Some(a.0))))
+                .then(a.2.total_cmp(&b.2))
+        })
         .map_or(Aim::Seeking, |(j, score, _)| {
             if score < 0.5 {
                 Aim::Locked(j)
@@ -892,27 +867,6 @@ impl ItemState {
             vehicle_ids,
             ..Self::new(n, boxes, seed)
         }
-    }
-
-    fn lightning_targets(&self, field: &[Racer], owner: usize) -> Vec<usize> {
-        // A hidden opponent still occupies its place in the standings.
-        // Only grid races supply vehicle IDs to break equal progress.
-        let rank = |a: usize, b: usize| {
-            let (left, right) = (field[a].distance, field[b].distance);
-            if left == right {
-                self.vehicle_ids.get(b).cmp(&self.vehicle_ids.get(a))
-            } else {
-                right.total_cmp(&left)
-            }
-        };
-        let mut targets: Vec<_> = field
-            .iter()
-            .enumerate()
-            .filter(|(i, p)| field[owner].opponent(p) && rank(*i, owner).is_lt())
-            .map(|(i, _)| i)
-            .collect();
-        targets.sort_by(|&a, &b| rank(a, b));
-        targets
     }
 
     /// Some missions assign one base prize to each cube at stage setup.
@@ -1037,7 +991,7 @@ impl ItemState {
         offset: usize,
         sample: impl FnMut(usize, f64) -> Result<Point, &'static str>,
     ) -> Result<Vec<Action>, &'static str> {
-        self.tick_items(bank, field, now, step, offset, &mut Routes(sample), 0)
+        self.tick_items(bank, field, now, step, offset, &mut Routes(sample), false)
     }
 
     pub fn tick_on_course(
@@ -1049,11 +1003,7 @@ impl ItemState {
         offset: usize,
         course: &mut dyn ItemCourse,
     ) -> Result<Vec<Action>, &'static str> {
-        let pickup_usable_at = match bank.mode {
-            ItemMode::Ordinary => item_usable_at(now),
-            ItemMode::CrossoverIndi | ItemMode::DeathMatchTeam => 0,
-        };
-        self.tick_items(bank, field, now, step, offset, course, pickup_usable_at)
+        self.tick_items(bank, field, now, step, offset, course, true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1065,8 +1015,14 @@ impl ItemState {
         step: u64,
         offset: usize,
         course: &mut dyn ItemCourse,
-        pickup_usable_at: u32,
+        room: bool,
     ) -> Result<Vec<Action>, &'static str> {
+        let ordinary_room = room && bank.mode == ItemMode::Ordinary;
+        let pickup_usable_at = if ordinary_room {
+            item_usable_at(now)
+        } else {
+            0
+        };
         if step < self.step {
             return Err("Item clock moved backwards");
         }
@@ -1107,7 +1063,29 @@ impl ItemState {
             .as_mut()
             .and_then(|ai| ai.decide(now, field, &mut self.rng));
         let mut actions = Vec::new();
-        self.shields.retain(|s| s.until > step);
+        // A story clock may be offset from the fixed step grid. Retire the
+        // actual protection on its millisecond boundary, even between ticks.
+        for s in &self.shields {
+            if now >= s.end_ms
+                && s.until > step
+                && !s.item.persistent()
+                && s.item != Item::SirenShield
+            {
+                self.cars[s.owner].shield_until = self
+                    .shields
+                    .iter()
+                    .filter(|other| {
+                        other.owner == s.owner
+                            && other.end_ms > now
+                            && !other.item.persistent()
+                            && other.item != Item::SirenShield
+                    })
+                    .map(|other| other.until)
+                    .max()
+                    .unwrap_or_default();
+            }
+        }
+        self.shields.retain(|s| s.until > step && now < s.end_ms);
         let mut contacted = [false; 8];
         let mut new_front = [false; 8];
         for (i, c) in self.cars.iter_mut().enumerate() {
@@ -1178,7 +1156,10 @@ impl ItemState {
         let mut first_team_devil = None;
         for (i, car) in field.iter().enumerate() {
             let direct = launch.filter(|l| l.actor == i);
-            let previous = std::mem::take(&mut self.cars[i].aim);
+            let previous = [
+                std::mem::take(&mut self.cars[i].aim),
+                std::mem::take(&mut self.cars[i].secondary_aim),
+            ];
             let held = self.cars[i].held_item.take();
             let Some(item) = direct.map(|l| l.item).or(held).or(self.cars[i].slot) else {
                 continue;
@@ -1199,41 +1180,54 @@ impl ItemState {
             {
                 continue;
             }
-            if direct.is_none() && item.aimed() && car.held {
-                let aim = aim_at(car, field, self);
-                if held.is_none() {
-                    self.cars[i].pop();
-                    self.signal(item, "aiming", i, i);
-                }
-                if let Aim::Locked(j) | Aim::Tracking(j, _) = aim {
-                    if !matches!(previous,Aim::Locked(k) | Aim::Tracking(k,_) if j==k) {
-                        self.signal(item, "inrange", i, i);
-                    }
-                }
-                self.cars[i].held_item = Some(item);
-                self.cars[i].aim = aim;
+            // These conversions have resources and an aiming handler, but
+            // the ordinary room's front-slot action only consumes them.
+            if ordinary_room
+                && direct.is_none()
+                && held.is_none()
+                && matches!(item, Item::CokeRocket | Item::CokeRocketWorldCup)
+            {
+                self.cars[i].pop();
+                self.emit(car, car, item, Outcome::Miss, None);
                 continue;
             }
-            let mut lightning = Vec::new();
-            let selected = if item == Item::Thunderbolt {
-                lightning = self.lightning_targets(field, i);
-                lightning.first().copied()
-            } else {
-                direct
-                    .map(|l| l.target)
-                    .or_else(|| target(item, i, field, self))
-            };
-            let Some(j) = selected else {
-                // Empty automatic launches spend the front slot without a projectile.
-                if matches!(
-                    item,
-                    Item::GuideRocket | Item::RandomRocket | Item::AreaUfo | Item::Thunderbolt
-                ) {
+            let bonus = bank.bonuses.get(&bank.karts[i]);
+            let mut targets = Vec::new();
+            let manual = direct.is_none() && item.aimed();
+            if manual {
+                let paired = if held.is_some() {
+                    !previous[1].idle()
+                } else {
+                    rocket::double_launch(item, bonus)
+                };
+                let count = if paired { 2 } else { 1 };
+                let mut aims = previous;
+                // A tap samples once. Releasing a held item uses the saved locks.
+                // Each reticle reserves its candidate even while only tracking it.
+                if car.held || held.is_none() {
+                    for shot in 0..count {
+                        aims[shot] = aim_at(item, car, field, previous[shot], aims[1 - shot]);
+                    }
+                }
+                if held.is_none() {
                     self.cars[i].pop();
-                    self.emit(car, car, item, Outcome::Miss, None);
+                }
+                if car.held {
+                    if held.is_none() {
+                        self.signal(item, "aiming", i, i);
+                    }
+                    for shot in 0..count {
+                        let next = aims[shot].candidate();
+                        if next.is_some() && next != previous[shot].candidate() {
+                            self.signal(item, "inrange", i, i);
+                        }
+                    }
+                    self.cars[i].held_item = Some(item);
+                    [self.cars[i].aim, self.cars[i].secondary_aim] = aims;
                     continue;
                 }
-                if item.aimed()
+                targets.extend(aims[..count].iter().map(|aim| aim.release(field)));
+                if targets.contains(&None)
                     && !self
                         .history
                         .events
@@ -1242,38 +1236,38 @@ impl ItemState {
                 {
                     self.signal(item, "misfire", i, i);
                 }
-                if item.aimed() {
-                    if held.is_none() {
-                        self.cars[i].pop();
-                    }
-                    let bonus = bank.bonuses.get(&bank.karts[i]);
-                    self.reward(i, car, bonus.and_then(|b| b.firing.get(item.name())));
-                    self.emit(car, car, item, Outcome::Miss, None);
-                } else if self.cars[i].count() > 1 {
-                    self.cars[i].pop();
-                    // The rotated item was already usable. Keep its cleared deadline.
-                    self.cars[i].insert(item, car.parameters.capacity, 0);
+                if targets.iter().any(Option::is_some) {
+                    self.signal(item, "ontarget", i, i);
                 }
+                self.doubles += u32::from(paired && !targets.contains(&None));
+            } else if item == Item::Thunderbolt {
+                targets.extend(self.lightning_targets(field, i).into_iter().map(Some));
+            } else if let Some(j) = direct
+                .map(|l| l.target)
+                .or_else(|| self.automatic_target(item, i, field))
+            {
+                targets.push(Some(j));
+            }
+            if targets.is_empty() {
+                self.cars[i].pop();
+                self.emit(car, car, item, Outcome::Miss, None);
                 continue;
-            };
+            }
             let destination = item
                 .destination(i, field)?
                 .map(|(owner, ahead)| course.ahead(owner, ahead))
                 .transpose()?;
-            // The story stage creates the effect directly, bypassing the slot,
-            // aim cues, kart firing bonuses and extra-shot roll.
-            let double = if direct.is_some() {
-                false
-            } else {
-                if item.aimed() {
-                    self.signal(item, "ontarget", i, i);
-                }
-                if held.is_none() {
+            // Story launches bypass the slot, aim cues and kart rewards.
+            if direct.is_none() {
+                if !manual {
                     self.cars[i].pop();
                 }
-                let bonus = bank.bonuses.get(&bank.karts[i]);
-                let double = rocket::double_launch(item, bonus, &mut self.rng);
-                self.doubles += u32::from(double);
+                // Keep the existing draw for uses unrelated to paired rockets.
+                if !matches!(item, Item::Rocket | Item::GoldRocket | Item::FoxTailRocket)
+                    && targets.iter().any(Option::is_some)
+                {
+                    roll(&mut self.rng, 100);
+                }
                 let gift = bonus.and_then(|b| b.firing.get(item.name()));
                 if item.magnet() {
                     if let Some(entry) = gift {
@@ -1282,8 +1276,7 @@ impl ItemState {
                 } else {
                     self.reward(i, car, gift);
                 }
-                double
-            };
+            }
             if item.booster() {
                 let id = self.emit(car, car, item, Outcome::Cast, None);
                 self.signal_at(item, "use", i, i, now, Some(id));
@@ -1301,7 +1294,9 @@ impl ItemState {
                 .defs
                 .get(item.name())
                 .ok_or("Missing active item definition")?;
-            if item == Item::SuperShield || item.siren() {
+            if item == Item::SuperShield {
+                actions.push(Action::SuperShieldBoost(i, 3000));
+            } else if item.siren() {
                 actions.push(Action::Boost(i, d.use_ms + d.life("siren")));
             }
             if matches!(item, Item::Devil | Item::NewDevil) {
@@ -1320,23 +1315,28 @@ impl ItemState {
             } else {
                 None
             };
-            let targets: Vec<_> = match item {
-                Item::SlotLock => field
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| car.opponent(p))
-                    .map(|(k, _)| k)
-                    .collect(),
-                _ if item.allies() => field
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.active && !car.opponent(p))
-                    .map(|(k, _)| k)
-                    .collect(),
-                Item::Thunderbolt => lightning,
-                _ => vec![j; sites.as_ref().map_or(1 + usize::from(double), Vec::len)],
-            };
+            if item == Item::SlotLock || item.allies() {
+                targets.clear();
+                for (k, recipient) in field.iter().enumerate() {
+                    let affected = if item == Item::SlotLock {
+                        car.opponent(recipient)
+                    } else {
+                        recipient.active && !car.opponent(recipient)
+                    };
+                    if affected {
+                        targets.push(Some(k));
+                    }
+                }
+            } else if let Some(sites) = sites.as_ref() {
+                targets.resize(sites.len(), targets[0]);
+            }
+            // A pulse is one use. Only actual rescues publish recipient hits.
+            let pulse = (item == Item::Emp).then(|| self.emit(car, car, item, Outcome::Cast, None));
             for (shot, k) in targets.into_iter().enumerate() {
+                let Some(k) = k else {
+                    self.emit(car, car, item, Outcome::Miss, None);
+                    continue;
+                };
                 let site = sites.as_ref().map(|sites| sites[shot]);
                 let dest = if let Some(site) = site {
                     Some(site.point)
@@ -1345,14 +1345,17 @@ impl ItemState {
                 } else {
                     destination
                 };
-                let id = self.emit(car, &field[k], item, Outcome::Cast, None);
-                let start = now + if double && shot == 1 { 150 } else { 0 };
+                let id =
+                    pulse.unwrap_or_else(|| self.emit(car, &field[k], item, Outcome::Cast, None));
+                let start = now;
                 let impact = start + d.use_ms;
                 if item.defense() || item == Item::SirenShield || item == Item::SuperMagnet {
                     // Angel and gold shield spawn the recipient's Affect
                     // immediately, in parallel with the caster's Use.
                     let owner = if item.persistent() { k } else { i };
-                    let life = if item.persistent() {
+                    let life = if item == Item::SuperMagnet {
+                        d.life("shield")
+                    } else if item.persistent() {
                         d.affect_ms
                     } else {
                         d.use_ms + d.affect_ms.max(d.life("siren"))
@@ -1363,6 +1366,7 @@ impl ItemState {
                         owner,
                         cast: id,
                         until,
+                        end_ms: now + life,
                     });
                     if item == Item::SirenShield {
                         self.cars[i].siren_shield_until =
@@ -1411,13 +1415,15 @@ impl ItemState {
                     warned: false,
                     headband_pending: false,
                     // An area effect has one launch shared by all targets.
-                    launched: shot != 0 && !double,
+                    launched: shot != 0 && !manual,
                     contacts: 0,
                     siren_guarded: 0,
                     impact_anchor: None,
                 };
-                if item.persistent() || item == Item::Thunderbolt {
-                    // The caster's Use runs alongside protection or each lightning warning.
+                if item.persistent()
+                    || matches!(item, Item::Thunderbolt | Item::Scanning | Item::Emp)
+                {
+                    // The caster's Use runs alongside the recipients' effects.
                     // Keep a single launch even when an ally precedes the caster.
                     cast.launched = true;
                     cast.impact = start;
@@ -1432,7 +1438,23 @@ impl ItemState {
                         });
                     }
                 }
+                // The gold magnet's consumable shield is independent of the
+                // beam. They share a launch ID but can end at different times.
+                let protection =
+                    (item == Item::SuperMagnet && d.life("shield") > 0).then(|| Cast {
+                        target: i,
+                        hit: true,
+                        launched: true,
+                        phase: "shield",
+                        impact: start,
+                        end: start + d.life("shield"),
+                        ..cast.clone()
+                    });
                 self.casts.push(cast);
+                if let Some(protection) = protection {
+                    self.signal_at(item, "shield", i, i, start, Some(id));
+                    self.casts.push(protection);
+                }
                 if item.magnet() {
                     if let Some(entry) = bank
                         .bonuses
@@ -1458,13 +1480,24 @@ impl ItemState {
         // Check the entire batch before advancing any projectile. The order of
         // the launchers in the grid must not change which UFO gets dispelled.
         let mut dispel = [false; 8];
+        let mut affected = [false; 8];
         for cast in &queue {
             if cast.item == Item::Emp && !cast.hit && cast.impact <= now {
-                dispel[cast.target] = true;
+                dispel[cast.target] = queue
+                    .iter()
+                    .any(|ufo| ufo.target == cast.target && ufo.can_dispel(now));
             }
         }
         for mut cast in queue.drain(..) {
             let clear = dispel[cast.target];
+            if cast.item == Item::Emp && !cast.hit && cast.impact <= now {
+                // Only the first pulse that actually clears a UFO produces
+                // an effect for this recipient. It grants no immunity.
+                if !clear || affected[cast.target] {
+                    continue;
+                }
+                affected[cast.target] = true;
+            }
             self.advance_cast(
                 bank,
                 field,
@@ -1477,16 +1510,24 @@ impl ItemState {
                 self.casts.push(cast);
             }
         }
+        // A shield may follow its attacker in the same update. Change the
+        // display in place so earlier impact indices keep their meaning.
+        let mut guards = Vec::new();
         for c in &mut self.casts {
-            // Impact indices refer to this frame's append order. Expire the
-            // graphic in place even if the shield followed its attacker.
-            if matches!(c.item, Item::Shield | Item::SuperShield)
-                && !self.shields.iter().any(|s| s.cast == c.id)
-            {
-                c.impact = now;
-                c.end = now;
+            let protecting = (!c.hit && matches!(c.item, Item::Shield | Item::SuperShield))
+                || (c.item == Item::SuperMagnet && c.phase == "shield");
+            if protecting && !self.shields.iter().any(|s| s.cast == c.id) {
                 c.hit = true;
+                c.phase = "guard";
+                c.impact = now;
+                c.end = now + bank.defs[c.item.name()].life("guard");
+                if c.end > now {
+                    guards.push((c.item, c.owner, c.id));
+                }
             }
+        }
+        for (item, owner, id) in guards {
+            self.signal_at(item, "guard", owner, owner, now, Some(id));
         }
         if let Some(def) = bank.defs.get("areaUfo") {
             self.area_ufo_contacts(def, field, &mut actions);
@@ -1524,7 +1565,7 @@ impl ItemState {
         }
         // The ordinary EMP selects ordinary UFOs in flight or in a drag
         // phase. An area field and its contacts are independent effects.
-        if dispel && item == Item::Ufo && (!c.hit || matches!(c.phase, "hit" | "bonus")) {
+        if dispel && c.can_dispel(now) {
             c.hit = true;
             c.end = now;
             return;
@@ -1568,21 +1609,30 @@ impl ItemState {
             c.hit = true;
             c.flight = None;
             if item == Item::Emp || item == Item::Scanning || item == Item::TigerGhost {
-                let until = self.step + steps(d.affect_ms);
+                let remaining = (c.impact + d.affect_ms).saturating_sub(now);
+                if remaining == 0 {
+                    c.end = now;
+                    return;
+                }
+                let until = self.step + steps(remaining);
                 match item {
-                    Item::Scanning => self.cars[j].scan_until = until,
+                    Item::Scanning => self.cars[j].scan_until_ms = c.impact + d.affect_ms,
                     Item::TigerGhost => self.cars[j].invisible_until = until,
-                    Item::Emp => self.cars[j].emp_until = until,
+                    Item::Emp => (),
                     _ => unreachable!(),
                 }
                 self.hit(bank, field, c, actions, "hit");
+                return;
+            }
+            if matches!(item, Item::Shield | Item::SuperShield) {
+                self.phase_at(c, "disappear", c.impact, d.life("disappear"));
                 return;
             }
             if item.defense() {
                 self.phase(c, "hit", d.affect_ms);
                 return;
             }
-            if matches!(item, Item::Magnet | Item::Siren) {
+            if item.magnet() || item == Item::Siren {
                 c.end = now;
                 return;
             }
@@ -1640,7 +1690,7 @@ impl ItemState {
                     return;
                 }
                 self.phase(c, "countdown", d.life("countdown"));
-            } else if item.bomb() || item.ground() || item.timer() || item == Item::SuperMagnet {
+            } else if item.bomb() || item.ground() || item.timer() {
                 if item.timer() {
                     c.from = field[i].pos;
                 }
@@ -1679,10 +1729,6 @@ impl ItemState {
             c.from = field[j].pos;
             self.phase(c, "set", d.life("set"));
         }
-        if c.phase == "set" && item == Item::SuperMagnet && now >= c.end {
-            self.resolve_hit(bank, field, c, actions, "hit");
-            return;
-        }
         if c.phase == "set" && item.barrier() && now >= c.end {
             self.phase(c, "active", d.life("active"));
         }
@@ -1715,11 +1761,7 @@ impl ItemState {
             }
         }
         let armed = match c.phase {
-            "set" => {
-                !item.cloud()
-                    && !item.barrier()
-                    && !matches!(item, Item::SuperMagnet | Item::WaterMine)
-            }
+            "set" => !item.cloud() && !item.barrier() && item != Item::WaterMine,
             "active" | "explode" | "siren" => true,
             _ => false,
         };
@@ -1733,6 +1775,7 @@ impl ItemState {
                 return;
             }
             let after = match c.phase {
+                "shield" if item == Item::SuperMagnet => Some("disappear"),
                 "escape" if item == Item::Talisman => None,
                 "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
                 "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
@@ -1743,7 +1786,9 @@ impl ItemState {
             if let Some(phase) = after {
                 // Lock expiry is measured from the actual end of the hit, including
                 // steering escapes. Do not add a tick of rounding at the transition.
-                if item.locks_slots() && phase == "post" {
+                if item == Item::SuperMagnet && phase == "disappear" {
+                    self.phase_at(c, phase, c.end, d.life(phase));
+                } else if item.locks_slots() && phase == "post" {
                     self.phase_at(c, phase, c.end, c.lock_post_ms(d));
                 } else {
                     self.phase(c, phase, d.life(phase));
@@ -1913,7 +1958,7 @@ impl ItemState {
         } else {
             inv.shield_expiry()
         };
-        // UFO and delayed super magnet bypass the ordinary protection list.
+        // UFOs bypass the ordinary protection list.
         // Other contacts visit the receiver's protections in registration order.
         let first = self
             .shields
@@ -1921,12 +1966,9 @@ impl ItemState {
             .find(|s| s.owner == c.target && !(item.siren() && s.item == Item::SirenShield));
         let persistent = first.is_some_and(|s| s.item.persistent());
         let ufo = matches!(item, Item::Ufo | Item::AreaUfo);
-        let shield = shield_blocks(shield_until, self.step)
-            && !ufo
-            && item != Item::SuperMagnet
-            && !persistent;
-        let immune = if ufo || item == Item::SuperMagnet {
-            inv.special_shield_until > self.step || (item == Item::Ufo && inv.emp_until > self.step)
+        let shield = shield_blocks(shield_until, self.step) && !ufo && !persistent;
+        let immune = if ufo {
+            inv.special_shield_until > self.step
         } else {
             persistent
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
@@ -2172,7 +2214,11 @@ impl ItemState {
             "sub" | "bonus" => d.life(phase),
             _ => d.affect_ms,
         };
-        self.phase(c, phase, life);
+        if item == Item::TigerGhost {
+            self.phase_at(c, phase, c.impact, life);
+        } else {
+            self.phase(c, phase, life);
+        }
         if item.locks_slots() {
             let car = &mut self.cars[j];
             let (art, extra) = match item {
@@ -2196,7 +2242,6 @@ impl ItemState {
             c.impact_anchor = Some(target.anchor);
         }
         // Both magnets already resolve the recipient's reward on launch.
-        // The delayed impact must not roll again, even if a slot opened.
         if !item.magnet() {
             self.reward(j, target, b.and_then(|v| v.fired.get(item.recipient_key())));
         }

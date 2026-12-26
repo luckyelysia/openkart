@@ -12,8 +12,8 @@ fn ordinary_pair_checks_presence_once_and_spends_one_slot() -> Result<(), String
             // First draw with seed 42 is 25. A spurious launch roll would
             // leave 8 for this reward and put a third item in the queue.
             bonus.firing.insert("rocket".into(), ("shield".into(), 20));
-            let mut cars = [racer(0, 20.), racer(1, 0.)];
-            let mut state = ItemState::new(2, 0, 42);
+            let mut cars = field();
+            let mut state = ItemState::new(3, 0, 42);
             state.cars[1].insert(Item::Rocket, 2, 0);
             state.cars[1].insert(Item::Booster, 2, 0);
             cars[1].pressed = true;
@@ -32,7 +32,8 @@ fn ordinary_pair_checks_presence_once_and_spends_one_slot() -> Result<(), String
             assert_eq!(state.rng, expected);
             if count == 2 {
                 assert_ne!(state.casts[0].id, state.casts[1].id);
-                assert_eq!(state.casts[1].start - state.casts[0].start, 150);
+                assert_eq!(state.casts[1].start, state.casts[0].start);
+                assert_ne!(state.casts[1].target, state.casts[0].target);
             }
         }
     }
@@ -49,20 +50,15 @@ fn ordinary_pair_does_not_leak_to_converted_rockets() {
         Item::CokeRocket,
         Item::GoldRocket,
     ] {
-        assert!(!rocket::double_launch(item, Some(&kart), &mut 42));
+        assert!(!rocket::double_launch(item, Some(&kart)));
     }
-    kart.chance.insert("useTwoGoldRocket".into(), 25);
-    assert!(!rocket::double_launch(
-        Item::GoldRocket,
-        Some(&kart),
-        &mut 42
-    ));
-    kart.chance.insert("useTwoGoldRocket".into(), 26);
-    assert!(rocket::double_launch(
-        Item::GoldRocket,
-        Some(&kart),
-        &mut 42
-    ));
+    kart.chance.insert("useTwoGoldRocket".into(), 0);
+    for item in [Item::GoldRocket, Item::FoxTailRocket] {
+        assert!(rocket::double_launch(item, Some(&kart)));
+    }
+    for item in [Item::CandyRocket, Item::DinoEggRocket] {
+        assert!(!rocket::double_launch(item, Some(&kart)));
+    }
 }
 
 #[test]
@@ -140,10 +136,19 @@ fn direct_rockets_check_pet_then_kart_even_under_a_shield() -> Result<(), String
         let mut state = ItemState::new(2, 0, 42);
         state.cars[1].slot = Some(item);
         state.cars[0].shield_until = if shield { 200 } else { 0 };
-        state.tick_on_course(&bank, &cars, 0, 0, 0, &mut NoCourse)?;
+        // Cola shots can enter the impact path through the story rules.
+        if item == Rocket {
+            state.tick_on_course(&bank, &cars, 0, 0, 0, &mut NoCourse)?;
+        } else {
+            state.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
+        }
         state.rng = 1800;
         cars[1].pressed = false;
-        state.tick_on_course(&bank, &cars, 1504, 94, 0, &mut NoCourse)?;
+        if item == Rocket {
+            state.tick_on_course(&bank, &cars, 1504, 94, 0, &mut NoCourse)?;
+        } else {
+            state.tick(&bank, &cars, 1504, 94, 0, fixed_destination)?;
+        }
         assert_eq!(state.events[0].outcome, Outcome::Blocked, "{item:?}");
         assert_eq!(state.cars[0].shield_expiry(), 0);
         assert_eq!(state.cars[0].balloon_ready, 0);
@@ -183,7 +188,7 @@ fn gold_skips_pet_and_balloon_and_separate_kart_stat_overrides_pair() -> Result<
 }
 
 #[test]
-fn double_rocket_consumes_one_shield_then_hits_on_replay() -> Result<(), String> {
+fn double_rocket_cannot_hit_the_only_target_twice() -> Result<(), String> {
     let mut bank = test_rules(Item::Rocket);
     bank.karts[1] = 1;
     bank.bonuses
@@ -197,6 +202,12 @@ fn double_rocket_consumes_one_shield_then_hits_on_replay() -> Result<(), String>
     game.cars[1].slot = Some(Item::Rocket);
     game.cars[0].shield_until = 200;
     game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
+    assert_eq!(
+        game.events.iter().map(|e| e.outcome).collect::<Vec<_>>(),
+        [Outcome::Cast, Outcome::Miss]
+    );
+    assert_eq!(game.casts.len(), 1);
+    assert_eq!(game.doubles, 0);
     cars[1].pressed = false;
     let mut replay = game.clone();
     for state in [&mut game, &mut replay] {
@@ -204,8 +215,78 @@ fn double_rocket_consumes_one_shield_then_hits_on_replay() -> Result<(), String>
         assert_eq!(state.events[0].outcome, Outcome::Blocked);
         assert_eq!(state.cars[0].shield_expiry(), 0);
         state.tick(&bank, &cars, 1664, 104, 0, fixed_destination)?;
-        assert_eq!(state.events[0].outcome, Outcome::Hit);
+        assert!(state.events.is_empty());
     }
     assert_eq!(game, replay);
+    Ok(())
+}
+
+#[test]
+fn paired_aims_keep_separate_reservations_and_replay_the_last_locks() -> Result<(), String> {
+    for (item, key) in [
+        (Item::Rocket, "useTwoRocket"),
+        (Item::GoldRocket, "useTwoGoldRocket"),
+        (Item::FoxTailRocket, "useTwoGoldRocket"),
+    ] {
+        let mut rules = test_rules(item);
+        rules
+            .bonuses
+            .entry(0)
+            .or_default()
+            .chance
+            .insert(key.into(), 100);
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(item);
+        game.cars[1].insert(Item::Booster, 2, 0);
+        let mut cars = field();
+        cars[1].held = true;
+        cars[0].pos[0] = 1.;
+        cars[2].pos[0] = 2.;
+        for now in [0, 16] {
+            cars[1].pressed = now == 0;
+            game.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+        }
+        // A better score on the other shot's car cannot steal its reservation.
+        cars[2].pos[0] = 0.;
+        game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
+        assert_eq!(game.presentation().aim(1), Some(Some(0)));
+        for (side_a, side_b, expected) in [
+            (1., 0., [Some(0), Some(2)]),
+            (7., 0., [None, Some(2)]),
+            (1., 7., [Some(0), None]),
+            (30., 30., [None, None]),
+        ] {
+            let mut sample = field();
+            sample[1].held = true;
+            let mut live = game.clone();
+            sample[0].pos[0] = side_a;
+            sample[2].pos[0] = side_b;
+            live.tick(&rules, &sample, 48, 3, 0, fixed_destination)?;
+            let mut replay = live.clone();
+            sample[1].held = false;
+            sample[0].pos[0] = 0.;
+            sample[2].pos[0] = 0.;
+            for run in [&mut live, &mut replay] {
+                run.tick(&rules, &sample, 64, 4, 0, fixed_destination)?;
+                assert_eq!(
+                    run.events
+                        .iter()
+                        .map(|e| match e.outcome {
+                            Outcome::Cast => Some(e.target as usize),
+                            Outcome::Miss => None,
+                            _ => panic!("unexpected outcome"),
+                        })
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{item:?}"
+                );
+                assert_eq!(run.casts.len(), expected.iter().flatten().count());
+                assert!(run.casts.iter().all(|c| c.start == 64));
+                assert_eq!(run.cars[1].slot, Some(Item::Booster));
+                assert_eq!(run.presentation().aim(1), None);
+            }
+            assert_eq!(live, replay);
+        }
+    }
     Ok(())
 }

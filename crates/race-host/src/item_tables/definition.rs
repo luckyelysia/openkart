@@ -25,6 +25,9 @@ pub(crate) fn sources<'a>(
     let mut docs = vec![(root, index, doc)];
     if name == "waterbombFly" {
         docs.push(("timeFlyBomb", 0, table(c, "timeFlyBomb")?));
+    } else if name == "superMagnet" {
+        // The beam and its caster's shield run in parallel.
+        docs.push(("shield", 1, table(c, "shield")?));
     }
     Ok(docs)
 }
@@ -70,7 +73,7 @@ impl<'a> Profile<'a> {
         name: &'b str,
     ) -> impl Iterator<Item = (&'static str, &'a Value)> + 'b {
         self.states.iter().filter_map(move |&(state, row)| {
-            let stage = match (self.root, phase(name, state)?) {
+            let stage = match (self.root, phase(name, self.root, state)?) {
                 // The fly's Use times the flight. The attached bomb's Use times its fuse.
                 ("timeFlyBomb", "use") => "countdown",
                 ("timeFlyBomb", p) if !matches!(p, "set" | "hit") => return None,
@@ -82,7 +85,7 @@ impl<'a> Profile<'a> {
     }
 }
 
-pub(crate) fn phase(name: &str, state: &str) -> Option<&'static str> {
+pub(crate) fn phase(name: &str, root: &str, state: &str) -> Option<&'static str> {
     Some(match state.strip_prefix("State").unwrap_or(state) {
         "EatBonus" => "eatBonus",
         "HeadBandAffect" => "headband",
@@ -96,6 +99,7 @@ pub(crate) fn phase(name: &str, state: &str) -> Option<&'static str> {
         "Escape" | "EscapeAffect" => "escape",
         "Waiting" if name == "talisman" => "waiting",
         "5" if name.starts_with("cokeRocket") => "use",
+        "Use" if name == "superMagnet" && root == "shield" => "shield",
         "Use" => "use",
         "Set" | "SetEmp" => "set",
         "Affect" | "AffectMain" => "hit",
@@ -148,6 +152,49 @@ pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn p3563_magnetic_beam_and_parallel_shield_use_independent_profiles() -> Result<(), String> {
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+        for (name, expected) in [
+            ("shield", vec![("shield", 0)]),
+            ("superShield", vec![("shield", 0)]),
+            ("magnet", vec![("magnet", 0)]),
+            ("superMagnet", vec![("magnet", 0), ("shield", 1)]),
+        ] {
+            let docs = sources(&mut client, name)?;
+            assert_eq!(
+                docs.iter()
+                    .map(|(root, group, _)| (*root, *group))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            let profiles: Vec<_> = docs
+                .iter()
+                .map(|(root, group, doc)| Profile::new(root, *group, doc))
+                .collect();
+            let d = parse(name, &profiles)?;
+            assert_eq!(
+                d.use_ms,
+                if expected[0].0 == "magnet" {
+                    3000
+                } else {
+                    2000
+                }
+            );
+            assert_eq!(
+                d.life("shield"),
+                if name == "superMagnet" { 3000 } else { 0 }
+            );
+            if name != "magnet" {
+                assert_eq!((d.life("guard"), d.life("disappear")), (1000, 500));
+            }
+            assert_eq!((d.life("set"), d.affect_ms), (0, 0));
+        }
+        Ok(())
+    }
 
     // Native state numbers index the document in order. Check that order
     // and ensure production selects the right group for each rocket.
@@ -202,6 +249,13 @@ mod tests {
     }
 
     #[test]
+    fn automatic_rockets_use_the_ordinary_rocket_states() {
+        for name in ["guideRocket", "randomRocket"] {
+            assert_eq!(variant(name), variant("rocket"));
+        }
+    }
+
+    #[test]
     fn variant_counts_each_raw_name_before_mapping_phases() {
         let source = doc(&[
             ("Use", "5", ""),
@@ -217,7 +271,7 @@ mod tests {
         let profile = Profile::new("rocket", 1, &source);
         assert_eq!(number(profile.state("Affect").unwrap(), "life"), Some(700));
         assert!(profile.state("Aim").is_none());
-        let d = parse("guideRocket", &[profile]).unwrap();
+        let d = parse("rocket", &[profile]).unwrap();
         assert_eq!((d.use_ms, d.affect_ms, d.small_ms), (1200, 800, Some(250)));
     }
 
@@ -284,7 +338,7 @@ mod tests {
     #[test]
     fn end_aliases_all_remove_the_visual() {
         for state in ["Remove", "StateDisappear", "End"] {
-            assert_eq!(phase("cloud", state), Some("disappear"));
+            assert_eq!(phase("cloud", "cloud", state), Some("disappear"));
         }
     }
 

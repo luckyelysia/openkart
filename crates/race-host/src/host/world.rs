@@ -2804,7 +2804,7 @@ impl WorldScene {
                 0.,
                 self.reticle.active() || live_names,
             )?
-            .map_or([None, None], |camera| {
+            .map_or_else(Default::default, |camera| {
                 if let Some(podium) = self.podium.as_ref().filter(|_| live_names) {
                     for (index, driver) in peers.iter().enumerate() {
                         let row = index + 1;

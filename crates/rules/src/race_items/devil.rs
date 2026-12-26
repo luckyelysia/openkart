@@ -158,6 +158,7 @@ mod tests {
             pos: [0.; 3],
             anchor: identity_mat4(),
             distance: 0.,
+            finish_ms: None,
             active: i != 4,
             pressed: i == 0,
             held: false,
@@ -451,6 +452,7 @@ mod tests {
                 owner: 3,
                 cast: 9,
                 until: 100,
+                end_ms: 1600,
             });
             game.cars[3].hit_until = 100;
             tick(&mut game, &bank, &field, 0);

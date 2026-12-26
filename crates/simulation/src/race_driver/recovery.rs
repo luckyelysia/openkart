@@ -84,10 +84,17 @@ impl Recovery {
         if time < at {
             return false;
         }
-        if self.life > 0. && time >= at + self.life {
-            *self = Self::default();
-            return false;
+        let deadline = at + self.life;
+        if self.life > 0. && time >= deadline {
+            // Run the final update at the deadline, then retire the stage.
+            // A late tick cannot backdate its key or its first ground sample.
+            let mut last = std::mem::take(self);
+            return last.key.is_some_and(|key| key <= deadline)
+                && last.check_landing(deadline, grounded && time == deadline, extension, consume);
         }
+        self.check_landing(time, grounded, extension, consume)
+    }
+    fn check_landing(&mut self, time: f64, grounded: bool, extension: f64, consume: bool) -> bool {
         if self.land.is_none() && grounded {
             self.land = Some(time);
         }

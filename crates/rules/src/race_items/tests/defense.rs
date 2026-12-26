@@ -454,3 +454,19 @@ fn second_hit_cannot_extend_the_first_but_can_land_after_escape() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn super_shield_requests_its_own_boost_independent_of_shield_life() -> Result<(), String> {
+    let rules = test_rules(Item::SuperShield);
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[1].slot = Some(Item::SuperShield);
+    let mut cars = field();
+    cars[1].pressed = true;
+    let actions = game.tick_on_course(&rules, &cars, 16, 1, 0, &mut NoCourse)?;
+    assert!(matches!(
+        actions.as_slice(),
+        [Action::SuperShieldBoost(1, 3000)]
+    ));
+    assert_eq!(game.casts.len(), 1);
+    Ok(())
+}

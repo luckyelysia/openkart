@@ -3595,10 +3595,17 @@ mod tests {
             "{:?}",
             engine.missing_optional
         );
-        assert_eq!(
-            engine.output.as_ref().unwrap().bank.map_clips.len(),
-            items.sounds.len() - 1
-        );
+        // Both magnets use the same sustained loop outside the one-shot bank.
+        assert_eq!(items.sounds["magnet"], items.sounds["superMagnet"]);
+        let clips = &engine.output.as_ref().unwrap().bank.map_clips;
+        assert_eq!(clips.len(), items.sounds.len() - 2);
+        for (index, cue) in items.sounds.keys().enumerate() {
+            assert_eq!(
+                clips.contains_key(&(u32::MAX, index as u32)),
+                !matches!(cue.as_str(), "magnet" | "superMagnet"),
+                "{cue}"
+            );
+        }
         for cue in [
             "eaten",
             "waterFly-warn",

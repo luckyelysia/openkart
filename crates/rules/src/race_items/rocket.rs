@@ -6,15 +6,15 @@ pub(crate) enum Block {
     Pet,
 }
 
-pub(super) fn double_launch(item: Item, kart: Option<&Bonus>, rng: &mut u32) -> bool {
-    if item == Item::Rocket {
-        // Ordinary launch checks presence, including an explicit zero, without a draw.
-        return kart.is_some_and(|b| b.chance.contains_key("useTwoRocket"));
-    }
-    // Keep the established launch draw for other items, including gold's
-    // independent probability. A guided shot never inherits a rocket pair.
-    let chance = roll(rng, 100);
-    item == Item::GoldRocket && kart.is_some_and(|b| b.applies("useTwoGoldRocket", chance))
+/// The firing kart selects the number of reticles once on press.
+/// Both capabilities check for a row, even if its stored value is zero.
+pub(super) fn double_launch(item: Item, kart: Option<&Bonus>) -> bool {
+    let key = match item {
+        Item::Rocket => "useTwoRocket",
+        Item::GoldRocket | Item::FoxTailRocket => "useTwoGoldRocket",
+        _ => return false,
+    };
+    kart.is_some_and(|b| b.chance.contains_key(key))
 }
 
 /// Only direct ordinary and coke rockets use this equipment check.

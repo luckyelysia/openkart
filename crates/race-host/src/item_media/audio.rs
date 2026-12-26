@@ -54,7 +54,7 @@ pub(super) fn bind(
             "Alert" => "warn",
             "EscapeTerm" => "escape",
             "5" => "5",
-            _ => match definition::phase(name, state) {
+            _ => match definition::phase(name, root, state) {
                 Some(phase) => phase,
                 None => &raw.to_ascii_lowercase(),
             },
@@ -88,6 +88,10 @@ pub(super) fn bind(
                 eprintln!("item {name} {state}: unresolved {field}={stem}");
             }
         }
+    }
+    // The accompanying shield profile supplies its own guard sound.
+    if name == "superMagnet" && root == "magnet" {
+        return;
     }
     let rocket = root == "rocket" || root.ends_with("Rocket");
     if rocket {

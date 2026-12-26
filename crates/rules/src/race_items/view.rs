@@ -25,7 +25,10 @@ impl PhaseEvent {
             }
             "set" => self.anchor.is_some(),
             "hit" | "small" => true,
-            "use" => matches!(self.item, Some(Item::Ufo | Item::Magnet)),
+            "use" => matches!(
+                self.item,
+                Some(Item::Ufo | Item::Magnet | Item::SuperMagnet)
+            ),
             _ => false,
         };
         now.saturating_sub(self.time) <= if retained { 6000 } else { 500 }
@@ -98,6 +101,8 @@ pub struct ItemView {
     pub taken: Vec<u32>,
     pub allies: [u8; 8],
     pub aims: [Aim; 8],
+    #[serde(default, skip_serializing_if = "no_secondary_aims")]
+    pub secondary_aims: [Aim; 8],
     #[serde(default)]
     pub aiming_rockets: u8,
     #[serde(default, skip_serializing_if = "no_talismans")]
@@ -113,6 +118,9 @@ pub struct ItemView {
     /// One visible acquisition icon per driver, sampled at the snapshot time.
     #[serde(default, skip_serializing_if = "no_pickups")]
     pub pickups: [Option<u8>; 8],
+}
+fn no_secondary_aims(aims: &[Aim; 8]) -> bool {
+    aims.iter().all(Aim::idle)
 }
 fn no_locks(locks: &[Option<SlotLockView>; 8]) -> bool {
     locks.iter().all(Option::is_none)
@@ -163,14 +171,28 @@ impl ItemView {
             .iter()
             .flatten()
             .all(|t| t.settled <= t.matched && t.matched <= 5 && t.keys.iter().all(|k| *k < 4))
-            && self.aims.iter().enumerate().all(|(i, a)| match *a {
-                Aim::Tracking(j, bits) => {
-                    i < count && j < count && i != j && (0.5..1.).contains(&f32::from_bits(bits))
-                }
-                Aim::Locked(j) => i < count && j < count && i != j,
-                Aim::Seeking => i < count,
-                Aim::Idle => self.aiming_rockets & (1 << i) == 0,
-            })
+            && self
+                .aims
+                .iter()
+                .zip(self.secondary_aims)
+                .enumerate()
+                .all(|(i, (&first, second))| {
+                    let valid = |aim| match aim {
+                        Aim::Tracking(j, bits) => {
+                            i < count
+                                && j < count
+                                && i != j
+                                && (0.5..1.).contains(&f32::from_bits(bits))
+                        }
+                        Aim::Locked(j) => i < count && j < count && i != j,
+                        Aim::Seeking => i < count,
+                        Aim::Idle => true,
+                    };
+                    valid(first)
+                        && valid(second)
+                        && (!first.idle() || (second.idle() && self.aiming_rockets & (1 << i) == 0))
+                        && (first.candidate().is_none() || first.candidate() != second.candidate())
+                })
             && self.balloons.iter().all(|b| *b <= 2)
             && self.capacity.iter().all(|n| *n <= 3)
             && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
@@ -224,11 +246,9 @@ impl ItemView {
 }
 impl ItemState {
     pub fn presentation(&self) -> ItemView {
-        let scan_mask = self
-            .cars
-            .iter()
-            .enumerate()
-            .fold(0, |m, (i, c)| m | (u8::from(c.scan_until > self.step) << i));
+        let scan_mask = self.cars.iter().enumerate().fold(0, |m, (i, c)| {
+            m | (u8::from(c.scan_until_ms > self.now) << i)
+        });
         let balloons = std::array::from_fn(|i| match self.cars.get(i) {
             Some(c) if c.pop_until > self.step => 1,
             Some(c) if c.balloon_ready > self.step => 2,
@@ -255,6 +275,9 @@ impl ItemState {
             allies: self.allies,
             talismans: std::array::from_fn(|i| self.cars.get(i).and_then(|c| c.talisman)),
             aims: std::array::from_fn(|i| self.cars.get(i).map_or(Aim::Idle, |c| c.aim)),
+            secondary_aims: std::array::from_fn(|i| {
+                self.cars.get(i).map_or(Aim::Idle, |c| c.secondary_aim)
+            }),
             aiming_rockets: self.cars.iter().enumerate().fold(0, |mask, (i, c)| {
                 mask | (u8::from(c.held_item == Some(Item::Rocket)) << i)
             }),

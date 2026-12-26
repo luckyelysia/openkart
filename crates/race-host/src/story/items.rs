@@ -421,7 +421,10 @@ fn story_p3563_pack() -> Result<(), String> {
         .collect::<Vec<_>>();
     assert!(missing.is_empty(), "{missing:?}");
     assert_eq!(items.rules.defs["protectShield"].affect_ms, 4000);
-    assert_eq!(items.rules.defs["superShield"].use_ms, 3000);
+    assert_eq!(items.rules.defs["superShield"].use_ms, 2000);
+    let magnet = &items.rules.defs["superMagnet"];
+    assert_eq!((magnet.use_ms, magnet.life("shield")), (3000, 3000));
+    assert_eq!((magnet.life("set"), magnet.affect_ms), (0, 0));
     assert_eq!(items.rules.balloon_lives, [1000, 1000]);
     assert_eq!(items.rules.defs["rocket"].small_ms, Some(1000));
     assert!(items.media.models.contains_key("cube") && items.media.models.contains_key("eaten"));
@@ -676,6 +679,7 @@ impl StoryItems {
                 held: i == 0 && s.story_held != 0,
                 cancel: i == 0 && s.story_cancel,
                 slot: i as u8,
+                finish_ms: None,
                 active: now > 0 && (i != 0 || eligible),
                 team: None,
                 parameters: if i != 0 && self.initial_ai.is_some() {
@@ -736,6 +740,17 @@ impl StoryItems {
                         )
                         .map_err(|e| e.to_string())?;
                 }
+                Action::SuperShieldBoost(0, life_ms) => {
+                    s.engine
+                        .story_item_reaction(
+                            s.session,
+                            s.race,
+                            openkart_simulation::race_driver::ItemReaction::SuperShieldBoost {
+                                life_ms,
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
                 Action::Pull(0, force) => {
                     s.engine
                         .story_item_reaction(
@@ -750,7 +765,8 @@ impl StoryItems {
                         .story_fleet_command(id, ScenarioRequest::pull(i - 1, force))
                         .map_err(|e| e.to_string())?;
                 }
-                Action::Boost(i, life) => {
+                // Route-driven NPCs use their own timed boost without pedal input.
+                Action::Boost(i, life) | Action::SuperShieldBoost(i, life) => {
                     #[cfg(test)]
                     {
                         stats.npc_boost = Some((i, life));

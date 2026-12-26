@@ -224,7 +224,7 @@ mod slot_timing {
     fn last_pending_notice_owns_even_the_off_phase_and_scans_keep_real_items() -> Result<(), String>
     {
         let (mut rules, cars, mut game) = setup();
-        game.cars[0].scan_until = 100;
+        game.cars[0].scan_until_ms = 1600;
         game.cars[1].slot_locks.enter(Item::SlotLock, 0, 3000);
         rules.cube_ms = 96;
         tick(true, &mut game, &rules, &cars, 0)?;
@@ -292,7 +292,7 @@ mod slot_timing {
     }
 
     #[test]
-    fn no_target_rotates_ready_item_behind_pending_pickup() -> Result<(), String> {
+    fn empty_ufo_launch_keeps_only_the_pending_pickup() -> Result<(), String> {
         let (mut rules, mut cars, mut game) = setup();
         cars[0].active = false;
         rules.draws = Draws::list(&["ufo".into()]);
@@ -301,7 +301,11 @@ mod slot_timing {
         rules.draws = Draws::list(&["booster".into()]);
         cars[1].pressed = true;
         tick(true, &mut game, &rules, &cars, 608)?;
-        assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster", "ufo"]);
+        assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+        assert!(game
+            .events
+            .iter()
+            .any(|e| e.item == Item::Ufo && e.outcome == Outcome::Miss));
         assert_eq!(game.cars[1].usable_at, [1108, 0, 0]);
         Ok(())
     }
@@ -545,7 +549,13 @@ fn aimed_slot_survives_pickups_without_rotating_or_reusing_the_shot() -> Result<
             cars[1].held = true;
             game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
             let view = game.presentation();
-            assert!(matches!(view.aims[1], Aim::Tracking(0, _)));
+            // The centered ally is a valid magnet target but not a rocket target.
+            let ally_lock = teams && item == Item::Magnet;
+            if ally_lock {
+                assert_eq!(view.aims[1], Aim::Locked(2));
+            } else {
+                assert!(matches!(view.aims[1], Aim::Tracking(0, _)));
+            }
             assert_eq!(
                 view.aiming_rockets,
                 if item == Item::Rocket { 2 } else { 0 }
@@ -556,10 +566,16 @@ fn aimed_slot_survives_pickups_without_rotating_or_reusing_the_shot() -> Result<
             let before = game.clone();
             game.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;
             assert_eq!(game.events.len(), 1);
-            assert_eq!(game.events[0].outcome, Outcome::Miss);
+            if ally_lock {
+                assert_eq!(game.events[0].outcome, Outcome::Cast);
+                assert_eq!(game.events[0].target, 2);
+                assert_eq!(game.casts.len(), 1);
+            } else {
+                assert_eq!(game.events[0].outcome, Outcome::Miss);
+                assert!(game.casts.is_empty());
+            }
             assert_eq!(game.events[0].item, item);
             assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
-            assert!(game.casts.is_empty());
             assert_eq!(game.presentation().aiming_rockets, 0);
             let mut replay = before.clone();
             replay.tick(&rules, &cars, 32, 2, 0, fixed_destination)?;

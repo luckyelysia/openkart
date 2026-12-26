@@ -1864,9 +1864,8 @@ fn track_map_state(w: &mut World, op: u32, id: u32) -> i32 {
                 0
             } else if water && phase == 2.0 {
                 5
-            // Mine profiles take the AfterBoost branch at the exact phase
-            // deadline.
-            } else if matches!(kind, MapItemKind::Mine | MapItemKind::HiddenMine) && phase == 2.0 {
+            } else if kind == MapItemKind::HiddenMine && phase == 2.0 {
+                // Only hidden mines enter AfterBoost. Ordinary placed mines rearm immediately.
                 3
             } else if force_zone && phase == 2.0 {
                 4

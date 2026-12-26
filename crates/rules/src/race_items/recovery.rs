@@ -95,6 +95,18 @@ pub fn hit_recovery_profile(
 /// hit profile, including the attached bomb rather than its carrier.
 pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
     use RecoveryProfile::*;
+    // Additional thrown mines and the random rocket share their base
+    // item's full-hit release. Keep early and mid profile gates independent.
+    if matches!(item, 82 | 83 | 127 | 129 | 130) {
+        return Some((
+            authored_ms?,
+            RecoveryGrades {
+                early: None,
+                mid: None,
+                late: Some(0),
+            },
+        ));
+    }
     let threshold = |profiles: &[RecoveryProfile]| {
         profiles
             .iter()

@@ -87,6 +87,7 @@ pub(super) fn advance(
             pos: f.position,
             anchor: kart_pose(f.position, f.right, f.forward, f.up),
             distance: f.continuous_distance,
+            finish_ms: f.finish_ms,
             active: eligible[i],
             pressed: pressed(&batch[i]),
             held: batch[i].held & (32 | 128) != 0,
@@ -105,6 +106,9 @@ pub(super) fn advance(
         .filter_map(|action| {
             Some(match action {
                 Action::Boost(i, life_ms) => (i, ItemReaction::Boost { life_ms }),
+                Action::SuperShieldBoost(i, life_ms) => {
+                    (i, ItemReaction::SuperShieldBoost { life_ms })
+                }
                 Action::Pull(i, force) => (i, ItemReaction::Pull { force }),
                 Action::Impact(index) => {
                     let c = &state.casts[index];

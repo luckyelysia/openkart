@@ -449,6 +449,19 @@ impl PhysicsPhase<'_> {
         self.inventory_mode()?;
         Ok(self.kart.reorder())
     }
+    /// Shield acceleration uses state 8 and spends no nitro or charger uses.
+    pub(crate) fn super_shield_boost(&mut self, life_ms: u32) {
+        let previous = self.kart.n(RuntimeField::PhysicsState);
+        if self.kart.values[kart_word::THROTTLE] > 0.
+            && !(1.0..=11.0).contains(&previous)
+            && !(13.0..=16.0).contains(&previous)
+        {
+            self.kart.set(RuntimeField::PhysicsState, 8.);
+            self.kart
+                .set(RuntimeField::StateRemainingMs, life_ms.into());
+            self.kart.values[kart_word::BOOST_SECONDS] = f64::from(life_ms) * 0.001;
+        }
+    }
     pub fn story_booster(&mut self, duration: f64) {
         self.kart.apply_booster(false, false, Some(duration));
     }

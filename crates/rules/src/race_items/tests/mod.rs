@@ -2,7 +2,9 @@
 use super::test_fixtures::*;
 use super::*;
 
+mod aim_targets;
 mod area_effects;
+mod automatic;
 mod defense;
 mod inventory;
 mod projectiles;

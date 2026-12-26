@@ -49,7 +49,7 @@ fn cut(view: &ItemView, focus: usize, e: &PhaseEvent) -> Option<(usize, Shot)> {
     // of the item solver's random stream.
     let seed = e.serial.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let shot = match (e.item?, e.phase.as_str()) {
-        (Magnet, "use") => Shot {
+        (Magnet | SuperMagnet, "use") => Shot {
             slot: focus,
             lens: InsetShot::Magnet,
         },
@@ -623,6 +623,11 @@ mod tests {
             Some((RIGHT, Shot::follow(3)))
         );
         assert_eq!(cut(&v, 2, &cue(10, Magnet, "hit", 2, 1)), None);
+        assert_eq!(
+            cut(&v, 2, &cue(10, SuperMagnet, "use", 2, 1)),
+            cut(&v, 2, &cue(10, Magnet, "use", 2, 1))
+        );
+        assert_eq!(cut(&v, 2, &cue(10, SuperMagnet, "shield", 2, 2)), None);
     }
 
     #[test]

@@ -103,6 +103,9 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
     let (root, index) = variant(name);
     let mut count = 0;
     let mut sources: Vec<(&str, usize, &[&str])> = vec![(root, index, &[])];
+    if name == "superMagnet" {
+        sources.push(("shield", 1, &["Use", "Shield", "Disappear"]));
+    }
     if name == "waterbombFly" {
         sources.push(("timeFlyBomb", 0, &["Set", "Affect"]));
     }
@@ -125,7 +128,7 @@ fn model_columns(c: &mut Client<'_>, bank: &RaceItems, name: &str) -> Result<usi
                 }
                 let path = model_path(c, root, row, &[col])
                     .ok_or_else(|| format!("{name} {state} {col} unresolved"))?;
-                let phase = definition::phase(name, state)
+                let phase = definition::phase(name, root, state)
                     .ok_or_else(|| format!("{name} {state} unhandled"))?;
                 if !bank.media.visuals.iter().any(|(key, v)| {
                     v.name == name && v.phase == phase && bank.media.models[key] == path
@@ -215,10 +218,26 @@ fn all_item_stages() -> Result<(), String> {
         } else {
             0
         };
+        if item == Item::SuperMagnet {
+            // One beam and two shield models (active and consumed).
+            assert_eq!(bindings, 3);
+        }
         columns += bindings;
         let mut game = ItemState::new(3, 1, 42);
-        game.cars[1].slot = Some(item);
         let mut cars = field();
+        if item == Item::Emp {
+            // A successful pulse requires an ordinary UFO already in flight.
+            cars[1].distance = 30.;
+            cars[0].pressed = true;
+            game.cars[0].slot = Some(Item::Ufo);
+            game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+            assert!(game
+                .casts
+                .iter()
+                .any(|c| c.item == Item::Ufo && c.target == 1));
+            cars[0].pressed = false;
+        }
+        game.cars[1].slot = Some(item);
         if matches!(item, Item::Siren | Item::SirenShield) {
             cars[0] = racer(0, -2.);
         }
@@ -236,9 +255,16 @@ fn all_item_stages() -> Result<(), String> {
                 cars[0] = racer(0, -2.);
                 bank.media.poses[0] = cars[0].anchor;
             }
-            let now = tick * 16;
+            let now = (tick + u32::from(item == Item::Emp)) * 16;
             cars[1].pressed = tick == 0;
-            let actions = game.tick(&bank.rules, &cars, now, tick.into(), 0, fixed_destination)?;
+            let actions = game.tick(
+                &bank.rules,
+                &cars,
+                now,
+                (now / 16).into(),
+                0,
+                fixed_destination,
+            )?;
             outcomes.extend(game.events.iter().map(|e| e.outcome));
             for a in actions {
                 if let Action::Impact(index) = a {
@@ -261,7 +287,7 @@ fn all_item_stages() -> Result<(), String> {
             let view = game.presentation();
             let wire = serde_json::to_vec(&view).unwrap();
             let incoming: ItemView = serde_json::from_slice(&wire).unwrap();
-            assert!(incoming.validate(3, tick + 1, 1));
+            assert!(incoming.validate(3, now / 16 + 1, 1));
             assert_eq!(incoming, view);
             bank.media.accept_view(incoming.clone(), now);
             sounds.append(&mut bank.media.cues);
@@ -286,7 +312,9 @@ fn all_item_stages() -> Result<(), String> {
             assert!(!stages.is_empty(), "no visible stage for {name}");
         }
         match item {
-            Item::Booster | Item::AnimalBooster | Item::Magnet => assert!(event_count > 0),
+            Item::Booster | Item::AnimalBooster | Item::Magnet | Item::SuperMagnet => {
+                assert!(event_count > 0)
+            }
             Item::Shield
             | Item::Angel
             | Item::SuperShield
@@ -337,7 +365,7 @@ fn all_item_stages() -> Result<(), String> {
             "outcomes":outcomes
         }));
     }
-    assert_eq!(columns, 300, "unexpected number of authored model bindings");
+    assert_eq!(columns, 298, "unexpected number of authored model bindings");
     if let Some(path) = std::env::var_os("OPENKART_ITEM_REPORT") {
         let summary = json!({
             "levels":levels,"missions":missions,"storyPool":pool,"individualPool":direct[0],"teamPool":direct[1],
@@ -521,9 +549,7 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
 
     // A shield used while a rocket is in flight consumes only one hit
     // regardless of the order of the driver and the attacker.
-    let shield = bank.rules.defs.get_mut("shield").unwrap();
-    shield.use_ms = 100;
-    shield.affect_ms = 2000;
+    assert_eq!(bank.rules.defs["shield"].use_ms, 2000);
     for (attacker, victim) in [(0, 1), (1, 0)] {
         let mut cars = field();
         cars[attacker] = racer(attacker as u8, 0.);
@@ -541,16 +567,18 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
         assert!(game
             .casts
             .iter()
-            .any(|c| c.item == Item::Shield && c.hit && c.end > 1504));
+            .any(|c| c.item == Item::Shield && !c.hit && c.impact == 2800));
         game.tick(&bank.rules, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(game.events[0].outcome, Outcome::Blocked);
         assert_eq!(game.cars[victim].shield_until, 0);
-        let view = serde_json::to_value(game.presentation()).unwrap();
-        assert!(view["active"]
-            .as_array()
-            .unwrap()
+        let view = game.presentation();
+        let shields: Vec<_> = view
+            .active
             .iter()
-            .all(|c| c["item"] != "Shield"));
+            .filter(|c| c.item == Item::Shield)
+            .map(|c| (c.phase.as_str(), c.at, c.until))
+            .collect();
+        assert_eq!(shields, [("guard", 1504, 2504)]);
         assert_eq!(game.cars[victim].hit_until, 0);
         assert!(game.casts.iter().any(|c| c.phase == "guard"));
     }
@@ -745,25 +773,19 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
         game.cars[1].slot = Some(Item::Rocket);
         game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
         let ids = [game.events[0].id, game.events[1].id];
+        assert_ne!(ids[0], ids[1]);
+        assert_eq!([game.events[0].target, game.events[1].target], [0, 2]);
         cars[1].pressed = false;
-        game.tick(&bank.rules, &cars, 144, 9, 0, fixed_destination)?;
-        assert_eq!(
-            game.history
-                .events
-                .iter()
-                .filter(|c| c.phase == "use")
-                .count(),
-            1
-        );
-        let first = serde_json::to_value(game.presentation()).unwrap();
-        assert_eq!(first["active"].as_array().unwrap().len(), 1);
-        game.tick(&bank.rules, &cars, 160, 10, 0, fixed_destination)?;
-        let view = game.presentation();
-        let live = serde_json::to_value(&view).unwrap();
-        for (i, at) in [0, 150].into_iter().enumerate() {
-            assert_eq!(live["active"][i]["cast"], ids[i]);
-            assert_eq!(live["active"][i]["at"], at);
+        for (time, step) in [(144, 9), (160, 10)] {
+            game.tick(&bank.rules, &cars, time, step, 0, fixed_destination)?;
+            let live = serde_json::to_value(game.presentation()).unwrap();
+            assert_eq!(live["active"].as_array().unwrap().len(), 2);
+            for (i, id) in ids.iter().enumerate() {
+                assert_eq!(live["active"][i]["cast"], *id);
+                assert_eq!(live["active"][i]["at"], 0);
+            }
         }
+        let view = game.presentation();
         assert_eq!(
             game.history
                 .events
@@ -771,7 +793,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
                 .filter(|c| c.phase == "use")
                 .map(|c| (c.cast, c.time))
                 .collect::<Vec<_>>(),
-            [(Some(ids[0]), 0), (Some(ids[1]), 150)]
+            [(Some(ids[0]), 0), (Some(ids[1]), 0)]
         );
         game.tick(&bank.rules, &cars, 704, 44, 0, fixed_destination)?;
         assert!(game.history.events.iter().any(|c| c.phase == "warn"));
@@ -2049,7 +2071,7 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             if team {
                 cars[0].team = Some(1);
                 cars[1].team = Some(2);
-                // A nearer teammate must not intercept the fly.
+                // Only the bomb carrier can select the nearer teammate.
                 cars[2] = racer(2, 5.);
                 cars[2].team = Some(2);
             }
@@ -2080,6 +2102,21 @@ fn flies_arm_the_receivers_timer_after_defenses() -> Result<(), String> {
             cars[1] = racer(1, -10.);
             cars[1].team = team.then_some(2);
             cars[1].pressed = true;
+            if team && fly == WaterbombFly {
+                let mut ally = state.clone();
+                ally.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                assert_eq!(ally.casts[0].target, 2);
+                let step = 1 + rules.defs[fly.name()].use_ms.div_ceil(16);
+                cars[1].pressed = false;
+                ally.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                assert!(ally
+                    .casts
+                    .iter()
+                    .any(|c| c.phase == "countdown" && c.target == 2));
+                cars[1].pressed = true;
+                // Keep the independent enemy reward and defense matrix below.
+                cars[2].distance = 15.;
+            }
             state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
             cars[1].pressed = false;
             let step = 1 + rules.defs[fly.name()].use_ms.div_ceil(16);
@@ -2270,6 +2307,15 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
             state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
             assert_eq!(state.cars[1].slot, Some(item));
             cars[1].pressed = true;
+            if team {
+                let mut ally = state.clone();
+                ally.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                assert_eq!(ally.casts[0].target, 2);
+                assert_eq!(ally.cars[2].slot, Some(Siren));
+                assert_eq!(ally.cars[0].slot, None);
+                // Keep the independent enemy reward and defense matrix below.
+                cars[2].pos[0] = 20.;
+            }
             state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
             cars[1].pressed = false;
             // Kart 856 gains a siren shield for firing a magnet. This is
@@ -2282,7 +2328,18 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
             assert_eq!(state.cars[1].slot, reward);
             assert_eq!(state.cars[0].slot, Some(Siren));
             assert_eq!(state.cars[2].slot, None);
-            // Both gifts use the launch time, including the delayed super magnet.
+            // Gifts use launch time. Only the gold magnet grants its owner a shield.
+            assert_eq!(rules.defs[item.name()].use_ms, 3000);
+            if item == SuperMagnet {
+                assert_eq!(rules.defs[item.name()].life("shield"), 3000);
+                assert_eq!(state.cars[1].shield_expiry(), 189);
+                assert!(state
+                    .casts
+                    .iter()
+                    .any(|c| c.phase == "shield" && c.target == 1));
+            } else {
+                assert_eq!(state.cars[1].shield_expiry(), 0);
+            }
             for (step, ready) in [(32, false), (33, true)] {
                 let mut attempt = state.clone();
                 cars[0].pressed = true;
@@ -2305,51 +2362,44 @@ fn magnet_recipient_gets_one_reward_per_attack() -> Result<(), String> {
                 assert!(state.cars[1].shield_expiry() > u64::from(next));
                 assert_eq!(state.cars[0].slot, Some(Siren));
             }
-            if item == Magnet {
-                continue;
-            }
-            let step = set + def.life("set").div_ceil(16);
-            // Spending the siren before impact cannot qualify the same attack again.
-            let mut spent = state.clone();
-            cars[0].pressed = true;
-            spent.tick(
-                rules,
-                &cars,
-                (set + 1) * 16,
-                (set + 1).into(),
-                0,
-                fixed_destination,
-            )?;
-            cars[0].pressed = false;
-            assert_eq!(spent.cars[0].slot, None);
-            spent.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
-            assert_eq!(spent.cars[0].slot, None);
-            assert_eq!(spent.awards, 1);
-
-            for special in [false, true] {
-                let mut hit = state.clone();
-                let until = u64::from(step) + 1;
-                hit.cars[0].shield_until = until;
-                if special {
-                    hit.cars[0].special_shield_until = until;
-                }
-                hit.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
-                assert_eq!(
-                    hit.events[0].outcome,
-                    if special {
-                        Outcome::Blocked
-                    } else {
-                        Outcome::Hit
-                    }
-                );
-                assert_eq!(hit.cars[0].shield_until, until);
-                assert!(hit
+            if item == SuperMagnet {
+                assert_eq!(state.cars[1].shield_expiry(), 0);
+                assert!(state
                     .casts
                     .iter()
-                    .any(|c| c.item == item && c.phase == if special { "special" } else { "hit" }));
-                assert_eq!(hit.awards, 1);
-                assert_eq!(hit.cars[0].names().collect::<Vec<_>>(), ["siren"]);
-                assert_eq!(hit.cars[2].slot, None);
+                    .any(|c| c.item == item && c.phase == "disappear"));
+                for special in [false, true] {
+                    let mut spent = state.clone();
+                    let until = u64::from(set) + 100;
+                    spent.cars[0].shield_until = until;
+                    if special {
+                        spent.cars[0].special_shield_until = until;
+                    }
+                    cars[0].pressed = true;
+                    spent.tick(
+                        rules,
+                        &cars,
+                        (set + 1) * 16,
+                        (set + 1).into(),
+                        0,
+                        fixed_destination,
+                    )?;
+                    cars[0].pressed = false;
+                    spent.tick(
+                        rules,
+                        &cars,
+                        (set + 63) * 16,
+                        (set + 63).into(),
+                        0,
+                        fixed_destination,
+                    )?;
+                    assert!(!spent.events.iter().any(|e| e.item == item));
+                    assert!(!spent.casts.iter().any(|c| c.item == item));
+                    assert_eq!(spent.cars[0].shield_until, until);
+                    assert_eq!(spent.cars[0].slot, None);
+                    assert_eq!(spent.cars[2].slot, None);
+                    assert_eq!(spent.awards, 1);
+                }
             }
         }
     }
@@ -2385,7 +2435,7 @@ fn full_magnet_recipient_cannot_defer_the_reward_to_impact() -> Result<(), Strin
         }
         let full = state.cars[0].names().collect::<Vec<_>>();
         assert_eq!(full.len(), 3);
-        // Drive off the boxes before they respawn during the delayed hit.
+        // Drive off the boxes before they respawn during the pull.
         for car in &mut cars {
             car.pos[0] += 50.;
             car.anchor = matrix(car.pos);
@@ -2400,13 +2450,11 @@ fn full_magnet_recipient_cannot_defer_the_reward_to_impact() -> Result<(), Strin
         cars[0].pressed = false;
         let def = &rules.defs[Item::SuperMagnet.name()];
         let set = 2 + def.use_ms.div_ceil(16);
-        for t in [set, set + def.life("set").div_ceil(16)] {
+        for t in [set, set + 63] {
             state.tick(rules, &cars, t * 16, t.into(), 0, fixed_destination)?;
         }
-        assert!(state
-            .events
-            .iter()
-            .any(|e| e.item == Item::SuperMagnet && e.outcome == Outcome::Hit));
+        assert!(!state.casts.iter().any(|c| c.item == Item::SuperMagnet));
+        assert!(!state.events.iter().any(|e| e.item == Item::SuperMagnet));
         assert_eq!(state.cars[0].names().collect::<Vec<_>>(), full[1..]);
         assert_eq!(state.awards, 0);
     }
@@ -2462,10 +2510,45 @@ fn coke_hits_use_the_recipients_rocket_reward() -> Result<(), String> {
                     rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "rocket"
                 })
                 .ok_or("missing rocket draw")?;
+            if matches!(shot, CokeRocket | CokeRocketWorldCup) {
+                let mut room = ItemState::new(3, 1, seed);
+                for (step, now) in [(0, 0), (31, 499), (32, 500), (33, 528)] {
+                    cars[1].pressed = step == 31 || step == 32;
+                    cars[1].held = cars[1].pressed;
+                    room.tick_on_course(
+                        rules,
+                        &cars,
+                        now,
+                        step,
+                        0,
+                        &mut game::test_fixtures::NoCourse,
+                    )?;
+                    assert_eq!(room.cars[1].slot, (now < 500).then_some(shot));
+                    assert!(room.casts.is_empty());
+                    assert_eq!(room.presentation().aim(1), None);
+                    if now == 500 {
+                        assert_eq!(room.events[0].outcome, Outcome::Miss);
+                    }
+                }
+            }
+            // The separate story path still exercises both projectile variants.
             let mut state = ItemState::new(3, 1, seed);
             state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
             assert_eq!(state.cars[1].slot, Some(shot));
             cars[1].pressed = true;
+            if team && matches!(shot, CokeRocket | CokeRocketWorldCup) {
+                let mut ally = state.clone();
+                ally.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                assert_eq!(ally.casts[0].target, 2);
+                let step = 1 + rules.defs[shot.name()].use_ms.div_ceil(16);
+                cars[1].pressed = false;
+                ally.tick(rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+                assert_eq!(ally.events[0].target, 2);
+                assert_eq!(ally.cars[2].slot, Some(GoldRocket));
+                cars[1].pressed = true;
+                // Keep the independent enemy reward and defense matrix below.
+                cars[2].pos[0] = 20.;
+            }
             state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
             cars[1].pressed = false;
             assert_eq!(state.cars[1].slot, None);
@@ -2589,8 +2672,7 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
             33
         };
         assert_eq!(state.cars[1].slot, Some(shot));
-        // Exercise the room's existing visibility filter with the only
-        // opponent ahead hidden. The same shot works after visibility returns.
+        // Rank-based rockets still target the leader while hidden.
         let mut hidden = state.clone();
         hidden.ready[0] = u64::MAX; // Keep the respawning box out of both shots.
         hidden.cars[0].slot = Some(TigerGhost);
@@ -2616,7 +2698,7 @@ fn automatic_rockets_reward_the_actual_recipient() -> Result<(), String> {
         assert!(hidden
             .events
             .iter()
-            .any(|e| e.item == shot && e.outcome == Outcome::Miss));
+            .any(|e| e.item == shot && e.target == 0 && e.outcome == Outcome::Cast));
         visible.tick(rules, &cars, 9008, 563, 0, fixed_destination)?;
         assert!(!visible.presentation().hidden(1, 0));
         assert!(visible
@@ -2885,7 +2967,8 @@ fn ufo_headband_shortens_drag_then_plays_once() -> Result<(), String> {
                 cars[2].distance = 400.;
                 ally_first.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
                 assert!(ally_first.casts.is_empty());
-                assert_eq!(ally_first.cars[0].slot, Some(Item::Ufo));
+                assert_eq!(ally_first.cars[0].slot, None);
+                assert_eq!(ally_first.events[0].outcome, Outcome::Miss);
                 cars[2].distance = 300.;
             }
             state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
@@ -3113,7 +3196,15 @@ fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
             game.cars[1].slot = Some(Item::Rocket);
             cars[1].pressed = true;
             game.tick_on_course(rules, &cars, 0, 0, 0, &mut game::test_fixtures::NoCourse)?;
-            assert_eq!(game.casts.len(), 2, "P{version}");
+            assert_eq!(game.casts.len(), 1, "P{version}");
+            assert_eq!(
+                game.events
+                    .iter()
+                    .filter(|e| e.outcome == Outcome::Miss)
+                    .count(),
+                1,
+                "P{version}"
+            );
             cars[1].pressed = false;
             let step = rules.defs["rocket"].use_ms.div_ceil(16);
             game.tick_on_course(
@@ -3212,6 +3303,73 @@ fn lightning_use_and_warnings_start_together_in_race_order() -> Result<(), Strin
             }
         }
         assert_eq!(stages, expected, "t={now}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn scanner_starts_on_press_and_ghost_after_use() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let bank = bank(&mut client)?;
+    let mut cars = field();
+    for (car, team) in cars.iter_mut().zip([1, 2, 1]) {
+        car.team = Some(team);
+    }
+    let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+    game.cars[2].slot = Some(Item::Scanning);
+    game.cars[1].slot = Some(Item::TigerGhost);
+    for step in 1..=501 {
+        let now = step * 16;
+        cars[1].pressed = step == 1;
+        cars[2].pressed = step == 1;
+        game.tick_on_course(
+            &bank.rules,
+            &cars,
+            now,
+            step.into(),
+            0,
+            &mut game::test_fixtures::NoCourse,
+        )?;
+        let view = game.presentation();
+        for stage in &view.active {
+            let (at, until) = match (stage.item, stage.phase.as_str()) {
+                (Item::Scanning | Item::TigerGhost, "use") => (16, 516),
+                (Item::TigerGhost, "hit") => (516, 7516),
+                (Item::Scanning, "hit") => (16, 8016),
+                _ => panic!("unexpected {:?} {}", stage.item, stage.phase),
+            };
+            assert_eq!((stage.at, stage.until), (at, until));
+        }
+        for slot in [0, 2] {
+            assert_eq!(
+                view.scanned(slot).is_some(),
+                now < 8016,
+                "scan {slot} at {now}"
+            );
+            assert_eq!(
+                view.hidden(slot, 1),
+                (516..7516).contains(&now),
+                "ghost at {now}"
+            );
+        }
+        assert!(view.scanned(1).is_none());
+    }
+    // Story time can be offset from the simulation tick grid.
+    let mut offset = ItemState::new(3, bank.rules.cubes.len(), 42);
+    offset.cars[2].slot = Some(Item::Scanning);
+    for now in [1512u32, 9504, 9512] {
+        cars[2].pressed = now == 1512;
+        offset.tick(
+            &bank.rules,
+            &cars,
+            now,
+            (now / 16).into(),
+            0,
+            fixed_destination,
+        )?;
+        assert_eq!(offset.presentation().scanned(0).is_some(), now < 9512);
     }
     Ok(())
 }

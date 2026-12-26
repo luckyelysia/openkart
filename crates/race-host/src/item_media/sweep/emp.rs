@@ -1,5 +1,40 @@
 use super::*;
 
+// Sample the exact display deadlines on a fork so the fixed-step replay
+// still reaches the two UFO impacts on its original frame.
+fn check_emp_window(
+    state: &ItemState,
+    rules: &ItemRules,
+    cars: &[Racer],
+    owner: usize,
+    pressed_at: u32,
+    cleared: bool,
+) -> Result<(), String> {
+    let mut probe = state.clone();
+    for elapsed in [0, 499, 500, 1499, 1500] {
+        let now = pressed_at + elapsed;
+        if elapsed != 0 {
+            probe.tick(rules, cars, now, u64::from(now / 16), 0, fixed_destination)?;
+        }
+        let view = probe.presentation();
+        let stages: Vec<_> = view
+            .active
+            .iter()
+            .filter(|c| c.item == Item::Emp)
+            .map(|c| (c.phase.as_str(), c.owner, c.target, c.at, c.until))
+            .collect();
+        let mut expected = vec![];
+        if elapsed < 500 {
+            expected.push(("use", owner, owner, pressed_at, pressed_at + 500));
+        }
+        if cleared && elapsed < 1500 {
+            expected.push(("hit", owner, owner, pressed_at, pressed_at + 1500));
+        }
+        assert_eq!(stages, expected, "EMP at {now} ms");
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires P1141 and P1616"]
 fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
@@ -42,11 +77,18 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
                     0,
                     fixed_destination,
                 )?;
+                if step == 1 {
+                    cars.iter_mut().for_each(|p| p.pressed = false);
+                    check_emp_window(&state, &bank.rules, &cars, target, 16, shot == Item::Ufo)?;
+                    assert_eq!(
+                        state.casts.iter().any(|c| c.item == shot && !c.hit),
+                        shot == Item::AreaUfo
+                    );
+                }
             }
-            assert!(state.casts.iter().all(|c| !c.hit));
             let mut replay = state.clone();
             for run in [&mut state, &mut replay] {
-                let mut after_emp = 0;
+                let after_emp = run.rng;
                 for step in 33..=95 {
                     run.tick(
                         &bank.rules,
@@ -56,17 +98,6 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
                         0,
                         fixed_destination,
                     )?;
-                    if step == 33 {
-                        assert!(run
-                            .casts
-                            .iter()
-                            .any(|c| c.item == Item::Emp && c.hit && c.end == 2028));
-                        assert_eq!(
-                            run.casts.iter().any(|c| c.item == shot && !c.hit),
-                            shot == Item::AreaUfo
-                        );
-                        after_emp = run.rng;
-                    }
                 }
                 if shot == Item::AreaUfo {
                     assert_eq!(run.events.len(), 1);
@@ -122,9 +153,8 @@ fn emp_distinguishes_ordinary_and_area_drag() -> Result<(), String> {
                 &mut client,
                 vec!["areaUfo".into(), "ufo".into(), "emp".into()],
             )?;
-            // The pulse can resolve in flight, on the very same tick as
-            // the impacts, or while both slowdowns are already active.
-            for step in [1, 63, 96] {
+            // Press on launch, in flight, on the impact tick or after impact.
+            for step in [1, 63, 95, 96] {
                 let mut cars = field();
                 if teams {
                     cars[0].team = Some(1);
@@ -147,14 +177,17 @@ fn emp_distinguishes_ordinary_and_area_drag() -> Result<(), String> {
                         0,
                         fixed_destination,
                     )?;
-                    if tick == 1 {
-                        assert!(state.casts.iter().any(|c| c.item == Item::Ufo && !c.hit));
-                    }
-                    if tick == step + 32 {
+                    if tick < step {
                         assert!(state
                             .casts
                             .iter()
-                            .any(|c| c.item == Item::Emp && c.hit && c.end == tick * 16 + 1500));
+                            .any(|c| c.item == Item::Ufo && c.hit == (tick >= 95)));
+                    } else {
+                        assert!(!state.casts.iter().any(|c| c.item == Item::Ufo));
+                    }
+                    if tick == step {
+                        cars.iter_mut().for_each(|p| p.pressed = false);
+                        check_emp_window(&state, &bank.rules, &cars, 2, tick * 16, true)?;
                     }
                     if tick == 95 {
                         assert_eq!(

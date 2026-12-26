@@ -74,7 +74,7 @@ items! {
     BigBanana => ("bigBanana", 85),
     Mine => ("mine", 17),
     WaterMine => ("waterMine", 37),
-    DuckMine => ("duckMine", 101),
+    DuckMine => ("duckMine", 45),
     GoldEggMine => ("goldEggMine", 83),
     EggMine => ("eggMine", 82),
     SpringMine => ("springMine", 129),
@@ -83,7 +83,7 @@ items! {
     Cloud2 => ("cloud2", 114),
     DarkCloud2 => ("darkCloud2", 115),
     RainbowCloud2 => ("rainbowCloud2", 116),
-    TigerGhost => ("tigerGhost", 100),
+    TigerGhost => ("tigerGhost", 101),
     Devil => ("devil", 2),
     NewDevil => ("newDevil", 38),
     Emp => ("emp", 12),
@@ -152,6 +152,8 @@ mod tests {
         }
         assert_eq!(Item::CokeRocket.slot_id(), 30);
         assert_eq!(Item::CokeRocketWorldCup.slot_id(), 30);
+        assert_eq!(Item::DuckMine.slot_id(), 45);
+        assert_eq!(Item::TigerGhost.slot_id(), 101);
         assert_eq!(Item::WaterbombFly.slot_id(), 120);
         assert_eq!(Item::WaterbombFly.hit_id(), 121);
     }

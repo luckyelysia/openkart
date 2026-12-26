@@ -26,17 +26,12 @@ impl Definition {
                 .map_err(|e| format!("{name}: {e} ({} ms)", self.use_ms))?;
         }
         // Clouds are visual obstacles. Ordinary shields and magnets run entirely in Use.
-        if !item.cloud() && !matches!(item, Shield | SuperShield | Magnet) {
+        if !item.cloud() && !matches!(item, Shield | SuperShield | Magnet | SuperMagnet) {
             require("hit")?;
         }
-        if item.ground()
-            || item.bomb()
-            || item.timer()
-            || matches!(item, SuperMagnet | WaterbombFly)
-            || item.lockdown()
-        {
+        if item.ground() || item.bomb() || item.timer() || item == WaterbombFly || item.lockdown() {
             require("set")?;
-            if !item.cloud() && item != SuperMagnet {
+            if !item.cloud() {
                 radius(name, self.radius)?;
             }
         }
@@ -51,6 +46,7 @@ impl Definition {
             require("countdown")?;
         }
         match item {
+            SuperMagnet => require("shield")?,
             Talisman => require("escape")?,
             Thunderbolt => require("warn")?,
             SirenShield => require("siren")?,

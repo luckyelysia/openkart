@@ -248,13 +248,14 @@ fn pack_fly_hit_recovery_uses_the_attack_or_attached_bomb() -> Result<(), String
 }
 
 #[test]
-fn water_requires_vehicle_recovery_and_a_full_hit() {
+fn hit_recovery_requires_the_item_grade_and_a_full_hit() {
     let bank = Reactions {
         after_boost_ms: Some(0),
         ..Default::default()
     };
     for (item, grade) in [
         (Item::Rocket, 0),
+        (Item::DuckMine, 0),
         (Item::WaterFly, 1),
         (Item::WaterBomb, 1),
         (Item::WaterMine, 1),
@@ -417,5 +418,65 @@ fn phase_install_falls_back_to_hit_and_preserves_the_scene_on_error() -> Result<
         assert_eq!(motion, Some(expected));
     }
     assert_eq!(reactions.fingerprint(), fingerprint);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_thrown_mines_use_each_variants_recovery_window() -> Result<(), String> {
+    use crate::item_tables::{table, variant};
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let doc = table(&mut client, "mine")?;
+    for item in [
+        Mine,
+        DuckMine,
+        EggMine,
+        GoldEggMine,
+        SpringMine,
+        CogWheelMine,
+    ] {
+        let (root, index) = variant(item.name());
+        let bank = Reactions::load(&mut client, &Profile::new(root, index, &doc));
+        let ItemReaction::Hit {
+            recovery: Some((life, grades)),
+            ..
+        } = bank.command(item, "hit", 0, 1500)
+        else {
+            panic!("missing recovery for {item:?}");
+        };
+        assert_eq!((life, grades.late), (3000, Some(0)), "{item:?}");
+        assert!(matches!(
+            bank.command(item, "eatBonus", 0, 1500),
+            ItemReaction::Observe
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_ranked_rockets_can_recover_after_full_hits_only() -> Result<(), String> {
+    use crate::item_tables::{table, variant};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let doc = table(&mut client, "rocket")?;
+    for item in [Item::Rocket, Item::GuideRocket, Item::RandomRocket] {
+        let (root, index) = variant(item.name());
+        let bank = Reactions::load(&mut client, &Profile::new(root, index, &doc));
+        let ItemReaction::Hit {
+            recovery: Some((life, grades)),
+            ..
+        } = bank.command(item, "hit", 0, 1500)
+        else {
+            panic!("missing recovery for {item:?}");
+        };
+        assert_eq!((life, grades.late), (0, Some(0)), "{item:?}");
+        assert!(matches!(
+            bank.command(item, "small", 0, 1000),
+            ItemReaction::Hit { recovery: None, .. }
+        ));
+    }
     Ok(())
 }

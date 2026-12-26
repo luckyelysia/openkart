@@ -245,6 +245,14 @@ mod tests {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         let mut m = pack.story_mission(level)?;
+        // Independent loads can draw different starting paths for Ex drivers.
+        // Compare the item and control runs on the same paths.
+        let fleet = m.fleet.as_mut().unwrap();
+        for (i, driver) in fleet.drivers.iter_mut().enumerate() {
+            if driver.ex {
+                driver.path_override = Some(i % fleet.paths.len());
+            }
+        }
         pack.prepare_story_kart(&mut m, "solid4")?;
         let mut race = crate::Race::load_from_pack(
             pack.with_records(crate::Records::Disabled),
@@ -729,7 +737,6 @@ mod tests {
         cars[2].pressed = false;
         let mut samples = [0.; 2];
         let mut deadline = 0;
-        let mut received_emp = false;
         let mut o = first_npc(&mut s, ScenarioRequest::observe())?;
         for delta in (0..=1920).step_by(16) {
             let time = now + delta;
@@ -764,21 +771,26 @@ mod tests {
                 0,
                 fixed_destination,
             )?;
+            if delta == 16 && emp {
+                // The pulse is spent but neither the area field nor its
+                // nearby contacts can trigger a recipient effect.
+                assert!(game.cars[0].slot.is_none());
+                assert!(game.casts.iter().any(|c| {
+                    c.item == Item::Emp && c.phase == "use" && c.owner == 0 && c.start == time
+                }));
+            }
             for action in actions {
                 let Action::Impact(index) = action else {
                     continue;
                 };
                 let c = &mut game.casts[index];
+                assert_ne!(c.item, Item::Emp);
                 if c.target != 1 {
                     continue;
                 }
-                if c.item == Item::Emp {
-                    received_emp = true;
-                } else {
-                    assert_eq!(c.phase, "area");
-                    deadline = time + 1000;
-                    assert_eq!(c.end, deadline);
-                }
+                assert_eq!((c.item, c.phase), (Item::AreaUfo, "area"));
+                deadline = time + 1000;
+                assert_eq!(c.end, deadline);
                 bank.motion.0.get_mut(c.item.name()).unwrap().hit(
                     &mut s,
                     id,
@@ -788,7 +800,6 @@ mod tests {
                 )?;
             }
         }
-        assert_eq!(received_emp, emp);
         assert_eq!(deadline, if refresh { 2752 } else { 2512 });
         Ok(samples)
     }

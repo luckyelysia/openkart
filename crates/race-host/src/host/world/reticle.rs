@@ -2,14 +2,20 @@
 //! races where the camera driver's slot need not be zero.
 use super::*;
 use openkart_rules::item_presentation::project_reticle;
+use openkart_rules::race_items::Aim;
+
+#[derive(Clone, Copy)]
+struct Target {
+    position: [f64; 3],
+    score: Option<f32>,
+}
 
 #[derive(Default)]
 pub(super) struct Reticle {
     images: [Option<u32>; 3],
     aiming: bool,
     threatened: bool,
-    target: Option<(usize, [f64; 3])>,
-    score: Option<f32>,
+    targets: [Option<Target>; 2],
     now: u32,
 }
 
@@ -22,10 +28,10 @@ pub(super) struct Sprite {
 }
 
 fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> bool {
-    view.aims.iter().enumerate().any(|(owner, _)| {
+    view.aims.iter().enumerate().any(|(owner, primary)| {
         owner != focus
             && view.aiming_rockets & (1 << owner) != 0
-            && view.aim(owner) == Some(Some(focus))
+            && (*primary == Aim::Locked(focus) || view.secondary_aims[owner] == Aim::Locked(focus))
     })
 }
 
@@ -67,30 +73,28 @@ impl Reticle {
     }
     pub(super) fn update(&mut self, items: &crate::item_media::ItemMedia, now: u32) {
         self.threatened = rocket_lock(&items.view, items.focus);
-        let aim = items.view.aim(items.focus);
-        let (index, score) = match items.view.aims.get(items.focus) {
-            Some(openkart_rules::race_items::Aim::Tracking(i, bits)) => {
-                (Some(*i), Some(f32::from_bits(*bits)))
+        self.aiming = items.view.aim(items.focus).is_some();
+        self.targets = [&items.view.aims, &items.view.secondary_aims].map(|aims| {
+            let (i, score) = match *aims.get(items.focus)? {
+                Aim::Tracking(i, bits) => (i, Some(f32::from_bits(bits))),
+                Aim::Locked(i) => (i, None),
+                Aim::Idle | Aim::Seeking => return None,
+            };
+            if i == items.focus || items.view.hidden(items.focus, i) {
+                return None;
             }
-            _ => (aim.flatten(), None),
-        };
-        self.score = score;
-        self.target = index
-            .filter(|&i| i != items.focus && !items.view.hidden(items.focus, i))
-            .and_then(|i| {
-                let m = items.poses.get(i)?;
-                let column = |j: usize| [m[j], m[j + 2], -m[j + 1]];
-                Some((
-                    i,
-                    aim_anchor(
-                        *items.positions.get(i)?,
-                        column(4).map(|v| -v),
-                        column(8),
-                        -2.,
-                    ),
-                ))
-            });
-        self.aiming = aim.is_some();
+            let m = items.poses.get(i)?;
+            let column = |j: usize| [m[j], m[j + 2], -m[j + 1]];
+            Some(Target {
+                position: aim_anchor(
+                    *items.positions.get(i)?,
+                    column(4).map(|v| -v),
+                    column(8),
+                    -2.,
+                ),
+                score,
+            })
+        });
         self.now = now;
     }
     pub(super) fn active(&self) -> bool {
@@ -103,7 +107,7 @@ impl Reticle {
         camera: ([f64; 16], [f64; 16]),
         size: [u32; 2],
         scale_factor: f64,
-    ) -> [Option<Sprite>; 2] {
+    ) -> [Option<Sprite>; 3] {
         let front = aim_anchor(obs.position, obs.forward, obs.up, 2.);
         let rear = aim_anchor(obs.position, obs.forward, obs.up, -2.);
         let incoming = self
@@ -112,9 +116,13 @@ impl Reticle {
             .flatten();
         let own = self
             .aiming
-            .then(|| self.sprite(front, self.target.map(|(_, p)| p), camera, size))
+            .then(|| self.sprite(front, self.targets[0], camera, size))
             .flatten();
-        [incoming, own].map(|sprite| {
+        // A second lock or tracking marker has its own score. Both shots
+        // share the same search circle while looking for a target.
+        let second =
+            self.targets[1].and_then(|target| self.sprite(front, Some(target), camera, size));
+        [incoming, own, second].map(|sprite| {
             sprite.map(|mut s| {
                 // Projection already returns framebuffer coordinates. Only the
                 // texture extent is expressed in logical window pixels.
@@ -146,7 +154,7 @@ impl Reticle {
     fn sprite(
         &self,
         origin: [f64; 3],
-        target: Option<[f64; 3]>,
+        target: Option<Target>,
         (inverse, projection): ([f64; 16], [f64; 16]),
         size: [u32; 2],
     ) -> Option<Sprite> {
@@ -160,18 +168,24 @@ impl Reticle {
         let start = point(origin, 0)?;
         let (index, center, size) = match target {
             None => (0, start, 256.),
-            Some(p) if self.score.is_some() => {
-                let end = point(p, 1)?;
-                let blend = f64::from((self.score? - 0.1) / 0.9);
+            Some(Target {
+                position,
+                score: Some(score),
+            }) => {
+                let end = point(position, 1)?;
+                let blend = f64::from((score - 0.1) / 0.9);
                 (
                     1,
                     std::array::from_fn(|i| end[i] + (start[i] - end[i]) * blend),
                     128. + 128. * blend.sqrt(),
                 )
             }
-            Some(p) => (
+            Some(Target {
+                position,
+                score: None,
+            }) => (
                 2,
-                point(p, 2)?,
+                point(position, 2)?,
                 64. + f64::from(self.now % 200) * 64. / 200.,
             ),
         };
@@ -238,13 +252,16 @@ mod tests {
                 .map(|s| (s.center, s.size))
         };
         assert_eq!(draw(&r), Some(([800., 600.], 512.)));
-        r.target = Some((1, [0.5, 0.25, 0.]));
+        r.targets[0] = Some(Target {
+            position: [0.5, 0.25, 0.],
+            score: None,
+        });
         assert_eq!(draw(&r), Some(([1200., 450.], 192.)));
     }
 
     #[test]
     fn only_held_ordinary_rockets_alert_the_local_victim() {
-        use openkart_rules::race_items::{Aim, ItemView};
+        use openkart_rules::race_items::ItemView;
         let mut view = ItemView::default();
         view.slots = vec![([7., -1., -1.], [false; 3]); 3];
         view.aims[0] = Aim::Locked(2);
@@ -273,6 +290,81 @@ mod tests {
         );
         assert_eq!(alert.angle, 5f64.to_radians());
     }
+
+    #[test]
+    fn secondary_rocket_warns_only_its_locked_victim() {
+        let mut view = openkart_rules::race_items::ItemView::default();
+        view.aiming_rockets = 1 << 3;
+        view.aims[3] = Aim::Locked(0);
+        view.secondary_aims[3] = Aim::Tracking(2, 0.55f32.to_bits());
+        assert!(rocket_lock(&view, 0));
+        assert!(!rocket_lock(&view, 2));
+        view.secondary_aims[3] = Aim::Locked(2);
+        assert!(rocket_lock(&view, 0));
+        assert!(rocket_lock(&view, 2));
+        assert!(!rocket_lock(&view, 1));
+        view.aiming_rockets = 0;
+        assert!(!rocket_lock(&view, 2));
+    }
+
+    #[test]
+    fn two_aims_share_search_but_project_separate_targets_and_an_incoming_alert() {
+        use openkart_rules::race_items::{Item, Visible};
+
+        let mut items = crate::item_media::ItemMedia::default();
+        items.focus = 2;
+        items.positions = vec![[-0.5, 0., 0.], [0.5, 0., 0.], [0.; 3]];
+        items.poses = vec![[0.; 16]; 3];
+        let mut r = Reticle {
+            images: [Some(1), Some(2), Some(3)],
+            ..Default::default()
+        };
+        let obs = FrameObservation {
+            forward: [0.; 3],
+            up: [0.; 3],
+            ..Default::default()
+        };
+        let m = std::array::from_fn(|i| if i % 5 == 0 { 1. } else { 0. });
+        let draw = |r: &Reticle| {
+            r.project(&obs, (m, m), [800, 600], 1.)
+                .map(|s| s.map(|s| (s.image, s.center[0].round())))
+        };
+
+        items.view.aims[2] = Aim::Seeking;
+        items.view.secondary_aims[2] = Aim::Seeking;
+        r.update(&items, 0);
+        assert_eq!(draw(&r), [None, Some((1, 400.)), None]);
+
+        items.view.aims[0] = Aim::Locked(1);
+        items.view.secondary_aims[0] = Aim::Locked(2);
+        items.view.aiming_rockets = 1;
+        items.view.aims[2] = Aim::Locked(0);
+        items.view.secondary_aims[2] = Aim::Tracking(1, 0.55f32.to_bits());
+        r.update(&items, 0);
+        assert_eq!(
+            draw(&r),
+            [Some((3, 400.)), Some((3, 200.)), Some((2, 500.))]
+        );
+
+        items.view.secondary_aims[2] = Aim::Locked(1);
+        r.update(&items, 0);
+        assert_eq!(draw(&r)[2], Some((3, 600.)));
+        items.view.active.push(Visible {
+            cast: 1,
+            item: Item::TigerGhost,
+            phase: "hit".into(),
+            owner: 1,
+            target: 1,
+            at: 0,
+            until: 7000,
+            flight: None,
+            ground: None,
+            from: [0.; 3],
+        });
+        r.update(&items, 0);
+        assert_eq!(draw(&r), [Some((3, 400.)), Some((3, 200.)), None]);
+    }
+
     #[test]
     fn aiming_tracks_projected_target_and_rejects_clipped_depth() {
         let mut reticle = Reticle {
@@ -283,21 +375,24 @@ mod tests {
         let project = |r: &Reticle, p| r.sprite([0.; 3], p, (identity, identity), [800, 600]);
         let aim = project(&reticle, None).unwrap();
         assert_eq!((aim.image, aim.center, aim.size), (7, [400., 300.], 256.));
-        let target = Some([0.5, 0.25, 0.]);
-        reticle.score = Some(0.55);
-        let moving = project(&reticle, target).unwrap();
+        let mut target = Target {
+            position: [0.5, 0.25, 0.],
+            score: Some(0.55),
+        };
+        let moving = project(&reticle, Some(target)).unwrap();
         assert_eq!(moving.image, 8);
         assert!(
             (moving.center[0] - 500.).abs() < 0.001 && (moving.center[1] - 262.5).abs() < 0.001
         );
-        reticle.score = None;
+        target.score = None;
         reticle.now = 100;
-        let locked = project(&reticle, target).unwrap();
+        let locked = project(&reticle, Some(target)).unwrap();
         assert_eq!(
             (locked.image, locked.center, locked.size),
             (9, [600., 225.], 96.)
         );
-        assert!(project(&reticle, Some([0., 0., 2.])).is_none());
+        target.position = [0., 0., 2.];
+        assert!(project(&reticle, Some(target)).is_none());
         let mut commands = vec![];
         let mut bytes = vec![0; 256];
         locked.append(42, &mut commands, &mut bytes);

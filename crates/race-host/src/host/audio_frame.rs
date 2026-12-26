@@ -114,10 +114,11 @@ impl AudioFrame {
         view: &openkart_rules::race_items::ItemView,
         focus: usize,
     ) {
+        use openkart_rules::race_items::Item;
         self.focus = focus;
         self.magnets.clear();
         for lock in &view.active {
-            if lock.item == openkart_rules::race_items::Item::Magnet
+            if matches!(lock.item, Item::Magnet | Item::SuperMagnet)
                 && lock.phase == "use"
                 && lock.at <= view.now
                 && view.now < lock.until
@@ -224,6 +225,13 @@ mod tests {
             ..Default::default()
         };
         let mut frame = AudioFrame::default();
+        frame.read_magnets(&view, 0);
+        assert_eq!(frame.magnets, [(0, 42, 1)]);
+        view.active[0].item = Item::SuperMagnet;
+        let mut shield = view.active[0].clone();
+        shield.phase = "shield".into();
+        shield.target = shield.owner;
+        view.active.push(shield);
         frame.read_magnets(&view, 0);
         assert_eq!(frame.magnets, [(0, 42, 1)]);
         frame.read_magnets(&view, 2);
