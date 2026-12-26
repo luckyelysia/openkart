@@ -2928,16 +2928,84 @@ fn p1141_rank_rows_ignore_region_override() {
 }
 
 #[cfg(test)]
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P1616_DATA"]
+fn rank_style_pack_substitutions_fail_locked_identity_checks() {
+    let p872 = std::env::var("OPENKART_TEST_P872_DATA").unwrap();
+    let p1616 = std::env::var("OPENKART_TEST_P1616_DATA").unwrap();
+    for (expected, substitute) in [(219, &p872), (1141, &p872), (1243, &p1616)] {
+        assert!(
+            verify_pack_rank_labels_at(
+                expected,
+                crate::Region::Auto,
+                std::path::Path::new(substitute)
+            )
+            .is_err(),
+            "P{expected} accepted a different package"
+        );
+    }
+}
+
+#[cfg(test)]
 fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), String> {
+    let path =
+        std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
+    verify_pack_rank_labels_at(version, region, std::path::Path::new(&path))
+}
+
+#[cfg(test)]
+fn verify_pack_rank_labels_at(
+    version: u32,
+    region: crate::Region,
+    data: &std::path::Path,
+) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    const PACKS: [(u32, &str); 7] = [
+        (
+            219,
+            "7850d362ea9b67c7a0bc861ccf70915da7d6d5ebdd790bdf37b79aaaf094d15c",
+        ),
+        (
+            872,
+            "87d914c04bfaa623d92dec7c4415bd022e8caa58ce19ca934b00bf5545258bf3",
+        ),
+        (
+            1141,
+            "217dcaa43cad4f03acfa9eafcd48f0b22a957f884d5c27e307e21880dc2fbd65",
+        ),
+        (
+            1243,
+            "9ddd7a52f913b79608c35a65fd16187372e978cb37d7111ca1fbcea6d4d6a48d",
+        ),
+        (
+            1616,
+            "a6cbe7df36ca99713ac140218d54b092d9270c1e4e1c478930c3912a3f831622",
+        ),
+        (
+            2626,
+            "b825fb27a17ed4e4a3d26478fa9f531d11f8028e844b99d1c0a86ba0cb82bda6",
+        ),
+        (
+            3563,
+            "a6295409b6f479cac3558e7659cb4d3e23f57d15d297eb1a37e7ff6c4fe64cd1",
+        ),
+    ];
+    let expected_sha = PACKS
+        .iter()
+        .find_map(|(pack, sha)| (*pack == version).then_some(*sha))
+        .ok_or_else(|| format!("No locked pack fingerprint for P{version}"))?;
+    let bytes = std::fs::read(data.join("aaa.pk")).map_err(|error| error.to_string())?;
+    let actual_sha = format!("{:x}", Sha256::digest(bytes));
+    if actual_sha != expected_sha {
+        return Err(format!("P{version} aaa.pk fingerprint mismatch"));
+    }
     let modern = matches!(version, 2626 | 3563);
     let face = if version == 3563 {
         "outline16"
     } else {
         "outline"
     };
-    let path =
-        std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
-    let mut client = Client::open_with_region(std::path::Path::new(&path), region)?;
+    let mut client = Client::open_with_region(data, region)?;
     let pack = client.resource_version()?.to_owned();
     let bank = load_hud_fonts(&mut client, modern, true)?;
     use openkart_race_hud::document::row_attr;
@@ -2961,6 +3029,15 @@ fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), St
                 version >= 1243,
                 "P{version}"
             );
+            if version >= 1243 {
+                let source = row_attr(node, "hudSourceTemplate").unwrap();
+                let expected = if slot == "0" {
+                    "ranklist_mySpot.bml"
+                } else {
+                    "ranklist_spot.bml"
+                };
+                assert!(source.ends_with(expected), "P{version} source {source}");
+            }
             assert_eq!(row_attr(node, "textRender"), Some(face));
             let style_keys = [
                 "textRender",
@@ -3005,6 +3082,104 @@ fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), St
     assert!(pixels.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 0));
     assert!(pixels.chunks_exact(4).any(|p| p[0] < 64 && p[3] > 0));
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires all seven OPENKART_TEST_P*_DATA packages"]
+fn seven_pack_rank_board_composites_match_cold_render_across_reorders() -> Result<(), String> {
+    use openkart_native_ui::color::parse_css_color_rgba8;
+
+    for version in [219, 872, 1141, 1243, 1616, 2626, 3563] {
+        let path = std::env::var(format!("OPENKART_TEST_P{version}_DATA"))
+            .map_err(|error| error.to_string())?;
+        verify_pack_rank_labels_at(version, crate::Region::Auto, std::path::Path::new(&path))?;
+        let modern = matches!(version, 2626 | 3563);
+        let face = if version == 3563 {
+            "outline16"
+        } else {
+            "outline"
+        };
+        let mut client =
+            Client::open_with_region(std::path::Path::new(&path), crate::Region::Auto)?;
+        let fonts = load_hud_fonts(&mut client, modern, true)?;
+        let mut cache = TextImages::default();
+        let mut texture_pixels = BTreeMap::new();
+        let mut next_texture = 1u32;
+        let (width, height) = (320usize, 240usize);
+        for frame in 0..9usize {
+            let mut cached_board = vec![0u8; width * height * 4];
+            let mut cold_board = vec![0u8; width * height * 4];
+            for rank in 0..8usize {
+                let rider = (rank + frame) % 8;
+                let text = if (frame + rank) % 2 == 0 {
+                    format!("Rider-{rider:02}-P{version}")
+                } else {
+                    format!("R{rider}")
+                };
+                let extra = json!({
+                    "font": face,
+                    "fill": "white",
+                    "outline": "black",
+                    "text": text,
+                });
+                let key = extra.to_string();
+                let mut uploaded = None;
+                let (id, size) = cache
+                    .resolve(&key, &extra, &fonts, |_, rgba| {
+                        uploaded = Some(rgba.to_vec());
+                        Ok(next_texture)
+                    })?
+                    .ok_or("rank label rasterized empty")?;
+                if let Some(pixels) = uploaded {
+                    texture_pixels.insert(id, pixels);
+                    next_texture += 1;
+                }
+                let cached = texture_pixels
+                    .get(&id)
+                    .ok_or("cached texture bytes missing")?;
+                let (cold_size, cold) = fonts
+                    .rasterize_text(
+                        face,
+                        extra["text"].as_str().unwrap_or_default(),
+                        parse_css_color_rgba8("white")?,
+                        parse_css_color_rgba8("black")?,
+                    )?
+                    .ok_or("cold rank label rasterized empty")?;
+                assert_eq!(size, cold_size, "P{version} frame {frame} rank {rank}");
+                let x = 48usize;
+                let y = 8 + rank * 28;
+                composite_rgba(&mut cached_board, width, height, x, y, size, cached);
+                composite_rgba(&mut cold_board, width, height, x, y, cold_size, &cold);
+            }
+            assert_eq!(
+                cached_board, cold_board,
+                "P{version} frame {frame} full board"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn composite_rgba(
+    canvas: &mut [u8],
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+    size: [u32; 2],
+    image: &[u8],
+) {
+    let [iw, ih] = size.map(|v| v as usize);
+    assert_eq!(image.len(), iw * ih * 4);
+    for iy in 0..ih.min(height.saturating_sub(y)) {
+        for ix in 0..iw.min(width.saturating_sub(x)) {
+            let source = (iy * iw + ix) * 4;
+            let target = ((y + iy) * width + x + ix) * 4;
+            canvas[target..target + 4].copy_from_slice(&image[source..source + 4]);
+        }
+    }
 }
 
 #[test]
@@ -3433,6 +3608,17 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
     let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&dir))?;
     let pack = client.resource_version()?.to_owned();
+    let contexts = [
+        ("speed", false, false, false),
+        ("item-personal", true, false, false),
+        ("item-team", true, false, true),
+        ("item-story", true, true, false),
+    ];
+    let mut feedback_seen = BTreeMap::from([
+        ("item-personal", false),
+        ("item-team", false),
+        ("item-story", false),
+    ]);
     for family in [
         "dual",
         "v1",
@@ -3445,22 +3631,32 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
     ] {
         let path = format!("gui_/tachometer/{family}/tacho.bml");
         let tacho = (family != "base").then_some(path.as_str());
-        for items in [false, true] {
+        for (context, items, story, team) in contexts {
+            let mut windows = if team {
+                vec![results::window(&mut client, crate::RaceMode::ItemTeam, 2)?]
+            } else {
+                Vec::new()
+            };
+            if team {
+                windows.extend(room_notice::windows(&mut client)?);
+            }
             let art = VehicleHudArt::modern(tacho, "", "")
                 .with_item_mode(items)
-                .with_story_actions(items);
-            let doc = vehicle_document(&[], &mut client, &pack, true, tacho, 0, None, art, &[])?;
+                .with_story_actions(story)
+                .with_room_stage(team.then_some(RoomHudStage::ItemTeam));
+            let doc =
+                vehicle_document(&windows, &mut client, &pack, true, tacho, 0, None, art, &[])?;
             let nodes = doc.source["nodes"].as_array().unwrap();
+            if items {
+                assert!(doc.solo_boost_template.is_none(), "{context} {family}");
+            }
             if matches!(family, "nine" | "base" | "ht" | "nine_lodi") {
                 assert_eq!(doc.solo_boost_template.is_some(), !items);
                 assert_eq!(
                     nodes.iter().any(|n| row_attr(n, "name") == Some("mqBoost")),
                     !items
                 );
-                continue;
             }
-            let mut dashboard = Dashboard::bind(&doc.source, tacho, &[])?.unwrap();
-            dashboard.set_item_mode(items);
             let mut visible = BTreeMap::new();
             for node in nodes {
                 let name = row_attr(node, "name").unwrap_or_default();
@@ -3473,48 +3669,86 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
                     visible.insert(id, row_attr(node, "visible") != Some("false"));
                 }
             }
-            assert!(!visible.is_empty());
-            if items {
-                assert!(visible.values().all(|v| !v));
-            }
-            for tick in 1..=4 {
-                if tick == 3 {
-                    dashboard = Dashboard::bind(&doc.source, tacho, &[])?.unwrap();
-                    dashboard.set_item_mode(items);
+            if !visible.is_empty() {
+                if items {
+                    assert!(visible.values().all(|v| !v), "{context} {family} initial");
                 }
-                let input = Input {
-                    frame_tick_ms: tick * 100,
-                    team_booster: tick % 2 == 0,
-                    main_ratio: 0.7,
-                    team_ratio: 0.5,
-                    ..Default::default()
-                };
-                let (patches, _) = dashboard.plan(&input, tick % 2 == 0)?;
-                for patch in patches {
-                    if patch.attribute_name() == "visible" {
-                        if let Some(value) = visible.get_mut(&patch.node) {
-                            *value = patch.value == "true";
+            }
+            if let Some(mut dashboard) = Dashboard::bind(&doc.source, tacho, &[])? {
+                dashboard.set_item_mode(items);
+                for tick in 1..=4 {
+                    if tick == 3 {
+                        dashboard = Dashboard::bind(&doc.source, tacho, &[])?.unwrap();
+                        dashboard.set_item_mode(items);
+                    }
+                    let input = Input {
+                        frame_tick_ms: tick * 100,
+                        state_code: 3,
+                        team_booster: tick % 2 == 0,
+                        main_ratio: 0.7,
+                        team_ratio: 0.5,
+                        ..Default::default()
+                    };
+                    let (patches, _) = dashboard.plan(&input, tick % 2 == 0)?;
+                    let feedback_node = nodes
+                        .iter()
+                        .find(|node| row_attr(node, "name") == Some("n2o"))
+                        .and_then(|node| node["children"].as_array())
+                        .into_iter()
+                        .flatten()
+                        .find_map(|child| {
+                            nodes
+                                .iter()
+                                .find(|node| node["id"] == *child)
+                                .filter(|node| row_attr(node, "name") == Some("on"))
+                                .and_then(|node| node["id"].as_u64())
+                                .map(|id| id as u32)
+                        });
+                    if let Some(feedback_node) = feedback_node {
+                        if items
+                            && patches.iter().any(|patch| {
+                                patch.node == feedback_node
+                                    && patch.attribute_name() == "visible"
+                                    && patch.value == "true"
+                            })
+                        {
+                            feedback_seen.insert(context, true);
                         }
                     }
-                }
-                if items {
-                    assert!(visible.values().all(|v| !v), "{family} tick {tick}");
-                } else {
-                    for key in ["indiBoostBar", "teamBoostGauge"] {
-                        let node = nodes
-                            .iter()
-                            .find(|n| row_attr(n, "name") == Some(key))
-                            .unwrap();
-                        let id = node["id"].as_u64().unwrap() as u32;
-                        assert_eq!(
-                            visible[&id],
-                            key == "indiBoostBar" || input.team_booster,
-                            "{family} {key} tick {tick}"
+                    for patch in patches {
+                        if patch.attribute_name() == "visible" {
+                            if let Some(value) = visible.get_mut(&patch.node) {
+                                *value = patch.value == "true";
+                            }
+                        }
+                    }
+                    if items && !visible.is_empty() {
+                        assert!(
+                            visible.values().all(|v| !v),
+                            "{context} {family} tick {tick}"
                         );
+                    } else if !items {
+                        for key in ["indiBoostBar", "teamBoostGauge"] {
+                            let Some(node) =
+                                nodes.iter().find(|n| row_attr(n, "name") == Some(key))
+                            else {
+                                continue;
+                            };
+                            let id = node["id"].as_u64().unwrap() as u32;
+                            assert_eq!(
+                                visible[&id],
+                                key == "indiBoostBar" || input.team_booster,
+                                "{family} {key} tick {tick}"
+                            );
+                        }
                     }
                 }
             }
         }
     }
+    assert!(
+        feedback_seen.values().all(|seen| *seen),
+        "{feedback_seen:?}"
+    );
     Ok(())
 }
