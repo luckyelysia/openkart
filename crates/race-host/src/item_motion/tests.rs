@@ -257,6 +257,158 @@ fn pack_fly_hit_recovery_uses_the_attack_or_attached_bomb() -> Result<(), String
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_landing_windows_follow_the_receiver_and_the_actual_hit() -> Result<(), String> {
+    use crate::item_media::RaceItems;
+    use openkart_simulation::race_driver::EXTENDED_RECOVERY;
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let mut bank = RaceItems::field(
+        &mut client,
+        "village_R01",
+        "dragonSaberX",
+        1,
+        &[[1e5; 3]],
+        false,
+    )?;
+    let cases = [
+        (WaterFly, 4, 1000, 0, [false, true, true]),
+        (Rocket, 7, 1500, 0, [true, true, true]),
+        (WaterBomb, 9, 2000, 0, [false, true, true]),
+        (PrisonBomb, 47, 2000, 0, [false, true, true]),
+        (SnowWaterFly, 118, 1500, 0, [false, false, true]),
+        (InfectedWaterFly, 119, 1000, 2000, [false, false, true]),
+        (WaterbombFly, 121, 1000, 0, [false, false, true]),
+    ];
+    bank.load_items(
+        &mut client,
+        cases
+            .iter()
+            .map(|(item, ..)| item.name().to_owned())
+            .collect(),
+    )?;
+    assert_eq!(WaterbombFly.slot_id(), 120);
+    for (item, id, motion, after, allowed) in cases {
+        let life = bank.rules.defs[item.name()].affect_ms;
+        let ItemReaction::Hit {
+            life_ms,
+            recovery: Some((window, grades)),
+            ..
+        } = bank.motion.command(item, "hit", 5000, life)
+        else {
+            panic!("missing landing rule for {item:?}");
+        };
+        assert_eq!(
+            (item.hit_id(), life_ms, window),
+            (id, motion, after),
+            "{item:?}"
+        );
+        for (grade, expected) in allowed.into_iter().enumerate() {
+            let mut values = [0.; 512];
+            values[EXTENDED_RECOVERY] = grade as f64;
+            assert_eq!(grades.accepts(&values), expected, "{item:?} grade {grade}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_water_angel_rolls_choose_motion_and_keep_the_effect_after_release() -> Result<(), String> {
+    use crate::item_media::{Purpose, RaceItems};
+    use openkart_rules::race_items::{
+        test_fixtures::{field, fixed_destination},
+        ItemState,
+    };
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    for (kart, chance) in [(363, 40), (64, 100)] {
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![kart, 1, 1],
+            &[[1e5; 3]],
+            false,
+            Purpose::Story,
+        )?;
+        bank.load_items(
+            &mut client,
+            vec![
+                Item::WaterBomb.name().into(),
+                Item::PrisonBomb.name().into(),
+            ],
+        )?;
+        assert_eq!(bank.rules.bonuses[&kart].chance["waterAngel"], chance);
+        // Both inventory uses draw once on launch. Only the ordinary bomb
+        // then draws for resistance before the Water Angel percentile.
+        let draw = |s: u32| s.wrapping_mul(1664525).wrapping_add(1013904223);
+        for (item, seeds) in [
+            (Item::WaterBomb, [89, 15, 106, 14]),
+            (Item::PrisonBomb, [314, 9, 299, 255]),
+        ] {
+            for (seed, roll) in seeds.into_iter().zip([75, 9, 39, 40]) {
+                let mut cars = field();
+                cars[2].active = false;
+                let mut game = ItemState::new(3, 1, seed);
+                game.cars[1].slot = Some(item);
+                cars[1].pressed = true;
+                game.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+                let launched = draw(seed);
+                assert_eq!(game.rng, launched);
+                cars[1].pressed = false;
+                game.tick(&bank.rules, &cars, 1008, 63, 0, fixed_destination)?;
+                let expected = if item == Item::WaterBomb {
+                    draw(draw(launched))
+                } else {
+                    draw(launched)
+                };
+                assert_eq!(game.rng, expected);
+                assert_eq!((u64::from(expected) * 100 >> 32) as u32, roll);
+                let angel = roll < chance;
+                let phase = if angel { "escape" } else { "hit" };
+                let hit = game
+                    .casts
+                    .iter()
+                    .find(|c| c.target == 0 && c.is_anchored_hit())
+                    .unwrap();
+                assert_eq!(hit.phase, phase, "{kart} {item:?} {roll}");
+                let ItemReaction::Hit {
+                    life_ms, escape, ..
+                } = bank
+                    .motion
+                    .command(item, hit.phase, game.now, hit.end - game.now)
+                else {
+                    panic!("missing hit for {item:?}");
+                };
+                assert_eq!(life_ms, if angel { 600 } else { 2000 });
+                assert_eq!(escape, (!angel).then_some(WaterEscape::Bomb));
+                for age in [599, 600, 1999, 2000] {
+                    let now = 1008 + age;
+                    game.tick(
+                        &bank.rules,
+                        &cars,
+                        now,
+                        (now / 16).into(),
+                        0,
+                        fixed_destination,
+                    )?;
+                    assert_eq!(game.cars[0].hit_until != 0, age < life_ms);
+                    let view = game.presentation();
+                    let visible = view
+                        .active
+                        .iter()
+                        .any(|v| v.item == item && v.target == 0 && v.phase == phase);
+                    assert_eq!(visible, age < 2000, "{item:?} {kart} {roll} age {age}");
+                    assert_eq!(game.rng, expected);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn bomb_landing_windows_use_the_command_durations() {
     use openkart_simulation::race_driver::Recovery;
 

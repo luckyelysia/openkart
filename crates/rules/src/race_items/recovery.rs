@@ -163,6 +163,34 @@ fn landing_boost_preserves_duration_and_vehicle_gates() {
 }
 
 #[test]
+fn full_hits_select_the_receivers_landing_window() {
+    use openkart_simulation::race_driver::{EXTENDED_RECOVERY, HIT_RECOVERY_PROFILE};
+    use HitRecoveryProfile::*;
+
+    // A newer chassis can retain More while running an earlier driving profile.
+    for (profile, grade, allowed) in [
+        (Late, 0., &[7][..]),
+        (Late, 1., &[4, 7, 9, 47]),
+        (Late, 2., &[4, 7, 9, 47, 118, 119, 121]),
+        (Early, 0., &[7]),
+        (Early, 2., &[7]),
+        (EarlyExtended, 1., &[4, 7, 9]),
+        (Mid, 0., &[7]),
+        (Mid, 2., &[7]),
+        (MidExtended, 1., &[4, 7, 9]),
+    ] {
+        let mut values = [0.; 512];
+        values[HIT_RECOVERY_PROFILE] = profile as u8 as f64;
+        values[EXTENDED_RECOVERY] = grade;
+        for id in [4, 7, 9, 47, 118, 119, 120, 121] {
+            let accepts = landing_boost(id, Some(0)).is_some_and(|(_, g)| g.accepts(&values));
+            assert_eq!(accepts, allowed.contains(&id), "{profile:?} {grade} {id}");
+            assert_eq!(landing_boost(id, None), None, "missing row for {id}");
+        }
+    }
+}
+
+#[test]
 fn fly_variants_require_the_late_more_grade_on_the_actual_hit() {
     use super::Item;
     let grades = RecoveryGrades {

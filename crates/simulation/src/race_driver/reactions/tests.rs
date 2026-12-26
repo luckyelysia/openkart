@@ -52,6 +52,13 @@ fn check_hit_recovery(
         d.put(kart_word::GROUNDED, &[1.]).unwrap();
         d.map_handlers(3002., false).unwrap();
         assert_eq!(d.flag(Flag::ItemRecoveryBoost).unwrap(), expected);
+        if expected {
+            let remaining = RuntimeField::StateRemainingMs.word();
+            assert_eq!(d.values(remaining, 1).unwrap()[0], 1000.);
+            d.set_flag(Flag::ItemRecoveryBoost, false).unwrap();
+            d.map_handlers(3003., false).unwrap();
+            assert!(!d.flag(Flag::ItemRecoveryBoost).unwrap());
+        }
     });
 }
 #[test]
@@ -118,6 +125,68 @@ fn bomb_recovery_extended() {
 #[test]
 fn bomb_recovery_more() {
     check_hit_recovery(2., HitRecoveryProfile::Late, SPECIAL, true);
+}
+
+#[test]
+fn manual_and_natural_water_release_keep_the_same_single_boost_gate() {
+    driver_test(|d| {
+        let mut at = 5000;
+        for (id, duration, presses, delay, required) in [
+            (4, 1000, 7, 500, 1),
+            (9, 2000, 11, 1000, 1),
+            (47, 2000, 11, 1000, 1),
+            (118, 1500, 7, 750, 2),
+            (119, 1000, 7, 500, 2),
+            (121, 1000, 11, 750, 2),
+        ] {
+            for grade in 0..=2 {
+                d.put(crate::race_driver::EXTENDED_RECOVERY, &[f64::from(grade)])
+                    .unwrap();
+                for count in [presses - 1, presses] {
+                    let hit = ItemReaction::Hit {
+                        at,
+                        life_ms: duration,
+                        motion: None,
+                        spin: false,
+                        escape: WaterEscape::for_item(id),
+                        recovery: Some((
+                            if id == 119 { 2000 } else { 0 },
+                            RecoveryGrades {
+                                early: None,
+                                mid: None,
+                                late: Some(required),
+                            },
+                        )),
+                    };
+                    assert!(d.item_reaction(hit).unwrap().is_some());
+                    for i in 0..count {
+                        d.map_press(i % 2, f64::from(at + i));
+                    }
+                    let release = f64::from(at + if count == presses { delay } else { duration });
+                    d.map_press(2, release - 1.);
+                    d.put(kart_word::THROTTLE, &[1.]).unwrap();
+                    d.map_handlers(release - 1., false).unwrap();
+                    assert!(d.item_stunned(), "{id} after {count} presses");
+                    d.map_handlers(release, false).unwrap();
+                    assert!(!d.item_stunned(), "{id} after {count} presses");
+                    assert_eq!(d.driver.reactions.recovery.active(), grade >= required);
+                    d.put(kart_word::GROUNDED, &[1.]).unwrap();
+                    d.map_handlers(release + 10., false).unwrap();
+                    assert_eq!(
+                        d.flag(Flag::ItemRecoveryBoost).unwrap(),
+                        grade >= required,
+                        "{id} grade {grade} after {count} presses"
+                    );
+                    // Clear only the output. Held throttle must not request a second boost.
+                    d.set_flag(Flag::ItemRecoveryBoost, false).unwrap();
+                    d.map_handlers(release + 11., false).unwrap();
+                    assert!(!d.flag(Flag::ItemRecoveryBoost).unwrap());
+                    assert!(!d.driver.reactions.recovery.active());
+                    at += 5000;
+                }
+            }
+        }
+    });
 }
 
 #[test]
