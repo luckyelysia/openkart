@@ -49,6 +49,129 @@ fn item_field(
     (field, frames)
 }
 
+#[cfg(feature = "desktop")]
+fn lightning_roster(ids: &[u64]) -> Roster {
+    use crate::host::inputs::{Entry, VehicleId};
+    Roster::new(
+        RACE,
+        ids.iter()
+            .enumerate()
+            .map(|(i, &id)| Entry {
+                slot: i as u8,
+                participant: ParticipantId(i as u64 + 1),
+                vehicle: VehicleId(id),
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn grid_lightning_hits_the_hud_leader_on_the_course() -> Result<(), String> {
+    use crate::host::hud::ParticipantProgress;
+    let mut race = load("village_R01")?;
+    for ids in [[12, 41], [41, 12]] {
+        let roster = lightning_roster(&ids);
+        let mut world = race.world_session(roster.clone(), POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for _ in 0..210 {
+            world.advance(&[])?;
+        }
+        let owner = ids.iter().position(|&id| id == 12).unwrap();
+        world.items.as_mut().unwrap().cars[owner].slot = Some(Item::Thunderbolt);
+        let position = world.grid.frames()[0].position;
+        for i in 0..2 {
+            world.grid.contact_fixture(i, position, [0.; 3])?;
+        }
+        let mut frames = world.advance(&[tap(210, owner as u64 + 1)])?.to_vec();
+        assert_eq!(frames[0].grid_progress(), frames[1].grid_progress());
+        crate::session::feed::bind_vehicle_ids(&mut frames, &roster);
+        let ranks = ParticipantProgress::grid_ranks(&frames, 0, None, [false; 8]);
+        let leader = ranks.iter().position(|&r| r == Some(1)).unwrap();
+        assert_eq!(ids[leader], 41);
+        let mut target = None;
+        for _ in 0..200 {
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            if let Some(hit) = state
+                .events
+                .iter()
+                .find(|e| e.item == Item::Thunderbolt && e.outcome == Outcome::Hit)
+            {
+                target = Some(hit.target as usize);
+                break;
+            }
+        }
+        assert_eq!(target, Some(leader));
+        assert!(world.items().unwrap().cars[leader].hit_until > u64::from(world.steps()));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn lightning_hits_the_hud_leader_across_grid_and_camera_swaps() -> Result<(), String> {
+    use super::super::items::{advance, ItemState};
+    use crate::host::hud::ParticipantProgress;
+    use openkart_rules::race_items::test_fixtures::{racer, test_rules, NoCourse};
+
+    for ids in [[12, 41, 7], [41, 12, 7]] {
+        let roster = lightning_roster(&ids);
+        for (distance, leader) in [
+            (1., 41),
+            (1.0_f64.next_up(), 41),
+            (f64::from(1.0_f32.next_up()), 12),
+        ] {
+            let mut bank = test_rules(Item::Thunderbolt);
+            let def = bank.defs.get_mut(Item::Thunderbolt.name()).unwrap();
+            def.use_ms = 500;
+            def.duration
+                .extend([("warn", 1000), ("pre", 600), ("special", 1000)]);
+            let mut cars = [racer(0, 1.), racer(1, 1.), racer(2, 0.)];
+            cars[ids.iter().position(|&id| id == 12).unwrap()].distance = distance;
+            let (field, frames) = item_field(bank, &cars);
+            let mut state =
+                ItemState::for_grid(roster.entries().iter().map(|e| e.vehicle.0), 0, field.seed);
+            let owner = ids.iter().position(|&id| id != leader).unwrap();
+            state.cars[owner].slot = Some(Item::Thunderbolt);
+            for step in [1, 101] {
+                advance(
+                    &mut state,
+                    &field,
+                    &roster,
+                    &[tap(step, 1), tap(step, 2), tap(step, 3)],
+                    &frames,
+                    [true; 8],
+                    0,
+                    [false; 8],
+                    &mut NoCourse,
+                )?;
+            }
+            let hits = state
+                .events
+                .iter()
+                .filter(|e| e.outcome == Outcome::Hit)
+                .map(|e| ids[e.target as usize])
+                .collect::<Vec<_>>();
+            assert_eq!(hits, [leader]);
+            for focus in 0..frames.len() {
+                let mut projected = frames;
+                crate::session::feed::bind_vehicle_ids(&mut projected, &roster);
+                projected[..=focus].rotate_right(1);
+                let ranks = ParticipantProgress::grid_ranks(&projected, focus, None, [false; 8]);
+                let first = ranks.iter().position(|&r| r == Some(1)).unwrap();
+                assert_eq!(
+                    ids[first], hits[0],
+                    "HUD vs hit, ids={ids:?}, focus={focus}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn room_escape_unlocks_before_the_next_tap() -> Result<(), String> {
     use super::super::items::advance;

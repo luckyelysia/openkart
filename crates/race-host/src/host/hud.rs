@@ -29,6 +29,7 @@ use openkart_race_hud::{
     DisplayLayout, HudGroup, HudInput, HudStyle, RaceHud, Rect,
 };
 use openkart_resources::{binary_xml, text_xml_root, Reader};
+use openkart_rules::race_items::GridStanding;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -220,6 +221,7 @@ pub(crate) struct ParticipantProgress {
     pub(crate) scanned: Vec<Vec<f64>>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     rows: Vec<ProgressRow>,
+    grid: Option<Vec<GridStanding>>,
     markers: Vec<Option<MarkerPose>>,
     observed_marker: Option<MarkerPose>,
     observed_lap: Option<u32>,
@@ -261,6 +263,7 @@ impl ParticipantProgress {
             scanned: vec![],
             slot_lock: None,
             rows: Vec::with_capacity(count),
+            grid: None,
             markers: Vec::new(),
             observed_marker: None,
             observed_lap: None,
@@ -288,7 +291,31 @@ impl ParticipantProgress {
         });
         self.markers.push(None);
     }
-    pub(crate) fn driver(&mut self, f: &crate::RolloutFrame, hidden: bool) {
+    /// The camera driver is first in both the frame list and the board.
+    /// Story and recording comparisons have no admitted vehicle identities.
+    pub(crate) fn drivers(
+        &mut self,
+        frames: &[crate::RolloutFrame],
+        hidden: impl Fn(usize) -> bool,
+    ) {
+        if self.rows.is_empty() && !frames.is_empty() {
+            self.grid = frames
+                .iter()
+                .map(|frame| {
+                    Some(GridStanding {
+                        vehicle_id: frame.grid_vehicle_id?,
+                        progress: frame.grid_progress(),
+                        finish_ms: frame.finish_ms,
+                    })
+                })
+                .collect();
+        }
+        for (index, frame) in frames.iter().skip(1).enumerate() {
+            self.driver(frame, hidden(index));
+        }
+    }
+
+    fn driver(&mut self, f: &crate::RolloutFrame, hidden: bool) {
         self.rows.push(ProgressRow {
             distance: f.continuous_distance,
             finish: f.finish_ms,
@@ -343,9 +370,7 @@ impl ParticipantProgress {
             official[..ranks.len()].copy_from_slice(ranks);
             progress.receipt = Some(official);
         }
-        for f in &frames[1..] {
-            progress.driver(f, false);
-        }
+        progress.drivers(frames, |_| false);
         let f = &frames[0];
         let mut places = progress.places(ProgressRow {
             distance: f.continuous_distance,
@@ -370,9 +395,8 @@ impl ParticipantProgress {
     }
 
     fn standings(&self, local: ProgressRow) -> Vec<(ProgressRow, u32)> {
-        // Stable ranking gives recordings their historic advantage on a tie.
-        // Real drivers break ties in grid order, including when the selected
-        // camera belongs to the last driver instead of the first.
+        // Restore grid order for DNF and receipt indices. Recordings precede
+        // their local driver on a tie and never participate in a grid sort.
         let mut rows: Vec<_> = std::iter::once(local)
             .chain(self.rows.iter().copied())
             .map(|r| (r, 0))
@@ -389,6 +413,19 @@ impl ParticipantProgress {
             for (&index, retired) in drivers.iter().zip(self.dnf) {
                 let row = &mut rows[index].0;
                 row.out |= retired && row.finish.is_none();
+            }
+            if let Some(grid) = &self.grid {
+                order.sort_by(|&a, &b| {
+                    rows[a]
+                        .0
+                        .out
+                        .cmp(&rows[b].0.out)
+                        .then_with(|| grid[a].race_order(&grid[b]))
+                });
+                for (rank, index) in order.into_iter().enumerate() {
+                    rows[index].1 = rank as u32 + 1;
+                }
+                return rows;
             }
         }
         let entries: Vec<_> = order
@@ -1220,6 +1257,18 @@ fn retired_grid_slot_drops_out_without_moving_live_names_or_finishers() {
             [None, Some(2), Some(3), Some(1)],
         );
     }
+}
+
+#[test]
+fn projected_grid_uses_full_ids_until_the_finish_receipt_arrives() {
+    let grid = [12, 1_u64 << 32].map(|id| crate::RolloutFrame {
+        grid_vehicle_id: Some(id),
+        finish_ms: Some(900.),
+        ..Default::default()
+    });
+    let ranks = |receipt| ParticipantProgress::grid_ranks(&grid, 0, receipt, [false; 8]);
+    assert_eq!(ranks(None), [Some(2), Some(1)]);
+    assert_eq!(ranks(Some(&[Some(1), Some(2)])), [Some(1), Some(2)]);
 }
 
 #[test]

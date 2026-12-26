@@ -768,8 +768,8 @@ pub struct TrapSite {
 /// Route destinations and trap sites use native item coordinates.
 /// None keeps the scenario fallback. An empty list means all road rays missed.
 pub trait ItemCourse {
-    /// Complete progress records in racer order, when the course has them.
-    /// A continuous distance alone cannot recover the two integer keys.
+    /// Comparison keys in racer order. Distance-only courses can use
+    /// GridStanding::distance_progress to tie the unavailable integer keys.
     fn progress_keys(&self) -> Option<[ProgressKeys; 8]> {
         None
     }

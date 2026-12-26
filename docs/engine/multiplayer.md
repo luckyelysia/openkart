@@ -185,9 +185,9 @@ input log and test report.
 
 ### Match agreement
 
-Direct streams and datagrams use `[3,race_id,payload]`. Version 3 carries
-the per-step reconnect mask in `Applied`. Older predictors would retire a
-reloading driver early, so all peers must upgrade together. The `.okr`
+Direct streams and datagrams use `[4,race_id,payload]`. Version 4 adds the
+host countdown and optional settlement details. `Applied` retains the per-step
+reconnect mask introduced in version 3. All peers must upgrade together. The `.okr`
 recording format and in-memory input log stay at version 2. Use the current
 verifier for recordings containing reconnect masks. Use the matching older
 build to read version 1 recordings or settlement journals. No migration runs
@@ -216,9 +216,12 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Item revision 46 compares grid progress at single precision for automatic
-targeting when only continuous distance is available. The higher vehicle ID
-wins a tie. Lightning hits and blocks keep their original deadlines even if
+Item revision 46 and the live grid HUD use the same ordering for automatic
+targeting and displayed places. The sources of the two integer progress keys
+remain UNKNOWN. With only continuous distance, both keys tie and distance is
+compared at single precision. The higher vehicle ID wins equal progress or
+equal finish times. Verified results take precedence on the final board.
+Lightning hits and blocks keep their original deadlines even if
 an update skips the start of the effect.
 
 Drivers, spectators and recordings must use matching rules.

@@ -56,7 +56,7 @@ pub fn arrange<E>(
     Ok(patches)
 }
 
-/// Original stable lap/distance ordering. Input order is the explicit tie breaker.
+/// Stable lap/distance ordering for comparisons without grid identities.
 pub fn rank_rows(rows: &[(u32, f64, f64)]) -> Vec<(u32, f64, u32)> {
     rank_rows_with_tie_priority(rows, false)
 }
@@ -308,7 +308,8 @@ impl Board {
             };
             observation.participants.len()
         ];
-        for (slot, _, rank) in rank_rows_with_tie_priority(&entries, observation.opponents_win_ties) {
+        for (slot, _, rank) in rank_rows_with_tie_priority(&entries, observation.opponents_win_ties)
+        {
             let index = slot as usize;
             rows[index].rank = f64::from(rank);
             rows[index].finished = observation.participants[index].finished;
@@ -325,9 +326,30 @@ impl Board {
                 };
             }
         }
-        let finish_only = observation.finish_only
-            || observation.participants.first().is_some_and(|row| row.finished);
-        let finished = observation.participants.iter().filter(|row| row.finished).count();
+        self.plan_ranked(
+            layout,
+            &rows,
+            observation.finish_only,
+            layout_time_ms,
+            refresh,
+        )
+    }
+
+    /// Paint the host's resolved standings in binding order. Live ranks
+    /// include vehicle-ID ties and verified results and must not be re-sorted.
+    pub fn plan_ranked(
+        &self,
+        layout: &mut BoardLayout,
+        rows: &[Row],
+        finish_only: bool,
+        layout_time_ms: f64,
+        refresh: bool,
+    ) -> Result<BoardFrame, String> {
+        if rows.is_empty() || rows.len() != self.rows.len() {
+            return Err("Rank rows must match the bound roster".into());
+        }
+        let finish_only = finish_only || rows[0].finished;
+        let finished = rows.iter().filter(|row| row.finished).count();
         if layout.last_tick.is_none_or(|previous| {
             // A live list changes order even when its rows use icons instead of digits.
             layout.finish_only != finish_only
@@ -345,7 +367,7 @@ impl Board {
                 )
         }) {
             layout.y.resize(rows.len(), 0.);
-            for (slot, _, y) in arrange(&rows, finish_only, self.gap, |slot| {
+            for (slot, _, y) in arrange(rows, finish_only, self.gap, |slot| {
                 Ok::<_, String>(self.rows[slot].height)
             })? {
                 layout.y[slot] = y;
@@ -495,7 +517,8 @@ mod board_tests {
                 {"id":"retired", "row":3, "height":20.0, "rank":13}
             ],
             "gap": 2.0
-        })).unwrap();
+        }))
+        .unwrap();
         let observation: Observation = serde_json::from_value(serde_json::json!({
             "timeMs": 1000.0,
             "opponentsWinTies": true,
@@ -504,25 +527,34 @@ mod board_tests {
                 {"id":"opponent", "distance":50.0, "finished":false},
                 {"id":"retired", "distance":10.0, "finished":false, "out":true}
             ]
-        })).unwrap();
-        let frame = board.plan(
-            &mut BoardLayout::default(),
-            &observation,
-            1000.0,
-            1000.0,
-            false,
-        ).unwrap();
+        }))
+        .unwrap();
+        let frame = board
+            .plan(
+                &mut BoardLayout::default(),
+                &observation,
+                1000.0,
+                1000.0,
+                false,
+            )
+            .unwrap();
         assert_eq!(frame.local_rank, 2);
         assert_eq!(
-            frame.patches.iter()
+            frame
+                .patches
+                .iter()
                 .filter(|patch| patch.kind == AttributeKind::Visible && patch.value == "false")
-                .map(|patch| patch.node).collect::<Vec<_>>(),
+                .map(|patch| patch.node)
+                .collect::<Vec<_>>(),
             vec![3]
         );
         assert_eq!(
-            frame.patches.iter()
+            frame
+                .patches
+                .iter()
                 .filter(|patch| patch.kind == AttributeKind::Visible && patch.value == "true")
-                .map(|patch| patch.node).collect::<Vec<_>>(),
+                .map(|patch| patch.node)
+                .collect::<Vec<_>>(),
             vec![1, 2]
         );
     }
@@ -535,30 +567,38 @@ mod board_tests {
                 {"id":"opponent", "row":2, "height":20.0, "rank":12, "name":22, "nameText":"Ghost"}
             ],
             "gap": 2.0
-        })).unwrap();
+        }))
+        .unwrap();
         let observation: Observation = serde_json::from_value(serde_json::json!({
             "timeMs": 1000.0,
             "participants": [
                 {"id":"local", "distance":50.0, "finished":true},
                 {"id":"opponent", "distance":60.0, "finished":false}
             ]
-        })).unwrap();
-        let frame = board.plan(
-            &mut BoardLayout::default(),
-            &observation,
-            1000.0,
-            1000.0,
-            false,
-        ).unwrap();
+        }))
+        .unwrap();
+        let frame = board
+            .plan(
+                &mut BoardLayout::default(),
+                &observation,
+                1000.0,
+                1000.0,
+                false,
+            )
+            .unwrap();
         assert_eq!(frame.local_rank, 2);
         assert_eq!(
-            frame.patches.iter()
+            frame
+                .patches
+                .iter()
                 .filter(|patch| patch.kind == AttributeKind::Visible)
-                .map(|patch| (patch.node, patch.value.as_str())).collect::<Vec<_>>(),
+                .map(|patch| (patch.node, patch.value.as_str()))
+                .collect::<Vec<_>>(),
             vec![(1, "true"), (2, "false")]
         );
-        assert!(!frame.patches.iter().any(|patch| {
-            patch.node == 21 && patch.kind == AttributeKind::TextColor2
-        }));
+        assert!(!frame
+            .patches
+            .iter()
+            .any(|patch| { patch.node == 21 && patch.kind == AttributeKind::TextColor2 }));
     }
 }

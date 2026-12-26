@@ -23,6 +23,12 @@ pub struct GridStanding {
 }
 
 impl GridStanding {
+    /// The integer keys are UNKNOWN for distance-only samples. Tie both
+    /// rather than inferring either from lap or section counters.
+    pub fn distance_progress(distance: f64) -> ProgressKeys {
+        (0, 0, distance as f32)
+    }
+
     /// Sort leaders first. Exact single-precision ties include signed zero.
     pub fn race_order(&self, other: &Self) -> Ordering {
         let (a, b) = (self.progress, other.progress);
@@ -49,8 +55,10 @@ impl ItemState {
             });
         }
         let row = |i: usize| GridStanding {
-            // Distance-only inputs tie on both unavailable keys.
-            progress: keys.map_or_else(|| (0, 0, field[i].distance as f32), |keys| keys[i]),
+            progress: keys.map_or_else(
+                || GridStanding::distance_progress(field[i].distance),
+                |keys| keys[i],
+            ),
             finish_ms: field[i].finish_ms,
             vehicle_id: self.vehicle_ids[i],
         };

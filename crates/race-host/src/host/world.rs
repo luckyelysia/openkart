@@ -2747,11 +2747,11 @@ impl WorldScene {
         }
         let observer = self.hud.room.observer.is_some();
         // Item rivals and peer frames both retain grid order without the focus.
-        for (index, frame) in peers.iter().enumerate() {
+        progress.drivers(drivers, |index| {
             let hidden = self.item_rivals.get(index).is_some_and(|r| r.hidden);
             // Observers have the field map even when the model is concealed.
-            progress.driver(frame, hidden && !observer);
-        }
+            hidden && !observer
+        });
         if let Some(slot) = self.hud.room.observed_seat() {
             progress.observe(slot, drivers);
         }

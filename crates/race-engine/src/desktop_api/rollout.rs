@@ -68,6 +68,9 @@ pub struct TeamNitroFrame {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RolloutFrame {
+    /// Bound from the admitted roster before rotating the display camera.
+    #[serde(skip)]
+    pub grid_vehicle_id: Option<u64>,
     /// Local presentation only. Never changes a replay or network payload.
     #[serde(skip)]
     pub pose_clock: Option<(u32, f64)>,
@@ -188,6 +191,11 @@ impl HeadlessRaceHost {
 }
 
 impl RolloutFrame {
+    /// Item resolution and the live board sample the same progress.
+    pub fn grid_progress(&self) -> openkart_rules::race_items::ProgressKeys {
+        openkart_rules::race_items::GridStanding::distance_progress(self.continuous_distance)
+    }
+
     pub(crate) fn projected_fx(&self) -> (DriftTimeline, (DriftPose, DriftSurface)) {
         let mut v = [0.; 512];
         let mut flags = [0; 36];
@@ -294,6 +302,7 @@ impl RolloutFrame {
         let (drifting, crashes) = physics.driving_events();
         let feedback = physics.driving_feedback();
         Self {
+            grid_vehicle_id: None,
             pose_clock: None,
             left_course: physics.left_course(),
             item_booster_ready: feedback.item_booster_ready,
@@ -428,6 +437,7 @@ mod tests {
         let frame = RolloutFrame::default();
         let mut legacy = serde_json::to_value(frame).unwrap();
         let local = RolloutFrame {
+            grid_vehicle_id: Some(u64::MAX),
             pose_clock: Some((7, 112.)),
             drift_surface: Some(DriftSurface {
                 blocked: [true, false],

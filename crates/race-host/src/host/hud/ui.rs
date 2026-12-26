@@ -1398,24 +1398,15 @@ impl UiHud {
             .rank_board
             .as_ref()
             .map(|board| {
-                use openkart_race_hud::rank::{Observation, Participant};
-                let participants = progress
+                let rows: Vec<_> = progress
                     .iter()
-                    .enumerate()
-                    .map(|(slot, (row, rank))| Participant {
-                        id: slot.to_string(),
-                        distance: -f64::from(*rank),
+                    .map(|(row, rank)| openkart_race_hud::rank::Row {
+                        rank: f64::from(*rank),
                         finished: row.finish.is_some(),
                         out: row.out,
                     })
                     .collect();
-                let sample = Observation {
-                    time_ms: time,
-                    participants,
-                    opponents_win_ties: true,
-                    finish_only: false,
-                };
-                board.plan(&mut self.rank_layout, &sample, time, time, false)
+                board.plan_ranked(&mut self.rank_layout, &rows, false, time, false)
             })
             .transpose()?;
         let input = HudInput {
@@ -3230,7 +3221,7 @@ fn exercise_live_rows(
     fonts: &FontBank,
 ) -> Result<(), String> {
     use openkart_native_ui::tree;
-    use openkart_race_hud::rank::{BoardLayout, Observation, Participant};
+    use openkart_race_hud::rank::{BoardLayout, Row};
     let mut world = bevy_ecs::world::World::new();
     let tree_id = tree::create(&mut world, &doc.source.to_string())?;
     let [w, h] = doc.logical_size;
@@ -3258,20 +3249,27 @@ fn exercise_live_rows(
     let mut values = HudNodeValues::default();
     for tick in 0..=8 {
         let time = tick as f64 * 16.;
-        let observation = Observation {
-            time_ms: time,
-            finish_only: false,
-            opponents_win_ties: false,
-            participants: (0..8)
-                .map(|slot| Participant {
-                    id: slot.to_string(),
-                    distance: (8 - (slot + tick) % 8) as f64,
-                    finished: false,
-                    out: false,
-                })
-                .collect(),
-        };
-        let frame = board.plan(&mut layout, &observation, time, time, false)?;
+        // On the first overtake all distances tie. The last vehicle has
+        // the highest ID and should move to the top on every HUD variant.
+        let drivers = std::array::from_fn::<_, 8, _>(|slot| crate::RolloutFrame {
+            grid_vehicle_id: Some((8 - (slot + 1) % 8) as u64),
+            continuous_distance: if tick == 1 {
+                0.
+            } else {
+                (8 - (slot + tick) % 8) as f64
+            },
+            ..Default::default()
+        });
+        let ranks = ParticipantProgress::grid_ranks(&drivers, 0, None, [false; 8]);
+        let rows: Vec<_> = ranks
+            .into_iter()
+            .map(|rank| Row {
+                rank: f64::from(rank.unwrap()),
+                finished: false,
+                out: false,
+            })
+            .collect();
+        let frame = board.plan_ranked(&mut layout, &rows, false, time, false)?;
         assert_eq!(frame.motions.len(), 8);
         patch_rank_board(frame, &sizes, &mut values.pending_attrs);
         values.submit(BTreeMap::new(), None, fonts, |wire| {

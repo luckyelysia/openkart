@@ -15,6 +15,14 @@ pub struct FieldUpdate {
     pub status: FieldStatus,
 }
 
+/// Attach identities while frames are still in the admitted starting order.
+pub(crate) fn bind_vehicle_ids(frames: &mut [RolloutFrame], roster: &crate::host::inputs::Roster) {
+    debug_assert_eq!(frames.len(), roster.entries().len());
+    for (frame, entry) in frames.iter_mut().zip(roster.entries()) {
+        frame.grid_vehicle_id = Some(entry.vehicle.0);
+    }
+}
+
 pub trait RaceFeed: Send + Sync {
     /// Required even for clients without item play. Resolve media before
     /// start, then expose the admitted manifest before the first frame.
@@ -393,6 +401,7 @@ impl Subscription {
         {
             return Err("Invalid field retirement status".into());
         }
+        bind_vehicle_ids(&mut update.frames, &manifest.roster);
         // Resolve the camera before consuming this sample's one-shot sounds.
         // Keep the same cursor across changes, even at the unfocused spot.
         if let Some(observer) = observer {

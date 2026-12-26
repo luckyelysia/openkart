@@ -3,11 +3,14 @@
 use super::*;
 use crate::{engine_frame::Frame, RolloutFrame};
 use bevy::ecs::system::SystemState;
-use openkart_rules::race_items::{geometry, Item, ItemCourse, Point, Racer, TrapSite};
+use openkart_rules::race_items::{
+    geometry, Item, ItemCourse, Point, ProgressKeys, Racer, TrapSite,
+};
 use openkart_simulation::race_driver::{GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
 
 struct ItemSampler<'a, 'w, 's> {
+    frames: &'a [RolloutFrame],
     contact_sources: Option<[u8; 8]>,
     kernel: &'a mut core::KernelParams<'w, 's>,
     primary: core::VehicleBinding,
@@ -15,6 +18,14 @@ struct ItemSampler<'a, 'w, 's> {
 }
 
 impl ItemCourse for ItemSampler<'_, '_, '_> {
+    fn progress_keys(&self) -> Option<[ProgressKeys; 8]> {
+        let mut keys = [ProgressKeys::default(); 8];
+        for (key, frame) in keys.iter_mut().zip(self.frames) {
+            *key = frame.grid_progress();
+        }
+        Some(keys)
+    }
+
     fn contact_sources(&self) -> Option<[u8; 8]> {
         self.contact_sources
     }
@@ -1064,6 +1075,7 @@ impl RaceField {
             events.len() + self.progress.contacts.as_ref().map_or(0, Vec::len),
             stunned,
             &mut ItemSampler {
+                frames: &self.staging,
                 contact_sources,
                 kernel,
                 primary,
