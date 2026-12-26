@@ -91,6 +91,8 @@ pub(crate) struct Results {
     pub age_ms: f64,
     pub pages: ResultPages,
     pub native_pages: bool,
+    pub live_names: bool,
+    pub native_crossing: bool,
     pub podium_positions: [Option<[f64; 2]>; 8],
     pub notice: Option<crate::host::hud::RoomNotice>,
     pub(crate) live_item_leading_team: Option<u8>,
@@ -162,6 +164,16 @@ impl ResultPages {
 }
 
 impl Results {
+    pub(crate) fn bind_presentation(&mut self, pages: bool, names: bool, crossing: bool) {
+        self.native_pages = pages;
+        self.live_names = names;
+        self.native_crossing = crossing;
+    }
+
+    pub(crate) fn crossing_cue(&self) -> Option<bool> {
+        self.first_crossing.filter(|_| self.native_crossing)
+    }
+
     pub const SLIDE_MS: f64 = 250.;
 
     pub(crate) fn observer_view(
@@ -206,6 +218,9 @@ impl Results {
 
     /// Both columns travel their own width. The left column owns advancement.
     pub(crate) fn page(&self) -> Option<(bool, f64)> {
+        if !self.native_pages {
+            return (!self.rows.is_empty()).then_some((false, 0.));
+        }
         self.pages.current(self.age_ms)
     }
 
@@ -471,6 +486,24 @@ mod tests {
             frames.map(|f| f.rider.unwrap().finish_motion),
             [12, 13, 13, 12]
         );
+    }
+
+    #[test]
+    fn ui_fallback_keeps_legacy_dnf_receipt_visible_until_exit() {
+        let mut room = Results::default();
+        assert_eq!(room.page(), None);
+        room.rows = project(
+            &mut [driver(None), driver(Some(1234.))],
+            0,
+            Some(&[None, Some(1)]),
+            None,
+            &["A".into(), "B".into()],
+            None,
+        );
+        assert!(!room.advance(Results::RACE_OVER_MS));
+        assert_eq!(room.page(), Some((false, 0.)));
+        assert!(!room.advance(30000.));
+        assert!(room.page().is_some());
     }
 
     #[test]

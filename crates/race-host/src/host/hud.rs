@@ -193,6 +193,7 @@ struct BoostHud {
 #[derive(Default)]
 pub struct HudRenderer {
     pub(crate) room: crate::desktop::room::Results,
+    room_overlay: crate::desktop::hud::room_overlay::RoomOverlay,
     pub(crate) story_failure_age_ms: Option<u32>,
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
@@ -607,7 +608,11 @@ impl HudRenderer {
     ) -> Result<Option<RoomNoticeAction>, String> {
         let Some(ui) = &self.ui else { return Ok(None) };
         let Some(bindings) = &ui.room_notices else {
-            return Ok(None);
+            return Ok(crate::desktop::hud::room_overlay::hit(
+                ui.layout.physical.map(|n| n as u32),
+                notice,
+                [x, y],
+            ));
         };
         let hit = renderer
             .ui_tree_hit(ui.tree_id, x / ui.layout.ratio, y / ui.layout.ratio, 1)
@@ -625,6 +630,8 @@ impl HudRenderer {
                 let node =
                     |action: Option<RoomNoticeAction>| action.map_or(0, |a| bindings.node(a));
                 ui.room_notice_interaction = [node(hover), node(pressed), 0];
+            } else {
+                self.room_overlay.interaction(hover, pressed);
             }
         }
     }
@@ -664,6 +671,7 @@ impl HudRenderer {
         diagnostics: bool,
         participant_names: &[String],
     ) -> Result<Self, String> {
+        let native_room = dashboard.room_mode.is_some() && client.is_p3563();
         let observer = dashboard.observer;
         let item_mode = dashboard.item_mode;
         let story = dashboard.story.is_some();
@@ -682,7 +690,13 @@ impl HudRenderer {
             ui: Some(ui),
             ..Self::default()
         };
-        hud.room.native_pages = hud.ui.as_ref().is_some_and(|ui| ui.results.is_some());
+        if let Some(ui) = &hud.ui {
+            hud.room.bind_presentation(
+                ui.results.is_some(),
+                ui.podium_names.is_some(),
+                native_room,
+            );
+        }
         let result = (|| -> Result<(), String> {
             let ui = hud.ui.as_ref().unwrap();
             hud.minimap = match minimap_proj {
@@ -795,16 +809,20 @@ impl HudRenderer {
             finish.stage = openkart_race_hud::finish::FinishStage::Racing;
             finish.finish_at_ms.map(|start| ("retire", start))
         });
-        let winner = (self.room.native_pages && self.room.first_crossing == Some(true))
-            .then(|| {
-                let finish = presentation.finish.as_mut()?;
-                if finish.stage != openkart_race_hud::finish::FinishStage::Finish {
-                    return None;
-                }
-                finish.stage = openkart_race_hud::finish::FinishStage::Racing;
-                finish.finish_at_ms.map(|start| ("winner", start))
-            })
-            .flatten();
+        let winner = (self.room.crossing_cue() == Some(true)
+            && self
+                .ui
+                .as_ref()
+                .is_some_and(|ui| ui.lap_action_nodes.contains_key("winner")))
+        .then(|| {
+            let finish = presentation.finish.as_mut()?;
+            if finish.stage != openkart_race_hud::finish::FinishStage::Finish {
+                return None;
+            }
+            finish.stage = openkart_race_hud::finish::FinishStage::Racing;
+            finish.finish_at_ms.map(|start| ("winner", start))
+        })
+        .flatten();
         let mut request_gauge_full = false;
         let gauge_full_revision = obs.gauge_full_after(self.last_gauge_full_revision);
         if let Some(start) = &mut self.classic_start {
@@ -993,6 +1011,22 @@ impl HudRenderer {
         }
     }
 
+    pub(crate) fn emit_room_overlay(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        target: u32,
+        size: [u32; 2],
+        commands: &mut Vec<u32>,
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), RuntimeError> {
+        let notice = self
+            .room
+            .notice
+            .filter(|_| self.ui.as_ref().is_some_and(|ui| ui.room_notices.is_none()));
+        self.room_overlay
+            .emit(renderer, target, size, &self.room, notice, commands, bytes)
+    }
+
     pub(crate) fn emit_tree(
         &self,
         target: u32,
@@ -1022,6 +1056,7 @@ impl HudRenderer {
     }
 
     pub(crate) fn dispose(&mut self, renderer: &mut BevyRenderer) {
+        self.room_overlay.dispose(renderer);
         if let Some(rider) = self.classic_rider.take() {
             let _ = renderer.remove_view(rider.view);
         }

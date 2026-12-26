@@ -409,6 +409,58 @@ struct UiBuild {
     white: Option<u32>,
 }
 
+// Bindings mutate the shared document. Retry from a clean tree after
+// excluding the failed component, never with a half-bound window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum RoomPart {
+    Stage,
+    Names,
+    Results,
+    Notices,
+    TeamBoost,
+}
+
+// Only probe after a failed compilation. A successful prefix followed by
+// a failing prefix identifies the window group that introduced the error.
+// A broken base document must never evict unrelated room components.
+fn room_document_failure(
+    base: usize,
+    groups: &[(RoomPart, usize)],
+    has_stage: bool,
+    mut compiles: impl FnMut(usize, bool) -> bool,
+) -> Option<RoomPart> {
+    if !compiles(base, has_stage) {
+        return (has_stage && compiles(base, false)).then_some(RoomPart::Stage);
+    }
+    groups
+        .iter()
+        .find_map(|&(part, end)| (!compiles(end, has_stage)).then_some(part))
+}
+
+fn with_room_fallback<T>(
+    native: bool,
+    mut build: impl FnMut(&BTreeSet<RoomPart>, &mut Option<RoomPart>) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut disabled = BTreeSet::new();
+    loop {
+        let mut failed = None;
+        let error = match build(&disabled, &mut failed) {
+            Ok(value) => return Ok(value),
+            Err(error) if !native => return Err(error),
+            Err(error) => error,
+        };
+        // Only failures attributed to room resources are recoverable.
+        // Errors from the renderer and the base HUD still reach the host.
+        let Some(part) = failed else {
+            return Err(error);
+        };
+        if !disabled.insert(part) {
+            return Err(error);
+        }
+        eprintln!("Room HUD fallback (disabled {disabled:?}): {error}");
+    }
+}
+
 pub(super) fn load_ui_hud(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
@@ -418,32 +470,37 @@ pub(super) fn load_ui_hud(
     participant_names: &[String],
     diagnostics: bool,
 ) -> Result<UiHud, String> {
-    let mut build = UiBuild::default();
-    let result = build_ui_hud(
-        renderer,
-        client,
-        session,
-        modern_layout,
-        vehicle,
-        participant_names,
-        diagnostics,
-        &mut build,
-    );
-    if result.is_err() {
-        if let Some(image) = build.white {
-            let _ = renderer.port_remove(2, image);
+    let native = client.is_p3563() && vehicle.room_mode.is_some();
+    with_room_fallback(native, |disabled, failed| {
+        let mut build = UiBuild::default();
+        let result = build_ui_hud(
+            renderer,
+            client,
+            session,
+            modern_layout,
+            &vehicle,
+            participant_names,
+            diagnostics,
+            &mut build,
+            disabled,
+            failed,
+        );
+        if result.is_err() {
+            if let Some(image) = build.white {
+                let _ = renderer.port_remove(2, image);
+            }
+            if let Some(tree) = build.tree {
+                let _ = renderer.ui_tree_remove(tree);
+            }
+            // Image and sampler IDs are issued monotonically by this Port.
+            let mut ids: Vec<_> = build.images.into_values().map(|(id, _)| id).collect();
+            ids.sort_unstable();
+            for id in ids.into_iter().rev() {
+                let _ = renderer.port_remove(2, id);
+            }
         }
-        if let Some(tree) = build.tree {
-            let _ = renderer.ui_tree_remove(tree);
-        }
-        // Image and sampler IDs are issued monotonically by this Port.
-        let mut ids: Vec<_> = build.images.into_values().map(|(id, _)| id).collect();
-        ids.sort_unstable();
-        for id in ids.into_iter().rev() {
-            let _ = renderer.port_remove(2, id);
-        }
-    }
-    result
+        result
+    })
 }
 
 fn build_ui_hud(
@@ -451,13 +508,16 @@ fn build_ui_hud(
     client: &mut Client<'_>,
     session: u32,
     modern_layout: bool,
-    vehicle: VehicleDashboard<'_>,
+    vehicle: &VehicleDashboard<'_>,
     participant_names: &[String],
     diagnostics: bool,
     build: &mut UiBuild,
+    disabled: &BTreeSet<RoomPart>,
+    failed: &mut Option<RoomPart>,
 ) -> Result<UiHud, String> {
     let pack = client.resource_version()?.to_owned();
-    let observer = vehicle.observer && client.is_p3563();
+    let enabled = |part| !disabled.contains(&part);
+    let observer = vehicle.observer && client.is_p3563() && enabled(RoomPart::Stage);
     let tachometer = vehicle.path.filter(|_| !observer);
     let roster = vehicle.has_live_peers || vehicle.story.is_some_and(|m| !m.actors.is_empty());
     let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
@@ -468,14 +528,17 @@ fn build_ui_hud(
     } else {
         VehicleHudArt::default()
     };
+    let stage = if observer {
+        Some(RoomHudStage::Observer)
+    } else {
+        final_mode
+            .filter(|_| enabled(RoomPart::Stage))
+            .and_then(room_hud_stage)
+    };
     let art = art
         .with_race_roster(roster)
         .with_story_actions(vehicle.story.is_some())
-        .with_room_stage(if observer {
-            Some(RoomHudStage::Observer)
-        } else {
-            final_mode.and_then(room_hud_stage)
-        })
+        .with_room_stage(stage)
         .with_item_mode(vehicle.item_mode);
     let mut slot_item_ids = available_slot_items(client)?;
     if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {
@@ -485,29 +548,64 @@ fn build_ui_hud(
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
     }
+    let base = windows.len();
+    let mut groups = Vec::new();
     if let Some(mode) = final_mode {
-        windows.push(podium_names::window(client, participant_names.len() + 1)?);
-        windows.push(results::window(client, mode, participant_names.len() + 1)?);
-        windows.extend(room_notice::windows(client)?);
-    }
-    let mut standalone_team_boost = false;
-    if !observer && final_mode == Some(crate::RaceMode::SpeedTeam) {
-        if let Some(window) = team_boost::window(client, tachometer)? {
-            standalone_team_boost = true;
-            windows.push(window);
+        if enabled(RoomPart::Names) {
+            windows.push(
+                podium_names::window(client, participant_names.len() + 1)
+                    .inspect_err(|_| *failed = Some(RoomPart::Names))?,
+            );
+            groups.push((RoomPart::Names, windows.len()));
+        }
+        if enabled(RoomPart::Results) {
+            windows.push(
+                results::window(client, mode, participant_names.len() + 1)
+                    .inspect_err(|_| *failed = Some(RoomPart::Results))?,
+            );
+            groups.push((RoomPart::Results, windows.len()));
+        }
+        if enabled(RoomPart::Notices) {
+            windows.extend(
+                room_notice::windows(client).inspect_err(|_| *failed = Some(RoomPart::Notices))?,
+            );
+            groups.push((RoomPart::Notices, windows.len()));
         }
     }
-    let mut doc = vehicle_document(
-        &windows,
-        client,
-        &pack,
-        modern_layout,
-        tachometer,
-        participant_names.len(),
-        vehicle.nine_faces,
-        art,
-        &slot_item_ids,
-    )?;
+    let mut standalone_team_boost = false;
+    if enabled(RoomPart::TeamBoost) && !observer && final_mode == Some(crate::RaceMode::SpeedTeam) {
+        if let Some(window) = team_boost::window(client, tachometer)
+            .inspect_err(|_| *failed = Some(RoomPart::TeamBoost))?
+        {
+            standalone_team_boost = true;
+            windows.push(window);
+            groups.push((RoomPart::TeamBoost, windows.len()));
+        }
+    }
+    let mut compile = |end: usize, use_stage: bool| {
+        vehicle_document(
+            &windows[..end],
+            client,
+            &pack,
+            modern_layout,
+            tachometer,
+            participant_names.len(),
+            vehicle.nine_faces,
+            if use_stage {
+                art
+            } else {
+                art.with_room_stage(None)
+            },
+            &slot_item_ids,
+        )
+    };
+    let mut doc = compile(windows.len(), stage.is_some()).inspect_err(|_| {
+        if final_mode.is_some() {
+            *failed = room_document_failure(base, &groups, stage.is_some(), |end, use_stage| {
+                compile(end, use_stage).is_ok()
+            });
+        }
+    })?;
     if standalone_team_boost {
         doc.roots.push(team_boost::ROOT.into());
     }
@@ -560,10 +658,14 @@ fn build_ui_hud(
         opening.bind(&mut doc.source, &fonts)?;
         doc.roots.push("gui_/windowTemplate".into());
     }
+    let room_tokens = doc.asset_tokens.len();
     let results = final_mode
+        .filter(|_| enabled(RoomPart::Results))
         .map(|mode| results::Bindings::bind(client, &mut doc, mode, vehicle.kart_items_by_seat))
-        .transpose()?;
+        .transpose()
+        .inspect_err(|_| *failed = Some(RoomPart::Results))?;
     let podium_names = final_mode
+        .filter(|_| enabled(RoomPart::Names))
         .map(|_| {
             podium_names::Bindings::bind(
                 &mut doc,
@@ -573,10 +675,21 @@ fn build_ui_hud(
                 participant_names,
             )
         })
-        .transpose()?;
+        .transpose()
+        .inspect_err(|_| *failed = Some(RoomPart::Names))?;
     let room_notices = final_mode
+        .filter(|_| enabled(RoomPart::Notices))
         .map(|_| room_notice::Bindings::bind(&mut doc, &fonts))
-        .transpose()?;
+        .transpose()
+        .inspect_err(|_| *failed = Some(RoomPart::Notices))?;
+    // Binding adds team badges and dialog button states after the document
+    // classified its sources. Missing decorative art must stay optional at draw time.
+    doc.optional_sources.extend(
+        doc.asset_tokens[room_tokens..]
+            .iter()
+            .map(|token| token.to_ascii_lowercase())
+            .filter(|token| !doc.required_sources.contains_key(token)),
+    );
     let mut observer_nodes = Vec::new();
     let mut rank_team_nodes = Vec::new();
     if show_rows {
@@ -916,7 +1029,8 @@ fn build_ui_hud(
                 &renderer.ui_tree_geometry(tree_id).map_err(msg)?,
             )
         })
-        .transpose()?;
+        .transpose()
+        .inspect_err(|_| *failed = Some(RoomPart::TeamBoost))?;
     hud.slot_definitions = doc.slots;
     hud.slot_style = doc.slot_style;
     let layout = DisplayLayout::from_metrics([1, 1], 1.0, doc.logical_size, true);
@@ -2839,4 +2953,158 @@ fn p2626_retains_minimap_decorations_and_localizes_tab_from_the_pack() {
     assert!(rows
         .iter()
         .any(|row| row_attr(row, "frame") == Some("ShineLine")));
+}
+
+#[test]
+fn ui_fallback_rebuilds_only_missing_room_components() {
+    use RoomPart::*;
+    for missing in [Stage, Names, Notices, Results] {
+        let mut attempts = 0;
+        let remaining = with_room_fallback(true, |disabled, failed| {
+            attempts += 1;
+            if !disabled.contains(&missing) {
+                *failed = Some(missing);
+                return Err("missing template".into());
+            }
+            Ok(disabled.clone())
+        });
+        assert_eq!(remaining, Ok(BTreeSet::from([missing])));
+        assert_eq!(attempts, 2);
+    }
+    let missing_gauge = json!({"nodes": []});
+    let result = with_room_fallback(true, |disabled, failed| {
+        if !disabled.contains(&TeamBoost) {
+            team_boost::Bindings::bind(&missing_gauge, &[])
+                .inspect_err(|_| *failed = Some(TeamBoost))?;
+        }
+        Ok(disabled.clone())
+    });
+    assert_eq!(result, Ok(BTreeSet::from([TeamBoost])));
+    assert_eq!(
+        with_room_fallback(true, |disabled, _| Ok(disabled.len())),
+        Ok(0)
+    );
+    assert!(with_room_fallback::<()>(true, |_, _| Err("base HUD".into())).is_err());
+}
+
+#[test]
+#[ignore = "requires the original P3563 Data directory"]
+fn ui_fallback_missing_result_node_preserves_native_notices() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let pack = client.resource_version()?;
+    let mode = crate::RaceMode::SpeedSolo;
+    let fonts = load_hud_fonts(&mut client, true, true)?;
+    let mut attempts = 0;
+    with_room_fallback(client.is_p3563(), |disabled, failed| {
+        attempts += 1;
+        let results_enabled = !disabled.contains(&RoomPart::Results);
+        let mut windows = Vec::new();
+        if results_enabled {
+            windows.push(results::window(&mut client, mode, 2)?);
+        }
+        windows.extend(room_notice::windows(&mut client)?);
+        let mut doc = vehicle_document(
+            &windows,
+            &mut client,
+            pack,
+            true,
+            Some("gui_/tachometer/dual/tacho.bml"),
+            1,
+            None,
+            VehicleHudArt::default()
+                .with_race_roster(true)
+                .with_room_stage(room_hud_stage(mode)),
+            &[],
+        )?;
+        if results_enabled {
+            doc.source["nodes"].as_array_mut().unwrap().retain(|node| {
+                openkart_race_hud::document::row_attr(node, "name") != Some("final.list")
+            });
+            results::Bindings::bind(&mut client, &mut doc, mode, &[]).inspect_err(|err| {
+                assert!(err.contains("final.list"), "{err}");
+                *failed = Some(RoomPart::Results);
+            })?;
+        }
+        room_notice::Bindings::bind(&mut doc, &fonts)?;
+        assert!(doc.has_rank_rows);
+        Ok(())
+    })?;
+    assert_eq!(attempts, 2);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the original P3563 Data directory"]
+fn ui_fallback_without_mq_game_final_keeps_live_team_cards_and_crossing() -> Result<(), String> {
+    use crate::desktop::room::Results;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let pack = client.resource_version()?;
+    let mode = crate::RaceMode::SpeedTeam;
+    let tacho = Some("gui_/tachometer/dual/tacho.bml");
+    let mut windows = vec![podium_names::window(&mut client, 2)?];
+    windows.extend(room_notice::windows(&mut client)?);
+    let mut doc = vehicle_document(
+        &windows,
+        &mut client,
+        pack,
+        true,
+        tacho,
+        1,
+        None,
+        VehicleHudArt::modern(tacho, "", "")
+            .with_room_stage(room_hud_stage(mode))
+            .with_race_roster(true),
+        &[],
+    )?;
+    let fonts = load_hud_fonts(&mut client, true, true)?;
+    let names = podium_names::Bindings::bind(&mut doc, &fonts, 0, "A", &["B".into()])?;
+    room_notice::Bindings::bind(&mut doc, &fonts)?;
+    assert!(doc.lap_action_nodes.contains_key("winner"));
+    let mut room = Results::default();
+    room.bind_presentation(false, true, client.is_p3563());
+    room.first_crossing = Some(true);
+    assert_eq!((room.live_names, room.crossing_cue()), (true, Some(true)));
+    let mut live = [None; 8];
+    if room.live_names {
+        live[1] = Some([0.5, 0.5]);
+    }
+    let mut patches = HashMap::new();
+    names.patch(
+        &room,
+        &live,
+        &[2; 8],
+        &DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true),
+        &mut patches,
+    );
+    assert!(patches
+        .iter()
+        .any(|((_, key), value)| *key == "displayText" && value == "B"));
+    assert!(patches
+        .iter()
+        .any(|((_, key), value)| *key == "hudTint" && value == "255 84 160 255"));
+    Ok(())
+}
+
+#[test]
+fn ui_fallback_document_errors_only_disable_the_failing_group() {
+    use RoomPart::*;
+    let groups = [(Names, 2), (Results, 3), (Notices, 6), (TeamBoost, 7)];
+    for (part, boundary) in groups {
+        let disabled = with_room_fallback(true, |disabled, failed| {
+            if !disabled.contains(&part) {
+                *failed = room_document_failure(1, &groups, true, |end, _| end < boundary);
+                return Err("missing nested template".into());
+            }
+            Ok(disabled.clone())
+        });
+        assert_eq!(disabled, Ok(BTreeSet::from([part])));
+    }
+    assert_eq!(
+        room_document_failure(1, &groups, true, |_, stage| !stage),
+        Some(Stage)
+    );
+    assert_eq!(room_document_failure(1, &groups, true, |_, _| false), None);
+    assert_eq!(room_document_failure(1, &groups, false, |_, _| false), None);
 }

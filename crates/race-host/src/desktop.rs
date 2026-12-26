@@ -1383,7 +1383,7 @@ impl Desktop {
             return false;
         };
         let room = world.room();
-        if !room.native_pages {
+        if room.observed_seat.is_none() {
             return false;
         }
         if key == KeyCode::Backspace {
@@ -2186,7 +2186,7 @@ impl Desktop {
                     frame.focus = seat;
                     frame.slipstream_charging = feed.status.draft.charging;
                     frame.draft_active = feed.status.draft.hud_active;
-                    frame.room_first_crossing = room.first_crossing.filter(|_| room.native_pages);
+                    frame.room_first_crossing = room.crossing_cue();
                     frame.drifting = feed.drifting;
                     frame.boost_state = obs.booster_state;
                     frame

@@ -25,7 +25,7 @@ pub(super) fn display_layout(
     room: &Results,
 ) -> DisplayLayout {
     let [w, h] = metrics.physical;
-    let size = if room.page().is_none() {
+    let size = if !room.native_pages || room.page().is_none() {
         driving_size
     } else if u64::from(w) * 3 <= u64::from(h) * 4 {
         [1400., 1050.]
@@ -1230,6 +1230,7 @@ fn result_pages_switch_canvas_only_after_race_over_and_refit_on_resize() {
     assert_eq!(fit([1600, 900], &Results::default()), live);
 }
 
+#[cfg(test)]
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String> {
