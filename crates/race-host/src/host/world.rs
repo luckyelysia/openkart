@@ -1209,17 +1209,7 @@ impl WorldScene {
         if receipt.is_some_and(|r| r.len() != frames.len()) || frames.len() != self.live_count + 1 {
             return Err("Invalid projected driver count".into());
         }
-        renderer
-            .map_race_projection(
-                self.view,
-                frames,
-                step,
-                self.hud
-                    .room
-                    .observed_seat
-                    .map(|_| self.hud.room.observer_view(receipt.is_some())),
-            )
-            .map_err(msg)?;
+        self.map_projection(renderer, frames, step, receipt.is_some())?;
         if let Some(ranks) = receipt {
             self.set_receipt(ranks)?;
         }
@@ -1227,6 +1217,36 @@ impl WorldScene {
         projection.clear();
         projection.extend_from_slice(frames);
         self.projected_dnf = dnf;
+        Ok(())
+    }
+
+    fn map_projection(
+        &self,
+        renderer: &mut BevyRenderer,
+        frames: &[crate::RolloutFrame],
+        step: u32,
+        settled: bool,
+    ) -> Result<(), String> {
+        renderer
+            .map_race_projection(
+                self.view,
+                frames,
+                step,
+                self.hud.room.observer.as_ref().map(|o| o.view(settled)),
+            )
+            .map_err(msg)
+    }
+
+    /// Switch the camera on the same sample as the HUD and listener, even
+    /// between packets. Never poll the feed or replay its cues a second time.
+    pub(crate) fn reproject_observer(
+        &self,
+        renderer: &mut BevyRenderer,
+        step: u32,
+    ) -> Result<(), String> {
+        if let Some(frames) = &self.projection {
+            self.map_projection(renderer, frames, step, self.receipt.is_some())?;
+        }
         Ok(())
     }
 
@@ -1275,7 +1295,7 @@ impl WorldScene {
             native_pages: self.hud.room.native_pages,
             live_names: self.hud.room.live_names,
             native_crossing: self.hud.room.native_crossing,
-            observed_seat: self.hud.room.observed_seat.map(|_| 0),
+            observer: self.hud.room.observer.as_ref().map(|_| Default::default()),
             ..Default::default()
         };
         self.rank_teams = [0; 8];
@@ -2139,6 +2159,11 @@ impl WorldScene {
             &boot.section_surfaces,
         )
         .map_err(msg)?;
+        let cameras = if observer {
+            cameras.with_observer_spot(boot.observer_spot)
+        } else {
+            cameras
+        };
         let ready = uploader
             .client
             .find(READY_CAMERA_PATH)?
@@ -2347,7 +2372,7 @@ impl WorldScene {
             .iter_mut()
             .filter_map(|v| v.pet.take().map(|p| p.presentation))
             .collect::<Vec<_>>();
-        hud.room.observed_seat = observer.then_some(0);
+        hud.room.observer = observer.then(Default::default);
         let podium = if hud.room.native_pages || hud.room.live_names {
             // The race scene handle is specific to that view. The result view
             // uses the same immutable graph and bindings with its own clock.
@@ -2626,14 +2651,14 @@ impl WorldScene {
         for &distance in &self.story_distances {
             progress.story_driver(distance);
         }
-        let observer = self.hud.room.observed_seat.is_some();
+        let observer = self.hud.room.observer.is_some();
         // Item rivals and peer frames both retain grid order without the focus.
         for (index, frame) in peers.iter().enumerate() {
             let hidden = self.item_rivals.get(index).is_some_and(|r| r.hidden);
             // Observers have the field map even when the model is concealed.
             progress.driver(frame, hidden && !observer);
         }
-        if let Some(slot) = self.hud.room.observed_seat {
+        if let Some(slot) = self.hud.room.observed_seat() {
             progress.observe(slot, drivers);
         }
         if let (Some((split, hud)), [_, peer]) = (&mut self.split, drivers) {

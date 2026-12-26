@@ -1,6 +1,8 @@
 //! Project the authoritative receipt into the camera's driver order and the result list.
+mod observer;
 use crate::host::hud::ParticipantProgress;
 use crate::{RolloutFrame, TeamScore};
+pub(crate) use observer::Spectator;
 use openkart_race_hud::finish::FinishOutcome;
 
 #[derive(Debug)]
@@ -81,8 +83,7 @@ fn project(
 
 #[derive(Default)]
 pub(crate) struct Results {
-    pub observed_seat: Option<usize>,
-    pub fixed_camera: bool,
+    pub observer: Option<Spectator>,
     pub rows: Vec<Row>,
     pub scores: Vec<TeamScore>,
     pub perfect: Option<bool>,
@@ -176,15 +177,8 @@ impl Results {
 
     pub const SLIDE_MS: f64 = 250.;
 
-    pub(crate) fn observer_view(
-        &self,
-        settled: bool,
-    ) -> openkart_race_hud::presentation::ObserverView {
-        openkart_race_hud::presentation::ObserverView {
-            seat: self.observed_seat.unwrap_or(0),
-            fixed_camera: self.fixed_camera,
-            settled,
-        }
+    pub(crate) fn observed_seat(&self) -> Option<usize> {
+        self.observer.as_ref()?.seat()
     }
 
     const HOLD_MS: f64 = 7000.;

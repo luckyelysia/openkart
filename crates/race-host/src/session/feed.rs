@@ -96,7 +96,7 @@ pub(crate) struct Subscription {
 }
 
 impl Race {
-    /// A spectator starts at the first car and never submits input.
+    /// A spectator keeps the first car as the primary sample and never submits input.
     pub fn follow_field(
         &mut self,
         count: usize,
@@ -337,6 +337,7 @@ impl Subscription {
     pub fn poll(
         &mut self,
         input: &mut super::live::DrivingInput,
+        observer: Option<&mut crate::desktop::room::Spectator>,
     ) -> Result<Option<FieldUpdate>, String> {
         self.submit_controls(input)?;
         let Some(mut update) = self.source.poll()? else {
@@ -391,6 +392,14 @@ impl Subscription {
                 .any(|(frame, retired)| retired && frame.finish_ms.is_some())
         {
             return Err("Invalid field retirement status".into());
+        }
+        // Resolve the camera before consuming this sample's one-shot sounds.
+        // Keep the same cursor across changes, even at the unfocused spot.
+        if let Some(observer) = observer {
+            observer.sample(&update.frames, update.receipt.as_deref(), update.status.dnf);
+            if let Some(bank) = &mut self.items {
+                bank.focus = observer.seat().unwrap_or(usize::MAX);
+            }
         }
         self.last = Some(update.step);
         self.status = std::mem::take(&mut update.status);

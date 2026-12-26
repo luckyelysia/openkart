@@ -572,7 +572,9 @@ The same list goes to drivers and spectators.
 Omit local overrides, including `--era`, `--mode`, `--profile`, `--ghost`,
 `--record`, `--records`, `--records-dir` and `--nickname`. Direct play also rejects
 `--local-player`, `--story`, `--plan`, `--share`, `--headless` and `--screenshot`.
-The race continues while a window is unfocused. Spectators follow the first car.
+The race continues while a window is unfocused. With P3563, spectators start with a view of
+the grid. Use 1–8 to follow a race position, Space to toggle tracking the
+driver, and 0 to return to the grid view. See the [direct race guide](../../crates/direct/README.md).
 
 ### Display settings
 

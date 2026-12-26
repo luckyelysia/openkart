@@ -258,7 +258,7 @@ impl WorldScene {
             window.draw = None
         }
         // The observer stage has no driver's rear-view or attack windows.
-        if self.hud.room.observed_seat.is_some() || focus >= 8 || self.size.iter().any(|&n| n < 2) {
+        if self.hud.room.observer.is_some() || focus >= 8 || self.size.iter().any(|&n| n < 2) {
             return Ok(());
         }
         pip.begin(renderer, obs, focus);

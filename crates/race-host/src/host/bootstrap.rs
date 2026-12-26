@@ -48,6 +48,8 @@ pub struct BootstrappedRace {
     #[cfg(feature = "desktop")]
     pub podium_grid: openkart_resources::affine_math::M,
     #[cfg(feature = "desktop")]
+    pub(crate) observer_spot: [[f64; 3]; 2],
+    #[cfg(feature = "desktop")]
     pub kart_item_id: Option<u16>,
     pub minimap: Option<MinimapProjection>,
     pub driver_options: DriverActorOptions,
@@ -734,7 +736,7 @@ fn raycast_down_road(road_verts: &[f64], ox: f64, oy: f64, oz: f64) -> Option<f6
 }
 
 #[cfg(feature = "desktop")]
-fn podium_basis(
+fn start_basis(
     origin: [f64; 3],
     direction: [f64; 3],
     reverse: bool,
@@ -747,6 +749,18 @@ fn podium_basis(
     let right = route_normalize(cross_f32(forward, [0., 1., 0.]));
     let up = route_normalize(cross_f32(right, forward));
     std::array::from_fn(|i| [right, forward, up, origin][i % 4][i / 4])
+}
+
+/// The fixed spectator view looks back at the grounded track start.
+/// A reversed podium changes the result scene only.
+#[cfg(feature = "desktop")]
+fn observer_spot(start: openkart_resources::affine_math::M) -> [[f64; 3]; 2] {
+    let target = [start[3], start[7], start[11]];
+    let eye = std::array::from_fn(|i| {
+        let ahead = f32_round(target[i] - f32_round(25. * start[4 * i + 1]));
+        f32_round(ahead + f32_round(10. * start[4 * i + 2]))
+    });
+    [eye, target]
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -2665,9 +2679,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     };
     let spawn_position = grid_position(start_slot);
     #[cfg(feature = "desktop")]
-    let podium_grid = {
+    let (podium_grid, observer_spot) = {
         let origin = snap_base().unwrap_or_default();
-        podium_basis(origin, first_forward, route["reversePodium"] == true)
+        let start = start_basis(origin, first_forward, false);
+        let podium = if route["reversePodium"] == true {
+            start_basis(origin, first_forward, true)
+        } else {
+            start
+        };
+        (podium, observer_spot(start))
     };
     #[cfg(feature = "desktop")]
     let grid_lines = if extra_grid.len() == 1 {
@@ -3709,6 +3729,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         #[cfg(feature = "desktop")]
         podium_grid,
         #[cfg(feature = "desktop")]
+        observer_spot,
+        #[cfg(feature = "desktop")]
         kart_item_id: kart_identity.map(|(id, _)| id),
         minimap,
         vehicle_presentation: presentation,
@@ -3864,13 +3886,14 @@ mod tests {
     #[cfg(feature = "desktop")]
     #[test]
     fn reversing_the_podium_preserves_the_projected_base_and_up_axis() {
-        let matrix = |reverse| podium_basis([5., 7., 9.], [0., 0., 1.], reverse);
+        let matrix = |reverse| start_basis([5., 7., 9.], [0., 0., 1.], reverse);
         let a = matrix(false);
         let b = matrix(true);
         for i in 0..12 {
             assert_eq!(a[i], if i % 4 < 2 { -b[i] } else { b[i] });
         }
         assert_eq!([a[3], a[7], a[11]], [5., 7., 9.]);
+        assert_eq!(observer_spot(a), [[5., 17., 34.], [5., 7., 9.]]);
     }
 
     #[cfg(unix)]

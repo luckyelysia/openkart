@@ -1372,40 +1372,8 @@ impl Desktop {
         window.request_redraw();
     }
 
-    fn observer_key(&mut self, key: KeyCode) -> bool {
-        let Some(feed) = self.race.as_ref().and_then(|r| r.feed.as_ref()) else {
-            return false;
-        };
-        if feed.slot.is_some() {
-            return false;
-        }
-        let Some(world) = self.world.as_mut() else {
-            return false;
-        };
-        let room = world.room();
-        if room.observed_seat.is_none() {
-            return false;
-        }
-        if key == KeyCode::Backspace {
-            room.fixed_camera = !room.fixed_camera;
-        } else {
-            let keys = [
-                KeyCode::Digit1,
-                KeyCode::Digit2,
-                KeyCode::Digit3,
-                KeyCode::Digit4,
-                KeyCode::Digit5,
-                KeyCode::Digit6,
-                KeyCode::Digit7,
-                KeyCode::Digit8,
-            ];
-            let Some(index) = keys.iter().take(feed.count).position(|&k| k == key) else {
-                return false;
-            };
-            room.observed_seat = Some(index);
-            room.fixed_camera = false;
-        }
-        true
+    fn spectator(&mut self) -> Option<&mut room::Spectator> {
+        self.world.as_mut()?.room().observer.as_mut()
     }
 
     fn escape_pressed(&mut self, repeat: bool) -> Result<Option<Outcome>, String> {
@@ -1895,12 +1863,10 @@ impl Desktop {
                 }
             } else if self.room_error.is_none() {
                 self.clock.accumulate(elapsed_ms);
-                // Poll consumes the new frame's item cues. Select the listener
-                // first, preserving the serial cursor when the camera changes.
-                if let (Some(slot), Some(items)) = (world.room().observed_seat, &mut feed.items) {
-                    items.focus = slot;
-                }
-                let update = match feed.start().and_then(|_| feed.poll(&mut self.input)) {
+                let update = match feed
+                    .start()
+                    .and_then(|_| feed.poll(&mut self.input, world.room().observer.as_mut()))
+                {
                     Ok(update) => update,
                     Err(error) if self.window.is_some() => {
                         self.input.clear();
@@ -2191,7 +2157,13 @@ impl Desktop {
                     frame.boost_state = obs.booster_state;
                     frame
                 } else {
-                    let view = room.observer_view(self.settlement_complete);
+                    let view = room.observer.as_ref().map_or_else(
+                        || openkart_race_hud::presentation::ObserverView {
+                            settled: self.settlement_complete,
+                            ..Default::default()
+                        },
+                        |o| o.view(self.settlement_complete),
+                    );
                     let driver = match world {
                         Scene::Legacy(scene) => scene.projected_driver(view.seat),
                         Scene::Content(_) => None,
@@ -2486,8 +2458,17 @@ impl ApplicationHandler for Desktop {
                 self.activity(RaceDisplayEvent::VisibilityChanged { visible: !value })
                     .map(|()| None)
             }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                if let Some(observer) = self.spectator() {
+                    observer.modifiers = modifiers.state();
+                }
+                Ok(None)
+            }
             WindowEvent::Focused(focused) => {
                 if !focused {
+                    if let Some(observer) = self.spectator() {
+                        observer.modifiers = Default::default();
+                    }
                     self.reset_room_notice_pointer();
                 }
                 self.activity(RaceDisplayEvent::FocusChanged { focused })
@@ -2662,7 +2643,16 @@ impl ApplicationHandler for Desktop {
                             .then(|| field_result_key(event.state, key))
                             .flatten())
                     }
-                    ElementState::Pressed if !event.repeat && self.observer_key(key) => Ok(None),
+                    ElementState::Pressed
+                        if !event.repeat && self.spectator().is_some_and(|o| o.key(key)) =>
+                    {
+                        match (&self.world, &mut self.session) {
+                            (Some(Scene::Legacy(scene)), Some(session)) => scene
+                                .reproject_observer(&mut session.engine, self.ticks)
+                                .map(|()| None),
+                            _ => Ok(None),
+                        }
+                    }
                     ElementState::Pressed if key == KeyCode::Escape => {
                         self.escape_pressed(event.repeat)
                     }

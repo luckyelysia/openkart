@@ -1,4 +1,4 @@
-//! Versioned FollowCamera state and projection; no per-node host publication.
+//! Driving and spectator camera policies with shared motion filters and projection.
 use crate::actor_math::{f, Pose};
 use openkart_simulation::app_runtime as core;
 use openkart_simulation::driving_camera::{rebase_lens, DrivingLens, LensFrame};
@@ -124,6 +124,35 @@ pub(crate) fn basis(q: Q) -> B {
     let m = crate::actor_math::matrix(p);
     std::array::from_fn(|r| std::array::from_fn(|c| m[c * 4 + r]))
 }
+fn kart_basis(input: &[f64]) -> B {
+    let right = client([input[3], input[4], input[5]]);
+    let fw = client([input[6], input[7], input[8]]);
+    let back = fw.map(|x| if x == 0. { 0. } else { f(-x) });
+    let up = client([input[9], input[10], input[11]]);
+    std::array::from_fn(|i| [right[i], back[i], up[i]])
+}
+fn pitched(smooth: B, pitch: f64) -> B {
+    let sin = f(pitch.sin());
+    let cos = f(pitch.cos());
+    smooth.map(|v| {
+        [
+            v[0],
+            f(f(cos * v[1]) + f(sin * v[2])),
+            f(f(f(-sin) * v[1]) + f(cos * v[2])),
+        ]
+    })
+}
+fn follow_distance(back: f64, speed: f64) -> f64 {
+    let distance = f(back + f(speed * bits(0x3c75c28f)));
+    f(distance + f(speed * bits(0x3cf5c28f))).max(back)
+}
+fn eye_position(input: &[f64], smooth: B, distance: f64, elevation: f64) -> V {
+    let origin = client([input[0], input[1], input[2]]);
+    add(
+        add(origin, scale(column(smooth, 1), distance)),
+        scale(column(smooth, 2), elevation),
+    )
+}
 /// RaceDisplay's original 4:3 source projection fit, shared by all race cameras.
 pub(crate) fn fit_race_projection(matrix: &mut [f64; 53], aspect: f64) {
     let base = 4. / 3.;
@@ -172,9 +201,16 @@ pub(crate) fn refit_race_projection(
 /// Same process-scoped height latch as the old P872/later camera factories.
 #[derive(bevy::prelude::Resource, Default)]
 pub struct ProcessHeights(pub [bool; 2]);
+/// Each viewport has one active filter history. A change of camera policy
+/// starts a new history, while a change of spectator target preserves it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tracking {
+    Drive,
+    Chase,
+}
 #[derive(Default, Clone)]
 pub struct Follow {
-    initialized: bool,
+    tracking: Option<Tracking>,
     previous: u32,
     q: Q,
     speed: f64,
@@ -202,7 +238,7 @@ impl Follow {
         serde_json::json!({"profile":self.profile,"state":self.state,"transformEntering":self.entering,"instant":self.instant,"motorcycle":self.motorcycle,"targets":self.targets,"smoothedFov":self.fov,"horizontalFov":self.snapshot.get(12),"projectionX":self.camera.first(),"adaptive":self.adaptive_fov})
     }
     pub fn reset(&mut self) {
-        self.initialized = false;
+        self.tracking = None;
         self.camera.clear();
     }
     /// Capture every visual-filter input owned by this camera so a practice
@@ -210,7 +246,7 @@ impl Follow {
     pub(crate) fn capture_practice_state(&self) -> Vec<f64> {
         let flag = |value: bool| u8::from(value) as f64;
         let mut out = vec![
-            flag(self.initialized),
+            flag(self.tracking == Some(Tracking::Drive)),
             self.previous as f64,
             self.q[0],
             self.q[1],
@@ -328,7 +364,7 @@ impl Follow {
             return Err(error);
         }
         let camera = values[cursor..].to_vec();
-        self.initialized = initialized;
+        self.tracking = initialized.then_some(Tracking::Drive);
         self.previous = previous;
         self.q = q;
         self.speed = speed;
@@ -359,6 +395,51 @@ impl Follow {
     ) -> Result<[f64; 53], &'static str> {
         self.frame_with_fairy(time, input, surface, None)
     }
+    fn begin_tracking(
+        &mut self,
+        time: u32,
+        input: &[f64],
+        mode: Tracking,
+    ) -> Result<(DrivingLens, [f64; 4], u32), &'static str> {
+        if input.len() != 36 || input.iter().any(|v| !v.is_finite()) || input[30] <= 0. {
+            return Err("Invalid follow camera inputs");
+        }
+        let profile = DrivingLens::from_code(input[35]).ok_or("Invalid driving camera profile")?;
+        let lens = profile.targets(input[30], self.adaptive_fov);
+        let dt = if self.tracking == Some(mode) {
+            if let Some(previous) = self.targets.filter(|previous| *previous != lens) {
+                self.fov = rebase_lens(self.fov, previous, lens);
+            }
+            if mode == Tracking::Chase && self.previous == 0 {
+                0
+            } else {
+                time.wrapping_sub(self.previous)
+            }
+        } else {
+            self.tracking = None;
+            self.fov = lens[0];
+            0
+        };
+        self.targets = Some(lens);
+        self.previous = time;
+        Ok((profile, lens, dt))
+    }
+    fn smooth_motion(&mut self, input: &[f64], b: B, dt: u32, duration: f64) -> B {
+        let orientation = quaternion(b);
+        let speed = length(client([input[12], input[13], input[14]]));
+        if self.tracking.is_none() {
+            self.q = orientation;
+            self.speed = speed;
+        } else {
+            if qdot(self.q, orientation) < 0. {
+                self.q = self.q.map(|v| f(-v));
+            }
+            self.q = interpolate(self.q, orientation, clamp(f(f(dt as f64) / duration)));
+            let speed_duration = if self.speed > speed { 100. } else { 10000. };
+            self.speed = lerp(self.speed, speed, clamp(f(f(dt as f64) / speed_duration)));
+        }
+        basis(self.q)
+    }
     pub fn frame_with_fairy(
         &mut self,
         time: u32,
@@ -366,37 +447,16 @@ impl Follow {
         surface: &str,
         fairy_fov: Option<f64>,
     ) -> Result<[f64; 53], &'static str> {
-        if input.len() != 36
-            || input.iter().any(|v| !v.is_finite())
-            || input[30] <= 0.
-            || fairy_fov.is_some_and(|v| !v.is_finite())
-        {
+        if fairy_fov.is_some_and(|v| !v.is_finite()) {
             return Err("Invalid follow camera inputs");
         }
-        let profile = DrivingLens::from_code(input[35]).ok_or("Invalid driving camera profile")?;
-        let lens = profile.targets(input[30], self.adaptive_fov);
-        if self.initialized {
-            if let Some(previous) = self.targets.filter(|previous| *previous != lens) {
-                self.fov = rebase_lens(self.fov, previous, lens);
-            }
-        }
-        self.targets = Some(lens);
+        let (profile, lens, dt) = self.begin_tracking(time, input, Tracking::Drive)?;
         let v = |i| [input[i], input[i + 1], input[i + 2]];
-        let dt = if self.initialized {
-            time.wrapping_sub(self.previous)
-        } else {
-            0
-        };
-        self.previous = time;
         let motion = input[15] as u32;
         let contact = input[16] != 0.;
         let bike = input[17] != 0.;
         let special = input[18] != 0.;
-        let right = client(v(3));
-        let fw = client(v(6));
-        let back = fw.map(|x| if x == 0. { 0. } else { f(-x) });
-        let up = client(v(9));
-        let mut b = std::array::from_fn(|i| [right[i], back[i], up[i]]);
+        let mut b = kart_basis(input);
         let mut duration = if motion == 2 || motion == 3 {
             200.
         } else {
@@ -492,19 +552,8 @@ impl Follow {
                 }
             }
         }
-        let orientation = quaternion(b);
-        let speed = length(client(v(12)));
-        if !self.initialized {
-            self.q = orientation;
-            self.speed = speed;
-            self.fov = lens[0];
-        } else {
-            if qdot(self.q, orientation) < 0. {
-                self.q = self.q.map(|v| f(-v));
-            }
-            self.q = interpolate(self.q, orientation, clamp(f(f(dt as f64) / duration)));
-            let speed_duration = if self.speed > speed { 100. } else { 10000. };
-            self.speed = lerp(self.speed, speed, clamp(f(f(dt as f64) / speed_duration)));
+        let smooth = self.smooth_motion(input, b, dt, duration);
+        if self.tracking.is_some() {
             self.fov = profile.advance(
                 self.fov,
                 lens,
@@ -521,33 +570,17 @@ impl Follow {
         let mut pitch = f(0.25 - f(bits(0x3c23d70a) * self.back));
         pitch = f(pitch + f(f(self.speed.max(0.)) / 400.));
         pitch = f(pitch + f(f(1. - f(sc[2])) * f(0.08)));
-        let smooth = basis(self.q);
-        let sin = f(pitch.sin());
-        let cos = f(pitch.cos());
-        let view_basis = smooth.map(|v| {
-            [
-                v[0],
-                f(f(cos * v[1]) + f(sin * v[2])),
-                f(f(f(-sin) * v[1]) + f(cos * v[2])),
-            ]
-        });
+        let view_basis = pitched(smooth, pitch);
         let variant = input[32] as u32;
         let mut back = if variant == 0 { 5.5 } else { 4. };
         let mut height = if variant == 0 { 3. } else { bits(0x400ccccd) };
         back = f(back + f(f(f(sc[2]) - 1.) * bits(0x404ccccd)));
         height = f(height + f(f(f(sc[2]) - 1.) * bits(0x3fcccccd)));
-        let mut distance = f(back + f(self.speed * bits(0x3c75c28f)));
-        distance = f(distance + f(self.speed * bits(0x3cf5c28f)));
-        if back > distance {
-            distance = back;
-        }
+        let distance = follow_distance(back, self.speed);
         let mut elevation = f(f(height * f(f(self.pitch) * f(0.05))) + height);
         elevation = f(elevation + f(self.speed / 60.));
-        let position = add(
-            add(client(v(0)), scale(column(smooth, 1), distance)),
-            scale(column(smooth, 2), elevation),
-        );
-        if !self.initialized {
+        let position = eye_position(input, smooth, distance, elevation);
+        if self.tracking.is_none() {
             self.position = position;
         } else {
             let height = if input[33] != 0. && special && self.height_following {
@@ -561,12 +594,110 @@ impl Follow {
             };
             self.position = [position[0], position[1], height];
         }
-        self.initialized = true;
+        self.tracking = Some(Tracking::Drive);
         let base_hfov = f(f(self.fov + self.special_fov) - f(f(1. - f(sc[1]).min(1.)) * 8.));
         let hfov = match fairy_fov {
             Some(fairy) => f(f(base_hfov) * fairy).max(65.),
             None => base_hfov,
         };
+        self.project(input, profile, view_basis, hfov)
+    }
+    /// The spectator tracks the selected kart's pose directly. Driver-only
+    /// surface, rail, motorcycle and item lens modifiers do not participate.
+    pub(crate) fn chase_frame(
+        &mut self,
+        time: u32,
+        input: &[f64],
+    ) -> Result<[f64; 53], &'static str> {
+        let (profile, lens, dt) = self.begin_tracking(time, input, Tracking::Chase)?;
+        let smooth = self.smooth_motion(input, kart_basis(input), dt, 400.);
+        if self.tracking.is_some() {
+            let boost = matches!(input[24] as u32, 1..=11 | 13..=16) || input[25] != 0.;
+            let (target, duration) = if boost {
+                (lens[1], 1000.)
+            } else {
+                (lens[0], 1500.)
+            };
+            self.fov = lerp(self.fov, target, clamp(f(f(dt as f64) / duration)));
+        }
+
+        // Small karts use two different reference scales. The jump at
+        // normal size is intentional. Pitch rotates the lens only.
+        let size = f(input[29]);
+        let (back_ref, up_ref) = if size < 1. {
+            (f(1.3), f(1.4))
+        } else {
+            (1., 1.)
+        };
+        let back_scale = f(1. + f(f(size - back_ref) * 0.5));
+        let up_scale = f(1. + f(f(size - up_ref) * f(0.7)));
+        let distance = f(follow_distance(5.5, self.speed) * back_scale);
+        let height = f(f(f(up_scale * 1.5) + 1.5) + f(self.speed / 60.));
+        let candidate = eye_position(input, smooth, distance, height);
+        let displacement = add(candidate, scale(self.position, -1.));
+        self.position = if self.tracking.is_none() || length(displacement) > 180. {
+            // A long cut snaps the eye, but the other filters keep running.
+            candidate
+        } else {
+            let t = clamp(f(f(dt as f64) / 120.));
+            std::array::from_fn(|i| lerp(self.position[i], candidate[i], t))
+        };
+        self.tracking = Some(Tracking::Chase);
+        let pitch = f(0.25 + f(self.speed.max(0.) / 400.));
+        self.project(input, profile, pitched(smooth, pitch), self.fov)
+    }
+
+    pub(crate) fn spot_frame(
+        &mut self,
+        eye: V,
+        target: V,
+        aspect: f64,
+        far: f64,
+    ) -> Result<[f64; 53], &'static str> {
+        if eye.iter().chain(&target).any(|v| !v.is_finite())
+            || !aspect.is_finite()
+            || aspect <= 0.
+            || !far.is_finite()
+            || eye == target
+        {
+            return Err("Invalid spot camera inputs");
+        }
+        let back = std::array::from_fn(|i| eye[i] - target[i]);
+        let far = if far > 1.5 { far } else { 250. };
+        let hfov = 75.;
+        let (out, vertical) = crate::race::camera::race_matrix_camera(
+            eye,
+            back,
+            [0., 1., 0.],
+            hfov,
+            aspect,
+            1.5,
+            far,
+        );
+        if out.iter().any(|v| !v.is_finite()) {
+            return Err("Nonfinite spot camera output");
+        }
+        self.reset();
+        self.fov = hfov;
+        self.vertical_fov = vertical;
+        self.targets = None;
+        self.snapshot.clear();
+        self.snapshot.reserve(15);
+        self.snapshot.extend(eye);
+        self.snapshot.extend([-out[32], -out[33], -out[34]]);
+        self.snapshot.extend_from_slice(&out[40..43]);
+        self.snapshot.extend_from_slice(&out[36..39]);
+        self.snapshot.extend([hfov, 1.5, far]);
+        self.camera.extend_from_slice(&out);
+        Ok(out)
+    }
+    fn project(
+        &mut self,
+        input: &[f64],
+        profile: DrivingLens,
+        view_basis: B,
+        hfov: f64,
+    ) -> Result<[f64; 53], &'static str> {
         let position = world(self.position);
         let basis = [
             world(column(view_basis, 0)),
@@ -650,7 +781,7 @@ impl Follow {
         self.state = input[24] as u32;
         self.entering = input[26] != 0.;
         self.instant = input[25] != 0.;
-        self.motorcycle = bike;
+        self.motorcycle = input[17] != 0.;
         self.camera.clear();
         self.camera.extend_from_slice(&out);
         Ok(out)
@@ -696,6 +827,133 @@ mod generation_tests {
     }
     fn close(actual: f64, expected: f64) {
         assert!((actual - expected).abs() < 4e-5, "{actual} != {expected}");
+    }
+    #[test]
+    fn chase_filters_every_axis_including_at_the_cut_boundary() {
+        let mut camera = Follow::default();
+        let mut a = input(3, 16. / 9.);
+        camera.chase_frame(100, &a).unwrap();
+        assert_eq!(&camera.snapshot[..3], &[0., 3., -5.5]);
+        a[..3].copy_from_slice(&[12., 24., -36.]);
+        camera.chase_frame(116, &a).unwrap();
+        for (actual, expected) in camera.snapshot.iter().zip([1.6, 6.2, -10.3]) {
+            close(*actual, expected);
+        }
+        camera.chase_frame(236, &a).unwrap();
+        assert_eq!(&camera.snapshot[..3], &[12., 27., -41.5]);
+        for (delta, expected) in [(180., 90.), (180.25, 180.25)] {
+            let mut cut = camera.clone();
+            a[0] = 12. + delta;
+            cut.chase_frame(296, &a).unwrap();
+            close(cut.snapshot[0], 12. + expected);
+        }
+    }
+
+    #[test]
+    fn chase_long_cut_keeps_speed_rotation_and_lens_until_explicit_reset() {
+        let mut camera = Follow::default();
+        let mut a = input(3, 16. / 9.);
+        let [base, boost, ..] = DrivingLens::Adaptive.targets(a[30], false);
+        camera.chase_frame(1000, &a).unwrap();
+        a[0] = 400.;
+        a[3..9].copy_from_slice(&[0., 0., -1., 1., 0., 0.]);
+        a[12] = 100.;
+        a[15] = 2.; // Rail mode must not shorten the spectator turn.
+        a[24] = 13.;
+        let target = quaternion(kart_basis(&a));
+        let halfway = interpolate(camera.q, target, 0.5);
+        camera.chase_frame(1200, &a).unwrap();
+        assert_eq!(camera.q, halfway);
+        close(camera.speed, 2.);
+        close(camera.fov, base + (boost - base) * 0.2);
+        a[12] = 0.;
+        camera.chase_frame(1250, &a).unwrap();
+        close(camera.speed, 1.);
+        camera.reset();
+        a[12] = 100.;
+        camera.chase_frame(1251, &a).unwrap();
+        assert_eq!(camera.q, target);
+        close(camera.speed, 100.);
+        close(camera.fov, base);
+        close(camera.snapshot[0], 390.);
+    }
+
+    #[test]
+    fn chase_size_branches_adjust_offsets_without_tilting_or_zooming_the_lens() {
+        let mut a = input(3, 16. / 9.);
+        a[12] = 60.;
+        a[28] = 0.5;
+        for (size, back, height) in [(0.8, 6.15, 3.37), (1., 8.2, 4.), (2., 12.3, 5.05)] {
+            let mut camera = Follow::default();
+            a[29] = size;
+            camera.chase_frame(100, &a).unwrap();
+            close(camera.snapshot[1], height);
+            close(camera.snapshot[2], -back);
+            close(camera.snapshot[7], 0.4_f64.sin());
+            close(
+                camera.snapshot[12],
+                DrivingLens::Adaptive.targets(a[30], false)[0],
+            );
+        }
+    }
+
+    #[test]
+    fn chase_uses_one_boost_target_including_surface_boost_and_instant_action() {
+        let mut a = input(3, 16. / 9.);
+        let [base, boost, ..] = DrivingLens::Adaptive.targets(a[30], false);
+        a[15] = 3.;
+        a[17] = 1.;
+        a[18] = 1.;
+        a[26] = 1.;
+        for state in 0..=17 {
+            let mut camera = Follow::default();
+            a[24] = state as f64;
+            a[25] = f64::from(state == 0);
+            camera.chase_frame(100, &a).unwrap();
+            close(camera.snapshot[12], base);
+            camera.chase_frame(600, &a).unwrap();
+            let target = if matches!(state, 12 | 17) {
+                base
+            } else {
+                boost
+            };
+            close(camera.snapshot[12], (base + target) / 2.);
+            camera.chase_frame(1600, &a).unwrap();
+            close(camera.snapshot[12], target);
+            a[24] = 0.;
+            a[25] = 0.;
+            camera.chase_frame(2350, &a).unwrap();
+            close(camera.snapshot[12], (base + target) / 2.);
+        }
+    }
+
+    #[test]
+    fn chase_elapsed_time_handles_zero_clock_and_wraparound() {
+        for (start, expected) in [(0, 0.), (u32::MAX - 31, 6.)] {
+            let mut camera = Follow::default();
+            let mut a = input(3, 4. / 3.);
+            camera.chase_frame(start, &a).unwrap();
+            a[0] = 12.;
+            camera.chase_frame(start.wrapping_add(60), &a).unwrap();
+            close(camera.snapshot[0], expected);
+        }
+    }
+
+    #[test]
+    fn spot_looks_at_the_scene_anchor_and_leaves_no_chase_history() {
+        let mut camera = Follow::default();
+        let mut a = input(3, 16. / 9.);
+        camera.chase_frame(100, &a).unwrap();
+        let eye = [2., 13., -21.];
+        let target = [2., 3., 4.];
+        let spot = camera.spot_frame(eye, target, a[30], 500.).unwrap();
+        assert_eq!(&spot[44..47], &eye);
+        assert_eq!(&camera.snapshot[12..], &[75., 1.5, 500.]);
+        close(spot[5] / spot[0], a[30]);
+        close(spot[41] / spot[42], -10. / 25.);
+        a[0] = 40.;
+        camera.chase_frame(116, &a).unwrap();
+        close(camera.snapshot[0], 40.);
     }
     #[test]
     fn p1616_and_p3563_match_every_retained_original_camera_frame() {

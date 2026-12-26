@@ -69,8 +69,12 @@ target/debug/direct-client 127.0.0.1:4555 YOUR_TRACK "$OPENKART_TEST_P3563_DATA"
 ```
 
 A spectator can join with `watch.json` and the same native command.
-Spectators initially follow the first car and cannot drive. With P3563, use
-1–8 to follow a grid seat and Backspace to toggle a fixed view. A room admits 2–8 drivers
+With P3563, spectators start at a fixed camera overlooking the grid and cannot drive.
+Press 1–8 to follow a race position, or numpad +/− for the next or previous
+position. By default the camera follows that place through overtakes. Press
+Space to stay with the same driver or return to following the place.
+Hold Shift while selecting to cut immediately. Press 0 to return to the grid
+camera. A room admits 2–8 drivers
 and one spectator. With the default native controls, press Ctrl, S or
 right Alt to use a held item. Losing focus releases
 the controls while the race continues. The driver window title reports that
@@ -261,8 +265,7 @@ everyone a `waveX`, whose P3563 CN item table converts water bombs into snow bom
 ```
 
 To assign different loadouts, replace `rider` with `riders`. List one object
-per driving seat in invitation order, starting with seat 1. Spectators follow
-seat 1 and need no entry. Supply the same ordered list to every participant.
+per driving seat in invitation order, starting with seat 1. Spectators need no entry. Supply the same ordered list to every participant.
 For example, these two drivers have different pets and only seat 1 has a flying pet.
 
 ```json

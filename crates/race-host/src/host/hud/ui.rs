@@ -1394,7 +1394,7 @@ impl UiHud {
         for &(seat, id) in &self.observer_nodes {
             pending.insert(
                 (id, "visible"),
-                (room.observed_seat == Some(seat)).to_string(),
+                (room.observed_seat() == Some(seat)).to_string(),
             );
         }
         if let Some(board) = board {

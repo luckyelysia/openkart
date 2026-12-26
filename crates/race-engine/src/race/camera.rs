@@ -129,7 +129,7 @@ fn orbit_fov(profile: f64) -> Result<f64, &'static str> {
     // createRaceCameras configures every later OrbitCamera in resolution mode0.
     Ok(openkart_simulation::driving_camera::DrivingLens::Adaptive.targets(16. / 9., false)[0])
 }
-fn race_matrix_camera(
+pub(crate) fn race_matrix_camera(
     position: V,
     back: V,
     up: V,
@@ -147,6 +147,7 @@ pub struct Camera {
     pub ready: Option<(u32, u32, [f64; 3])>,
     pub warp: Option<(u32, u32, [f64; 3])>,
     pub default_far: Option<f64>,
+    pub(crate) observer_spot: Option<[V; 2]>,
     epoch: Option<u32>,
     orbit_anchor: u32,
     orbit_phase: bool,
@@ -351,6 +352,7 @@ mod generation_tests {
                 ready: Some((7, 9, [75., 1.5, 250.])),
                 warp: Some((8, 10, [75., 1., 1000.])),
                 default_far: None,
+                observer_spot: None,
                 epoch: Some(1200),
                 orbit_anchor: 1400,
                 orbit_phase: true,
