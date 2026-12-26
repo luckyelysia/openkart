@@ -590,8 +590,8 @@ fn bind_classic_count(root: &mut Value, ghost_count: usize) {
 
 // Keep the pack's own rank art, glyphs and label renderers. Network
 // indicators and equipment overlays are separate from a local race roster.
-fn pack_rider_row(slot: usize, numbered: bool, template: Option<&Value>) -> Option<Value> {
-    let mut row = template?.clone();
+fn pack_rider_row(slot: usize, numbered: bool, template: &Value) -> Option<Value> {
+    let mut row = template.clone();
     for key in ["observerSelect", "observerSelect_line", "observerSelect2"] {
         if let Some(marker) = find_xml_mut(&mut row, key) {
             set_xml_attr(marker, "observerSeat", &slot.to_string());
@@ -645,67 +645,6 @@ fn pack_rider_row(slot: usize, numbered: bool, template: Option<&Value>) -> Opti
             )],
         ))
     }
-}
-
-fn rider_row(slot: usize, numbered: bool) -> Value {
-    // The classic local entry is the existing 3D rider panel.
-    let portrait = !numbered && slot == 0;
-    let mut children = Vec::new();
-    if numbered {
-        children.push(hud_xml_node(
-            "Label",
-            &[
-                ("name", &format!("openkartRiderRank{slot}")),
-                ("windowRect", "4 0 24 18"),
-                ("text", "1"),
-                ("textColor", "white"),
-            ],
-            Vec::new(),
-        ));
-    }
-    if !numbered && !portrait {
-        children.push(hud_xml_node(
-            "Panel",
-            &[
-                ("rankTintSlot", &slot.to_string()),
-                ("texture", "aw_01@cn"),
-                ("windowRect", "4 1 19 16"),
-                ("uvRect", "0 200 15 215"),
-                ("alphaBlend", "true"),
-            ],
-            Vec::new(),
-        ));
-    }
-    if !portrait {
-        children.push(hud_xml_node(
-            "Label",
-            &[
-                ("name", &format!("openkartRiderName{slot}")),
-                (
-                    "windowRect",
-                    if numbered {
-                        "28 0 204 18"
-                    } else {
-                        "31 1 204 18"
-                    },
-                ),
-                ("text", " "),
-                ("textColor", "white"),
-            ],
-            Vec::new(),
-        ));
-    }
-    hud_xml_node(
-        "Container",
-        &[
-            ("name", &format!("openkartRiderRow{slot}")),
-            (
-                "windowRect",
-                if portrait { "0 0 204 67" } else { "0 0 204 18" },
-            ),
-        ],
-        children,
-    )
 }
 
 fn modern_rank_board(
@@ -1255,6 +1194,20 @@ pub fn build_solo_hud_document_with_ghost_count(
         load(&include_candidates)
     })?;
 
+    // The first frame can be drawn before the dashboard receives a sample.
+    // Walk expanded includes too, including repeated widget names.
+    if art.item_mode {
+        fn hide_charge(node: &mut Value) {
+            if xml_attr(node, "name").is_some_and(crate::dashboard::is_charge_widget) {
+                set_xml_attr(node, "visible", "false");
+            }
+            for child in node["children"].as_array_mut().into_iter().flatten() {
+                hide_charge(child);
+            }
+        }
+        hide_charge(&mut root);
+    }
+
     let mut has_rank_rows = false;
     if ghost_count > 0 && (early_monocoque || art.race_roster) {
         if let Some(list) =
@@ -1269,28 +1222,28 @@ pub fn build_solo_hud_document_with_ghost_count(
                 roots.push(dir.into());
             }
             let mut template = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
-                let Some((_, row)) = load(&[format!("{dir}/ranklist_{name}.bml")])? else {
-                    return Ok(None);
-                };
-                Ok(Some(expand_dialect_includes(layout, row, |path| {
-                    load(&[format!("{dir}/{path}")])
-                })?))
+                let path = format!("{dir}/ranklist_{name}.bml");
+                let (_, row) = load(std::slice::from_ref(&path))?
+                    .ok_or_else(|| format!("Missing rank row {path}"))?;
+                let row =
+                    expand_dialect_includes(layout, row, |path| load(&[format!("{dir}/{path}")]))?;
+                Ok((path, row))
             };
             has_rank_rows = true;
             let other = template(if observer { "spot_observer" } else { "spot" })?;
             let local = if observer {
-                Some(other.clone().ok_or("Missing observer rank row")?)
+                other.clone()
             } else {
                 template("mySpot")?
             };
             list["children"] = Value::Array(
                 (0..=ghost_count)
                     .map(|slot| {
-                        let template = if slot == 0 { &local } else { &other };
-                        pack_rider_row(slot, modern_layout, template.as_ref())
-                            .unwrap_or_else(|| rider_row(slot, modern_layout))
+                        let (path, row) = if slot == 0 { &local } else { &other };
+                        pack_rider_row(slot, modern_layout, row)
+                            .ok_or_else(|| format!("Invalid rank row {path} for seat {slot}"))
                     })
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
             );
         } else if modern_layout {
             return Err("Missing rank list".into());

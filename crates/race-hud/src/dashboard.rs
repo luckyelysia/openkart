@@ -226,6 +226,13 @@ impl ResettingButton {
     }
 }
 
+pub(crate) fn is_charge_widget(name: &str) -> bool {
+    matches!(name, "boostFeatures" | "boostFrameCover")
+        || name.starts_with("indiBoost")
+        || name.starts_with("teamBoost")
+        || name.starts_with("boostGauegeBg_")
+}
+
 #[derive(Clone)]
 pub struct Dashboard {
     item_mode: bool,
@@ -564,12 +571,8 @@ impl Dashboard {
         };
         // Some tachometers embed their charge gauges. Keep speed, boost
         // activation and the instant-acceleration meter independent.
-        if self.item_mode && self.owns_boost() {
-            for key in self.ids.keys().filter(|name| {
-                name.starts_with("indiBoost")
-                    || name.starts_with("teamBoost")
-                    || name.starts_with("boostGauegeBg_")
-            }) {
+        if self.item_mode {
+            for key in self.ids.keys().filter(|name| is_charge_widget(name)) {
                 c.visibility.insert(key.clone(), false);
             }
         }
@@ -766,6 +769,33 @@ mod tests {
     }
 
     #[test]
+    fn item_charge_is_hidden_even_without_a_boost_owner() {
+        let path = "tacho.bml";
+        let rows = json!({"nodes":[
+            {"id":1,"attrs":[["name","speedGauge"],["hudSourceTemplate",path]]},
+            {"id":2,"attrs":[["name","indiBoostGauge"],["hudSourceTemplate",path]]},
+            {"id":3,"attrs":[["name","teamBoostBar"],["hudSourceTemplate",path]]},
+            {"id":4,"attrs":[["name","boostGauegeBg_Indi"],["hudSourceTemplate",path]]}
+        ]});
+        let mut dashboard = Dashboard::bind(&rows, Some(path), &[]).unwrap().unwrap();
+        for items in [false, true] {
+            dashboard.set_item_mode(items);
+            dashboard.reset();
+            for full in [false, true] {
+                let (patches, _) = dashboard.plan(&Input::default(), full).unwrap();
+                for id in 2..=4 {
+                    assert_eq!(
+                        patches.iter().any(|p| p.node == id
+                            && p.kind == AttributeKind::Visible
+                            && p.value == "false"),
+                        items
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn flat_full_gauge_drain_uses_the_previous_hud_sample() {
         let path = "gui_/tachometer/v1/tacho.bml";
         let rows = json!({"nodes":[
@@ -793,7 +823,7 @@ mod tests {
         dashboard.set_item_mode(true);
         dashboard.reset();
         let (patches, _) = dashboard.plan(&input, true).unwrap();
-        for id in [2, 3] {
+        for id in [1, 2, 3] {
             assert!(patches
                 .iter()
                 .any(|p| p.node == id && p.kind == AttributeKind::Visible && p.value == "false"));

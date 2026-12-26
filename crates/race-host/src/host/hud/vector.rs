@@ -105,7 +105,6 @@ fn external(data: &Path, name: &str) -> Result<FontVec, String> {
 
 pub(super) fn bind(bank: &mut FontBank, xml: &Value, data: &Path, document: &str) {
     let mut faces = BTreeMap::new();
-    let system = std::sync::OnceLock::new();
     for node in xml["children"]
         .as_array()
         .into_iter()
@@ -130,19 +129,11 @@ pub(super) fn bind(bank: &mut FontBank, xml: &Value, data: &Path, document: &str
             .or_insert_with(|| match external(data, file) {
                 Ok(font) => Some(Arc::new(font)),
                 Err(error) => {
-                    let fallback = system
-                        .get_or_init(|| notice::system_font().ok().map(Arc::new))
-                        .clone();
-                    let status = if fallback.is_some() {
-                        "using system font"
-                    } else {
-                        "no system font available"
-                    };
                     eprintln!(
-                        "{document}: TtfFont {file:?} beside {}: {error}, {status}",
+                        "{document}: TtfFont {file:?} beside {}: {error}",
                         data.display()
                     );
-                    fallback
+                    None
                 }
             });
         if let Some(font) = font {
@@ -263,6 +254,18 @@ mod tests {
                 .any(|p| p[..3] == [20, 50, 100] && p[3] > 0 && p[3] <= 200));
         }
         Ok(())
+    }
+
+    #[test]
+    fn missing_desktop_face_cannot_bind_a_system_substitute() {
+        let mut bank = FontBank::new();
+        let xml = json!({"children":[{"name":"TtfFont","attributes":[
+            {"name":"name","value":"outline"},
+            {"name":"faceName","value":"missing.ttf"},
+            {"name":"pt","value":"12"}
+        ]}]});
+        bind(&mut bank, &xml, Path::new("missing/Data"), "fixture");
+        assert!(bank.text_metrics("outline", "赛车").is_none());
     }
 
     #[test]

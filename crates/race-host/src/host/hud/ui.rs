@@ -573,7 +573,11 @@ fn build_ui_hud(
         }
     }
     let mut standalone_team_boost = false;
-    if enabled(RoomPart::TeamBoost) && !observer && final_mode == Some(crate::RaceMode::SpeedTeam) {
+    if enabled(RoomPart::TeamBoost)
+        && !vehicle.item_mode
+        && !observer
+        && final_mode == Some(crate::RaceMode::SpeedTeam)
+    {
         if let Some(window) = team_boost::window(client, tachometer)
             .inspect_err(|_| *failed = Some(RoomPart::TeamBoost))?
         {
@@ -748,22 +752,12 @@ fn build_ui_hud(
             if row["kind"] == "CharPanel" {
                 continue;
             }
-            let authored = openkart_race_hud::document::row_attr(row, "textRender");
-            let selected = authored
-                .into_iter()
-                .chain(["outline", "default"])
-                .find_map(|font| fonts.text_metrics(font, text).map(|m| (font, m)));
-            if let Some((font, metrics)) = selected {
-                if diagnostics {
-                    eprintln!("capture roster {key} font={font}");
+            let result_label = key.starts_with("final.");
+            if let Err(error) = bind_rank_label(row, &fonts, text, diagnostics) {
+                if !result_label {
+                    return Err(error);
                 }
-                let font = font.to_owned();
-                row["meta"]["font"] = metrics;
-                let attrs = row["attrs"]
-                    .as_array_mut()
-                    .ok_or("Missing rider label attributes")?;
-                attrs.retain(|a| a[0] != "textRender" && a[0] != "literalText");
-                attrs.extend([json!(["textRender", font]), json!(["literalText", "true"])]);
+                eprintln!("{pack}: {error}");
             }
         }
     }
@@ -936,70 +930,24 @@ fn build_ui_hud(
     };
     let mut rank_sizes = BTreeMap::new();
     let rank_board = if show_rows {
-        let nodes = doc.source["nodes"]
-            .as_array()
-            .ok_or("Missing rank board nodes")?;
-        let node = |name: &str| -> Result<u32, String> {
-            nodes
-                .iter()
-                .find(|row| openkart_race_hud::document::row_attr(row, "name") == Some(name))
-                .and_then(|row| row["id"].as_u64())
-                .map(|id| id as u32)
-                .ok_or_else(|| format!("Missing rank board node {name}"))
-        };
-        use openkart_race_hud::rank::{Binding, Board};
-        let rows = std::iter::once(vehicle.driver_name)
-            .chain(participant_names.iter().map(String::as_str))
-            .enumerate()
-            .map(|(slot, name)| {
-                let portrait = !modern_layout && slot == 0;
-                let row = node(&format!("openkartRiderRow{slot}"))?;
-                let rect = renderer
+        Some(bind_rank_board(
+            &doc,
+            vehicle.driver_name,
+            participant_names,
+            modern_layout,
+            classic_rank_list,
+            &mut rank_sizes,
+            |row| {
+                renderer
                     .ui_tree_rectangle(
                         tree_id,
                         row,
                         &[0., 0., doc.logical_size[0], doc.logical_size[1]],
                         "",
                     )
-                    .map_err(msg)?;
-                let [_, _, width, height, ..] = rect[..] else {
-                    return Err("Invalid rider row".into());
-                };
-                rank_sizes.insert(row, [width, height]);
-                Ok::<_, String>(Binding {
-                    id: slot.to_string(),
-                    height,
-                    row,
-                    rank: modern_layout
-                        .then(|| node(&format!("openkartRiderRank{slot}")))
-                        .transpose()?,
-                    name: (!portrait)
-                        .then(|| node(&format!("openkartRiderName{slot}")))
-                        .transpose()?,
-                    name_text: (!portrait).then(|| name.to_owned()),
-                    marker: None,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let gap = if let Some(list) = classic_rank_list {
-            // Keep the normal spacing when possible. Reserve one portrait
-            // height for warnings so even a long list stays above the mirror.
-            let available = doc.logical_size[1] * MIRROR_TOP
-                - list[1]
-                - openkart_race_hud::rider_portrait::SIZE;
-            let free = available - rows.iter().map(|row| row.height).sum::<f64>();
-            (free / participant_names.len() as f64)
-                .floor()
-                .clamp(0., doc.classic_row_gap)
-        } else if rows.len() >= 8 {
-            // Keep the last name above the resting rear-view panel.
-            0.
-        } else {
-            2.
-        };
-        let board = Board { rows, gap };
-        board.validate()?;
-        Some(board)
+                    .map_err(msg)
+            },
+        )?)
     } else {
         None
     };
@@ -1170,6 +1118,129 @@ where
     Err(format!(
         "UI asset requests did not converge after {max_rounds} iterations ({last_pending} pending)"
     ))
+}
+
+fn bind_rank_label(
+    row: &mut Value,
+    fonts: &FontBank,
+    text: &str,
+    diagnostics: bool,
+) -> Result<(), String> {
+    let key = openkart_race_hud::document::row_attr(row, "name").ok_or("Missing label name")?;
+    let font = openkart_race_hud::document::row_attr(row, "textRender")
+        .ok_or_else(|| format!("HUD label {key} has no textRender"))?;
+    let metrics = fonts.text_metrics(font, text).ok_or_else(|| {
+        format!("HUD label {key}: font {font:?} unavailable, missing glyph or oversized text")
+    })?;
+    if diagnostics {
+        eprintln!("capture roster {key} font={font}");
+    }
+    row["meta"]["font"] = metrics;
+    let attrs = row["attrs"]
+        .as_array_mut()
+        .ok_or("Missing rider label attributes")?;
+    attrs.retain(|a| a[0] != "literalText");
+    attrs.push(json!(["literalText", "true"]));
+    Ok(())
+}
+
+#[test]
+fn missing_rank_font_never_changes_the_authored_renderer() {
+    let mut bank = FontBank::new();
+    bank.insert_bitmap("outline", tests::synthetic_bitmap_font());
+    bank.insert_bitmap("default", tests::synthetic_bitmap_font());
+    let mut label = json!({"attrs":[["name","openkartRiderName1"],["textRender","outline16"]]});
+    let original = label.clone();
+    let error = bind_rank_label(&mut label, &bank, "A1", false).unwrap_err();
+    assert!(error.contains("outline16") && error.contains("openkartRiderName1"));
+    assert_eq!(label, original);
+}
+
+fn bind_rank_board(
+    doc: &openkart_race_hud::document::HudUiDocument,
+    driver_name: &str,
+    participant_names: &[String],
+    modern_layout: bool,
+    classic_rank_list: Option<[f64; 4]>,
+    rank_sizes: &mut BTreeMap<u32, [f64; 2]>,
+    mut rectangle: impl FnMut(u32) -> Result<Vec<f64>, String>,
+) -> Result<openkart_race_hud::rank::Board, String> {
+    let nodes = doc.source["nodes"]
+        .as_array()
+        .ok_or("Missing rank board nodes")?;
+    let node = |name: &str| -> Result<u32, String> {
+        nodes
+            .iter()
+            .find(|row| openkart_race_hud::document::row_attr(row, "name") == Some(name))
+            .and_then(|row| row["id"].as_u64())
+            .map(|id| id as u32)
+            .ok_or_else(|| format!("Missing rank board node {name}"))
+    };
+    use openkart_race_hud::rank::{Binding, Board};
+    let rows = std::iter::once(driver_name)
+        .chain(participant_names.iter().map(String::as_str))
+        .enumerate()
+        .map(|(slot, name)| {
+            let portrait = !modern_layout && slot == 0;
+            let row = node(&format!("openkartRiderRow{slot}"))?;
+            let rect = rectangle(row)?;
+            let [_, _, width, height, ..] = rect[..] else {
+                return Err("Invalid rider row".into());
+            };
+            rank_sizes.insert(row, [width, height]);
+            Ok::<_, String>(Binding {
+                id: slot.to_string(),
+                height,
+                row,
+                rank: modern_layout
+                    .then(|| node(&format!("openkartRiderRank{slot}")))
+                    .transpose()?,
+                name: (!portrait)
+                    .then(|| node(&format!("openkartRiderName{slot}")))
+                    .transpose()?,
+                name_text: (!portrait).then(|| name.to_owned()),
+                marker: None,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let gap = if let Some(list) = classic_rank_list {
+        // Keep the normal spacing when possible. Reserve one portrait
+        // height for warnings so even a long list stays above the mirror.
+        let available =
+            doc.logical_size[1] * MIRROR_TOP - list[1] - openkart_race_hud::rider_portrait::SIZE;
+        let free = available - rows.iter().map(|row| row.height).sum::<f64>();
+        (free / participant_names.len() as f64)
+            .floor()
+            .clamp(0., doc.classic_row_gap)
+    } else if rows.len() >= 8 {
+        // Keep the last name above the resting rear-view panel.
+        0.
+    } else {
+        2.
+    };
+    let board = Board { rows, gap };
+    board.validate()?;
+    Ok(board)
+}
+
+fn patch_rank_board(
+    board: openkart_race_hud::rank::BoardFrame,
+    sizes: &BTreeMap<u32, [f64; 2]>,
+    pending: &mut HashMap<(u32, &'static str), String>,
+) {
+    for patch in board.patches {
+        if patch.attribute_name() == "text" {
+            pending.insert((patch.node, "displayText"), patch.value.clone());
+        }
+        pending.insert((patch.node, patch.attribute_name()), patch.value);
+    }
+    for (node, [_, y]) in board.motions {
+        let [width, height] = sizes[&node];
+        pending.insert(
+            (node, "windowRect"),
+            format!("0 {y} {width} {}", y + height),
+        );
+    }
 }
 
 #[derive(Default)]
@@ -1404,19 +1475,7 @@ impl UiHud {
                     pending.insert((node, "hudTint"), format!("255 {r} {g} {b}"));
                 }
             }
-            for patch in board.patches {
-                if patch.attribute_name() == "text" {
-                    pending.insert((patch.node, "displayText"), patch.value.clone());
-                }
-                pending.insert((patch.node, patch.attribute_name()), patch.value);
-            }
-            for (node, [_, y]) in board.motions {
-                let [width, height] = self.rank_sizes[&node];
-                pending.insert(
-                    (node, "windowRect"),
-                    format!("0 {y} {width} {}", y + height),
-                );
-            }
+            patch_rank_board(board, &self.rank_sizes, pending);
         }
         if sample_dashboard {
             self.panels.advance(
@@ -2851,6 +2910,7 @@ fn race_roster_binds_one_rank_and_name_per_seat_without_story_actions() -> Resul
     Ok(())
 }
 
+#[cfg(test)]
 #[test]
 #[ignore = "requires local rank templates and fonts"]
 fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
@@ -2858,9 +2918,37 @@ fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
         let path =
             std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
         let mut client = Client::open(std::path::Path::new(&path))?;
+        let pack = client.resource_version()?.to_owned();
         let bank = load_hud_fonts(&mut client, modern, true)?;
+        use openkart_race_hud::document::row_attr;
+        let mut doc = vehicle_document(
+            &[],
+            &mut client,
+            &pack,
+            modern,
+            modern.then_some("gui_/tachometer/dual/tacho.bml"),
+            7,
+            None,
+            VehicleHudArt::default().with_race_roster(true),
+            &[],
+        )?;
+        let mut count = 0;
+        for node in doc.source["nodes"].as_array_mut().unwrap() {
+            let name = row_attr(node, "name").unwrap_or_default();
+            if let Some(slot) = name.strip_prefix("openkartRiderName") {
+                assert_eq!(row_attr(node, "textRender"), Some(face));
+                bind_rank_label(node, &bank, &format!("车手{slot}"), false)?;
+                assert_eq!(row_attr(node, "textRender"), Some(face));
+                assert!(node["meta"]["font"]["advances"]["车"].as_f64().unwrap() > 0.);
+                count += 1;
+            } else if name.starts_with("openkartRiderRank") {
+                assert_eq!(node["kind"], "CharPanel");
+            }
+        }
+        assert_eq!(count, if modern { 8 } else { 7 });
+        exercise_live_rows(&doc, modern, &bank)?;
         let (_, pixels) = bank
-            .rasterize_text(face, "Racer", [255; 4], [0, 0, 0, 255])?
+            .rasterize_text(face, "赛车手八号", [255; 4], [0, 0, 0, 255])?
             .ok_or("empty roster")?;
         assert!(pixels.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 0));
         assert!(pixels.chunks_exact(4).any(|p| p[0] < 64 && p[3] > 0));
@@ -3107,4 +3195,198 @@ fn ui_fallback_document_errors_only_disable_the_failing_group() {
     );
     assert_eq!(room_document_failure(1, &groups, true, |_, _| false), None);
     assert_eq!(room_document_failure(1, &groups, false, |_, _| false), None);
+}
+
+#[cfg(test)]
+fn exercise_live_rows(
+    doc: &openkart_race_hud::document::HudUiDocument,
+    modern: bool,
+    fonts: &FontBank,
+) -> Result<(), String> {
+    use openkart_native_ui::tree;
+    use openkart_race_hud::rank::{BoardLayout, Observation, Participant};
+    let mut world = bevy_ecs::world::World::new();
+    let tree_id = tree::create(&mut world, &doc.source.to_string())?;
+    let [w, h] = doc.logical_size;
+    let rect = |world: &bevy_ecs::world::World, id| {
+        tree::rectangle(world, tree_id, id, &[0., 0., w, h], "")
+    };
+    let mut sizes = BTreeMap::new();
+    let names = (1..=7).map(|i| format!("车手{i}")).collect::<Vec<_>>();
+    let list = doc
+        .classic_rank_list
+        .as_ref()
+        .map(|(node, ancestors)| {
+            openkart_native_ui::host_tree::compile_and_resolve_bounds(
+                &doc.source,
+                *node,
+                ancestors,
+                doc.logical_size,
+            )
+        })
+        .transpose()?;
+    let board = bind_rank_board(doc, "车手0", &names, modern, list, &mut sizes, |id| {
+        rect(&world, id)
+    })?;
+    let mut layout = BoardLayout::live();
+    let mut values = HudNodeValues::default();
+    for tick in 0..=8 {
+        let time = tick as f64 * 16.;
+        let observation = Observation {
+            time_ms: time,
+            finish_only: false,
+            opponents_win_ties: false,
+            participants: (0..8)
+                .map(|slot| Participant {
+                    id: slot.to_string(),
+                    distance: (8 - (slot + tick) % 8) as f64,
+                    finished: false,
+                    out: false,
+                })
+                .collect(),
+        };
+        let frame = board.plan(&mut layout, &observation, time, time, false)?;
+        assert_eq!(frame.motions.len(), 8);
+        patch_rank_board(frame, &sizes, &mut values.pending_attrs);
+        values.submit(BTreeMap::new(), None, fonts, |wire| {
+            tree::patch(&mut world, tree_id, wire)?;
+            Ok(())
+        })?;
+        let mut y = 0.;
+        for rank in 0..8 {
+            let slot = (rank + 8 - tick) % 8;
+            let row = &board.rows[slot];
+            let r = rect(&world, row.row)?;
+            assert_eq!(
+                &r[..4],
+                &[0., y, sizes[&row.row][0], row.height],
+                "tick {tick} slot {slot}"
+            );
+            y += row.height + board.gap;
+            if let Some(id) = row.rank {
+                assert_eq!(values.attrs[&(id, "displayText")], (rank + 1).to_string());
+            }
+            if let Some(id) = row.name {
+                assert_eq!(values.attrs[&(id, "displayText")], format!("车手{slot}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn missing_race_row_reports_the_template_instead_of_inventing_a_label() -> Result<(), String> {
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir))?;
+    let pack = client.resource_version()?.to_owned();
+    let result = build_solo_hud_document_with_ghost_count(
+        &pack,
+        |paths| {
+            if paths.iter().any(|p| p.ends_with("/ranklist_spot.bml")) {
+                return Ok(None);
+            }
+            load_bml_xml(&mut client, paths)
+        },
+        true,
+        false,
+        7,
+        Some("gui_/tachometer/dual/tacho.bml"),
+        VehicleHudArt::default().with_race_roster(true),
+        &[],
+    );
+    let error = result.err().expect("missing template accepted").to_string();
+    assert!(error.contains("ranklist_spot.bml"), "{error}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Result<(), String> {
+    use openkart_race_hud::{dashboard::Dashboard, document::row_attr, tachometer::Input};
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir))?;
+    let pack = client.resource_version()?.to_owned();
+    for family in [
+        "dual",
+        "v1",
+        "v1_exceed",
+        "xun",
+        "nine",
+        "base",
+        "ht",
+        "nine_lodi",
+    ] {
+        let path = format!("gui_/tachometer/{family}/tacho.bml");
+        let tacho = (family != "base").then_some(path.as_str());
+        for items in [false, true] {
+            let art = VehicleHudArt::modern(tacho, "", "").with_item_mode(items);
+            let doc = vehicle_document(&[], &mut client, &pack, true, tacho, 0, None, art, &[])?;
+            let nodes = doc.source["nodes"].as_array().unwrap();
+            if matches!(family, "nine" | "base" | "ht" | "nine_lodi") {
+                assert_eq!(doc.solo_boost_template.is_some(), !items);
+                assert_eq!(
+                    nodes.iter().any(|n| row_attr(n, "name") == Some("mqBoost")),
+                    !items
+                );
+                continue;
+            }
+            let mut dashboard = Dashboard::bind(&doc.source, tacho, &[])?.unwrap();
+            dashboard.set_item_mode(items);
+            let mut visible = BTreeMap::new();
+            for node in nodes {
+                let name = row_attr(node, "name").unwrap_or_default();
+                if name.starts_with("indiBoost")
+                    || name.starts_with("teamBoost")
+                    || name.starts_with("boostGauegeBg_")
+                    || matches!(name, "boostFeatures" | "boostFrameCover")
+                {
+                    let id = node["id"].as_u64().unwrap() as u32;
+                    visible.insert(id, row_attr(node, "visible") != Some("false"));
+                }
+            }
+            assert!(!visible.is_empty());
+            if items {
+                assert!(visible.values().all(|v| !v));
+            }
+            for tick in 1..=4 {
+                if tick == 3 {
+                    dashboard = Dashboard::bind(&doc.source, tacho, &[])?.unwrap();
+                    dashboard.set_item_mode(items);
+                }
+                let input = Input {
+                    frame_tick_ms: tick * 100,
+                    team_booster: tick % 2 == 0,
+                    main_ratio: 0.7,
+                    team_ratio: 0.5,
+                    ..Default::default()
+                };
+                let (patches, _) = dashboard.plan(&input, tick % 2 == 0)?;
+                for patch in patches {
+                    if patch.attribute_name() == "visible" {
+                        if let Some(value) = visible.get_mut(&patch.node) {
+                            *value = patch.value == "true";
+                        }
+                    }
+                }
+                if items {
+                    assert!(visible.values().all(|v| !v), "{family} tick {tick}");
+                } else {
+                    for key in ["indiBoostBar", "teamBoostGauge"] {
+                        let node = nodes
+                            .iter()
+                            .find(|n| row_attr(n, "name") == Some(key))
+                            .unwrap();
+                        let id = node["id"].as_u64().unwrap() as u32;
+                        assert_eq!(
+                            visible[&id],
+                            key == "indiBoostBar" || input.team_booster,
+                            "{family} {key} tick {tick}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
