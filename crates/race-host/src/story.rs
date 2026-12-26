@@ -104,7 +104,7 @@ fn definition_kind(step: &Value) -> Result<Option<&'static str>, String> {
         "31" => Some("knockout"),
         "32" => Some("checkPoint"),
         "34" | "35" => Some("aiKart"),
-        "30" | "37" => Some("drive"),
+        "30" | "36" | "37" => Some("drive"),
         _ => return Err(format!("unsupported story type {kind:?}")),
     })
 }
@@ -1140,6 +1140,7 @@ mod tests {
             ("31", Some("knockout")),
             ("35", Some("aiKart")),
             ("30", Some("drive")),
+            ("36", Some("drive")),
             ("37", Some("drive")),
         ] {
             assert_eq!(
