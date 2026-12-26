@@ -71,6 +71,7 @@ pub struct BootstrappedRace {
     pub track_scene_nodes: usize,
     pub track_object_nodes: HashMap<u16, u32>,
     pub admitted_events: Vec<Value>,
+    pub(crate) course_sounds: Vec<Value>,
     pub(crate) map_items: Vec<super::map_items::MapItemPresentation>,
     pub track_variant: ResourceAsset,
     pub has_dynamic_track: bool,
@@ -1630,6 +1631,7 @@ fn race_kart_identity(
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
     pub(crate) lesson_hints: bool,
+    pub(crate) reverse_practice: bool,
     // Solo replay binds the local pack and competition settings.
     pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
     // Opt in only for authority admission. Reuse immutable resolved tables
@@ -2327,7 +2329,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             track_graph,
             "runtimeSummary",
             None,
-            story_track.is_some_and(|id| id.ends_with(":track_rvs")),
+            cache.reverse_practice || story_track.is_some_and(|id| id.ends_with(":track_rvs")),
             true,
         )
     })?;
@@ -2372,6 +2374,15 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 .as_str()
                 .unwrap_or("unsupported runtime owner"),
         ));
+    }
+    if let Some(issues) = features["courseSoundIssues"].as_array() {
+        for issue in issues {
+            eprintln!(
+                "{track_root}: skipping course sound placement {}: {}",
+                issue["placementObjectId"],
+                issue["reason"].as_str().unwrap_or("invalid sound"),
+            );
+        }
     }
     let admitted_events = features["events"]
         .as_array()
@@ -3748,6 +3759,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         track_scene_nodes,
         track_object_nodes: object_to_node,
         admitted_events: admitted_events.to_vec(),
+        course_sounds: features["courseSounds"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
         map_items,
         track_variant,
         has_dynamic_track,
