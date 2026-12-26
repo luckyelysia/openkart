@@ -42,16 +42,11 @@ impl PackVersion {
         let dir = &source.0;
         let mut files = vec![(dir.clone(), stamp(dir)?)];
         for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path
-                .extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| {
-                    ["pk", "rho", "rho5"]
-                        .iter()
-                        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-                })
-            {
+            // Manifest filenames are single path components with no suffix
+            // restriction. Include compressed mounts and follow file symlinks.
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                let path = entry.path();
                 let version = stamp(&path)?;
                 files.push((path, version));
             }
@@ -357,4 +352,19 @@ fn missing_costume_and_plate_keep_color_and_decal() {
     })
     .unwrap();
     assert_eq!(kept, [Some(1), None, None, Some(4)]);
+}
+
+#[test]
+fn pack_version_tracks_files_without_known_suffixes() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = (dir.path().to_owned(), crate::Region::Auto);
+    for name in ["archive.rho.gz", "unconventional.bundle", "extensionless"] {
+        let file = dir.path().join(name);
+        fs::write(&file, b"original")?;
+        let version = PackVersion::read(&source)?;
+        assert!(version.current(&source));
+        fs::write(file, b"changed")?;
+        assert!(!version.current(&source));
+    }
+    Ok(())
 }

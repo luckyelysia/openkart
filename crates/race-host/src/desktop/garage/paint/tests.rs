@@ -278,11 +278,33 @@ fn preview_switches_release_scene_resources() -> Result<(), String> {
 }
 
 #[cfg(unix)]
+fn linked_pack(dir: &std::path::Path) -> std::io::Result<tempfile::TempDir> {
+    let tmp = tempfile::tempdir()?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        std::os::unix::fs::symlink(entry.path(), tmp.path().join(entry.file_name()))?;
+    }
+    Ok(tmp)
+}
+
+// Never open a destination from the mirrored directory for writing. Even a
+// staging filename could be a symlink to an original pack file.
+#[cfg(unix)]
+fn replace_archive(
+    original: &std::path::Path,
+    archive: &std::path::Path,
+) -> std::io::Result<std::fs::File> {
+    let mut replacement = tempfile::NamedTempFile::new_in(archive.parent().unwrap())?;
+    std::io::copy(&mut std::fs::File::open(original)?, &mut replacement)?;
+    Ok(replacement.persist(archive)?)
+}
+
+#[cfg(unix)]
 #[test]
 #[ignore = "requires a local P3563 Data pack and graphics adapter"]
 fn preview_reloads_changed_pack_and_retries_failed_tables() -> Result<(), Box<dyn std::error::Error>>
 {
-    use std::{fs, os::unix::fs::symlink};
+    use std::fs;
     let dir = PathBuf::from(std::env::var_os("OPENKART_GARAGE_DATA").unwrap()).canonicalize()?;
     let (mut pack, catalog) = RacePack::discover(&dir, crate::Region::Auto, &mut |_| {})?;
     let mut menu = Menu::new(&mut pack, &catalog, None, Some("village_I01"))?;
@@ -291,14 +313,9 @@ fn preview_reloads_changed_pack_and_retries_failed_tables() -> Result<(), Box<dy
         .find_exact("etc_/itemTable.kml")?
         .unwrap();
     assert_eq!(table.source_kind, "rho5");
-    let tmp = tempfile::tempdir()?;
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        symlink(entry.path(), tmp.path().join(entry.file_name()))?;
-    }
+    let tmp = linked_pack(&dir)?;
     let archive = tmp.path().join(&table.source_name);
     let original = dir.join(&table.source_name);
-    let replacement = tmp.path().join("replacement");
     let equipment = crate::RaceEquipmentSelection {
         color_id: Some(crate::EquipmentItem::Id(1)),
         ..Default::default()
@@ -316,8 +333,7 @@ fn preview_reloads_changed_pack_and_retries_failed_tables() -> Result<(), Box<dy
             "directory" => menu.pages[0].stage.source.0 = tmp.path().to_owned(),
             "region" => menu.pages[0].stage.source.1 = crate::Region::Cn,
             _ => {
-                fs::copy(&original, &replacement)?;
-                fs::rename(&replacement, &archive)?;
+                replace_archive(&original, &archive)?;
             }
         }
         preview.update(&mut gpu, &menu)?;
@@ -346,8 +362,7 @@ fn preview_reloads_changed_pack_and_retries_failed_tables() -> Result<(), Box<dy
         if preview.update(&mut gpu, &menu).is_ok() || preview.image.is_some() {
             stale.push(fault);
         }
-        fs::copy(&original, &replacement)?;
-        fs::rename(&replacement, &archive)?;
+        replace_archive(&original, &archive)?;
         preview.update(&mut gpu, &menu)?;
         assert_eq!(preview.rendered[0], Some(1));
         menu.browse(-1);
@@ -355,5 +370,53 @@ fn preview_reloads_changed_pack_and_retries_failed_tables() -> Result<(), Box<dy
         assert!(before == preview.image.as_ref().unwrap().2);
     }
     assert!(stale.is_empty(), "stale preview after {stale:?}");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a local P2626 Data pack and graphics adapter"]
+fn preview_reloads_in_place_compressed_table() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Seek, Write};
+    let dir = PathBuf::from(std::env::var_os("OPENKART_GARAGE_DATA").unwrap()).canonicalize()?;
+    let (mut pack, catalog) = RacePack::discover(&dir, crate::Region::Auto, &mut |_| {})?;
+    let mut menu = Menu::new(&mut pack, &catalog, None, Some("village_I01"))?;
+    let table = pack
+        .take_client()?
+        .find_exact("etc_/itemTable.kml")?
+        .unwrap();
+    assert!(table.source_name.to_ascii_lowercase().ends_with(".rho.gz"));
+    let tmp = linked_pack(&dir)?;
+    let original = dir.join(&table.source_name);
+    let mut copy = replace_archive(&original, &tmp.path().join(&table.source_name))?;
+    menu.pages[0].stage.source.0 = tmp.path().to_owned();
+    menu.set_preview(
+        "bazzi".into(),
+        crate::RaceEquipmentSelection {
+            color_id: Some(crate::EquipmentItem::Id(1)),
+            ..Default::default()
+        },
+        Some(2),
+    );
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen([640, 480], true)).map_err(|e| e.to_string())?;
+    let mut preview = preview::Preview::default();
+    preview.update(&mut gpu, &menu)?;
+    let before = preview.image.as_ref().unwrap().2.clone();
+    let parent = tmp.path().metadata()?.modified()?;
+    copy.rewind()?;
+    copy.write_all(&[0; 32])?;
+    assert_eq!(tmp.path().metadata()?.modified()?, parent);
+    assert!(
+        preview.update(&mut gpu, &menu).is_err(),
+        "stale compressed table"
+    );
+    assert!(preview.image.is_none());
+    copy.rewind()?;
+    std::io::copy(&mut std::fs::File::open(original)?, &mut copy)?;
+    preview.update(&mut gpu, &menu)?;
+    assert_eq!(preview.rendered[0], Some(1));
+    assert_eq!(preview.rider_paint, catalog.palette_color(2));
+    assert!(before == preview.image.as_ref().unwrap().2);
     Ok(())
 }
