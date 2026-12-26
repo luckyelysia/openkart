@@ -294,6 +294,15 @@ fn vehicle_document(
     art: VehicleHudArt,
     slot_item_ids: &[u32],
 ) -> Result<openkart_race_hud::document::HudUiDocument, String> {
+    // P1141 shares the later window dialect, but still draws classic rank rows.
+    let art = if client
+        .legacy_time_attack()
+        .is_some_and(|profile| matches!(profile.era, crate::Era::Classic))
+    {
+        art.with_classic_rank_rows()
+    } else {
+        art
+    };
     let mut doc = build_solo_hud_document_with_ghost_count(
         pack,
         |paths| {
@@ -2914,45 +2923,62 @@ fn race_roster_binds_one_rank_and_name_per_seat_without_story_actions() -> Resul
 #[test]
 #[ignore = "requires local rank templates and fonts"]
 fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
-    for (version, modern, face) in [(1243, false, "outline"), (3563, true, "outline16")] {
-        let path =
-            std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
-        let mut client = Client::open(std::path::Path::new(&path))?;
-        let pack = client.resource_version()?.to_owned();
-        let bank = load_hud_fonts(&mut client, modern, true)?;
-        use openkart_race_hud::document::row_attr;
-        let mut doc = vehicle_document(
-            &[],
-            &mut client,
-            &pack,
-            modern,
-            modern.then_some("gui_/tachometer/dual/tacho.bml"),
-            7,
-            None,
-            VehicleHudArt::default().with_race_roster(true),
-            &[],
-        )?;
-        let mut count = 0;
-        for node in doc.source["nodes"].as_array_mut().unwrap() {
-            let name = row_attr(node, "name").unwrap_or_default();
-            if let Some(slot) = name.strip_prefix("openkartRiderName") {
-                assert_eq!(row_attr(node, "textRender"), Some(face));
-                bind_rank_label(node, &bank, &format!("车手{slot}"), false)?;
-                assert_eq!(row_attr(node, "textRender"), Some(face));
-                assert!(node["meta"]["font"]["advances"]["车"].as_f64().unwrap() > 0.);
-                count += 1;
-            } else if name.starts_with("openkartRiderRank") {
-                assert_eq!(node["kind"], "CharPanel");
-            }
+    let mut errors = Vec::new();
+    for version in [219, 872, 1141, 1243, 3563] {
+        if let Err(err) = verify_pack_rank_labels(version) {
+            errors.push(format!("P{version}: {err}"));
         }
-        assert_eq!(count, if modern { 8 } else { 7 });
-        exercise_live_rows(&doc, modern, &bank)?;
-        let (_, pixels) = bank
-            .rasterize_text(face, "赛车手八号", [255; 4], [0, 0, 0, 255])?
-            .ok_or("empty roster")?;
-        assert!(pixels.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 0));
-        assert!(pixels.chunks_exact(4).any(|p| p[0] < 64 && p[3] > 0));
     }
+    assert!(errors.is_empty(), "{errors:?}");
+    Ok(())
+}
+
+#[cfg(test)]
+fn verify_pack_rank_labels(version: u32) -> Result<(), String> {
+    let modern = version == 3563;
+    let face = if modern { "outline16" } else { "outline" };
+    let path =
+        std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
+    let mut client = Client::open(std::path::Path::new(&path))?;
+    let pack = client.resource_version()?.to_owned();
+    let bank = load_hud_fonts(&mut client, modern, true)?;
+    use openkart_race_hud::document::row_attr;
+    let mut doc = vehicle_document(
+        &[],
+        &mut client,
+        &pack,
+        modern,
+        modern.then_some("gui_/tachometer/dual/tacho.bml"),
+        7,
+        None,
+        VehicleHudArt::default().with_race_roster(true),
+        &[],
+    )?;
+    let mut count = 0;
+    for node in doc.source["nodes"].as_array_mut().unwrap() {
+        let name = row_attr(node, "name").unwrap_or_default();
+        if let Some(slot) = name.strip_prefix("openkartRiderName") {
+            assert_eq!(
+                row_attr(node, "hudSourceTemplate").is_some(),
+                version >= 1243,
+                "P{version}"
+            );
+            assert_eq!(row_attr(node, "textRender"), Some(face));
+            bind_rank_label(node, &bank, &format!("车手{slot}"), false)?;
+            assert_eq!(row_attr(node, "textRender"), Some(face));
+            assert!(node["meta"]["font"]["advances"]["车"].as_f64().unwrap() > 0.);
+            count += 1;
+        } else if name.starts_with("openkartRiderRank") {
+            assert_eq!(node["kind"], "CharPanel");
+        }
+    }
+    assert_eq!(count, if modern { 8 } else { 7 });
+    exercise_live_rows(&doc, modern, &bank)?;
+    let (_, pixels) = bank
+        .rasterize_text(face, "赛车手八号", [255; 4], [0, 0, 0, 255])?
+        .ok_or("empty roster")?;
+    assert!(pixels.chunks_exact(4).any(|p| p[0] > 160 && p[3] > 0));
+    assert!(pixels.chunks_exact(4).any(|p| p[0] < 64 && p[3] > 0));
     Ok(())
 }
 
@@ -3275,28 +3301,32 @@ fn exercise_live_rows(
 }
 
 #[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+#[ignore = "requires P1243 and P3563"]
 fn missing_race_row_reports_the_template_instead_of_inventing_a_label() -> Result<(), String> {
-    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
-    let mut client = Client::open(std::path::Path::new(&dir))?;
-    let pack = client.resource_version()?.to_owned();
-    let result = build_solo_hud_document_with_ghost_count(
-        &pack,
-        |paths| {
-            if paths.iter().any(|p| p.ends_with("/ranklist_spot.bml")) {
-                return Ok(None);
-            }
-            load_bml_xml(&mut client, paths)
-        },
-        true,
-        false,
-        7,
-        Some("gui_/tachometer/dual/tacho.bml"),
-        VehicleHudArt::default().with_race_roster(true),
-        &[],
-    );
-    let error = result.err().expect("missing template accepted").to_string();
-    assert!(error.contains("ranklist_spot.bml"), "{error}");
+    for (version, modern) in [(1243, false), (3563, true)] {
+        let dir = std::env::var(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+        let mut client = Client::open(std::path::Path::new(&dir))?;
+        let pack = client.resource_version()?.to_owned();
+        for missing in ["ranklist_spot.bml", "ranklist_mySpot.bml"] {
+            let result = build_solo_hud_document_with_ghost_count(
+                &pack,
+                |paths| {
+                    if paths.iter().any(|p| p.ends_with(missing)) {
+                        return Ok(None);
+                    }
+                    load_bml_xml(&mut client, paths)
+                },
+                modern,
+                false,
+                7,
+                modern.then_some("gui_/tachometer/dual/tacho.bml"),
+                VehicleHudArt::default().with_race_roster(true),
+                &[],
+            );
+            let error = result.err().expect("missing template accepted").to_string();
+            assert!(error.contains(missing), "{error}");
+        }
+    }
     Ok(())
 }
 

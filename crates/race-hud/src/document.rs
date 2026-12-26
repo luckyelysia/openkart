@@ -62,6 +62,7 @@ pub struct HudUiDocument {
 pub struct VehicleHudArt {
     item_mode: bool,
     race_roster: bool,
+    classic_rank_rows: bool,
     story_actions: bool,
     room_stage: Option<RoomHudStage>,
     slot_frame: Option<&'static str>,
@@ -105,6 +106,11 @@ impl VehicleHudArt {
         self
     }
 
+    pub fn with_classic_rank_rows(mut self) -> Self {
+        self.classic_rank_rows = true;
+        self
+    }
+
     pub fn with_room_stage(mut self, stage: Option<RoomHudStage>) -> Self {
         self.room_stage = stage;
         self
@@ -119,6 +125,7 @@ impl VehicleHudArt {
         Self {
             item_mode: false,
             race_roster: false,
+            classic_rank_rows: false,
             story_actions: false,
             room_stage: None,
             slot_frame: None,
@@ -161,6 +168,7 @@ impl VehicleHudArt {
         Self {
             item_mode: false,
             race_roster: false,
+            classic_rank_rows: false,
             story_actions: false,
             room_stage: None,
             slot_frame: Some(slot_frame),
@@ -586,6 +594,50 @@ fn bind_classic_count(root: &mut Value, ghost_count: usize) {
     {
         set_xml_attr(count, "text", &format!("/{}", ghost_count + 1));
     }
+}
+
+// The classic rank list draws the local portrait separately and has no row templates.
+fn classic_rider_row(slot: usize) -> Value {
+    let mut children = Vec::new();
+    if slot != 0 {
+        children.push(hud_xml_node(
+            "Panel",
+            &[
+                ("rankTintSlot", &slot.to_string()),
+                ("texture", "aw_01@cn"),
+                ("windowRect", "4 1 19 16"),
+                ("uvRect", "0 200 15 215"),
+                ("alphaBlend", "true"),
+            ],
+            Vec::new(),
+        ));
+        children.push(hud_xml_node(
+            "Label",
+            &[
+                ("name", &format!("openkartRiderName{slot}")),
+                ("windowRect", "31 1 204 18"),
+                ("text", " "),
+                ("textRender", "outline"),
+                ("textColor", "white"),
+            ],
+            Vec::new(),
+        ));
+    }
+    hud_xml_node(
+        "Container",
+        &[
+            ("name", &format!("openkartRiderRow{slot}")),
+            (
+                "windowRect",
+                if slot == 0 {
+                    "0 0 204 67"
+                } else {
+                    "0 0 204 18"
+                },
+            ),
+        ],
+        children,
+    )
 }
 
 // Keep the pack's own rank art, glyphs and label renderers. Network
@@ -1213,38 +1265,43 @@ pub fn build_solo_hud_document_with_ghost_count(
         if let Some(list) =
             find_xml_mut(&mut root, "rankboard").and_then(|board| find_xml_mut(board, "ranklist"))
         {
-            let dir = if modern_layout {
-                "stage_/speedIndiGame"
-            } else {
-                "gui_/windowTemplate"
-            };
-            if !modern_layout {
-                roots.push(dir.into());
-            }
-            let mut template = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
-                let path = format!("{dir}/ranklist_{name}.bml");
-                let (_, row) = load(std::slice::from_ref(&path))?
-                    .ok_or_else(|| format!("Missing rank row {path}"))?;
-                let row =
-                    expand_dialect_includes(layout, row, |path| load(&[format!("{dir}/{path}")]))?;
-                Ok((path, row))
-            };
             has_rank_rows = true;
-            let other = template(if observer { "spot_observer" } else { "spot" })?;
-            let local = if observer {
-                other.clone()
+            if !modern_layout && (!localized_legacy || art.classic_rank_rows) {
+                list["children"] = Value::Array((0..=ghost_count).map(classic_rider_row).collect());
             } else {
-                template("mySpot")?
-            };
-            list["children"] = Value::Array(
-                (0..=ghost_count)
-                    .map(|slot| {
-                        let (path, row) = if slot == 0 { &local } else { &other };
-                        pack_rider_row(slot, modern_layout, row)
-                            .ok_or_else(|| format!("Invalid rank row {path} for seat {slot}"))
-                    })
-                    .collect::<Result<_, _>>()?,
-            );
+                let dir = if modern_layout {
+                    "stage_/speedIndiGame"
+                } else {
+                    "gui_/windowTemplate"
+                };
+                if !modern_layout {
+                    roots.push(dir.into());
+                }
+                let mut template = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
+                    let path = format!("{dir}/ranklist_{name}.bml");
+                    let (_, row) = load(std::slice::from_ref(&path))?
+                        .ok_or_else(|| format!("Missing rank row {path}"))?;
+                    let row = expand_dialect_includes(layout, row, |path| {
+                        load(&[format!("{dir}/{path}")])
+                    })?;
+                    Ok((path, row))
+                };
+                let other = template(if observer { "spot_observer" } else { "spot" })?;
+                let local = if observer {
+                    other.clone()
+                } else {
+                    template("mySpot")?
+                };
+                list["children"] = Value::Array(
+                    (0..=ghost_count)
+                        .map(|slot| {
+                            let (path, row) = if slot == 0 { &local } else { &other };
+                            pack_rider_row(slot, modern_layout, row)
+                                .ok_or_else(|| format!("Invalid rank row {path} for seat {slot}"))
+                        })
+                        .collect::<Result<_, _>>()?,
+                );
+            }
         } else if modern_layout {
             return Err("Missing rank list".into());
         }
