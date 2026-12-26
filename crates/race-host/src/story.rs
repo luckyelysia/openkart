@@ -91,12 +91,21 @@ pub(crate) fn root(client: &Client<'_>) -> String {
 // A step's menu metadata can omit difficulties. Read the selected definition.
 fn definition_kind(step: &Value) -> Result<Option<&'static str>, String> {
     // A drive definition alone cannot distinguish StayZone from TimeAttack.
-    Ok(match required(step, "type")? {
+    let kind = required(step, "type")?;
+    Ok(match kind {
         "1" | "3" | "15" => None,
+        "4" if attr(step, "mode") == Some("multi") => None,
+        "4" => {
+            return Err(format!(
+                "unsupported story type 4 mode {:?}",
+                attr(step, "mode")
+            ));
+        }
         "31" => Some("knockout"),
         "32" => Some("checkPoint"),
         "34" | "35" => Some("aiKart"),
-        _ => Some("drive"),
+        "30" | "37" => Some("drive"),
+        _ => return Err(format!("unsupported story type {kind:?}")),
     })
 }
 
@@ -1130,6 +1139,7 @@ mod tests {
             ("15", None),
             ("31", Some("knockout")),
             ("35", Some("aiKart")),
+            ("30", Some("drive")),
             ("37", Some("drive")),
         ] {
             assert_eq!(
@@ -1137,6 +1147,23 @@ mod tests {
                 Ok(expected)
             );
         }
+        assert_eq!(
+            definition_kind(&json!({"attributes":[
+                {"name":"type","value":"4"}, {"name":"mode","value":"multi"}
+            ]})),
+            Ok(None)
+        );
+        for mode in [None, Some("single")] {
+            let mut attributes = vec![json!({"name":"type","value":"4"})];
+            if let Some(mode) = mode {
+                attributes.push(json!({"name":"mode","value":mode}));
+            }
+            assert!(definition_kind(&json!({"attributes":attributes})).is_err());
+        }
+        assert!(definition_kind(&json!({"attributes":[
+            {"name":"type","value":"999"}
+        ]}))
+        .is_err());
     }
 
     #[test]
