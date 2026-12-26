@@ -221,6 +221,37 @@ fn ranked_finishers_stay_in_the_lightning_list_but_cannot_take_hits() -> Result<
 }
 
 #[test]
+fn lightning_casts_for_a_lone_finisher_without_warning_or_hit() -> Result<(), String> {
+    let bank = rules();
+    let mut cars = field();
+    cars[0].active = false;
+    cars[0].finish_ms = Some(900.);
+    cars[0].distance = -1.;
+    cars[0].team = Some(2);
+    cars[1].team = Some(1);
+    cars[2].team = Some(1);
+    cars[1].pressed = true;
+    let mut game = ItemState::for_grid([12, 7, 41], 0, 42);
+    game.cars[1].slot = Some(Thunderbolt);
+
+    game.tick_on_course(&bank, &cars, 960, steps(960), 0, &mut NoCourse)?;
+    assert_eq!(game.events.len(), 1);
+    assert_eq!(
+        (game.events[0].target, game.events[0].outcome),
+        (0, Outcome::Cast)
+    );
+    assert_eq!(game.casts.len(), 1);
+    assert_eq!((game.casts[0].target, game.casts[0].phase), (1, "use"));
+
+    cars[1].pressed = false;
+    game.tick_on_course(&bank, &cars, 2560, steps(2560), 0, &mut NoCourse)?;
+    assert!(game.events.is_empty());
+    assert_eq!(game.cars[0].hit_until, 0);
+    assert!(game.casts.iter().all(|cast| cast.target != 0));
+    Ok(())
+}
+
+#[test]
 fn equal_finish_times_rank_by_vehicle_id_regardless_of_progress() {
     let left = GridStanding {
         progress: (1, 2, 3.),

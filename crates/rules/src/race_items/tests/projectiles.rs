@@ -391,6 +391,46 @@ fn concurrent_blasts_register_each_driver_once_per_source() -> Result<(), String
             assert_eq!(contacts, expected, "{item:?} at {elapsed}");
         }
     }
+
+    // A kart that has never touched any source can still enter the radius
+    // during the final live millisecond, but not at the exact expiry edge.
+    for item in [
+        WaterBomb,
+        CokeBomb,
+        InfectedBomb,
+        SnowBomb,
+        PrisonBomb,
+        PumpkinBomb,
+        TimeBomb,
+        TimeCokeBomb,
+        TimeInfectedBomb,
+        TimeSnowBomb,
+    ] {
+        let mut rules = test_rules(item);
+        let def = rules.defs.get_mut(item.name()).unwrap();
+        let fuse = if item.timer() { 3000 } else { 1000 };
+        def.use_ms = fuse;
+        def.radius = 10.;
+        def.duration.insert("set", 1000);
+        for (offset, expected) in [(fuse + 999, true), (fuse + 1000, false)] {
+            let mut cars = [racer(0, 20.), racer(1, 20.), racer(2, 20.)];
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[1].slot = Some(item);
+            cars[1].pressed = true;
+            game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            cars[2].pos[0] = 10.;
+            let now = 16 + offset;
+            game.tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
+            assert_eq!(
+                game.events
+                    .iter()
+                    .any(|event| event.target == 2 && event.outcome == Hit),
+                expected,
+                "{item:?} at +{offset}ms"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -418,6 +458,12 @@ fn emp_before_flight_during_flight_and_after_impact() -> Result<(), String> {
                 cars[2].pressed = now == press;
                 game.tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
                 if now == press {
+                    if press == 32 {
+                        assert!(game
+                            .casts
+                            .iter()
+                            .any(|c| { c.item == item && c.start == 32 && c.phase == "flight" }));
+                    }
                     let cleared = item == Item::Ufo && (32..3032).contains(&press);
                     assert_eq!(
                         game.casts
@@ -441,6 +487,32 @@ fn emp_before_flight_during_flight_and_after_impact() -> Result<(), String> {
                             .any(|e| e.item == item && e.target == 2 && e.outcome == Outcome::Hit),
                         item == Item::AreaUfo || press != 1531
                     );
+                }
+            }
+            if press == 1531 || press == 1533 {
+                let mut cars = field();
+                let mut state = ItemState::new(3, 0, 42);
+                state.cars[1].slot = Some(item);
+                state.cars[2].slot = Some(Item::Emp);
+                cars[1].pressed = true;
+                state.tick(&rules, &cars, 32, steps(32), 0, fixed_destination)?;
+                cars[1].pressed = false;
+                // The 1531 pulse clears an ordinary in-flight UFO; the 1533
+                // pulse arrives against its already-hit drag phase. Area UFO
+                // and its child remain independent of both pulses.
+                let emp_at = press + 500;
+                cars[2].pressed = true;
+                state.tick(&rules, &cars, press, steps(press), 0, fixed_destination)?;
+                cars[2].pressed = false;
+                state.tick(&rules, &cars, emp_at, steps(emp_at), 0, fixed_destination)?;
+                let emp_hit = state
+                    .casts
+                    .iter()
+                    .any(|c| c.item == Item::Emp && c.phase == "hit" && c.target == 2);
+                assert_eq!(emp_hit, item == Item::Ufo, "{item:?} at {press}");
+                if item == Item::AreaUfo {
+                    assert!(state.casts.iter().any(|c| c.item == item && c.target == 0));
+                    assert!(state.casts.iter().any(|c| c.item == item && c.target == 2));
                 }
             }
         }

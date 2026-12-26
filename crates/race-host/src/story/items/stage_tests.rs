@@ -240,6 +240,23 @@ fn story_cubes_keep_their_own_prize_across_ranks_and_respawns() -> Result<(), St
         }
         items.bank.rules.cubes[cube] = [1e6; 3];
     }
+
+    // Two boxes can refresh in one frame for separate racers. A stage reset
+    // must restore both deadlines and reassign the full per-box prize table.
+    items.bank.rules.cubes[3] = [0.; 3];
+    items.bank.rules.cubes[8] = [0.; 3];
+    items.reset();
+    let reset_rng = items.game.rng;
+    let cars: [_; 4] = std::array::from_fn(|i| racer(i as u8, 0.));
+    items
+        .game
+        .tick(&items.bank.rules, &cars, 16, 1, 0, fixed_destination)?;
+    assert!(items.game.ready[3] > items.game.step);
+    assert!(items.game.ready[8] > items.game.step);
+    items.reset();
+    assert_eq!(items.game.ready, vec![0; items.bank.rules.cubes.len()]);
+    assert_eq!(items.game.step, 0);
+    assert_eq!(items.game.rng, reset_rng);
     Ok(())
 }
 

@@ -328,6 +328,39 @@ mod slot_timing {
     }
 
     #[test]
+    fn pickup_front_is_unusable_at_499_and_usable_from_500_on_regular_ticks() -> Result<(), String>
+    {
+        let (mut rules, mut cars, mut game) = setup();
+        rules.cubes.clear();
+        game.cars[1].slot = Some(Item::Booster);
+        game.cars[1].usable_at[0] = 500;
+        let seed = game.rng;
+
+        cars[1].pressed = true;
+        cars[1].held = true;
+        tick(false, &mut game, &rules, &cars, 499)?;
+        assert!(game.events.is_empty());
+        assert!(game.casts.is_empty());
+        assert_eq!(game.cars[1].slot, Some(Item::Booster));
+        assert_eq!(game.rng, seed);
+
+        tick(false, &mut game, &rules, &cars, 500)?;
+        assert_eq!(game.events.len(), 1);
+        assert_eq!(game.events[0].outcome, Outcome::Cast);
+        assert_eq!(game.cars[1].slot, None);
+
+        let mut after = setup().2;
+        after.cars[1].slot = Some(Item::Booster);
+        after.cars[1].usable_at[0] = 500;
+        cars[1].pressed = true;
+        cars[1].held = true;
+        tick(false, &mut after, &rules, &cars, 501)?;
+        assert_eq!(after.events.len(), 1);
+        assert_eq!(after.events[0].outcome, Outcome::Cast);
+        Ok(())
+    }
+
+    #[test]
     fn opening_is_immediate_and_never_refills_after_use() -> Result<(), String> {
         let (mut rules, mut cars, mut game) = setup();
         rules.karts[1] = 1;
