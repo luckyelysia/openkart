@@ -9,12 +9,15 @@ use openkart_rules::lesson::course::{CourseDecision, CourseFrame};
 use serde_json::Value;
 use std::path::Path;
 
+pub(super) mod p2626;
+
 const ROOT: &str = "etc_/riderSchool/outRun";
 pub(crate) const STEPS: [u8; 9] = [21, 23, 29, 32, 34, 36, 38, 40, 42];
 
 #[derive(Debug)]
 pub struct OutRun {
     playback: GhostPlayback,
+    p2626: bool,
     pub limit_ms: u32,
     pub laps: u32,
 }
@@ -68,6 +71,9 @@ impl OutRun {
         speed: SpeedGrade,
     ) -> Result<Self, String> {
         let step = attr(row, "step").and_then(|v| v.parse::<u8>().ok());
+        if client.is_p2626() {
+            return p2626::load(client, row, step.ok_or("Invalid school step")?, speed);
+        }
         if !client.is_p3563() || attr(row, "id") != Some("21") {
             return Err("Expected P3563 school runner 21".into());
         }
@@ -97,6 +103,7 @@ impl OutRun {
             .ok_or_else(|| format!("Missing or invalid lap count for {track}"))?;
         Ok(Self {
             playback,
+            p2626: false,
             limit_ms,
             laps,
         })
@@ -113,6 +120,7 @@ impl OutRun {
     pub fn start(&self) -> Result<Attempt, String> {
         Ok(Attempt {
             sampler: self.playback.sampler()?,
+            route_laps: self.p2626.then_some(self.laps),
             limit_ms: self.limit_ms,
             verdict: None,
         })
@@ -146,6 +154,7 @@ fn deadline(playback: &GhostPlayback, track: &str, limit: u32) -> Result<u32, St
 
 pub struct Attempt {
     sampler: GhostSampler,
+    route_laps: Option<u32>,
     limit_ms: u32,
     verdict: Option<Verdict>,
 }
@@ -167,14 +176,22 @@ impl Attempt {
         if self.verdict.is_some() {
             return Err("OutRun finished".into());
         }
-        let elapsed = driver.finish_ms.unwrap_or(driver.elapsed_ms);
+        let (elapsed, crossed) = match self.route_laps {
+            Some(laps) => (driver.elapsed_ms, driver.phase >= 2 && driver.lap > laps),
+            None => (
+                driver.finish_ms.unwrap_or(driver.elapsed_ms),
+                driver.finish_ms.is_some(),
+            ),
+        };
+        // This stage checks retirement only for an unfinished driver.
+        let retired = retired && (self.route_laps.is_none() || !crossed);
         let ghost = self.sampler.sample(elapsed)?;
         let frame = CourseFrame {
             now_ms: elapsed as u32,
             limit_ms: self.limit_ms.into(),
             left_course: driver.left_course,
-            checkpoint_failed: retired || (driver.phase >= 3 && driver.finish_ms.is_none()),
-            checkpoint_complete: driver.finish_ms.is_some(),
+            checkpoint_failed: retired || (driver.phase >= 3 && !crossed),
+            checkpoint_complete: crossed,
             ..Default::default()
         };
         if let CourseDecision::Finish { passed, elapsed_ms } =

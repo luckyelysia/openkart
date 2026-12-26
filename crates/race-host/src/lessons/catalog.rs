@@ -308,24 +308,40 @@ fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> 
             key,
             Id::School(3 | 7 | 10 | 12 | 16..=18 | 24 | 27 | 28 | 30 | 31 | 33 | 35)
         );
-    // Shadow challenges only name a step. Keep them visible but unplayable.
-    let (track, limit_ms) = if runner == 21 {
-        ("", None)
-    } else {
+    let booster = key == Id::School(6) && runner == 22;
+    let (track, limit_ms, laps, kind, speed) = if runner == 21 {
+        let Id::School(step) = key else {
+            return Err("Invalid school key".into());
+        };
+        let spec = outrun::p2626::challenge(step)?;
         (
-            attr(row, "track").ok_or("Missing course track")?,
-            Some(number(row, "time")?),
+            spec.track,
+            Some(spec.limit_ms),
+            spec.laps,
+            Kind::OutRun,
+            Some(outrun::p2626::SPEED),
         )
-    };
-    let laps = attr(row, "lap").map_or(Ok(1), |_| number(row, "lap"))?;
-    let speed = if timed {
-        Some(match attr(row, "speed") {
-            None | Some("1") => SpeedGrade::S2,
-            Some("0") => SpeedGrade::S1,
-            _ => return Err("Unknown P2626 school speed".into()),
-        })
     } else {
-        None
+        let track = attr(row, "track").ok_or("Missing course track")?;
+        let time = number(row, "time")?;
+        let laps = attr(row, "lap").map_or(Ok(1), |_| number(row, "lap"))?;
+        let kind = if timed {
+            Kind::Timed
+        } else if booster && (track, time, laps) == ("village_L03_03_short", 24000, 1) {
+            Kind::SpeedBoosterUse
+        } else {
+            Kind::Unsupported
+        };
+        let speed = if kind != Kind::Unsupported {
+            Some(match attr(row, "speed") {
+                None | Some("1") => SpeedGrade::S2,
+                Some("0") if timed => SpeedGrade::S1,
+                _ => return Err("Unknown P2626 school speed".into()),
+            })
+        } else {
+            None
+        };
+        (track, Some(time), laps, kind, speed)
     };
     Ok(Course {
         p2626: true,
@@ -335,11 +351,7 @@ fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> 
         track: track.into(),
         limit_ms,
         laps,
-        kind: if timed {
-            Kind::Timed
-        } else {
-            Kind::Unsupported
-        },
+        kind,
         grade: None,
         title: attr(locale, "name").ok_or("Missing lesson title")?.into(),
         start_hint: attr(row, "startTutoScene").map(str::to_owned),
@@ -442,7 +454,14 @@ pub(super) fn load_client(
             )
         };
         if p2626 {
-            courses.push(p2626_course(key, rule, item)?);
+            let mut course = p2626_course(key, rule, item)?;
+            if course.kind == Kind::OutRun && selected == Some(key) {
+                let run = OutRun::from_rule(&mut client, rule, outrun::p2626::SPEED)?;
+                course.limit_ms = Some(run.limit_ms);
+                course.laps = run.laps;
+                opponent = Some(run);
+            }
+            courses.push(course);
             continue;
         }
         let mut course = parse(key, rule, item, legacy_pack)?;

@@ -36,6 +36,7 @@ struct Attempt {
     previous: Action,
     hint: Option<&'static str>,
     changed: bool,
+    booster_used: bool,
     result: Option<Verdict>,
 }
 
@@ -85,11 +86,20 @@ impl Attempt {
             _ => return Err("Missing lesson simulation".into()),
         };
         let mut cues = Vec::new();
+        // The P2626 gate is judged before this update's item input.
+        // Only an accepted use on an earlier racing tick can satisfy it.
+        let speed_booster_used = if course.p2626 && course.kind == Kind::SpeedBoosterUse {
+            let prior = self.booster_used;
+            self.booster_used |= sample.phase == 2 && sample.result_booster_count > 0;
+            prior
+        } else {
+            sample.result_booster_count > 0
+        };
         match frame.decide(
             objective.as_ref(),
             LicenseObjectiveObservation {
                 item_changed: self.changed,
-                speed_booster_used: sample.result_booster_count > 0,
+                speed_booster_used,
                 ..Default::default()
             },
         )? {

@@ -1191,6 +1191,36 @@ impl<'a> Client<'a> {
         Ok(found.map(|(bytes, _)| bytes))
     }
 
+    fn p2626_race_archive(&self) -> Result<Rho5Archive, String> {
+        let file = self.directory.join(P2626_RACE_PART);
+        verify_pack_file(
+            &file,
+            "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368",
+        )?;
+        Rho5Archive::open(&[file], Some("cn"))
+    }
+
+    // Keep the selected opponent out of the shared race cache and generic lookup.
+    pub(crate) fn p2626_school_opponent(
+        &self,
+        step: u8,
+        recording: &str,
+    ) -> Result<(Value, Vec<u8>), String> {
+        if !self.is_p2626() || self.region() != "cn" {
+            return Err("Expected P2626 CN school".into());
+        }
+        let name = token(recording)?;
+        let mut archive = self.p2626_race_archive()?;
+        let mut read = |member: String| {
+            let path = format!("etc_/riderSchool/outRun/{member}");
+            archive
+                .read(&path)
+                .map_err(|e| format!("{P2626_RACE_PART}: {path}: {e}"))
+        };
+        let doc = read_pack_document(&read(format!("outRun{step}.xml"))?)?;
+        Ok((doc, read(format!("{name}.ksv"))?))
+    }
+
     // Only these race assets may come from the unlisted part. In particular,
     // its item table must never override the declared mount.
     fn p2626_race_member(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
@@ -1201,13 +1231,9 @@ impl<'a> Client<'a> {
             return Ok(None);
         };
         if self.p2626_race_files.is_none() {
-            let file = self.directory.join(P2626_RACE_PART);
-            verify_pack_file(
-                &file,
-                "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368",
-            )
-            .map_err(|e| format!("{path}: {e}"))?;
-            let mut archive = Rho5Archive::open(&[file], Some("cn"))?;
+            let mut archive = self
+                .p2626_race_archive()
+                .map_err(|e| format!("{path}: {e}"))?;
             let mut files = P2626RaceFiles::new();
             for (member, digest) in P2626_RACE_MEMBERS {
                 let bytes = archive

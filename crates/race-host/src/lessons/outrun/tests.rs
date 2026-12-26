@@ -90,6 +90,7 @@ fn check_verdict(course: &OutRun) -> Result<(), String> {
 #[test]
 fn finish_uses_the_race_clock_and_requires_a_crossing() -> Result<(), String> {
     check_verdict(&OutRun {
+        p2626: false,
         playback: synthetic_ksv("city", 1200, &[(0, 0, 0, 0), (12, 100, 0, 0)])?,
         limit_ms: 1000,
         laps: 1,
