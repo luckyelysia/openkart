@@ -635,23 +635,26 @@ impl ScoreMotion {
     }
 
     fn update(&mut self, config: SpinConfig, now: u32) {
-        // A native update can advance at most one glyph. Keep ordinary
-        // frames intact and subdivide long gaps so they cannot leave a reel
-        // with negative offset or postpone braking past the page.
+        if now <= self.last_frame {
+            return;
+        }
+        // Only an actual board update can request a stop. The next delay
+        // starts at this frame, even if several draws were missed.
+        if self.next_stop < 3
+            && now - self.started_at > 300
+            && self.last_stop.is_none_or(|last| now - last > 1000)
+        {
+            for reels in &mut self.reels {
+                reels[self.next_stop].motion = ReelMotion::Braking;
+            }
+            self.next_stop += 1;
+            self.last_stop = Some(now);
+        }
+
+        // Only catch up reel motion: each step can cross one glyph boundary.
         while self.last_frame < now {
             let elapsed = (now - self.last_frame).min(MAX_SCORE_STEP_MS);
-            let step_time = self.last_frame + elapsed;
-            if self.next_stop < 3
-                && step_time - self.started_at > 300
-                && self.last_stop.is_none_or(|last| step_time - last > 1000)
-            {
-                for reels in &mut self.reels {
-                    reels[self.next_stop].motion = ReelMotion::Braking;
-                }
-                self.next_stop += 1;
-                self.last_stop = Some(step_time);
-            }
-            self.last_frame = step_time;
+            self.last_frame += elapsed;
             for reel in self.reels.iter_mut().flatten() {
                 reel.update(config, elapsed as f32);
             }
@@ -1115,6 +1118,19 @@ fn test_spin_config() -> SpinConfig {
 }
 
 #[test]
+fn tp_board_long_update_requests_only_one_stop_at_the_actual_frame_time() {
+    let config = test_spin_config();
+    let mut motion = ScoreMotion::new(config, [18, 0, 0, 0], 3251);
+    motion.update(config, 5554);
+    assert_eq!(motion.next_stop, 1);
+    assert_eq!(motion.last_stop, Some(5554));
+    motion.update(config, 6554);
+    assert_eq!(motion.next_stop, 1);
+    motion.update(config, 6555);
+    assert_eq!(motion.next_stop, 2);
+}
+
+#[test]
 fn tp_board_uses_ordered_stop_requests_and_reaches_the_receipt_score() {
     let config = test_spin_config();
     let mut motion = ScoreMotion::new(config, [18, 0, 7, 4], 3251);
@@ -1125,7 +1141,14 @@ fn tp_board_uses_ordered_stop_requests_and_reaches_the_receipt_score() {
     );
     let mut hyphen = Reel::new(config, 9, 0);
     hyphen.update(config, 10.);
-    assert_eq!((hyphen.glyph.previous, hyphen.glyph.current), (9, 10));
+    assert_eq!(
+        (
+            hyphen.glyph.previous,
+            hyphen.glyph.current,
+            hyphen.glyph.offset
+        ),
+        (9, 10, 38.)
+    );
     for t in 1..=2303 {
         motion.update(config, 3251 + t);
         let requested = match t {
@@ -1160,6 +1183,7 @@ fn tp_board_catches_up_after_a_late_first_draw_and_long_frames() {
     };
     let mut roll = boards.sample(Some(1049.), [6, 18, 0, 0]);
     assert_eq!(boards.motion.as_ref().unwrap().started_at, 0);
+    assert_eq!(boards.motion.as_ref().unwrap().last_stop, Some(1049));
     let digits = |roll: ScoreRoll| {
         roll.into_iter()
             .flatten()
@@ -1340,6 +1364,15 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
             assert_eq!(offsets[&boards.column.id], 674.);
             assert_eq!(boards.config.glyph_count, 11);
             assert_eq!(boards.config.height, 40.);
+            let board = doc.source["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == boards.nodes[0].unwrap())
+                .unwrap();
+            assert_eq!(row_attr(board, "texture"), Some("teamNum"));
+            assert_eq!(row_attr(board, "fontSize"), Some("30 40"));
+            assert_eq!(row_attr(board, "fontStr"), Some("0123456789-"));
             assert_eq!(
                 roll.unwrap()
                     .into_iter()
