@@ -1,0 +1,445 @@
+//! One school driver and authored stationary item recipients. Only the driver
+//! runs physics and crosses gates. The shared item clock owns aim and impact.
+use super::*;
+use crate::{
+    assets::{table_attr as attr, Client},
+    item_media::{kart_pose, Purpose, RaceItems},
+    item_tables::ItemTables,
+    session::{Observation, DISTANCES},
+};
+use openkart_race_engine::{GridCheckpoint, StaticGrid};
+use openkart_resources::{parse_track, AssetGraph};
+use openkart_rules::{
+    lesson::targets::{Drill, Script},
+    race_items::{self as game, Draws, Item, ItemParameters, ItemState, Racer},
+};
+use openkart_simulation::race_driver::ItemReaction;
+use serde::Deserialize;
+use serde_json::Value;
+
+pub(super) fn select(step: u8, row: &Value) -> Option<Drill> {
+    let (drill, track, model) = match (step, attr(row, "id")?) {
+        (4, "3") => (Drill::Missile, "village_C005", Some("target2")),
+        (5, "2") => (Drill::Magnet, "village_C107", Some("iron")),
+        (11, "2") => (Drill::Water, "village_C108", None),
+        (20, "11") => (Drill::Series, "village_L04_02", Some("target2")),
+        _ => return None,
+    };
+    (attr(row, "step")?.parse::<u8>().ok()? == step
+        && attr(row, "track")? == track
+        && attr(row, "time")?.parse::<u32>().ok()? == drill.limit_ms()
+        && attr(row, "lap").unwrap_or("1") == "1"
+        && attr(row, "speed").is_none()
+        && attr(row, "itemSlotCnt")? == "1"
+        && attr(row, "itemslot0") == drill.slot().map(Item::name)
+        && attr(row, "itemslot1").is_none()
+        && attr(row, "targetName") == model
+        && attr(row, "targetArrow") == (drill != Drill::Magnet).then_some("TRUE")
+        && attr(row, "goalArrow")
+            == matches!(drill, Drill::Magnet | Drill::Water).then_some("TRUE")
+        && attr(row, "cubeItem") == (drill == Drill::Series).then_some("rocket")
+        && attr(row, "nonLimitItem") == drill.unlimited().then_some("TRUE")
+        && attr(row, "startTutoScene") == drill.prompt())
+    .then_some(drill)
+}
+
+struct Target {
+    pos: game::Point,
+    anchor: [f64; 16],
+}
+
+impl Target {
+    fn read(row: &Value) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        struct Pose {
+            position: [f64; 3],
+            basis: [[f64; 3]; 3],
+        }
+        let pose = Pose::deserialize(&row["transform"]).map_err(|e| e.to_string())?;
+        let [x, y, z] = pose.position;
+        let mut anchor = [0.; 16];
+        for (axis, values) in pose.basis.iter().enumerate() {
+            anchor[axis * 4..axis * 4 + 3].copy_from_slice(values);
+        }
+        anchor[12..15].copy_from_slice(&pose.position);
+        anchor[15] = 1.;
+        if !anchor.iter().all(|v| v.is_finite()) {
+            return Err("Invalid target pose".into());
+        }
+        Ok(Self {
+            pos: [x, z, -y],
+            anchor,
+        })
+    }
+
+    fn racer(&self, index: usize, active: bool) -> Racer {
+        Racer {
+            slot: (index + 1) as u8,
+            team: None,
+            pos: self.pos,
+            anchor: self.anchor,
+            distance: 0.,
+            finish_ms: None,
+            active,
+            pressed: false,
+            booster_ready: false,
+            held: false,
+            cancel: false,
+            parameters: ItemParameters::STORY_NPC,
+            balloon: None,
+        }
+    }
+}
+
+struct Layout {
+    targets: Vec<Target>,
+    magnet_cube: Option<usize>,
+}
+
+impl Layout {
+    fn read(graph: &AssetGraph, drill: Drill) -> Result<Self, String> {
+        let mut dummies = std::collections::BTreeMap::new();
+        let mut cubes = Vec::new();
+        for id in graph
+            .root_course()
+            .ok_or("Missing school course")?
+            .placement_ids()
+        {
+            let row = graph.object(id).ok_or("Missing school placement")?;
+            if row["kind"] == "ToDummy" {
+                let name = row["name"].as_str().ok_or("Missing dummy name")?;
+                if (name.starts_with("target") || name == "iron")
+                    && dummies.insert(name, Target::read(row)?).is_some()
+                {
+                    return Err("Duplicate school target".into());
+                }
+            } else if row["kind"] == "ToItemCube" {
+                cubes.push(
+                    row["instanceOrdinal"]
+                        .as_u64()
+                        .ok_or("Missing cube ordinal")?,
+                );
+            }
+        }
+        let mut targets = Vec::new();
+        let series = drill == Drill::Series;
+        let names: &[_] = if series {
+            &[
+                "target0", "target1", "target2", "target3", "target4", "iron",
+            ]
+        } else {
+            &["target0"]
+        };
+        for &name in names {
+            targets.push(dummies.remove(name).ok_or("Missing school target")?);
+        }
+        let ordinals: &[u64] = if series { &[1, 2, 3, 4, 5, 6] } else { &[] };
+        if !dummies.is_empty() || cubes != ordinals {
+            return Err("Unexpected school target or cube layout".into());
+        }
+        Ok(Self {
+            targets,
+            magnet_cube: cubes.iter().position(|&ordinal| ordinal == 5),
+        })
+    }
+}
+
+pub(super) struct Field {
+    pub(super) roster: Roster,
+    grid: StaticGrid,
+    initial: GridCheckpoint,
+    layout: Layout,
+    drill: Drill,
+    bank: RaceItems,
+    parameters: ItemParameters,
+    items: ItemState,
+    script: Script,
+    previous: Action,
+}
+
+fn inventory(drill: Drill, bank: &RaceItems) -> ItemState {
+    let mut items = ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 0);
+    items.cars[0].slot = drill.slot();
+    items
+}
+
+impl Field {
+    pub(super) fn load(race: &mut PreparedRace, course: &Course) -> Result<Self, String> {
+        let Id::School(step) = course.key else {
+            return Err("Expected target school course".into());
+        };
+        let path = race
+            .0
+            .legacy()?
+            .pack
+            .directory
+            .as_deref()
+            .ok_or("Missing school pack")?;
+        let mut client = Client::open_with_region(path, Region::Cn)?;
+        if !client.is_p3563() || course.legacy_pack.is_some() {
+            return Err("Unsupported target school pack".into());
+        }
+        let table = crate::assets::document(&mut client, "etc_/riderSchool/riderSchool@cn.xml")?;
+        let row = crate::assets::rows(&table, "item")
+            .find(|r| attr(r, "step").and_then(|s| s.parse::<u8>().ok()) == Some(step))
+            .ok_or("Missing target lesson")?;
+        let drill = select(step, row).ok_or("Unexpected target lesson")?;
+        if race.0.ids[0] != course.track
+            || attr(row, "track") != Some(course.track.as_str())
+            || course.laps != 1
+            || race.0.laps != 1
+            || course.limit_ms != Some(drill.limit_ms())
+            || course.start_hint.as_deref() != drill.prompt()
+        {
+            return Err("Target lesson changed".into());
+        }
+        let graph = parse_track(&client.read_track(&course.track)?.bytes)?;
+        let layout = Layout::read(&graph, drill)?;
+        let model = attr(row, "targetName").unwrap_or("target");
+        for name in std::iter::once(model).chain((drill == Drill::Series).then_some("iron")) {
+            let file = client
+                .find_exact(&format!("stage_/riderSchoolItem/{name}.1s"))?
+                .ok_or("Missing school target model")?;
+            let scene = parse_track(&file.bytes)?;
+            if scene
+                .root_id()
+                .and_then(|id| scene.track_node_view(id))
+                .is_none()
+            {
+                return Err("Invalid target scene".into());
+            }
+        }
+        if let Some(name) = drill.prompt() {
+            let file = client
+                .find_exact(&format!("stage_/common/action/{name}.1s"))?
+                .ok_or("Missing school target prompt")?;
+            parse_track(&file.bytes)?;
+        }
+        let tables = ItemTables::load(&mut client, &course.track, "ItemIndi", None)?;
+        let pool = match drill.slot() {
+            Some(item) => vec![item.name().to_owned()],
+            None => vec![
+                Item::Rocket.name().to_owned(),
+                Item::Magnet.name().to_owned(),
+            ],
+        };
+        // Fixed lesson prizes and static recipients have no kart conversions.
+        let (mut bank, _) = RaceItems::from_tables(
+            &mut client,
+            &course.track,
+            vec![0; layout.targets.len() + 1],
+            false,
+            Purpose::Grid,
+            tables,
+            (pool, Draws::list(&["rocket".into()])),
+        )?;
+        bank.rules.bonuses.clear();
+        bank.load_gear(&mut client)?;
+        bank.prepare(&graph)?;
+        // A stationary target must never consume a cube. The magnetic box
+        // must also have a unique contact region for the single driver.
+        for (i, &p) in bank.rules.cubes.iter().enumerate() {
+            if layout
+                .targets
+                .iter()
+                .any(|t| game::diff(p, t.pos) <= bank.rules.radius.powi(2))
+                || bank.rules.cubes[..i]
+                    .iter()
+                    .any(|&q| game::diff(p, q) <= (2. * bank.rules.radius).powi(2))
+            {
+                return Err("Overlapping school cube contacts".into());
+            }
+        }
+        if drill == Drill::Water {
+            let water = bank
+                .rules
+                .defs
+                .get(Item::WaterBomb.name())
+                .ok_or("Missing school water bomb")?;
+            if (water.use_ms, water.life("set"), water.radius) != (1000, 1000, 10.) {
+                return Err("Unexpected school water bomb".into());
+            }
+        }
+        let roster = Roster::new(
+            RaceId(1),
+            vec![Entry {
+                participant: DRIVER,
+                vehicle: VehicleId(1),
+                slot: 0,
+            }],
+        )?;
+        let session = race.session_for_grid(0, &mut [])?;
+        let mut parameters = session.item_parameters?;
+        parameters.capacity = 1;
+        let mut grid = session
+            .engine
+            .into_static_grid(session.session, session.race, &[])
+            .map_err(|e| e.to_string())?;
+        grid.configure_item_start(session.item_start)?;
+        bank.motion.install(&mut grid)?;
+        let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
+        grid.advance(std::iter::once(neutral.frame()))?;
+        let initial = grid.checkpoint()?;
+        Ok(Self {
+            roster,
+            grid,
+            initial,
+            layout,
+            drill,
+            items: inventory(drill, &bank),
+            bank,
+            parameters,
+            script: Script::new(drill),
+            previous: Action::default(),
+        })
+    }
+
+    pub(super) fn retry(&mut self) -> Result<(), String> {
+        self.grid.restore(&self.initial)?;
+        self.previous = Action::default();
+        self.items = inventory(self.drill, &self.bank);
+        self.script = Script::new(self.drill);
+        Ok(())
+    }
+
+    fn driver(&self) -> crate::RolloutFrame {
+        let mut driver = self.grid.frames()[0];
+        driver.slot_count = 1;
+        (driver.slots, driver.slot_disabled) = self.items.presentation().slots[0];
+        driver
+    }
+
+    pub(super) fn observe(&mut self, participant: ParticipantId) -> Result<Observation, String> {
+        let index = self.roster.index(self.roster.race(), participant)?;
+        let points = self.grid.sample_ahead(index, DISTANCES)?;
+        Ok(Observation::project(&self.driver(), points))
+    }
+
+    pub(super) fn advance(&mut self, action: Action, left: bool) -> Result<Frame, String> {
+        let step = u64::from(self.grid.revision().simulation);
+        let mut edges = [InputEdge::default(); 8];
+        let input = StepInput::from_edges(
+            self.roster.race(),
+            DRIVER,
+            step,
+            step,
+            action,
+            action.edges(self.previous, &mut edges),
+        )?;
+        let mut frame = input.frame().clone();
+        let mut pressed = false;
+        frame.edges.retain(|edge| {
+            let use_item = crate::action::uses_item(edge.action as u32);
+            pressed |= use_item && edge.down != 0.;
+            !use_item
+        });
+        let mut pulling = false;
+        self.grid.advance_with_item_routes(
+            std::iter::once(&frame),
+            [true; 8],
+            |frames, eligible, offset, _, route| {
+                let f = frames[0];
+                let now = f.time_ms as u32;
+                let mut actors = Vec::with_capacity(self.layout.targets.len() + 1);
+                actors.push(Racer {
+                    slot: 0,
+                    team: None,
+                    pos: f.position,
+                    anchor: kart_pose(f.position, f.right, f.forward, f.up),
+                    distance: f.continuous_distance,
+                    finish_ms: f.finish_ms,
+                    active: eligible[0],
+                    pressed,
+                    held: action.boost || action.swap,
+                    booster_ready: f.item_booster_ready,
+                    cancel: frame.cancel,
+                    parameters: self.parameters,
+                    balloon: None,
+                });
+                actors.extend(
+                    self.layout
+                        .targets
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| t.racer(i, !self.script.removed(i))),
+                );
+                let rules = &mut self.bank.rules;
+                if let Some(j) = self.layout.magnet_cube {
+                    // Only one mobile claimant. The resolver still owns actual
+                    // pickup, cooldown, full slots and same-frame input order.
+                    let prize = if game::diff(f.position, rules.cubes[j]) <= rules.radius.powi(2) {
+                        Item::Magnet
+                    } else {
+                        Item::Rocket
+                    };
+                    if rules.draws.names().next().map(String::as_str) != Some(prize.name()) {
+                        rules.draws = Draws::list(&[prize.name().to_owned()]);
+                    }
+                }
+                let actions = self
+                    .items
+                    .tick_story_course(rules, &actors, now, step, offset, route)?;
+                let mut reactions = Vec::new();
+                for reaction in actions {
+                    match reaction {
+                        game::Action::Pull(0, force) => {
+                            pulling = true;
+                            reactions.push((0, ItemReaction::Pull { force }));
+                        }
+                        game::Action::Impact(index) => {
+                            let cast =
+                                self.items.casts.get(index).ok_or("Missing lesson impact")?;
+                            if cast.target == 0 {
+                                reactions.push((
+                                    0,
+                                    self.bank.motion.command(
+                                        cast.item,
+                                        cast.phase,
+                                        now,
+                                        cast.end.saturating_sub(now),
+                                    ),
+                                ));
+                            }
+                        }
+                        _ => return Err("Unexpected target lesson reaction"),
+                    }
+                }
+                Ok(reactions)
+            },
+        )?;
+        self.previous = action;
+        if self.drill.unlimited() {
+            self.items.cars[0].slot = self.drill.slot();
+        }
+        let driver = self.driver();
+        let mut cues = Vec::new();
+        if driver.phase >= 2 {
+            if let Some(name) = self.script.start() {
+                cues.push(LessonAction::ShowAction {
+                    name,
+                    at_ms: driver.time_ms as u32,
+                });
+            }
+            for e in &self.items.events {
+                self.script.resolve(e, pulling);
+            }
+        }
+        let elapsed_ms = driver.elapsed_ms as u32;
+        let verdict = self
+            .script
+            .verdict(
+                driver.finish_ms.is_some(),
+                elapsed_ms,
+                left || driver.left_course,
+            )
+            .map(|passed| Verdict { passed, elapsed_ms });
+        Ok(Frame {
+            driver,
+            cues,
+            verdict,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

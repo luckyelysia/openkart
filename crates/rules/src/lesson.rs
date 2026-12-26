@@ -4,6 +4,7 @@ use serde_json::Value;
 
 pub mod course;
 pub mod items;
+pub mod targets;
 
 /// A target's result as read by the lesson objective.
 #[derive(Clone, Copy, Default, PartialEq, Serialize)]
