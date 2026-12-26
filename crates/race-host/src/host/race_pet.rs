@@ -507,6 +507,44 @@ fn mine_hits_switch_only_the_receivers_flying_pet_until_recovery() -> Result<(),
 }
 
 #[test]
+fn water_mine_hit_restores_the_receivers_flying_pet_after_expiry() -> Result<(), String> {
+    use openkart_rules::race_items::{
+        test_fixtures::{field, fixed_destination, racer, test_rules},
+        Item, ItemState,
+    };
+    let item = Item::WaterMine;
+    let mut rules = test_rules(item);
+    rules.karts[0] = 1;
+    let d = rules.defs.get_mut(item.name()).unwrap();
+    d.blast = 1.;
+    d.duration.insert("explode", 1000);
+    let bonus = rules.bonuses.entry(1).or_default();
+    bonus.chance.insert("waterMine".into(), 0);
+    bonus.chance.insert("waterAngel".into(), 0);
+    let mut state = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    state.cars[1].slot = Some(item);
+    cars[1].pressed = true;
+    state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    cars[0] = racer(0, -2.);
+    for (now, hit) in [(1504, true), (2992, true), (3008, false)] {
+        state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+        let view = state.presentation();
+        assert_eq!(
+            view.active
+                .iter()
+                .any(|r| r.item == item && r.phase == "hit" && r.target == 0),
+            hit,
+            "WaterMine {now}"
+        );
+        let switched = [0, 1, 2].map(|slot| view.active.iter().any(|r| flying_hit(r, slot)));
+        assert_eq!(switched, [hit, false, false], "WaterMine {now}");
+    }
+    Ok(())
+}
+
+#[test]
 fn lockdown_only_switches_the_primary_riders_flying_pet_during_the_hit() -> Result<(), String> {
     use openkart_rules::race_items::{
         test_fixtures::{field, fixed_destination, test_rules},
