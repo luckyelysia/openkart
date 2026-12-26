@@ -98,21 +98,18 @@ fn assemble(mut pack: RacePack, catalog: &Catalog, mut m: Mission) -> Result<Rac
     };
     pack.prepare_story_loadout(&mut m, &kart, &mut equipment)?;
     let options = RaceOptions {
-        speed: catalog.resolve_speed(m.speed.map(|g| g.as_str()))?,
+        speed: m.resolve_speed(catalog, None)?,
         ..RaceOptions::new(m.laps)
     };
-    let mut race = Race::load_from_pack(
+    m.load_race(
         pack.for_story_sweep().with_records(Records::Disabled),
-        &m.track,
         &kart,
         &actor,
         options,
-        Some(equipment),
+        equipment,
         None,
         &mut |_| {},
-    )?;
-    race.attach_story(m)?;
-    Ok(race)
+    )
 }
 
 #[test]
@@ -136,6 +133,104 @@ fn story_p2626_fixed_stock_starts_without_admitting_garage_builds() -> Result<()
     let mut session = race.start_headless(race.start_slot())?;
     session.advance(0., &[])?;
     session.try_end()
+}
+
+#[test]
+#[ignore = "requires the P2626 CN client pack"]
+fn story_p2626_fixed_drive_speed_keeps_its_own_stock_rules() -> Result<(), String> {
+    let root = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+    for (key, id, forward, escape) in [
+        ("xyy_1:5:0", 1204, 2104., 4406.),
+        ("chapter_factory:3:0", 1148, 2099., 4320.),
+        ("chapter_factory:14:0", 1198, 2102., 4120.),
+    ] {
+        let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+        assert!(catalog.resolve_speed(Some("s4")).is_err());
+        let mut race = load(pack, &catalog, key, None)?;
+        assert_eq!(race.speed, crate::SpeedGrade::S4);
+        assert_eq!(race.effective_kart_item_id(), Some(id));
+        // Retain the configuration used by bootstrap for inspection.
+        race.legacy_mut()?.preparation = Some(Default::default());
+        let mut session = race.start_headless(race.start_slot())?;
+        session.advance(0., &[])?;
+        session.try_end()?;
+        let (spec, _) = race
+            .legacy()?
+            .preparation
+            .as_ref()
+            .unwrap()
+            .driving_parameters()
+            .unwrap();
+        assert_eq!(spec["forwardAccel"].as_f64(), Some(forward));
+        assert_eq!(spec["driftEscapeForce"].as_f64(), Some(escape));
+        assert_eq!(spec["driftMaxGauge"].as_f64(), Some(1.));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P2626 CN client pack"]
+fn story_p2626_item_cube_uses_the_registered_theme() -> Result<(), String> {
+    let root = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+    for key in ["chapter_olympos2:3:0", "chapter_olympos:5:0"] {
+        let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+        let mut race = load(pack, &catalog, key, None)?;
+        let bank = &race.story.as_ref().unwrap().items.as_ref().unwrap().bank;
+        assert_eq!(
+            bank.media.models["cube"],
+            "item/itemCube/brodi/zz/itemCube.1s"
+        );
+        assert_eq!(bank.rules.cubes.len(), 82);
+        let mut session = race.start_headless(race.start_slot())?;
+        session.advance(0., &[])?;
+        session.try_end()?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the P2626 CN client pack"]
+fn story_p2626_missing_cube_and_unassigned_speed_still_fail() -> Result<(), String> {
+    let root = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut mission = pack.story_mission("chapter_olympos:5:0")?;
+    mission
+        .items
+        .as_mut()
+        .unwrap()
+        .bank
+        .media
+        .models
+        .remove("cube");
+    let client = pack.prepared.as_mut().unwrap();
+    assert_eq!(
+        admission::Checks::default().validate_track(client, &mission),
+        Err("missing cube model".into())
+    );
+    mission.speed = Some(crate::SpeedGrade::S4);
+    assert!(mission.resolve_speed(&catalog, None).is_err());
+
+    let fixed = pack.story_mission("xyy_1:5:0")?;
+    let speed = fixed.resolve_speed(&catalog, None)?;
+    let kart = catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(fixed.kart.unwrap()))?;
+    let standalone = Race::load_from_pack(
+        pack.with_records(Records::Disabled),
+        &fixed.track,
+        &kart,
+        "dao",
+        RaceOptions {
+            speed,
+            ..RaceOptions::new(fixed.laps)
+        },
+        None,
+        None,
+        &mut |_| {},
+    );
+    assert!(standalone
+        .err()
+        .unwrap()
+        .contains("P2626 time attack speed"));
+    Ok(())
 }
 
 fn frame(m: &mut Mission, s: &mut HeadlessSession, delta: u32) -> Result<(), String> {

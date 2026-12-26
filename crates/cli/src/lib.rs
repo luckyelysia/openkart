@@ -1505,13 +1505,10 @@ fn load_race(
     }
     let share_equipment = equipment.clone();
     let region = pack.effective_region();
-    let speed = catalog.resolve_speed(
-        mission
-            .as_ref()
-            .and_then(|m| m.speed)
-            .or(request.speed)
-            .map(|grade| grade.as_str()),
-    )?;
+    let speed = match &mission {
+        Some(m) => m.resolve_speed(&catalog, request.speed)?,
+        None => catalog.resolve_speed(request.speed.map(|grade| grade.as_str()))?,
+    };
     let laps = mission
         .as_ref()
         .map(|m| m.laps)
@@ -1536,6 +1533,16 @@ fn load_race(
             Some(equipment),
             progress,
         )?
+    } else if let Some(m) = mission {
+        m.load_race(
+            pack.with_records(records),
+            &kart,
+            &character,
+            options,
+            equipment,
+            args.p872_stock.as_deref(),
+            progress,
+        )?
     } else {
         Race::load_from_pack(
             pack.with_records(records),
@@ -1548,9 +1555,6 @@ fn load_race(
             progress,
         )?
     };
-    if let Some(m) = mission {
-        race.attach_story(m)?;
-    }
     if let Some(nickname) = args.nickname.as_deref() {
         race.set_nickname(nickname)?;
     }

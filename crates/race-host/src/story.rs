@@ -234,6 +234,8 @@ pub struct Mission {
     pub(crate) nine_seat_hud: bool,
     pub(crate) rider_results: Vec<(u32, FinishOutcome)>,
     pub speed: Option<crate::SpeedGrade>,
+    // Only a pack-authored drive definition can grant this selection.
+    p2626_s4_kart: Option<u16>,
     last_tick: Option<(u32, u32)>,
     pub report: Report,
     pub track: String,
@@ -248,6 +250,49 @@ pub struct Mission {
     pub(crate) items: Option<items::StoryItems>,
 }
 impl Mission {
+    /// Resolve authored speeds separately from the pack's selectable grades.
+    pub fn resolve_speed(
+        &self,
+        catalog: &crate::Catalog,
+        requested: Option<crate::SpeedGrade>,
+    ) -> Result<crate::SpeedGrade, String> {
+        if self.p2626_s4_kart.is_some() && self.speed == Some(crate::SpeedGrade::S4) {
+            return Ok(crate::SpeedGrade::S4);
+        }
+        catalog.resolve_speed(self.speed.or(requested).map(|grade| grade.as_str()))
+    }
+
+    /// Load a prepared mission without exposing its fixed speed to standalone races.
+    pub fn load_race(
+        self,
+        pack: RacePack,
+        kart: &str,
+        character: &str,
+        options: crate::RaceOptions,
+        equipment: crate::RaceEquipmentSelection,
+        p872_stock_path: Option<&Path>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<crate::Race, String> {
+        let purpose = self.p2626_s4_kart.map_or(
+            crate::LegacySelection::Standalone,
+            crate::LegacySelection::StoryS4,
+        );
+        let mut race = crate::Race::load_selection(
+            pack,
+            &self.track,
+            kart,
+            character,
+            options,
+            Some(equipment),
+            p872_stock_path,
+            progress,
+            purpose,
+            None,
+        )?;
+        race.attach_story(self)?;
+        Ok(race)
+    }
+
     /// Set the StayZone target sequence before attaching the mission.
     /// Each restart draws the next target. Other missions ignore this seed.
     pub fn set_zone_seed(&mut self, seed: u64) {
@@ -925,6 +970,15 @@ impl RacePack {
             .next()
             .and_then(|n| attr(n, "checkWrongway"))
             != Some("false");
+        let kart = fixed("isFixedKart", "fixedKartId")?;
+        let p2626_s4_kart = kart.filter(|_| {
+            c.is_p2626()
+                && kind == "TimeAttack"
+                && speed == Some(crate::SpeedGrade::S4)
+                && rows(&drive, "BaseParam")
+                    .next()
+                    .is_some_and(|base| attr(base, "levelSpec").is_none())
+        });
         let mut mission = Mission {
             #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
@@ -955,7 +1009,8 @@ impl RacePack {
             track: track_asset(&track, c.is_p2626()),
             track_issue: None,
             laps,
-            kart: fixed("isFixedKart", "fixedKartId")?,
+            kart,
+            p2626_s4_kart,
             character: fixed("isFixedChar", "fixedCharId")?,
             opponent,
         };

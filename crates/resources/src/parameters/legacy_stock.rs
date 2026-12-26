@@ -267,6 +267,86 @@ pub fn p1616_stock(id: u16, model: &str, selector: u8) -> Result<StockRow> {
     )
 }
 
+/// The scenario selector is sent unchanged, but channel 4 uses the first
+/// stock row followed by the unlimited-speed adjustments. Keep these out of
+/// ordinary time attack and do not substitute a generic speed baseline.
+pub fn p2626_story_s4(id: u16, model: &str) -> Result<Map<String, Value>> {
+    let table = p2626_stock()?;
+    let mut fields = if id == 1198 && model == "indust4R" {
+        // This fixed story car has no three-channel entry in the stock table.
+        // Only its channel-zero row is used here, in the same field order.
+        let values: [f32; 47] = [
+            1.15,
+            2000.,
+            1.31,
+            500.,
+            300.,
+            2.,
+            2.,
+            2.,
+            1.,
+            0.,
+            100.,
+            3.,
+            0.6550001,
+            2102.,
+            1600.,
+            1800.,
+            1250.,
+            10.,
+            24.94,
+            5.,
+            5.,
+            0.2,
+            0.2,
+            0.2,
+            4170.,
+            0.222,
+            0.060000002,
+            0.01,
+            3670.,
+            2970.,
+            3000.,
+            4100.,
+            4000.,
+            1.8484,
+            1.5,
+            1400.,
+            1000.,
+            3594.4443,
+            2102.,
+            0.,
+            1.,
+            1.5,
+            1.,
+            40.,
+            60.,
+            1.1,
+            100.,
+        ];
+        if table.fields.len() != values.len() {
+            return Err("unexpected P2626 stock schema".into());
+        }
+        table
+            .fields
+            .iter()
+            .cloned()
+            .zip(values.map(|v| Value::from(f64::from(v))))
+            .collect()
+    } else {
+        table
+            .fields_for(id, model, 0)
+            .ok_or_else(|| format!("no P2626 story stock for kart item {id} ({model})"))?
+    };
+    let escape = fields
+        .get("driftEscapeForce")
+        .and_then(Value::as_f64)
+        .ok_or("missing stock drift escape force")?;
+    fields.insert("driftEscapeForce".into(), (escape - 50.).into());
+    fields.insert("driftMaxGauge".into(), 1.into());
+    Ok(fields)
+}
+
 fn p2626_stock() -> Result<&'static LegacyStockTable> {
     embedded_table(&P2626_STOCK, include_str!("p2626_stock.json"))
 }
@@ -388,6 +468,27 @@ mod tests {
             assert!(p1141_stock(id, model, 3).unwrap().is_none());
         }
         assert!(p1141_stock(5, "solid5", 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn p2626_story_adjustments_require_matching_stock_and_leave_normal_rows_alone() {
+        assert!(p2626_story_s4(1198, "artemisX").is_err());
+        assert!(p2626_story_s4(1204, "indust4R").is_err());
+        assert!(p2626_story_s4(0, "artemisX").is_err());
+        let story = p2626_story_s4(1204, "artemisX").unwrap();
+        let normal = p2626_stock()
+            .unwrap()
+            .fields_for(1204, "artemisX", 0)
+            .unwrap();
+        assert_eq!(normal["driftMaxGauge"].as_f64(), Some(3370.));
+        assert_eq!(normal["driftEscapeForce"].as_f64(), Some(4456.));
+        assert_eq!(story["driftMaxGauge"], 1);
+        assert_eq!(story["driftEscapeForce"].as_f64(), Some(4406.));
+        assert_eq!(story.len(), 47);
+        assert!(p2626_stock()
+            .unwrap()
+            .fields_for(1198, "indust4R", 0)
+            .is_none());
     }
 
     #[test]

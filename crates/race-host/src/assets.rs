@@ -315,6 +315,7 @@ const P2626_TRACK_PARTS: [&str; 8] = [
 ];
 
 struct P2626Tracks {
+    themes: BTreeMap<String, String>,
     paths: BTreeMap<String, String>,
     archive: std::sync::Mutex<Rho5Archive>,
 }
@@ -330,6 +331,14 @@ impl P2626Tracks {
             }
         }
         let archive = Rho5Archive::open(&files, Some("cn"))?;
+        let themes = rows(table, "track")
+            .filter_map(|row| {
+                Some((
+                    table_attr(row, "id")?.to_owned(),
+                    table_attr(row, "theme")?.to_owned(),
+                ))
+            })
+            .collect();
         let courses: HashSet<_> = rows(table, "track")
             .filter(|row| !matches!(table_attr(row, "externalDriving"), Some("true" | "1")))
             .filter_map(|row| table_attr(row, "id"))
@@ -351,6 +360,7 @@ impl P2626Tracks {
             }
         }
         Ok(Self {
+            themes,
             paths,
             archive: std::sync::Mutex::new(archive),
         })
@@ -1209,6 +1219,14 @@ impl<'a> Client<'a> {
             .as_ref()
             .and_then(|files| files.get(name))
             .cloned())
+    }
+
+    pub(crate) fn p2626_track_theme(&mut self, track: &str) -> Result<Option<&str>, String> {
+        self.p2626_tracks()?
+            .themes
+            .get(track)
+            .map(|theme| token(theme))
+            .transpose()
     }
 
     fn p2626_tracks(&mut self) -> Result<&P2626Tracks, String> {

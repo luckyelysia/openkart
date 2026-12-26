@@ -427,6 +427,7 @@ mod content;
 #[derive(Clone, Copy)]
 enum LegacySelection {
     Standalone,
+    StoryS4(u16),
     Training,
     Room,
     RoomGrid,
@@ -1130,7 +1131,12 @@ impl Race {
             if options.mode != RaceMode::TimeAttack || explicit_build {
                 return Err("P2626 admits stock vehicles in ordinary time attack only".into());
             }
-            if !options.speed.p2626_time_attack() {
+            if !options.speed.p2626_time_attack()
+                && !matches!(
+                    (purpose, options.speed),
+                    (LegacySelection::StoryS4(_), SpeedGrade::S4)
+                )
+            {
                 return Err("P2626 time attack speed must be standard, s0, s1, s2 or s3".into());
             }
         }
@@ -1245,6 +1251,14 @@ impl Race {
             .transpose()?
             .flatten();
         let mut legacy_stock = external_p872_stock.or(embedded_p872_stock);
+        if let LegacySelection::StoryS4(fixed) = purpose {
+            let (id, model) = item_identity
+                .as_ref()
+                .filter(|(id, _)| p2626 && *id == fixed && options.speed == SpeedGrade::S4)
+                .ok_or("P2626 story speed requires the fixed stock kart")?;
+            legacy_stock =
+                Some(openkart_resources::parameters::legacy_stock::p2626_story_s4(*id, model)?);
+        }
         let p872_baseline = p872_stock_speed && legacy_stock.is_none();
         if p872_baseline {
             if matches!(options.ghost, GhostMode::Path(_)) {

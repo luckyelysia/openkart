@@ -260,8 +260,16 @@ impl RaceItems {
         let cube = table(c, "itemCube")?;
         let (radius, cube_ms, eaten) = item_tables::cube_parameters(&cube)?;
         if purpose != Purpose::Grid {
-            let theme = track.split('_').next().unwrap_or_default();
+            let prefix = track.split('_').next().unwrap_or_default();
             let region = c.region().to_ascii_lowercase();
+            // A registered course theme overrides the folder prefix. Texture
+            // lists and music themes are independent of the item cube.
+            let theme = if purpose == Purpose::Story && c.is_p2626() {
+                c.p2626_track_theme(track)?.unwrap_or(prefix)
+            } else {
+                prefix
+            }
+            .to_owned();
             for locale in [&region, "zz"] {
                 let path = format!("item/itemCube/{theme}/{locale}/itemCube.1s");
                 if c.find_exact(&path)?.is_some() {
