@@ -136,6 +136,12 @@ fn parse(
             }
             match id {
                 0 => Kind::Driving,
+                0x31 if targets::exam(row).is_some()
+                    && attr(row, "track") == Some(track)
+                    && attr(locale, "time").is_none() =>
+                {
+                    Kind::Targets
+                }
                 0x03 | 0x05 | 0x10 | 0x13 | 0x15 | 0x20 | 0x22 | 0x24 | 0x25 | 0x30 | 0x32
                 | 0x35 | 0x43 | 0x44 | 0x45 => Kind::Timed,
                 _ => Kind::Unsupported,

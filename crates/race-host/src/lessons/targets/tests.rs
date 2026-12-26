@@ -190,7 +190,7 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
 
 // Follow the route between pickups, then point at the next authored dummy
 // until the reticle locks. No item, pose, timer or gate injections.
-fn steer(s: &mut Session, tick: u32, pickups: usize) -> Result<Action, String> {
+fn steer(s: &mut Session, tick: u32, target: usize) -> Result<Action, String> {
     let o = s.observe(DRIVER)?;
     let Simulation::Targets(f) = &mut s.simulation else {
         unreachable!()
@@ -201,13 +201,14 @@ fn steer(s: &mut Session, tick: u32, pickups: usize) -> Result<Action, String> {
         _ => 60.,
     };
     let car = f.items.cars[0];
-    let boost = match car.aim {
-        Aim::Idle => car.slot.is_some(),
-        Aim::Locked(index) => index != pickups,
-        _ => true,
-    };
+    let boost = target != 0
+        && match car.aim {
+            Aim::Idle => car.slot.is_some(),
+            Aim::Locked(index) => index != target,
+            _ => true,
+        };
     let point = if boost {
-        Some(f.layout.targets[pickups - 1].pos)
+        Some(f.layout.targets[target - 1].pos)
     } else {
         f.grid.sample_ahead(0, [lookahead])?[0]
     };
@@ -533,5 +534,88 @@ fn classic_target_drives() -> Result<(), String> {
             reset(&mut s)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P872 CN challenge pack"]
+fn exam_series_drive() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(&pack(872), dir.path(), Id::Exam(0x31), "practiceR4", "dao")?;
+    let four = &[1, 2, 3, 4][..];
+    let iron = &[6][..];
+    let all = &[1, 2, 3, 4, 5][..];
+    for expected in [four, iron, all] {
+        reset(&mut s)?;
+        let mut pickups = Vec::new();
+        let mut hits = Vec::new();
+        let mut casts = 0;
+        for tick in 1..=1950 {
+            // Save a rocket for the post on the last straight, or aim at
+            // each successive target as soon as we collect its rocket.
+            let target = if expected == iron {
+                if tick > 1350 && casts == 0 {
+                    6
+                } else {
+                    0
+                }
+            } else if expected == four && pickups.len() == 5 {
+                0
+            } else {
+                pickups.len()
+            };
+            let mut action = steer(&mut s, tick, target)?;
+            if expected == all && (1100..1103).contains(&tick) {
+                // Move inside the fifth rocket's pickup radius.
+                action.left = true;
+                action.right = false;
+            }
+            if expected == four && pickups.len() == 5 {
+                action.forward = false;
+            }
+            let frame = s.advance(action, false, false)?;
+            let f = field(&s);
+            assert_eq!(frame.driver.slot_count, 2);
+            for e in &f.items.events {
+                match e.outcome {
+                    Outcome::Pickup(index) => pickups.push((index, e.item)),
+                    Outcome::Cast => {
+                        assert_eq!(e.item, Item::Rocket);
+                        casts += 1;
+                    }
+                    Outcome::Hit => {
+                        assert_eq!(e.item, Item::Rocket);
+                        hits.push(e.target);
+                        assert_eq!(frame.verdict.is_some(), hits.len() == 5);
+                    }
+                    _ => panic!("unexpected exam event {e:?}"),
+                }
+            }
+            assert!(!f.script.removed(5));
+            if let Some(v) = frame.verdict {
+                eprintln!(
+                    "exam hits={hits:?} pickups={pickups:?} finish={:?} {v:?}",
+                    frame.driver.finish_ms
+                );
+                assert_eq!(hits, expected);
+                assert_eq!(casts, hits.len());
+                assert_eq!(v.passed, hits.len() == 5);
+                if v.passed {
+                    assert!(v.elapsed_ms <= 27000 && frame.driver.finish_ms.is_none());
+                    assert_eq!(pickups, [0, 1, 2, 5, 3].map(|i| (i, Item::Rocket)));
+                } else if expected == iron {
+                    assert!(frame.driver.finish_ms.is_some());
+                } else {
+                    assert!(v.elapsed_ms > 27000);
+                    assert_eq!(pickups.last(), Some(&(4, Item::Magnet)));
+                }
+                check_save(&s, v.passed.then_some(v.elapsed_ms));
+                break;
+            }
+        }
+        assert!(s.verdict().is_some());
+        assert!(s.advance(Action::default(), false, false).is_err());
+    }
+    reset(&mut s)?;
     Ok(())
 }

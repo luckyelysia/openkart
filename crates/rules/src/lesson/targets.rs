@@ -8,6 +8,7 @@ pub enum Drill {
     Magnet,
     Water,
     Series,
+    ExamSeries,
     ClassicMissile,
     ClassicWater,
     ClassicMagnet,
@@ -20,6 +21,7 @@ impl Drill {
             Self::Magnet => 5500,
             Self::Water => 8000,
             Self::Series => 23500,
+            Self::ExamSeries => 27000,
             Self::ClassicWater => 11000,
             Self::ClassicMagnet => 5000,
         }
@@ -30,8 +32,12 @@ impl Drill {
             Self::Missile | Self::ClassicMissile => Some(Item::Rocket),
             Self::Magnet | Self::ClassicMagnet => Some(Item::Magnet),
             Self::Water | Self::ClassicWater => Some(Item::WaterBomb),
-            Self::Series => None,
+            Self::Series | Self::ExamSeries => None,
         }
+    }
+
+    pub fn series(self) -> bool {
+        matches!(self, Self::Series | Self::ExamSeries)
     }
 
     pub fn unlimited(self) -> bool {
@@ -117,7 +123,7 @@ impl Script {
             | (Drill::Water, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
             (Drill::Magnet, 1, Item::Magnet, Outcome::Cast) if pulling => self.hits = 1,
             // The sixth registered object is the retained iron post.
-            (Drill::Series, target @ 1..=5, Item::Rocket, Outcome::Hit) => {
+            (Drill::Series | Drill::ExamSeries, target @ 1..=5, Item::Rocket, Outcome::Hit) => {
                 self.hits |= 1 << (target - 1);
             }
             _ => {}
@@ -125,7 +131,7 @@ impl Script {
     }
 
     pub fn removed(&self, index: usize) -> bool {
-        matches!(self.drill, Drill::Missile | Drill::Series)
+        (self.drill == Drill::Missile || self.drill.series())
             && index < 5
             && self.hits & (1 << index) != 0
     }
@@ -134,16 +140,11 @@ impl Script {
         if left || elapsed_ms > self.drill.limit_ms() {
             return Some(false);
         }
-        let complete = self.hits
-            == if self.drill == Drill::Series {
-                0b11111
-            } else {
-                1
-            };
-        if matches!(self.drill, Drill::Missile | Drill::ClassicMissile) {
-            complete.then_some(true)
-        } else {
-            finished.then_some(complete)
+        let complete = self.hits == if self.drill.series() { 0b11111 } else { 1 };
+        match self.drill {
+            Drill::Missile | Drill::ClassicMissile => complete.then_some(true),
+            Drill::ExamSeries if complete => Some(true),
+            _ => finished.then_some(complete),
         }
     }
 }
@@ -161,6 +162,33 @@ mod tests {
             outcome,
             cast: Some(0),
         }
+    }
+
+    #[test]
+    fn exam_series_needs_five_distinct_hits_before_timeout() {
+        let mut script = Script::new(Drill::ExamSeries);
+        let hit = |target| event(target, Item::Rocket, Outcome::Hit);
+        for _ in 0..5 {
+            script.resolve(&hit(6), false);
+        }
+        assert_eq!(script, Script::new(Drill::ExamSeries));
+        assert_eq!(script.verdict(true, 27000, false), Some(false));
+        assert_eq!(script.verdict(false, 27001, false), Some(false));
+        for target in [4, 2, 3, 1, 2] {
+            script.resolve(&hit(target), false);
+            assert!(script.removed(target as usize - 1));
+        }
+        script.resolve(&event(5, Item::Rocket, Outcome::Cast), false);
+        script.resolve(&ItemEvent { owner: 1, ..hit(5) }, false);
+        assert_eq!(script.verdict(false, 27000, false), None);
+        assert_eq!(script.verdict(true, 27000, false), Some(false));
+        assert_eq!(script.verdict(false, 27001, false), Some(false));
+        script.resolve(&hit(5), false);
+        assert!(!script.removed(5));
+        for t in [26999, 27000, 27001] {
+            assert_eq!(script.verdict(false, t, false), Some(t <= 27000));
+        }
+        assert_eq!(script.verdict(false, 27000, true), Some(false));
     }
 
     #[test]

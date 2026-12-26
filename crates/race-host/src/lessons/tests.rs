@@ -22,10 +22,13 @@ fn catalogs() -> Result<(), String> {
     );
     assert_eq!(
         old.iter().filter(|c| c.kind != Kind::Unsupported).count(),
-        16
+        17
     );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
+    assert_eq!(exam(0x31).track, "village_L04_02");
+    assert_eq!(exam(0x31).limit_ms, Some(27000));
+    assert_eq!(exam(0x31).kind, Kind::Targets);
     assert_eq!(exam(0x45).track, "northeu_R01");
     assert_eq!(exam(0x45).limit_ms, Some(156000));
     assert_eq!(exam(0x35).limit_ms, Some(170000));

@@ -43,6 +43,31 @@ pub(super) fn select(step: u8, row: &Value) -> Option<Drill> {
     .then_some(drill)
 }
 
+pub(super) fn exam(row: &Value) -> Option<Drill> {
+    (attr(row, "id")? == "0x31"
+        && attr(row, "type")? == "1"
+        && attr(row, "track")? == "village_L04_02"
+        && attr(row, "time")?.parse::<u32>().ok()? == Drill::ExamSeries.limit_ms()
+        && attr(row, "cubeItem")? == "rocket"
+        && attr(row, "wrongWayOff")? == "true"
+        && [
+            "step",
+            "speed",
+            "lap",
+            "itemSlotCnt",
+            "itemslot0",
+            "itemslot1",
+            "itemslot2",
+            "targetName",
+            "nonLimitItem",
+            "startTutoScene",
+            "oneTime",
+        ]
+        .iter()
+        .all(|k| attr(row, k).is_none()))
+    .then_some(Drill::ExamSeries)
+}
+
 pub(super) fn classic(id: u8, row: &Value) -> Option<Drill> {
     let (drill, track, model) = match (id, attr(row, "id")?) {
         (3, "3") => (Drill::ClassicMissile, "village_C005", Some("target2")),
@@ -157,7 +182,7 @@ impl Layout {
             }
         }
         let mut targets = Vec::new();
-        let series = drill == Drill::Series;
+        let series = drill.series();
         let names: &[_] = if series {
             &[
                 "target0", "target1", "target2", "target3", "target4", "iron",
@@ -200,9 +225,6 @@ fn inventory(drill: Drill, bank: &RaceItems) -> ItemState {
 
 impl Field {
     pub(super) fn load(race: &mut PreparedRace, course: &Course) -> Result<Self, String> {
-        let Id::School(step) = course.key else {
-            return Err("Expected target school course".into());
-        };
         let path = race
             .0
             .legacy()?
@@ -212,24 +234,30 @@ impl Field {
             .ok_or("Missing school pack")?;
         let mut client = Client::open_with_region(path, Region::Cn)?;
         let legacy = course.legacy_pack.is_some();
-        let (path, key) =
-            if legacy && client.legacy_time_attack().map(|p| p.records) == course.legacy_pack {
-                ("etc/riderSchool/riderSchool@cn.bml", "id")
-            } else if !legacy && client.is_p3563() {
-                ("etc_/riderSchool/riderSchool@cn.xml", "step")
-            } else {
-                return Err("Unsupported target school pack".into());
-            };
+        let (path, tag) = match course.key {
+            Id::Exam(0x31) if client.is_p872() => ("track_/common/challenge.bml", "challenge"),
+            Id::School(_)
+                if legacy
+                    && client.legacy_time_attack().map(|p| p.records) == course.legacy_pack =>
+            {
+                ("etc/riderSchool/riderSchool@cn.bml", "item")
+            }
+            Id::School(_) if !legacy && client.is_p3563() => {
+                ("etc_/riderSchool/riderSchool@cn.xml", "item")
+            }
+            _ => return Err("Unsupported target lesson pack".into()),
+        };
         let table = crate::assets::document(&mut client, path)?;
-        let row = crate::assets::rows(&table, "item")
-            .find(|r| attr(r, key).and_then(|s| s.parse::<u8>().ok()) == Some(step))
-            .ok_or("Missing target lesson")?;
-        let drill = if legacy {
-            classic(step, row)
-        } else {
-            select(step, row)
-        }
-        .ok_or("Unexpected target lesson")?;
+        let (row, drill) = crate::assets::rows(&table, tag)
+            .find_map(|row| {
+                let drill = match course.key {
+                    Id::Exam(_) => exam(row),
+                    Id::School(id) if legacy => classic(id, row),
+                    Id::School(step) => select(step, row),
+                }?;
+                Some((row, drill))
+            })
+            .ok_or("Unexpected target lesson")?;
         if race.0.ids[0] != course.track
             || attr(row, "track") != Some(course.track.as_str())
             || course.laps != 1
@@ -242,9 +270,14 @@ impl Field {
         let graph = parse_track(&client.read_track(&course.track)?.bytes)?;
         let layout = Layout::read(&graph, drill)?;
         let model = attr(row, "targetName").unwrap_or("target");
-        for name in std::iter::once(model).chain((drill == Drill::Series).then_some("iron")) {
+        let stage = if drill == Drill::ExamSeries {
+            "challengeItem"
+        } else {
+            "riderSchoolItem"
+        };
+        for name in std::iter::once(model).chain(drill.series().then_some("iron")) {
             let file = client
-                .find_exact(&format!("stage_/riderSchoolItem/{name}.1s"))?
+                .find_exact(&format!("stage_/{stage}/{name}.1s"))?
                 .ok_or("Missing school target model")?;
             let scene = parse_track(&file.bytes)?;
             if scene
@@ -344,7 +377,8 @@ impl Field {
             }
         }
         let mut parameters = session.item_parameters?;
-        parameters.capacity = 1;
+        // The exam uses the two-slot challenge default. School drills specify one.
+        parameters.capacity = if drill == Drill::ExamSeries { 2 } else { 1 };
         let mut grid = session
             .engine
             .into_static_grid(session.session, session.race, &[])
@@ -378,7 +412,7 @@ impl Field {
 
     fn driver(&self) -> crate::RolloutFrame {
         let mut driver = self.grid.frames()[0];
-        driver.slot_count = 1;
+        driver.slot_count = self.parameters.capacity as u32;
         (driver.slots, driver.slot_disabled) = self.items.presentation().slots[0];
         driver
     }
