@@ -409,6 +409,13 @@ impl Subscription {
             bank.set_water_teams(manifest.roster.teams());
             bank.spectator = self.slot.is_none();
             bank.accept_view(view, now);
+            // The first mounted actor has no participant visibility binding.
+            // Apply concealment to its display pose even when watching another car.
+            if bank.spectator && bank.hides_vehicle(focus) {
+                if let Some(rider) = &mut update.frames[focus].rider {
+                    rider.visible = false;
+                }
+            }
         }
         // Keep the mounted primary actor first. Spectator camera selection
         // does not change this roster or the server's seat numbering.

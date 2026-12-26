@@ -136,12 +136,16 @@ impl ItemView {
             && other < 8
             && focus < 8
             && self.allies[focus] & (1 << other) == 0
-            && self.active.iter().any(|c| {
-                c.item == Item::TigerGhost
-                    && c.target == other
-                    && c.phase == "hit"
-                    && c.until > self.now
-            })
+            && self.invisible(other)
+    }
+    /// The status on the kart, independent of which player is looking at it.
+    pub fn invisible(&self, slot: usize) -> bool {
+        self.active.iter().any(|c| {
+            c.item == Item::TigerGhost
+                && c.target == slot
+                && c.phase == "hit"
+                && (c.at..c.until).contains(&self.now)
+        })
     }
     pub fn scanned(&self, focus: usize) -> Option<Vec<Vec<f64>>> {
         (focus < 8 && self.scan_mask & (1 << focus) != 0).then(|| {

@@ -1078,9 +1078,12 @@ impl WorldScene {
         now: u32,
         obs: &FrameObservation,
     ) -> Result<(), String> {
-        self.insets.begin(renderer, obs, items.focus);
+        self.insets.begin(renderer, obs, self.primary_slot);
         let clock = obs.time_ms as u32;
-        self.scanned = items.view.scanned(items.focus).unwrap_or_default();
+        self.scanned = items
+            .driver_slot()
+            .and_then(|slot| items.view.scanned(slot))
+            .unwrap_or_default();
         self.reticle.update(items, now);
         self.item_screens.observe(items, obs);
         self.insets.observe(items, clock);
@@ -1105,7 +1108,7 @@ impl WorldScene {
         // shadow and booster mounts disappear together. The local driver and
         // replay ghosts are never members of the item opponent list.
         for rival in &mut self.item_rivals {
-            let hidden = items.view.hidden(items.focus, rival.slot);
+            let hidden = items.hides_vehicle(rival.slot);
             if rival.hidden != hidden {
                 let arg = rival.actor * 2 + u32::from(!hidden);
                 renderer
@@ -1154,7 +1157,7 @@ impl WorldScene {
                 });
             }
         }
-        let actors = std::iter::once((items.focus, self.driver_actor))
+        let actors = std::iter::once((self.primary_slot, self.driver_actor))
             .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)));
         self.outlines
             .stage(&items.view, actors.clone(), self.projection.as_deref());
@@ -2589,10 +2592,12 @@ impl WorldScene {
         for &distance in &self.story_distances {
             progress.story_driver(distance);
         }
+        let observer = self.hud.room.observed_seat.is_some();
         // Item rivals and peer frames both retain grid order without the focus.
         for (index, frame) in peers.iter().enumerate() {
             let hidden = self.item_rivals.get(index).is_some_and(|r| r.hidden);
-            progress.driver(frame, hidden);
+            // Observers have the field map even when the model is concealed.
+            progress.driver(frame, hidden && !observer);
         }
         if let Some(slot) = self.hud.room.observed_seat {
             progress.observe(slot, drivers);
@@ -2654,10 +2659,8 @@ impl WorldScene {
             )?;
             return Ok(frame.hud.finish);
         }
-        let live_names = self.podium.is_some()
-            && self.projection.is_some()
-            && self.receipt.is_none()
-            && self.hud.room.observed_seat.is_none();
+        let live_names =
+            self.podium.is_some() && self.projection.is_some() && self.receipt.is_none();
         let aim = surface
             .prepare(
                 renderer,
@@ -2669,10 +2672,13 @@ impl WorldScene {
             )?
             .map_or([None, None], |camera| {
                 if let Some(podium) = self.podium.as_ref().filter(|_| live_names) {
-                    for (index, driver) in peers.iter().enumerate() {
-                        let row = index + 1;
-                        let slot = crate::desktop::room::grid_slot(self.primary_slot, row);
-                        if !self.projected_dnf[slot] {
+                    for (row, driver) in drivers.iter().enumerate() {
+                        let hidden = if row == 0 {
+                            driver.rider.is_some_and(|r| !r.visible)
+                        } else {
+                            self.item_rivals[row - 1].hidden
+                        };
+                        if let Some(slot) = progress.live_name_slot(row, hidden, observer) {
                             progress.rider_name_positions[slot] = podium::live_label(
                                 &camera,
                                 driver.position,

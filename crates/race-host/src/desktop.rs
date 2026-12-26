@@ -1895,6 +1895,11 @@ impl Desktop {
                 }
             } else if self.room_error.is_none() {
                 self.clock.accumulate(elapsed_ms);
+                // Poll consumes the new frame's item cues. Select the listener
+                // first, preserving the serial cursor when the camera changes.
+                if let (Some(slot), Some(items)) = (world.room().observed_seat, &mut feed.items) {
+                    items.focus = slot;
+                }
                 let update = match feed.start().and_then(|_| feed.poll(&mut self.input)) {
                     Ok(update) => update,
                     Err(error) if self.window.is_some() => {

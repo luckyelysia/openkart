@@ -148,6 +148,12 @@ fn has_phase(sounds: &Sounds, name: &str, phase: &str) -> bool {
         .any(|role| sounds.contains_key(&format!("{base}{role}")))
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Listener {
+    Driver(usize),
+    Observer(usize),
+}
+
 pub(super) fn emit(
     sounds: &Sounds,
     cues: &mut Vec<String>,
@@ -155,8 +161,23 @@ pub(super) fn emit(
     phase: &str,
     owner: usize,
     target: usize,
+    listener: Listener,
 ) {
-    if owner != 0 && target != 0 || phase == "warn" && (owner == 0 || target != 0) {
+    let focus = match listener {
+        Listener::Driver(slot) => slot,
+        Listener::Observer(slot) => {
+            // Observer cars hear shared cast/hit tracks. Local aiming and the
+            // driver's delayed approach prompt must not play over the launch.
+            if matches!(
+                phase,
+                "aiming" | "inrange" | "ontarget" | "misfire" | "warn"
+            ) {
+                return;
+            }
+            slot
+        }
+    };
+    if owner != focus && target != focus || phase == "warn" && (owner == focus || target != focus) {
         return;
     }
     let phase = if phase == "special" && !has_phase(sounds, name, phase) {
@@ -165,7 +186,11 @@ pub(super) fn emit(
         phase
     };
     let base = key(name, phase);
-    for (role, audible) in [("", true), (":owner", owner == 0), (":target", target == 0)] {
+    for (role, audible) in [
+        ("", true),
+        (":owner", owner == focus),
+        (":target", target == focus),
+    ] {
         if !audible {
             continue;
         }
@@ -179,7 +204,8 @@ pub(super) fn emit(
             continue;
         }
         if phase == "use"
-            && owner != 0
+            && matches!(listener, Listener::Driver(_))
+            && owner != focus
             && (name == "lionMaskRocket"
                 || sounds.get(&key(name, "warn")) == Some(path)
                 || sounds.get(&(key(name, "warn") + ":target")) == Some(path))
@@ -233,9 +259,33 @@ mod tests {
             ),
         ]);
         let mut cues = vec![];
-        emit(&sounds, &mut cues, "magnet", "aiming", 0, 1);
-        emit(&sounds, &mut cues, "magnet", "use", 0, 1);
-        emit(&sounds, &mut cues, "magnet", "use", 1, 0);
+        emit(
+            &sounds,
+            &mut cues,
+            "magnet",
+            "aiming",
+            0,
+            1,
+            Listener::Driver(0),
+        );
+        emit(
+            &sounds,
+            &mut cues,
+            "magnet",
+            "use",
+            0,
+            1,
+            Listener::Driver(0),
+        );
+        emit(
+            &sounds,
+            &mut cues,
+            "magnet",
+            "use",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         assert_eq!(cues, ["magnet-aiming"]);
     }
 
@@ -247,11 +297,35 @@ mod tests {
             ("waterFly-hit:target".into(), "bubble".into()),
         ]);
         let mut cues = vec![];
-        emit(&sounds, &mut cues, "waterFly", "use", 0, 1);
-        emit(&sounds, &mut cues, "waterFly", "warn", 0, 1);
+        emit(
+            &sounds,
+            &mut cues,
+            "waterFly",
+            "use",
+            0,
+            1,
+            Listener::Driver(0),
+        );
+        emit(
+            &sounds,
+            &mut cues,
+            "waterFly",
+            "warn",
+            0,
+            1,
+            Listener::Driver(0),
+        );
         assert_eq!(cues, ["waterFly"]);
         cues.clear();
-        emit(&sounds, &mut cues, "waterFly", "use", 1, 0);
+        emit(
+            &sounds,
+            &mut cues,
+            "waterFly",
+            "use",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         assert!(cues.is_empty());
         let mut cast = Cast {
             id: 1,
@@ -289,12 +363,28 @@ mod tests {
         assert!(!should_warn(&cast, 1349));
         assert!(!should_warn(&cast, 2350));
         assert!(should_warn(&cast, 1412));
-        emit(&sounds, &mut cues, cast.item.name(), "warn", 1, 0);
+        emit(
+            &sounds,
+            &mut cues,
+            cast.item.name(),
+            "warn",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         cast.warned = true;
         assert!(!should_warn(&cast, 1800));
         assert_eq!(cues, ["waterFly-warn"]);
         cues.clear();
-        emit(&sounds, &mut cues, cast.item.name(), "hit", 1, 0);
+        emit(
+            &sounds,
+            &mut cues,
+            cast.item.name(),
+            "hit",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         assert_eq!(cues, ["waterFly-hit:target"]);
     }
 
@@ -306,8 +396,24 @@ mod tests {
             ("devil-special:target".into(), "trapped".into()),
         ]);
         let mut cues = vec![];
-        emit(&sounds, &mut cues, "waterBomb", "special", 1, 0);
-        emit(&sounds, &mut cues, "devil", "special", 1, 0);
+        emit(
+            &sounds,
+            &mut cues,
+            "waterBomb",
+            "special",
+            1,
+            0,
+            Listener::Driver(0),
+        );
+        emit(
+            &sounds,
+            &mut cues,
+            "devil",
+            "special",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         assert_eq!(cues, ["waterBomb-guard:target", "devil-special:target"]);
     }
 
@@ -321,15 +427,39 @@ mod tests {
             ("lionMaskRocket".into(), "flight".into()),
         ]);
         let mut cues = vec![];
-        emit(&sounds, &mut cues, "ufo", "use", 2, 1);
-        emit(&sounds, &mut cues, "lionMaskRocket", "use", 1, 0);
+        emit(&sounds, &mut cues, "ufo", "use", 2, 1, Listener::Driver(0));
+        emit(
+            &sounds,
+            &mut cues,
+            "lionMaskRocket",
+            "use",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         assert!(cues.is_empty());
-        emit(&sounds, &mut cues, "ufo", "use", 0, 1);
+        emit(&sounds, &mut cues, "ufo", "use", 0, 1, Listener::Driver(0));
         assert_eq!(cues, ["ufo:owner"]);
         cues.clear();
-        emit(&sounds, &mut cues, "ufo", "use", 1, 0);
-        emit(&sounds, &mut cues, "rocket", "hit", 1, 0);
-        emit(&sounds, &mut cues, "rocket", "small", 1, 0);
+        emit(&sounds, &mut cues, "ufo", "use", 1, 0, Listener::Driver(0));
+        emit(
+            &sounds,
+            &mut cues,
+            "rocket",
+            "hit",
+            1,
+            0,
+            Listener::Driver(0),
+        );
+        emit(
+            &sounds,
+            &mut cues,
+            "rocket",
+            "small",
+            1,
+            0,
+            Listener::Driver(0),
+        );
         assert_eq!(cues, ["ufo:target", "rocket-hit"]);
     }
 }
