@@ -6,7 +6,7 @@ import hashlib
 import json
 import sys
 import re
-import ast
+import importlib.util
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -55,40 +55,44 @@ def load():
     return doc
 
 
-def verify_oracle(doc, source=None, checker_text=None):
+def verify_oracle(doc, source=None, checker_module=None):
     if source is None: source=(Path(__file__).resolve().parents[2]/'crates/rules/src/race_items/identity.rs').read_text()
-    block=source.split('items! {',1)[1].split('\n}',1)[0]
-    entries=re.findall(r'([A-Za-z0-9_]+) => \("([^\"]+)",\s*(\d+)\)',block)
+    invocation=source.split('items! {',1)[1].split('\n}',1)[0]
+    entries=re.findall(r'([A-Za-z0-9_]+) => \("([^\"]+)",\s*(\d+)\)',invocation)
     playable={name for _,name,_ in entries}
     matrix_names={item['name'] for item in doc['items']}
-    if len(entries)!=len(playable): raise ValueError('Item name registry contains duplicates')
+    if len(entries)!=72 or len(playable)!=72: raise ValueError('Item::parse registry must contain exactly 72 unique names')
     if matrix_names!=playable:
         raise ValueError(f'matrix names differ from Item::parse registry: missing={sorted(playable-matrix_names)} extra={sorted(matrix_names-playable)}')
+    parse_method=re.search(r'pub fn parse\(name: &str\) -> Option<Self> \{(.*?)\n\s*\}',source,re.S)
+    if parse_method is None: raise ValueError('Item::parse method is missing')
+    parse_body=' '.join(parse_method.group(1).split())
+    if parse_body!='match name { $($name => Some(Self::$kind),)+ _ => None }':
+        raise ValueError('Item::parse match arms or unknown-name fallback changed')
     item_ids={kind:int(slot_id) for kind,_,slot_id in entries}
-    slot=source.split('let id = match name {',1)[1].split('_ => return -1.',1)[0]
-    arms=dict(re.findall(r'"([^"]+)"\s*=>\s*([^,\n]+)',slot))
-    if set(arms)!=set(ICON_NEGATIVES): raise ValueError('slot_icon match arm differs from canonical 11 names')
+    slot_method=re.search(r'pub fn slot_icon\(name: &str\) -> f64 \{(.*?)\n\}',source,re.S)
+    if slot_method is None: raise ValueError('slot_icon method is missing')
+    slot_source=slot_method.group(1)
+    match_block=re.search(r'let id = match name \{(.*?)\n\s*\};',slot_source,re.S)
+    if match_block is None: raise ValueError('slot_icon name match is missing')
+    pairs=re.findall(r'"([^\"]+)"\s*=>\s*([^,\n]+)',match_block.group(1))
+    arms=dict(pairs)
+    if len(pairs)!=11 or len(arms)!=11 or set(arms)!=set(ICON_NEGATIVES):
+        raise ValueError('slot_icon must have exactly the canonical 11 unique name arms')
     for name, icon_id in ICON_NEGATIVES.items():
         expression=arms[name].strip()
         actual=item_ids.get(expression.removeprefix('Item::').removesuffix('.slot_id()')) if expression.startswith('Item::') else int(expression)
         if actual!=icon_id: raise ValueError(f'{name}: slot_icon maps {actual}, expected {icon_id}')
+    fallbacks=re.findall(r'_\s*=>\s*return\s*(-?\d+)\s*\.',match_block.group(1))
+    if fallbacks!=['-1']: raise ValueError('slot_icon unknown-name fallback must remain -1')
     if set(ICON_NEGATIVES)&playable: raise ValueError('Item::parse accepts an icon-only negative name')
-    checker=ast.parse(checker_text if checker_text is not None else (Path(__file__).resolve().parents[1]/'check-item-mode.py').read_text())
-    assignments={}
-    for node in checker.body:
-        if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
-            assignments[node.targets[0].id]=node.value
-    base=ast.literal_eval(assignments['REQUIRED_P3563'])
-    cross_expr=assignments['CROSS_PACK']
-    cross=[ast.literal_eval(element)[0] for element in cross_expr.elts]
-    full=ast.literal_eval(assignments['REQUIRED_FULL_EXTRA'])
-    if requirements('single',validate=False)!=base:
-        raise ValueError('single-pack required test list differs from check-item-mode.py')
-    if requirements('cross',validate=False)!=base+cross:
-        raise ValueError('cross-pack required test list differs from check-item-mode.py')
-    if requirements('full',validate=False)!=base+cross+full:
-        raise ValueError('full required test list differs from check-item-mode.py')
-    return {'playable_count':len(playable),'negative_count':len(ICON_NEGATIVES),'required_counts':[len(base),len(cross),len(full)],'parse':'exact registry set verified','slot_icon':'all name/id arms verified','unknownRocket':'-1 fallback'}
+    base=requirements('single',validate=False)
+    expanded_cross=requirements('cross',validate=False)
+    expanded_full=requirements('full',validate=False)
+    cross=expanded_cross[len(base):]
+    full=expanded_full[len(base)+len(cross):]
+    verify_checker_requirements(base,cross,full,checker_module)
+    return {'playable_count':len(playable),'negative_count':len(ICON_NEGATIVES),'required_counts':[12,9,2],'parse':'complete match arms and None fallback verified','slot_icon':'all name/id arms and -1 fallback verified'}
 
 
 def requirements(mode, validate=True):
@@ -101,21 +105,21 @@ def requirements(mode, validate=True):
 
 
 
-def verify_checker_requirements(base, cross, full, checker_text=None):
-    checker=ast.parse(checker_text if checker_text is not None else (Path(__file__).resolve().parents[1]/'check-item-mode.py').read_text())
-    assignments={}
-    for node in checker.body:
-        if isinstance(node,ast.Assign) and len(node.targets)==1 and isinstance(node.targets[0],ast.Name):
-            assignments[node.targets[0].id]=node.value
-    try:
-        checker_base=ast.literal_eval(assignments['REQUIRED_P3563'])
-        checker_cross=[ast.literal_eval(node)[0] for node in assignments['CROSS_PACK'].elts]
-        checker_full=ast.literal_eval(assignments['REQUIRED_FULL_EXTRA'])
-    except (KeyError,ValueError,AttributeError,TypeError) as error:
-        raise ValueError('cannot read check-item-mode.py required test lists') from error
-    for mode,actual,expected in (('single',base,checker_base),('cross',base+cross,checker_base+checker_cross),('full',base+cross+full,checker_base+checker_cross+checker_full)):
-        if actual!=expected or len(actual)!=len(set(actual)):
-            raise ValueError(f'{mode} required test list differs from check-item-mode.py or contains duplicates')
+def verify_checker_requirements(base, cross, full, checker_module=None):
+    if checker_module is None:
+        checker_path=Path(__file__).resolve().parents[1]/'check-item-mode.py'
+        spec=importlib.util.spec_from_file_location('openkart_check_item_mode',checker_path)
+        if spec is None or spec.loader is None: raise ValueError('cannot import check-item-mode.py')
+        checker_module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker_module)
+    expected=(
+        ('single',base,list(checker_module.REQUIRED_P3563)),
+        ('cross',base+cross,list(checker_module.REQUIRED_P3563)+list(checker_module.REQUIRED_CROSS_PACK)),
+        ('full',base+cross+full,list(checker_module.REQUIRED_P3563)+list(checker_module.REQUIRED_CROSS_PACK)+list(checker_module.REQUIRED_FULL_EXTRA)),
+    )
+    for mode,actual,authoritative in expected:
+        if actual!=authoritative or len(authoritative)!=len(set(authoritative)):
+            raise ValueError(f'{mode} required test list differs from active check-item-mode.py values or contains duplicates')
 
 def shard_payload(doc, index):
     assignments=shard_assignments(doc['items'])
