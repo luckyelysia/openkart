@@ -302,6 +302,13 @@ impl ParticipantProgress {
         }));
     }
 
+    /// Only a real driver's own card is suppressed. Camera selection does
+    /// not change name ownership or reveal a concealed opponent.
+    pub(crate) fn live_name_slot(&self, row: usize, hidden: bool, observer: bool) -> Option<usize> {
+        let slot = crate::desktop::room::grid_slot(self.primary_slot, row);
+        ((observer || row != 0) && !hidden && !self.dnf[slot]).then_some(slot)
+    }
+
     /// Only swap the minimap poses. Rank rows and actor indices stay in grid order.
     pub(crate) fn observe(&mut self, focus: usize, drivers: &[crate::RolloutFrame]) {
         let Some(target) = drivers.get(focus) else {

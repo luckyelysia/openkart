@@ -514,6 +514,46 @@ fn snowman_shrinks_through_protection_without_spending_it() -> Result<(), String
 
 #[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
+fn observer_item_tracks_follow_the_selected_seat_without_replaying_history() -> Result<(), String> {
+    let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
+    let mut media = bank(&mut client)?.media;
+    media.spectator = true;
+    let mut view = ItemView::default();
+    let mut event = |seat, item, phase: &str| {
+        let serial = view.cues.len() as u64 + 1;
+        view.cues.push(game::PhaseEvent {
+            serial,
+            item: Some(item),
+            phase: phase.into(),
+            owner: 1,
+            target: 2,
+            cast: Some(1),
+            time: 0,
+            anchor: None,
+            cloud_ms: None,
+        });
+        media.focus = seat;
+        media.accept_view(view.clone(), 0);
+        // Redelivery on the new camera must not emit a previously filtered cue.
+        media.focus = (seat + 1) % 3;
+        media.accept_view(view.clone(), 0);
+        std::mem::take(&mut media.cues)
+    };
+    assert!(event(0, Item::Rocket, "use").is_empty());
+    assert!(event(1, Item::Rocket, "aiming").is_empty());
+    assert_eq!(event(1, Item::Rocket, "use"), ["rocket"]);
+    assert_eq!(event(2, Item::Rocket, "use"), ["rocket"]);
+    assert!(event(2, Item::Rocket, "warn").is_empty());
+    assert_eq!(event(2, Item::Rocket, "hit"), ["rocket-hit"]);
+    assert!(event(1, Item::WaterFly, "hit").is_empty());
+    assert_eq!(event(2, Item::WaterFly, "hit"), ["waterFly-hit:target"]);
+    assert!(event(0, Item::WaterFly, "hit").is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
 fn teams_equipment_and_late_baseline() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
@@ -537,6 +577,27 @@ fn teams_equipment_and_late_baseline() -> Result<(), String> {
     assert_eq!(view.scanned(2), view.scanned(0));
     assert!(view.scanned(1).is_none());
     assert!(!view.hidden(0, 2) && view.hidden(1, 2));
+    let mut media = ItemMedia::default();
+    media.view = view.clone();
+    for seat in [0, 1, 2] {
+        media.focus = seat;
+        media.spectator = false;
+        assert_eq!(media.hides_vehicle(2), seat == 1);
+        media.spectator = true;
+        assert!(media.hides_vehicle(2));
+        assert!(!media.hides_vehicle(0));
+    }
+    let ghost = media
+        .view
+        .active
+        .iter()
+        .find(|r| r.item == Item::TigerGhost)
+        .unwrap();
+    let end = ghost.until;
+    media.view.now = end - 1;
+    assert!(media.hides_vehicle(2));
+    media.view.now = end;
+    assert!(!media.hides_vehicle(2));
     assert!(view.validate(3, 33, 1));
     assert!(!view.validate(3, 32, 1));
     let mut wire = serde_json::to_value(&view).unwrap();

@@ -72,6 +72,10 @@ impl Reticle {
         };
     }
     pub(super) fn update(&mut self, items: &crate::item_media::ItemMedia, now: u32) {
+        if items.spectator {
+            self.reset();
+            return;
+        }
         self.threatened = rocket_lock(&items.view, items.focus);
         self.aiming = items.view.aim(items.focus).is_some();
         self.targets = [&items.view.aims, &items.view.secondary_aims].map(|aims| {
@@ -363,6 +367,24 @@ mod tests {
         });
         r.update(&items, 0);
         assert_eq!(draw(&r), [Some((3, 400.)), Some((3, 200.)), None]);
+    }
+
+    #[test]
+    fn observer_does_not_inherit_either_side_of_a_rocket_lock() {
+        use openkart_rules::race_items::Aim;
+        let mut media = crate::item_media::ItemMedia::default();
+        media.view.aims[0] = Aim::Locked(1);
+        media.view.aiming_rockets = 1;
+        let mut reticle = Reticle::default();
+        for slot in [0, 1, 0] {
+            media.focus = slot;
+            media.spectator = false;
+            reticle.update(&media, 100);
+            assert_eq!((reticle.aiming, reticle.threatened), (slot == 0, slot == 1));
+            media.spectator = true;
+            reticle.update(&media, 101);
+            assert!(!reticle.aiming && !reticle.threatened);
+        }
     }
 
     #[test]

@@ -9,6 +9,8 @@ pub const COUNTDOWN_MS: f64 = 3000.;
 pub struct ObserverView {
     pub seat: usize,
     pub fixed_camera: bool,
+    /// A forced cut is observable even when the chosen seat did not change.
+    pub reset_generation: u32,
     pub settled: bool,
 }
 

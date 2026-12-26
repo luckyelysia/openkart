@@ -87,6 +87,8 @@ pub(crate) struct ItemMedia {
     pub view: ItemView,
     pub poses: Vec<[f64; 16]>,
     visuals: BTreeMap<String, Visual>,
+    /// Listener in starting grid order. For spectators this can change without
+    /// remounting actors or granting a driver's personal HUD.
     pub focus: usize,
     pub spectator: bool,
     last_sound: Option<u64>,
@@ -94,6 +96,19 @@ pub(crate) struct ItemMedia {
     pub sounds: BTreeMap<String, String>,
     pub cues: Vec<String>,
     cube_ms: u32,
+}
+
+impl ItemMedia {
+    pub(crate) fn driver_slot(&self) -> Option<usize> {
+        (!self.spectator).then_some(self.focus)
+    }
+
+    pub(crate) fn hides_vehicle(&self, slot: usize) -> bool {
+        match self.driver_slot() {
+            Some(local) => self.view.hidden(local, slot),
+            None => self.view.invisible(slot),
+        }
+    }
 }
 
 fn sound(c: &mut Client<'_>, kind: &str, node: &Value) -> Option<String> {

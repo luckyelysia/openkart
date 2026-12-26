@@ -298,7 +298,7 @@ impl ItemMedia {
                     && (v.attach != Attach::Lucci
                         || (!self.spectator && row.target == self.focus && now - row.at < 1000))
                     && (v.attach != Attach::Screen
-                        || row.target == self.focus)
+                        || (!self.spectator && row.target == self.focus))
             })
             .nth(index)?;
         let target = || row.ground.unwrap_or(self.poses[row.target]);
@@ -323,6 +323,11 @@ impl ItemMedia {
         for (idx, cube) in self.cubes.iter_mut().enumerate() {
             cube.ready = view.taken.get(idx).copied().unwrap_or_default();
         }
+        let listener = if self.spectator {
+            audio::Listener::Observer(self.focus)
+        } else {
+            audio::Listener::Driver(self.focus)
+        };
         for c in &view.cues {
             if self.last_sound.is_some_and(|last| last >= c.serial) {
                 continue;
@@ -331,16 +336,11 @@ impl ItemMedia {
             if now.saturating_sub(c.time) > 250 {
                 continue;
             }
-            let owner = usize::from(c.owner != self.focus);
-            let target = usize::from(c.target != self.focus);
             if c.phase == "use" {
                 self.release(c.owner);
             }
-            if c.phase == "warn" && target != 0 {
-                continue;
-            }
             if c.phase == "eaten" {
-                if owner == 0 {
+                if c.owner == self.focus {
                     self.cues.push("eaten".into());
                 }
                 continue;
@@ -368,8 +368,9 @@ impl ItemMedia {
                 },
                 item.name(),
                 &c.phase,
-                owner,
-                target,
+                c.owner,
+                c.target,
+                listener,
             );
             self.cues.extend(event);
         }

@@ -824,9 +824,15 @@ pub(crate) fn project(
         .instance
         .projection
         .as_ref()
-        .and_then(|p| p.observer.as_ref().map(|o| o.0.seat));
-    if old_focus != observer.as_ref().map(|o| o.0.seat) {
-        model.instance.follow.reset();
+        .and_then(|p| p.observer.as_ref().map(|o| o.0));
+    let focus = observer.as_ref().map(|o| o.0);
+    if old_focus != focus {
+        // Ordinary changes of target preserve the chase filters. A forced
+        // cut can also occur on the same seat and the same display step.
+        let lens = |v: ObserverView| (v.fixed_camera, v.reset_generation);
+        if old_focus.map(lens) != focus.map(lens) {
+            model.instance.follow.reset();
+        }
         model.instance.race_camera_frame.clear();
     }
     let previous = model.instance.projection.replace(Projection {

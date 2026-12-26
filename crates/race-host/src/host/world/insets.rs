@@ -358,7 +358,7 @@ impl Insets {
         Ok(())
     }
     pub(super) fn observe(&mut self, media: &crate::item_media::ItemMedia, clock: u32) {
-        if !media.targets.is_empty() || media.focus >= 8 {
+        if media.spectator || !media.targets.is_empty() || media.focus >= 8 {
             return;
         }
         self.stress.warning = Warning::observe(&media.view, media.focus);
@@ -559,6 +559,26 @@ mod tests {
             phase: phase.into(),
             cast: None,
             time: 100,
+        }
+    }
+
+    #[test]
+    fn observer_never_opens_driver_cut_or_team_result_insets() {
+        let mut media = crate::item_media::ItemMedia::default();
+        media.teams = true;
+        media.view.now = 100;
+        media.view.cues.push(cue(1, Item::Banana, "hit", 0, 1));
+        let mut driver = Insets::default();
+        driver.observe(&media, 100);
+        assert!(driver.cuts.windows[LEFT].is_some());
+        media.spectator = true;
+        let mut observer = Insets::default();
+        for seat in [0, 1, 0] {
+            media.focus = seat;
+            observer.observe(&media, 100);
+            observer.cuts.results(100, Some(1));
+            observer.cuts.results(1200, Some(1));
+            assert!(observer.cuts.windows.iter().all(Option::is_none));
         }
     }
 

@@ -423,7 +423,7 @@ fn check_pets(
         let feed = app.race.as_mut().unwrap().feed.as_mut().unwrap();
         feed.start()?;
         let mut jumps = Vec::new();
-        while let Some(update) = feed.poll(&mut app.input)? {
+        while let Some(update) = feed.poll(&mut app.input, scene.room().observer.as_mut())? {
             let step = update.step;
             if mixed && pair.is_none() && step == 300 {
                 let counts = update

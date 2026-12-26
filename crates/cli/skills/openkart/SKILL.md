@@ -16,6 +16,7 @@ description: 用本机 OpenKart CLI 查赛道、选车换角色、改装配件�
 | 保存设置、创建或切换档案 | [存档](references/profile.md) | 只看差异就停在预览，提交后回读 |
 | 播放、采样、录制或挑战幽灵 | [录像](references/replay.md) | 按请求核对时间、车手或导出结果 |
 | 加入直连房间 | [联机](references/multiplayer.md) | 核实邀请和指纹后再连接 |
+| 本地车库、课程或故事 | [车库](references/garage.md) | 明确使用指定档案；选择后才启动 |
 | 严格计划、截图、托管、安装 | [高级操作](references/advanced.md) | 只做请求的步骤 |
 | 命令失败 | [排错](references/troubleshooting.md) | 有新信息才重试 |
 

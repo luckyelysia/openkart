@@ -113,6 +113,11 @@ fn prepare_kart(
     let model = get_model(world, view).ok_or_else(|| error("Stale kart map"))?;
     let session = model.session;
     let observer = model.instance.projection.as_ref().and_then(|p| p.observer);
+    // The desktop primes the grid before the first network sample arrives.
+    // Only an observer has a start camera bound to this view.
+    let opening_spot =
+        model.instance.projection.is_none() && model.instance.race_camera.observer_spot.is_some();
+    let spectating = opening_spot || observer.is_some();
     let sample = if model.instance.projection.is_some() {
         get_model_mut(world, view)
             .unwrap()
@@ -125,16 +130,15 @@ fn prepare_kart(
     };
     let mut native = crate::race_lifecycle::closed::presentation(world, session, simulation_time);
     if let (Some(f), Some(actor)) = (&sample, &mut native) {
-        // A settlement may close the race without a finish-camera action.
-        actor.mode = if observer.is_some() && f.phase >= 2 {
-            1
-        } else {
-            f.camera_mode
-        };
+        actor.mode = f.camera_mode;
         actor.paused = f.phase == 5;
         if let Some(rider) = f.rider {
             actor.rider = rider;
         }
+    }
+    // Ignore the primary driver's opening, warp and finish camera actions.
+    if let Some(actor) = native.as_mut().filter(|_| spectating) {
+        actor.mode = 1;
     }
     if native.is_some() {
         let session = get_model(world, view).unwrap().session;
@@ -197,7 +201,7 @@ fn prepare_kart(
             .map_err(error)?;
     }
     let projection = match (|| -> Result<[f64; 53], RuntimeError> {
-        if native.as_ref().is_some_and(|p| p.follow_reset) {
+        if !spectating && native.as_ref().is_some_and(|p| p.follow_reset) {
             let instance = &mut get_model_mut(world, view).unwrap().instance;
             instance.follow.reset();
             instance.race_camera_frame.clear();
@@ -227,106 +231,126 @@ fn prepare_kart(
         let projection = if let Some((projection, _)) = cached {
             projection
         } else {
-            let mut camera = if let Some((_, target)) = observer {
+            let projection = if opening_spot || observer.is_some_and(|(o, _)| o.fixed_camera) {
+                let instance = &mut get_model_mut(world, view).unwrap().instance;
+                let [eye, aim] = instance
+                    .race_camera
+                    .observer_spot
+                    .ok_or_else(|| error("Missing track start camera"))?;
+                instance
+                    .follow
+                    .spot_frame(eye, aim, packet[0] / packet[1], packet[2])
+                    .map_err(error)?
+            } else if let Some((_, target)) = observer {
                 let mut values = [0.; 512];
                 let mut bits = [0; 36];
                 project_observation(&mut values, &mut bits, &target);
                 let mut lens = *packet;
                 if let Some(rider) = &target.rider {
                     fill_rider_packet(&mut lens, rider);
+                } else {
+                    lens[10..13].fill(1.);
                 }
-                camera_input(&values, &bits.map(f64::from), &lens, true)
+                let input = camera_input(&values, &bits.map(f64::from), &lens, true);
+                get_model_mut(world, view)
+                    .unwrap()
+                    .instance
+                    .follow
+                    .chase_frame(time, &input)
+                    .map_err(error)?
             } else {
-                camera_input(&v, &flags, packet, native.is_some())
-            };
-            camera[26] = if (v[265] != 0. || v[266] != 0.)
-                && rigid.is_none()
-                && super::actor(world, view, 0)?.entering_transform()
-            {
-                1.
-            } else {
-                0.
-            };
-            let surface = if native.as_ref().is_some_and(|p| p.mode == 1) {
-                let session = get_model(world, view).unwrap().session;
-                crate::race_lifecycle::closed::camera_surface(world, session)?
-            } else {
-                String::new()
-            };
-            if let Some(presentation) = native.as_ref().filter(|p| p.mode == 1 && !p.paused) {
-                let position = effects_owner::effects_camera(
-                    world,
-                    view,
-                    time as f64,
-                    &surface,
-                    &camera[..12],
-                    camera[35],
-                    presentation.ordinary_solo,
-                )?;
-                camera[..3].copy_from_slice(&position);
-            }
-            let projection = if native.as_ref().is_some_and(|p| p.mode != 1) {
-                let mode = native.as_ref().unwrap().mode;
-                let mut camera_owner =
-                    std::mem::take(&mut get_model_mut(world, view).unwrap().instance.race_camera);
-                let result = camera_owner.frame(
-                    world,
-                    mode,
-                    time,
-                    &v,
-                    packet[12],
-                    packet[0] / packet[1],
-                    packet[2],
-                    packet[4] != 0.,
-                );
-                get_model_mut(world, view).unwrap().instance.race_camera = camera_owner;
-                result.map_err(error)?
-            } else if packet[3] != 0. {
-                if (packet[4] != 0. || observer.is_some_and(|o| o.0.fixed_camera))
-                    && get_model(world, view).unwrap().instance.follow.camera.len() == 53
+                let mut camera = camera_input(&v, &flags, packet, native.is_some());
+                camera[26] = if (v[265] != 0. || v[266] != 0.)
+                    && rigid.is_none()
+                    && super::actor(world, view, 0)?.entering_transform()
                 {
-                    let previous = &mut get_model_mut(world, view).unwrap().instance.follow.camera;
-                    if native.is_some() {
-                        let resized = crate::actor_camera::refit_race_projection(
-                            previous,
-                            packet[0] / packet[1],
-                        )
-                        .map_err(error)?;
-                        previous.copy_from_slice(&resized);
-                        resized
+                    1.
+                } else {
+                    0.
+                };
+                let surface = if native.as_ref().is_some_and(|p| p.mode == 1) {
+                    let session = get_model(world, view).unwrap().session;
+                    crate::race_lifecycle::closed::camera_surface(world, session)?
+                } else {
+                    String::new()
+                };
+                if let Some(presentation) = native.as_ref().filter(|p| p.mode == 1 && !p.paused) {
+                    let position = effects_owner::effects_camera(
+                        world,
+                        view,
+                        time as f64,
+                        &surface,
+                        &camera[..12],
+                        camera[35],
+                        presentation.ordinary_solo,
+                    )?;
+                    camera[..3].copy_from_slice(&position);
+                }
+                if native.as_ref().is_some_and(|p| p.mode != 1) {
+                    let mode = native.as_ref().unwrap().mode;
+                    let mut camera_owner = std::mem::take(
+                        &mut get_model_mut(world, view).unwrap().instance.race_camera,
+                    );
+                    let result = camera_owner.frame(
+                        world,
+                        mode,
+                        time,
+                        &v,
+                        packet[12],
+                        packet[0] / packet[1],
+                        packet[2],
+                        packet[4] != 0.,
+                    );
+                    get_model_mut(world, view).unwrap().instance.race_camera = camera_owner;
+                    result.map_err(error)?
+                } else if packet[3] != 0. {
+                    if packet[4] != 0.
+                        && get_model(world, view).unwrap().instance.follow.camera.len() == 53
+                    {
+                        let previous =
+                            &mut get_model_mut(world, view).unwrap().instance.follow.camera;
+                        if native.is_some() {
+                            let resized = crate::actor_camera::refit_race_projection(
+                                previous,
+                                packet[0] / packet[1],
+                            )
+                            .map_err(error)?;
+                            previous.copy_from_slice(&resized);
+                            resized
+                        } else {
+                            previous.as_slice().try_into().unwrap()
+                        }
                     } else {
-                        previous.as_slice().try_into().unwrap()
+                        let group = usize::from(camera[35] != 0.);
+                        let shared = world
+                            .get_resource::<crate::actor_camera::ProcessHeights>()
+                            .map_or(false, |heights| heights.0[group]);
+                        let follow = &mut get_model_mut(world, view).unwrap().instance.follow;
+                        if native.is_some() {
+                            follow.height_following = shared;
+                        }
+                        let frame = follow
+                            .frame_with_fairy(
+                                time,
+                                &camera,
+                                &surface,
+                                native.as_ref().and_then(|p| p.fairy_fov),
+                            )
+                            .map_err(error)?;
+                        let height_following = follow.height_following;
+                        if native.is_some() {
+                            world.init_resource::<crate::actor_camera::ProcessHeights>();
+                            world
+                                .resource_mut::<crate::actor_camera::ProcessHeights>()
+                                .0[group] = height_following;
+                        }
+                        frame
                     }
                 } else {
-                    let group = usize::from(camera[35] != 0.);
-                    let shared = world
-                        .get_resource::<crate::actor_camera::ProcessHeights>()
-                        .map_or(false, |heights| heights.0[group]);
-                    let follow = &mut get_model_mut(world, view).unwrap().instance.follow;
-                    if native.is_some() {
-                        follow.height_following = shared;
-                    }
-                    let frame = follow
-                        .frame_with_fairy(
-                            time,
-                            &camera,
-                            &surface,
-                            native.as_ref().and_then(|p| p.fairy_fov),
-                        )
-                        .map_err(error)?;
-                    let height_following = follow.height_following;
-                    if native.is_some() {
-                        world.init_resource::<crate::actor_camera::ProcessHeights>();
-                        world
-                            .resource_mut::<crate::actor_camera::ProcessHeights>()
-                            .0[group] = height_following;
-                    }
-                    frame
+                    external
+                        .try_into()
+                        .map_err(|_| error("Invalid map camera/time"))?
                 }
-            } else {
-                external
-                    .try_into()
-                    .map_err(|_| error("Invalid map camera/time"))?
             };
             if let Some(key) = camera_key {
                 let instance = get_model_mut(world, view).unwrap().instance;
@@ -930,13 +954,33 @@ mod tests {
 
     #[test]
     fn projected_field_uses_native_camera_and_actors_without_simulating() {
-        let (mut world, session, race, view) = driver_view();
-        crate::world_scene::append_actor(
-            &mut world,
-            view,
-            crate::actor_model::actor_component_tests::actor(),
-        )
-        .unwrap();
+        let spot = [[1., 12., -22.], [1., 2., 3.]];
+        let viewport = [800., 600., 250., 1., 0., 0.];
+        // Prime an independent view before receiving any field samples.
+        // Rendering seals the view, including its participant bindings.
+        let (mut world, session, race, initial_view) = driver_view();
+        get_model_mut(&mut world, initial_view)
+            .unwrap()
+            .instance
+            .race_camera
+            .observer_spot = Some(spot);
+        let opening = native_prepare(&mut world, initial_view, 0, &viewport).unwrap();
+        assert_eq!(&opening[44..47], &spot[0]);
+        let view = views::create_view(&mut world).unwrap();
+        crate::world_scene::create(&mut world, view, session, false).unwrap();
+        get_model_mut(&mut world, view)
+            .unwrap()
+            .instance
+            .race_camera
+            .observer_spot = Some(spot);
+        for _ in 0..2 {
+            crate::world_scene::append_actor(
+                &mut world,
+                view,
+                crate::actor_model::actor_component_tests::actor(),
+            )
+            .unwrap();
+        }
         crate::world_scene::participants::race_participants(&mut world, view, race, &[1], &[])
             .unwrap();
         let frame = crate::RolloutFrame {
@@ -999,7 +1043,6 @@ mod tests {
             None
         )
         .is_err());
-        let viewport = [800., 600., 250., 1., 0., 0.];
         let a = native_prepare(&mut world, view, 3000, &viewport).unwrap();
         assert_eq!(
             &actor(&world, view, 0).unwrap().input[24..27],
@@ -1009,12 +1052,13 @@ mod tests {
             &actor(&world, view, 1).unwrap().input[24..27],
             &peer.position
         );
-        // Following a different kart changes only the camera. A locked lens
-        // must keep its transform while a newer sample moves the tracked car.
+        // Switching focus affects the lens only. The track camera is
+        // independent of both cars, even when selected on the same tick.
         let watch = |seat, fixed_camera| {
             Some(openkart_race_hud::presentation::ObserverView {
                 seat,
                 fixed_camera,
+                reset_generation: 0,
                 settled: false,
             })
         };
@@ -1026,7 +1070,25 @@ mod tests {
         moved.position[0] += 15.;
         project(&mut world, view, &[frame, moved], 201, watch(1, true)).unwrap();
         let fixed = native_prepare(&mut world, view, 3016, &viewport).unwrap();
-        assert_eq!(&followed[..53], &fixed[..53]);
+        assert_ne!(&followed[..53], &fixed[..53]);
+        assert_eq!(&opening[..53], &fixed[..53]);
+        assert_eq!(&fixed[44..47], &[1., 12., -22.]);
+        project(&mut world, view, &[frame, peer], 201, watch(0, true)).unwrap();
+        let still = native_prepare(&mut world, view, 3032, &viewport).unwrap();
+        assert_eq!(&fixed[..53], &still[..53]);
+        project(&mut world, view, &[frame, moved], 201, watch(1, false)).unwrap();
+        let back = native_prepare(&mut world, view, 3032, &viewport).unwrap();
+        assert_eq!(back[44], moved.position[0]);
+        project(&mut world, view, &[frame, moved], 201, watch(0, false)).unwrap();
+        let chasing = native_prepare(&mut world, view, 3048, &viewport).unwrap();
+        assert!((chasing[44] - (26. - 22. * 16. / 120.)).abs() < 1e-5);
+        let cut = watch(0, false).map(|mut v| {
+            v.reset_generation += 1;
+            v
+        });
+        project(&mut world, view, &[frame, moved], 201, cut).unwrap();
+        let reseeded = native_prepare(&mut world, view, 3048, &viewport).unwrap();
+        assert_eq!(reseeded[44], frame.position[0]);
         assert_eq!(
             &actor(&world, view, 0).unwrap().input[24..27],
             &frame.position
@@ -1037,7 +1099,7 @@ mod tests {
         );
         project(&mut world, view, &[peer, frame], 201, None).unwrap();
         assert_eq!(drafts(&world), [(false, true), (true, false)]);
-        let b = native_prepare(&mut world, view, 3016, &viewport).unwrap();
+        let b = native_prepare(&mut world, view, 3064, &viewport).unwrap();
         assert_ne!(&a[..53], &b[..53]);
         assert_eq!(
             &actor(&world, view, 1).unwrap().input[24..27],

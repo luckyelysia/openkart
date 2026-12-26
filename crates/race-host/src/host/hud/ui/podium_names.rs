@@ -352,6 +352,24 @@ mod tests {
         assert_eq!(patches[&(fish.rider, "visible")], "false");
         assert_eq!(patches[&(fish.team_color, "visible")], "true");
         assert_eq!(patches[&(fish.team_color, "hudTint")], "255 84 160 255");
+
+        // Seat 1 drives, seat 2 goes invisible. The whole card must go
+        // away even in team-dot mode, then come back with the same identity.
+        let mut field = crate::host::hud::ParticipantProgress::new(1, 3);
+        assert_eq!(field.live_name_slot(0, false, false), None);
+        assert_eq!(field.live_name_slot(0, false, true), Some(1));
+        for observer in [false, true] {
+            for hidden in [true, false] {
+                let mut live = [None; 8];
+                if let Some(slot) = field.live_name_slot(2, hidden, observer) {
+                    live[slot] = projected[2];
+                }
+                labels.patch(&room, &live, &teams, &layout, &mut patches);
+                assert_eq!(patches[&(fish.root, "visible")], (!hidden).to_string());
+            }
+        }
+        field.dnf[2] = true;
+        assert_eq!(field.live_name_slot(2, false, true), None);
         Ok(())
     }
 }

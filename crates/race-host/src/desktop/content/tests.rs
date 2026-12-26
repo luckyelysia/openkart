@@ -1172,7 +1172,7 @@ fn mixed_spectator_rejoin_preserves_team_receipt() -> Result<(), String> {
         assert!(input.logical("forward", false, 0.));
         assert!(!sub.request_reset(&mut input)?);
         for _ in 0..copies {
-            let projected = sub.poll(&mut input)?.unwrap();
+            let projected = sub.poll(&mut input, None)?.unwrap();
             assert_eq!(projected.step, control.steps());
             if ranks.is_none() {
                 assert_eq!(projected.frames, control.frames());
@@ -1180,7 +1180,7 @@ fn mixed_spectator_rejoin_preserves_team_receipt() -> Result<(), String> {
             assert_eq!(projected.receipt, ranks);
             assert_eq!(sub.status.scores, control.team_scores()?);
         }
-        assert!(sub.poll(&mut input)?.is_none());
+        assert!(sub.poll(&mut input, None)?.is_none());
         if let Some(result) = result {
             assert_eq!(joins, 3);
             assert_eq!(result.teams.len(), 2);

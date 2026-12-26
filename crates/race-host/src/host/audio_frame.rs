@@ -82,13 +82,22 @@ impl AudioFrame {
         driver: Option<&crate::RolloutFrame>,
     ) -> Self {
         let phase = view.phase(room.phase);
+        let speed = if view.fixed_camera {
+            0.
+        } else {
+            room.speed_kmh.max(0.0)
+        };
         let mut frame = Self {
-            speed: room.speed_kmh.max(0.0),
-            speed_kmh: room.speed_kmh.max(0.0),
+            speed,
+            speed_kmh: speed,
             listener_position: room.position,
             listener_right: room.right,
             spectating: true,
-            focus: view.seat,
+            focus: if view.fixed_camera {
+                usize::MAX
+            } else {
+                view.seat
+            },
             time_ms: room.time_ms as u32,
             race_generation: room.revision.generation,
             countdown_step: room.countdown_step,
@@ -96,7 +105,7 @@ impl AudioFrame {
             paused: phase == 5,
             ..Self::default()
         };
-        if let Some(driver) = driver {
+        if let Some(driver) = driver.filter(|_| !view.fixed_camera) {
             frame.listener_position = driver.position;
             frame.listener_right = driver.right;
             frame.speed = driver.speed_kmh.max(0.0);
@@ -193,6 +202,23 @@ mod tests {
             AudioFrame::from_observed_driver(&room, ObserverView::default(), Some(&first));
         frame.finish_count_second = Some(2);
         assert_eq!(director.frame(&frame), vec![AudioEvent::DriftStop]);
+        let mut watched = AudioFrame::from_observed_driver(&room, watch, Some(&second));
+        watched.finish_count_second = Some(2);
+        assert_eq!(director.frame(&watched), vec![AudioEvent::DriftStart]);
+        let mut fixed = AudioFrame::from_observed_driver(
+            &room,
+            ObserverView {
+                fixed_camera: true,
+                ..watch
+            },
+            Some(&second),
+        );
+        assert_eq!(fixed.focus, usize::MAX);
+        assert_eq!(fixed.speed, 0.);
+        assert!(!fixed.drifting && !fixed.draft_active);
+        assert_eq!(fixed.boost_state, 0);
+        fixed.finish_count_second = Some(2);
+        assert_eq!(director.frame(&fixed), vec![AudioEvent::DriftStop]);
         let frame = AudioFrame::from_observed_driver(
             &room,
             ObserverView {

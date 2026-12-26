@@ -71,6 +71,7 @@ pub struct RaceCameraPlan {
     warp: Option<AuthoredCamera>,
     warp_settings: Option<crate::race_modes::WarpSettings>,
     uses_warp: bool,
+    observer_spot: Option<[[f64; 3]; 2]>,
 }
 
 impl RaceCameraPlan {
@@ -78,7 +79,14 @@ impl RaceCameraPlan {
         warp: None,
         warp_settings: None,
         uses_warp: false,
+        observer_spot: None,
     };
+
+    /// Static eye and target in world coordinates, shared by all observers.
+    pub fn with_observer_spot(mut self, spot: [[f64; 3]; 2]) -> Self {
+        self.observer_spot = Some(spot);
+        self
+    }
 
     pub fn from_track(
         track: &ResourceAsset,
@@ -123,6 +131,7 @@ impl RaceCameraPlan {
             warp,
             warp_settings,
             uses_warp,
+            observer_spot: None,
         })
     }
 }
@@ -234,6 +243,7 @@ fn bind_authored_race_cameras(
     let model = world_scene::get_native_model_mut(world, view).unwrap();
     model.instance.owned_scenes.push(ready_scene);
     model.instance.race_camera.default_far = far;
+    model.instance.race_camera.observer_spot = plan.observer_spot;
     if let Some(race) = live_race.filter(|_| plan.uses_warp) {
         crate::race_lifecycle::closed::configure_embedded_warp(
             world,
