@@ -147,6 +147,43 @@ mod tests {
             AssetKind::Track => unreachable!(),
         };
         openkart_resources::parse_model(&bytes, "model").map_err(|e| format!("{path}: {e}"))?;
+        // Shared karts keep their logical path for equipment lookups. Verify the
+        // bytes against the provider independently of the returned path.
+        let provider = match (kind, id) {
+            (AssetKind::Kart, 740) => {
+                assert_eq!(name, "kart/250gtBlack1");
+                assert_eq!(path, format!("{name}/model.1s"));
+                assert_eq!(
+                    c.shared_model_folder(&name)?.as_deref(),
+                    Some("kart/250gtN")
+                );
+                "kart/250gtN/model.1s"
+            }
+            (AssetKind::Kart, _) => {
+                assert_eq!(path, format!("{name}/model.1s"));
+                &path
+            }
+            (AssetKind::Character, 84) => {
+                assert_eq!(name, "invisible");
+                assert_eq!(path, "character_/bazzi/model.1s");
+                &path
+            }
+            (AssetKind::Character, _) => {
+                if id == 1 {
+                    assert_eq!(name, "bazzi");
+                }
+                assert_eq!(path, format!("character_/{name}/model.1s"));
+                &path
+            }
+            (AssetKind::Track, _) => unreachable!(),
+        };
+        let file = c
+            .find_exact(provider)?
+            .ok_or_else(|| format!("missing {provider}"))?;
+        assert!(
+            bytes == file.bytes,
+            "{name}: wrong model provider {provider}"
+        );
         Ok(path)
     }
 
@@ -295,10 +332,8 @@ mod tests {
         let steps = document(c, &format!("{base}/scenarioSteps.bml"))?;
         let mut keys = std::collections::BTreeSet::new();
         let mut models = std::collections::HashMap::new();
-        let mut missing_karts = 0;
-        let mut missing_routes = 0;
+        let mut fixed_karts = 0;
         let mut variants = 0;
-        let mut resource_output = String::new();
         for step in rows(&steps, "Step") {
             let number = required(step, "id")?
                 .parse::<u16>()
@@ -336,30 +371,18 @@ mod tests {
                     .clone()
             };
             let mut seats = Vec::new();
-            let mut missing_kart = false;
-            for (vehicle, driver) in
-                std::iter::once((kart, player)).chain(npc.iter().map(|&(k, d)| (Some(k), d)))
-            {
+            fixed_karts += usize::from(kart.is_some());
+            let roster =
+                std::iter::once((kart, player)).chain(npc.iter().map(|&(k, d)| (Some(k), d)));
+            for (vehicle, driver) in roster.clone() {
                 let vehicle_model = vehicle.map(|k| inspect(AssetKind::Kart, k));
                 let character_model = inspect(AssetKind::Character, driver);
-                if let Some(Err(error)) = &vehicle_model {
-                    assert!(error.starts_with("no kart asset matched"), "{key}: {error}");
-                    missing_kart = true;
-                }
-                assert!(character_model.is_ok(), "{key}: {character_model:?}");
-                if matches!(driver, 1 | 84) {
-                    assert_eq!(
-                        character_model.as_deref().unwrap(),
-                        "character_/bazzi/model.1s"
-                    );
-                }
                 seats.push(json!({
                     "kart": vehicle, "character": driver,
                     "kart_model": vehicle_model.as_ref().map(|result| redact_result(result, &roots)),
                     "character_model": redact_result(&character_model, &roots),
                 }));
             }
-            missing_karts += usize::from(missing_kart);
             if number < 30 {
                 assert_eq!(player, 84);
             }
@@ -377,9 +400,28 @@ mod tests {
                 "seats": seats,
                 "route": redact_result(&check, &roots),
                 "items": redact_result(&item_media, &roots),
-            })
-            .to_string();
-            let decoded: Value = serde_json::from_str(&resource).map_err(|e| e.to_string())?;
+            });
+            let encoded = resource.to_string();
+            let decoded: Value = serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
+            let output = decoded["seats"].as_array().ok_or("missing seats")?;
+            assert_eq!(output.len(), 1 + npc.len());
+            for (seat, (vehicle, driver)) in output.iter().zip(roster) {
+                assert_eq!(seat["kart"], json!(vehicle));
+                assert_eq!(seat["character"], driver);
+                for (kind, item) in [("kart_model", vehicle), ("character_model", Some(driver))] {
+                    let model = &seat[kind];
+                    if item.is_none() {
+                        assert!(model.is_null());
+                    } else {
+                        assert!(
+                            model["Ok"]
+                                .as_str()
+                                .is_some_and(|path| path.ends_with("/model.1s")),
+                            "{key}: {seat}"
+                        );
+                    }
+                }
+            }
             let decoded = decoded.to_string().replace('\\', "/");
             for root in &roots {
                 let root = root.trim_end_matches('/');
@@ -388,12 +430,10 @@ mod tests {
                     "RESOURCE leaked absolute root {root} for {key}: {decoded}"
                 );
             }
-            resource_output.push_str("RESOURCE ");
-            resource_output.push_str(&resource);
-            resource_output.push('\n');
-            println!("RESOURCE {resource}");
+            println!("RESOURCE {encoded}");
             item_media?;
-            let geometry = if let Some(base) = track.strip_suffix("_crz") {
+            let geometry = check?;
+            if let Some(base) = track.strip_suffix("_crz") {
                 variants += 1;
                 assert_eq!(route, format!("{base}:track_crz"));
                 let expected = match number {
@@ -403,22 +443,7 @@ mod tests {
                     17 => ("ice_I03", 52),
                     _ => panic!("unexpected crazy course {key}"),
                 };
-                let geometry = check?;
                 assert_eq!((base, geometry["cubes"].as_u64().unwrap()), expected);
-                geometry
-            } else if let Err(error) = &check {
-                assert!(
-                    error.starts_with("missing track asset")
-                        || error.starts_with("Missing authored track variant"),
-                    "{key}: {error}"
-                );
-                assert_ne!(number, 30);
-                missing_routes += 1;
-                continue;
-            } else {
-                check?
-            };
-            if route.ends_with(":track_crz") {
                 assert_eq!(
                     geometry["blocks"],
                     json!(["crazy course race mechanics are unsupported"])
@@ -427,6 +452,19 @@ mod tests {
                 assert_eq!(geometry["blocks"], json!([]));
             }
             assert!(geometry["cubes"].as_u64().unwrap() > 0);
+            let expected = match number {
+                6 => Some(("god_I01", 38)),
+                8 => Some(("camelot_I02", 39)),
+                20 => Some(("forest_I07:track_rvs", 37)),
+                23 => Some(("village_I13:track_rvs", 40)),
+                26 => Some(("camelot_I01", 30)),
+                _ => None,
+            };
+            if let Some((id, cubes)) = expected {
+                assert_eq!(catalog.resolve(AssetKind::Track, id)?, id);
+                assert_eq!(route, id);
+                assert_eq!(geometry["cubes"], cubes);
+            }
             if number == 30 {
                 assert_eq!(
                     (track, laps, kart, player, difficulty),
@@ -436,14 +474,14 @@ mod tests {
                     npc,
                     [116, 117, 124, 128, 130, 134, 137, 144].map(|d| (946, d))
                 );
-                assert!(!missing_kart);
                 assert_eq!(geometry["cubes"], 61);
             }
         }
         assert_eq!(keys.len(), 30);
-        assert_eq!(resource_output.lines().count(), 30);
-        assert_eq!(resource_output.matches(".1s").count(), 457);
-        assert_eq!((missing_karts, missing_routes, variants), (16, 4, 4));
+        assert_eq!((fixed_karts, variants), (8, 4));
+        let count = |kind| models.keys().filter(|(k, _)| *k == kind).count();
+        assert_eq!(count(AssetKind::Kart), 70);
+        assert_eq!(count(AssetKind::Character), 84);
         let wrong = c.read_track("forest_I07:track_nonexistent").err();
         assert_eq!(
             wrong.as_deref(),

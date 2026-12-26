@@ -301,6 +301,81 @@ const P2626_RACE_MEMBERS: [(&str, &str); 4] = [
 ];
 type P2626RaceFiles = HashMap<&'static str, Vec<u8>>;
 
+// These parts are outside the declared mounts. Their contents may supplement
+// registered courses, but cannot establish the absence of another resource.
+const P2626_TRACK_PARTS: [&str; 8] = [
+    "bf83487edb4f85be2e904cd980f76d88112778fa2bc03de8819a0e947cbb082d",
+    "782cebbd5c9dba6803f1a60b9d90cfeba19dd7a4a8130e910fd785fe43996af5",
+    "8de2cb9c471523be8d004a92bb425a99645e992577b00d76b9f153da0ae31f2a",
+    "7195ffcad9ba48265b2609e76ae0acb77496d65f0f766afc4a5867b46ef5e344",
+    "305be0cd829edaf91c8128c7fed4f83a04d3492e1e516307ef00b72640582eaf",
+    "efd08cbe68e06159e9f293e4e04328aa7a909bdfc4b8c604d141914c9f53ea52",
+    "7860cef785b92ab0ab383149909be269a64b02f6743a7f1cf825bb8a1bc79e0d",
+    "a25a458e2312e677754c8ceb30961a9fad1121da44dd6c4b932be1a192a7685b",
+];
+
+struct P2626Tracks {
+    paths: BTreeMap<String, String>,
+    archive: std::sync::Mutex<Rho5Archive>,
+}
+
+impl P2626Tracks {
+    fn open(directory: &Path, table: &Value) -> Result<Self, String> {
+        let mut files = Vec::new();
+        for (part, digest) in P2626_TRACK_PARTS.iter().enumerate() {
+            let file = directory.join(format!("DataPack3_{part:05}.rho5"));
+            if file.try_exists().map_err(|e| e.to_string())? {
+                verify_pack_file(&file, digest)?;
+                files.push(file);
+            }
+        }
+        let archive = Rho5Archive::open(&files, Some("cn"))?;
+        let courses: HashSet<_> = rows(table, "track")
+            .filter(|row| !matches!(table_attr(row, "externalDriving"), Some("true" | "1")))
+            .filter_map(|row| table_attr(row, "id"))
+            .filter(|id| archive.contains(&format!("track_/{id}/track.1s")))
+            .collect();
+        let reverse: HashSet<_> = rows(table, "track_rvs")
+            .filter_map(|row| table_attr(row, "refId"))
+            .collect();
+        let mut paths = BTreeMap::new();
+        for path in archive.entries() {
+            let relative = path
+                .strip_prefix("track_/")
+                .ok_or("unexpected track archive root")?;
+            let Some((id, member)) = relative.split_once('/') else {
+                continue;
+            };
+            if courses.contains(id) && (member != "track_rvs.1s" || reverse.contains(id)) {
+                paths.insert(path.to_ascii_lowercase(), path.to_owned());
+            }
+        }
+        Ok(Self {
+            paths,
+            archive: std::sync::Mutex::new(archive),
+        })
+    }
+
+    fn find(&self, path: &str) -> Result<Option<ExactPackFile>, String> {
+        let Some(path) = self.paths.get(&path.to_ascii_lowercase()) else {
+            return Ok(None);
+        };
+        let mut archive = self.archive.lock().map_err(|_| "Archive reader failed")?;
+        Ok(Some(ExactPackFile {
+            source_name: archive
+                .source_name(path)
+                .ok_or("missing course owner")?
+                .to_owned(),
+            bytes: archive
+                .read(path)
+                .map_err(|error| format!("{path}: {error}"))?,
+            source_kind: "rho5",
+            container: "rho5:datapack3".into(),
+            authoritative: false,
+        }))
+    }
+}
+
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
     layout: Option<(PackIndex, bool)>,
@@ -318,6 +393,7 @@ pub(crate) struct Client<'a> {
     training_kart: Option<String>,
     rho5: Option<Vec<Rho5Container>>,
     p2626_race_files: Option<P2626RaceFiles>,
+    p2626_tracks: Option<Arc<P2626Tracks>>,
     #[cfg(test)]
     equipment_reads: Option<std::collections::BTreeSet<String>>,
     #[cfg(test)]
@@ -375,6 +451,7 @@ impl<'a> Client<'a> {
             training_kart: None,
             rho5: None,
             p2626_race_files: None,
+            p2626_tracks: None,
             #[cfg(test)]
             equipment_reads: None,
             #[cfg(test)]
@@ -396,6 +473,7 @@ impl<'a> Client<'a> {
             archives: HashMap::new(),
             rho5: self.rho5.clone(),
             p2626_race_files: self.p2626_race_files.clone(),
+            p2626_tracks: self.p2626_tracks.clone(),
             item_tables: self.item_tables.clone(),
             equipment_catalog: self.equipment_catalog.clone(),
             paints: self.paints.clone(),
@@ -417,6 +495,7 @@ impl<'a> Client<'a> {
         self.rho5 = None;
         self.layout = None;
         self.p2626_race_files = None;
+        self.p2626_tracks = None;
     }
 
     // Catalog scans can open hundreds of individual RHO files. Only the
@@ -700,6 +779,9 @@ impl<'a> Client<'a> {
                 self.record_equipment_read(path);
                 return Ok(found);
             }
+            if mount_relative("track_", path).is_some() {
+                return self.p2626_tracks()?.find(path);
+            }
             if mount_relative("kart_", path).is_some() {
                 self.ensure_p2626_karts()?;
             } else {
@@ -817,8 +899,8 @@ impl<'a> Client<'a> {
 
     /// List every virtual path equal to or below `prefix`, preserving the
     /// authored spelling and casing from the pack. Mounted archives are
-    /// searched first; supplemental RHO5 containers are opened only when the
-    /// mounted archives contain no match.
+    /// searched first. The mixed pack also has course and kart directories
+    /// split between mounted and supplemental archives.
     pub(crate) fn entries_with_prefix(&mut self, prefix: &str) -> Result<Vec<String>, String> {
         let needle = prefix
             .replace('\\', "/")
@@ -842,6 +924,15 @@ impl<'a> Client<'a> {
                     out.push(full);
                 }
             }
+        }
+        if self.is_p2626() && (needle == "track_" || needle.starts_with("track_/")) {
+            out.extend(
+                self.p2626_tracks()?
+                    .paths
+                    .values()
+                    .filter(|p| matches(p))
+                    .cloned(),
+            );
         }
         let supplemental_karts =
             self.is_p2626() && (needle == "kart_" || needle.starts_with("kart_/"));
@@ -1120,6 +1211,17 @@ impl<'a> Client<'a> {
             .cloned())
     }
 
+    fn p2626_tracks(&mut self) -> Result<&P2626Tracks, String> {
+        if self.p2626_tracks.is_none() {
+            let table = self
+                .find_in_mounts("track_/common/track@zz.bml")?
+                .ok_or("missing track table")?;
+            let tracks = P2626Tracks::open(&self.directory, &read_pack_document(&table)?)?;
+            self.p2626_tracks = Some(Arc::new(tracks));
+        }
+        Ok(self.p2626_tracks.as_deref().unwrap())
+    }
+
     // The mixed layout has two specific supplemental vehicle parts. Never
     // infer ownership from a directory glob or the modern part count.
     fn ensure_p2626_karts(&mut self) -> Result<(), String> {
@@ -1158,6 +1260,12 @@ impl<'a> Client<'a> {
         path: &str,
     ) -> Result<Option<(Vec<u8>, bool)>, String> {
         if self.is_p2626() {
+            if mount_relative("track_", path).is_some() {
+                return Ok(self
+                    .p2626_tracks()?
+                    .find(path)?
+                    .map(|file| (file.bytes, file.authoritative)));
+            }
             if mount_relative("kart_", path).is_none() {
                 return Ok(self.p2626_race_member(path)?.map(|bytes| (bytes, false)));
             }
@@ -1371,6 +1479,15 @@ impl<'a> Client<'a> {
                     if matches(id) && asset_file_name_matches(kind, parts.next_back().unwrap_or(id))
                     {
                         add(root, id);
+                    }
+                }
+            }
+        }
+        if self.is_p2626() && kind == AssetKind::Track {
+            for path in self.p2626_tracks()?.paths.values() {
+                if let Some(root) = path.strip_suffix("/track.1s") {
+                    if let Some(id) = root.strip_prefix("track_/") {
+                        add("track_", id);
                     }
                 }
             }
@@ -2385,6 +2502,68 @@ mod tests {
             .is_err());
         client.omit_asset_suggestions();
         assert!(client.read_kart("kart/duck3R").is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_registered_course_members_keep_their_owners() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let mut client = Client::open_with_region(Path::new(&data), Region::Cn)?;
+        assert!(client.is_p2626());
+        let ids = client.available_ids(AssetKind::Track)?;
+        assert!(!ids.iter().any(|id| id == "moonhill_P01"));
+        assert!(client.find("track_/moonhill_P01/track.1s")?.is_none());
+        for (id, part) in [
+            ("abyss_I01", 0),
+            ("god_I01", 1),
+            ("god_R02", 2),
+            ("village_I13", 3),
+            ("camelot_I02", 4),
+            ("camelot_I03", 5),
+            ("olympos_S03", 6),
+            ("mine_R05", 7),
+        ] {
+            assert!(ids.iter().any(|name| name == id));
+            let asset = client.read_track(id)?;
+            assert_eq!(asset.path, format!("track_/{id}/track.1s"));
+            let file = client.find_exact(&asset.path)?.ok_or("missing course")?;
+            assert_eq!(file.source_name, format!("DataPack3_{part:05}.rho5"));
+            assert!(!file.authoritative && !asset.absence_authoritative);
+            assert!(file.bytes == asset.bytes);
+            openkart_resources::parse_track(&asset.bytes)?;
+        }
+        let card = client
+            .find_exact("track_/god_I01/xt_trackCard.png")?
+            .unwrap();
+        assert!(card.authoritative);
+        assert_eq!(card.source_kind, "rho");
+        let reverse = client.read_track("village_I13:track_rvs")?;
+        assert_eq!(reverse.path, "track_/village_I13/track_rvs.1s");
+        assert!(reverse.bytes != client.read_track("village_I13")?.bytes);
+
+        // A valid part alone grants neither an unregistered reverse course
+        // nor a missing ordinary course.
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let part = "DataPack3_00003.rho5";
+        fs::copy(Path::new(&data).join(part), dir.path().join(part)).map_err(|e| e.to_string())?;
+        let mut table = document(&mut client, "track_/common/track@zz.bml")?;
+        table["children"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|row| row["name"] != "track_rvs");
+        let limited = P2626Tracks::open(dir.path(), &table)?;
+        assert!(limited.find("track_/village_I13/track.1s")?.is_some());
+        assert!(limited.find(&reverse.path)?.is_none());
+        assert!(limited.find("track_/god_I01/track.1s")?.is_none());
+        fs::rename(
+            dir.path().join(part),
+            dir.path().join("DataPack3_00001.rho5"),
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(P2626Tracks::open(dir.path(), &table)
+            .err()
+            .is_some_and(|e| e.contains("unexpected archive digest")));
         Ok(())
     }
 
