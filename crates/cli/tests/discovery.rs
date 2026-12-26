@@ -161,3 +161,124 @@ fn temporary_kart_swap_keeps_the_saved_build_and_distinguishes_item_ids_from_tie
     assert!(swapped["selectedParts"].is_null());
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn mixed_config_and_cli_selectors_match_explicit_ids() {
+    let pack = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("race.yaml"),
+        "region: cn\ndefaults:\n  track: village_I01\n  kart: dragonSaberX\n  character: bazzi\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(dir.path())
+            .env("CI", "1")
+            .args(["--config", "race.yaml", "--client"])
+            .arg(&pack)
+            .args(["--headless", "--records", "off", "--ticks", "1"])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let explicit = run(&[
+        "--track",
+        "abyss_I01",
+        "--kart",
+        "dragonSaberX",
+        "--character",
+        "bazzi",
+    ]);
+    assert!(explicit.status.success(), "{explicit:?}");
+    for args in [
+        &["--track", "abyss_I01"][..],
+        &["--track", "abyss_I01", "--character", "bazzi"],
+    ] {
+        let mixed = run(args);
+        assert!(mixed.status.success(), "{mixed:?}");
+        assert_eq!(mixed.stdout, explicit.stdout);
+    }
+    // The explicit row overrides the configured kart and needs the full catalog.
+    let swapped = run(&["--track", "abyss_I01", "--kart-item-id", "1602"]);
+    assert!(swapped.status.success(), "{swapped:?}");
+    let summary: serde_json::Value = serde_json::from_slice(&swapped.stdout).unwrap();
+    assert_eq!(summary["kart"], "GstormXUN");
+    let fuzzy = run(&["--kart", "dragonSab"]);
+    assert!(!fuzzy.status.success());
+    let error = String::from_utf8_lossy(&fuzzy.stderr);
+    assert!(
+        error.contains("dragonSaberX") && error.contains("dragonSaberV1"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn mixed_selectors_report_same_size_sibling_corruption() {
+    use std::{
+        fs,
+        os::unix::fs::{symlink, PermissionsExt},
+        path::PathBuf,
+    };
+
+    let source = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap())
+        .canonicalize()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let sibling = "track_village_R02.rho";
+    // Preserve metadata size while making the archive directory unreadable.
+    let replacement = fs::File::create_new(dir.path().join(sibling)).unwrap();
+    replacement
+        .set_len(fs::metadata(source.join(sibling)).unwrap().len())
+        .unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != sibling {
+            symlink(entry.path(), dir.path().join(entry.file_name())).unwrap();
+        }
+    }
+    fs::write(
+        dir.path().join("race.yaml"),
+        "region: cn\ndefaults:\n  kart: dragonSaberX\n  character: bazzi\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .current_dir(dir.path())
+            .env("CI", "1")
+            .args(["--config", "race.yaml", "--client"])
+            .arg(dir.path())
+            .args([
+                "--headless",
+                "--records",
+                "off",
+                "--ticks",
+                "1",
+                "--track",
+                "village_R01",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let compare = || {
+        // A row override always requires the full catalog.
+        let full = run(&["--kart-item-id", "1602"]);
+        assert_eq!(full.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&full.stderr).contains(sibling));
+        let mixed = run(&[]);
+        assert_eq!(mixed.status, full.status);
+        assert_eq!(mixed.stderr, full.stderr);
+    };
+    compare();
+
+    // Exercise open failure as well as directory validation. Privileged
+    // processes may still read this file and repeat the corruption check.
+    replacement
+        .set_permissions(fs::Permissions::from_mode(0))
+        .unwrap();
+    compare();
+}

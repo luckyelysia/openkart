@@ -2,6 +2,7 @@
 //! display-name resolution, and native/headless race execution.
 pub mod config;
 mod content;
+mod garage;
 mod machine;
 pub use machine::run_cli;
 mod params;
@@ -64,6 +65,8 @@ pub enum Command {
         #[command(subcommand)]
         command: skills::Action,
     },
+    /// Choose a kart and track, race locally and return to the garage.
+    Garage(garage::Options),
     /// Watch a local KSV without entering a race.
     Replay {
         #[command(subcommand)]
@@ -646,6 +649,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     } = cli;
     match command {
         Some(Command::Machine(command)) => return machine::execute(command),
+        Some(Command::Garage(options)) => garage::run(options),
         Some(Command::Skills { command, .. }) => skills::execute(command),
         Some(Command::Replay {
             command:
@@ -1160,11 +1164,11 @@ fn launch_race(
         .or_else(|| request.client.clone())
         .ok_or_else(no_client_error)?;
     let prepared = params::prepare(
-        &resolved.config_path,
+        &resolved,
         &client,
         &mut request,
         &mut args,
-        default_kart_row(&resolved, profile.as_ref()),
+        profile.as_ref(),
     )?;
     if args.story.as_deref() == Some("sweep") {
         if !args.headless || outputs.observer.is_some() {
@@ -1416,23 +1420,7 @@ fn load_race(
     let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
         None => {
-            // Config-only runs can also have three literal selectors. Profile,
-            // loadout and mission rows can still replace one of these IDs.
-            let selectors = match (
-                request.track.as_deref(),
-                request.kart.as_deref(),
-                request.character.as_deref(),
-            ) {
-                (Some(track), Some(kart), Some(character))
-                    if args.story.is_none()
-                        && args.race_equipment.is_none()
-                        && profile.is_none()
-                        && resolved.loadout.is_none() =>
-                {
-                    Some([track, kart, character])
-                }
-                _ => None,
-            };
+            let selectors = params::config_selectors(request, args, resolved, profile.as_ref());
             RacePack::discover_for_race(client, request.region, selectors, progress)
                 .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?
         }
@@ -1517,7 +1505,7 @@ fn load_race(
     if let Some(m) = &mut mission {
         m.test_drive = args.story_drive;
         m.test_idle = args.story_idle;
-        pack.prepare_story_kart(m, &kart)?;
+        pack.prepare_story_loadout(m, &kart, &mut equipment)?;
     }
     let share_equipment = equipment.clone();
     let region = pack.effective_region();

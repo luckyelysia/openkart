@@ -16,6 +16,7 @@ pub(crate) mod pilot;
 pub use audit::audit;
 #[cfg(test)]
 mod outcomes;
+mod path;
 mod pursuit;
 mod zone;
 #[cfg(feature = "desktop")]
@@ -582,6 +583,33 @@ impl Report {
 }
 
 impl RacePack {
+    /// A fixed mission row selects the stock vehicle, not a garage build.
+    /// Only drop the redundant selector when stock lookup returns the same ID.
+    pub fn prepare_story_loadout(
+        &mut self,
+        m: &mut Mission,
+        kart: &str,
+        equipment: &mut crate::RaceEquipmentSelection,
+    ) -> Result<(), String> {
+        self.prepare_story_kart(m, kart)?;
+        let Some(id) = m.kart.filter(|id| Some(*id) == equipment.kart_item_id) else {
+            return Ok(());
+        };
+        let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+        if client.is_p2626() && equipment.uses_explicit_build() {
+            let mut stock = equipment.clone();
+            stock.kart_item_id = None;
+            let model = crate::assets::kart_model_id(kart);
+            if !stock.uses_explicit_build()
+                && crate::host::bootstrap::kart_item_identity(client, model)?
+                    .is_some_and(|row| row.0 == id)
+            {
+                equipment.kart_item_id = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn prepare_story_kart(&mut self, m: &mut Mission, kart: &str) -> Result<(), String> {
         if let Some(items) = &mut m.items {
             let model = crate::assets::kart_model_id(kart);
@@ -697,7 +725,7 @@ impl RacePack {
         };
         let fleet = if kind == "AiKart" {
             let ex = attr(node, "type") == Some("35");
-            let drivers = rows(row, "AiKart")
+            let mut drivers = rows(row, "AiKart")
                 .enumerate()
                 .map(|(i, r)| {
                     let n = |key: &str| {
@@ -706,6 +734,7 @@ impl RacePack {
                             .map_err(|_| format!("invalid opponent {key}"))
                     };
                     Ok(ActorSource {
+                        path_override: None,
                         ex,
                         speed: n("speed")?,
                         accel: n("accel")?,
@@ -726,6 +755,23 @@ impl RacePack {
                 return Err("invalid story fleet size".into());
             }
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
+            if ex && c.is_p3563() {
+                let mut cursor = None;
+                for (driver, entry) in drivers.iter_mut().zip(rows(row, "AiKart")) {
+                    let authored = attr(entry, "aiPath")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("0")
+                        .parse::<u32>()
+                        .map_err(|_| "invalid opponent aiPath")?;
+                    let draw = if authored == 0 {
+                        rand::random::<u16>() >> 1
+                    } else {
+                        0
+                    };
+                    driver.path_override =
+                        Some(path::select(&mut cursor, paths.len(), authored, draw));
+                }
+            }
             Some(StoryFleet {
                 drivers,
                 paths: paths.into(),
