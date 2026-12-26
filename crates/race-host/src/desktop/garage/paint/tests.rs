@@ -268,9 +268,92 @@ fn preview_switches_release_scene_resources() -> Result<(), String> {
         assert_eq!(stats["attachments"]["targets"], 0);
     }
     let generation = gpu.simulation_stats(0).unwrap()[12];
+    let start = Instant::now();
     for _ in 0..360 {
         preview.update(&mut gpu, &menu)?;
     }
+    eprintln!("unchanged frame {:?}", start.elapsed() / 360);
     assert_eq!(gpu.simulation_stats(0).unwrap()[12], generation);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires a local P3563 Data pack and graphics adapter"]
+fn preview_reloads_changed_pack_and_retries_failed_tables() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::{fs, os::unix::fs::symlink};
+    let dir = PathBuf::from(std::env::var_os("OPENKART_GARAGE_DATA").unwrap()).canonicalize()?;
+    let (mut pack, catalog) = RacePack::discover(&dir, crate::Region::Auto, &mut |_| {})?;
+    let mut menu = Menu::new(&mut pack, &catalog, None, Some("village_I01"))?;
+    let table = pack
+        .take_client()?
+        .find_exact("etc_/itemTable.kml")?
+        .unwrap();
+    assert_eq!(table.source_kind, "rho5");
+    let tmp = tempfile::tempdir()?;
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        symlink(entry.path(), tmp.path().join(entry.file_name()))?;
+    }
+    let archive = tmp.path().join(&table.source_name);
+    let original = dir.join(&table.source_name);
+    let replacement = tmp.path().join("replacement");
+    let equipment = crate::RaceEquipmentSelection {
+        color_id: Some(crate::EquipmentItem::Id(1)),
+        ..Default::default()
+    };
+    menu.set_preview("bazzi".into(), equipment, None);
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen([640, 480], true)).map_err(|e| e.to_string())?;
+    let mut preview = preview::Preview::default();
+    preview.update(&mut gpu, &menu)?;
+    let before = preview.image.as_ref().unwrap().2.clone();
+    let mut generation = gpu.simulation_stats(0).unwrap()[12];
+    let mut stale = Vec::new();
+    for change in ["directory", "region", "replacement"] {
+        match change {
+            "directory" => menu.pages[0].stage.source.0 = tmp.path().to_owned(),
+            "region" => menu.pages[0].stage.source.1 = crate::Region::Cn,
+            _ => {
+                fs::copy(&original, &replacement)?;
+                fs::rename(&replacement, &archive)?;
+            }
+        }
+        preview.update(&mut gpu, &menu)?;
+        let next = gpu.simulation_stats(0).unwrap()[12];
+        if next == generation {
+            stale.push(change);
+        }
+        generation = next;
+    }
+    for fault in ["deleted", "damaged"] {
+        if fault == "deleted" {
+            fs::remove_file(&archive)?;
+        } else {
+            // Damage only the copied payload, keeping the archive header readable.
+            let mut bytes = fs::read(&original)?;
+            let half = bytes.len() / 2;
+            bytes[half..].fill(0);
+            // The replacement above is a private regular file, never a link.
+            assert!(!archive.is_symlink());
+            fs::write(&archive, bytes)?;
+            let mut broken = Client::open_race(tmp.path().to_owned(), crate::Region::Cn)?;
+            broken.available_ids(AssetKind::Character)?;
+            assert!(broken.race_equipment_table(false).is_err());
+        }
+        menu.browse(1);
+        if preview.update(&mut gpu, &menu).is_ok() || preview.image.is_some() {
+            stale.push(fault);
+        }
+        fs::copy(&original, &replacement)?;
+        fs::rename(&replacement, &archive)?;
+        preview.update(&mut gpu, &menu)?;
+        assert_eq!(preview.rendered[0], Some(1));
+        menu.browse(-1);
+        preview.update(&mut gpu, &menu)?;
+        assert!(before == preview.image.as_ref().unwrap().2);
+    }
+    assert!(stale.is_empty(), "stale preview after {stale:?}");
     Ok(())
 }

@@ -8,6 +8,68 @@ use crate::{
     EquipmentSlot, RaceEquipmentSelection,
 };
 use openkart_resources::equipment::catalog::EquipmentCatalog;
+use std::{fs, path::Path, time::SystemTime};
+
+#[derive(PartialEq)]
+struct Stamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path)?;
+    Ok(Stamp {
+        modified: meta.modified()?,
+        len: meta.len(),
+        #[cfg(unix)]
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+// Directory changes cover added or removed parts. Also check individual
+// archives, since writing an existing file need not change its parent.
+struct PackVersion {
+    source: (PathBuf, crate::Region),
+    files: Vec<(PathBuf, Stamp)>,
+}
+
+impl PackVersion {
+    fn read(source: &(PathBuf, crate::Region)) -> std::io::Result<Self> {
+        let dir = &source.0;
+        let mut files = vec![(dir.clone(), stamp(dir)?)];
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path
+                .extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| {
+                    ["pk", "rho", "rho5"]
+                        .iter()
+                        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                })
+            {
+                let version = stamp(&path)?;
+                files.push((path, version));
+            }
+        }
+        Ok(Self {
+            source: source.clone(),
+            files,
+        })
+    }
+
+    fn current(&self, source: &(PathBuf, crate::Region)) -> bool {
+        &self.source == source
+            && self
+                .files
+                .iter()
+                .all(|(path, old)| stamp(path).is_ok_and(|new| &new == old))
+    }
+}
 
 impl Menu {
     pub fn set_preview(
@@ -26,7 +88,7 @@ impl Menu {
 
 #[derive(Default)]
 pub(super) struct Preview {
-    assets: Option<(Client<'static>, Vec<String>)>,
+    assets: Option<(PackVersion, Client<'static>, Vec<String>)>,
     last: Option<(String, stage::Rider, [u32; 2])>,
     #[cfg(test)]
     pub rendered: Parts,
@@ -37,18 +99,34 @@ pub(super) struct Preview {
 
 impl Preview {
     pub fn update(&mut self, gpu: &mut BevyRenderer, menu: &Menu) -> Result<(), String> {
+        let result = self.try_update(gpu, menu);
+        if result.is_err() {
+            // A failed read can leave cached parse errors or partial tables.
+            *self = Self::default();
+        }
+        result
+    }
+
+    fn try_update(&mut self, gpu: &mut BevyRenderer, menu: &Menu) -> Result<(), String> {
         let stage = &menu.pages[0].stage;
+        if self
+            .assets
+            .as_ref()
+            .is_some_and(|(version, ..)| !version.current(&stage.source))
+        {
+            *self = Self::default();
+        }
         let kart = menu.selection().0;
         if self.assets.is_none() {
-            // Menu already owns the validated kart and track choices. Only the
-            // rider list and paint table are needed here, not localized names.
+            let version = PackVersion::read(&stage.source).map_err(|e| e.to_string())?;
             let mut client = Client::open_race(stage.source.0.clone(), stage.source.1)?;
-            let mut riders = client.available_ids(AssetKind::Character)?;
-            riders.sort_by_cached_key(|id| id.to_ascii_lowercase());
-            client.finish_discovery();
-            self.assets = Some((client, riders));
+            validate_tables(&mut client)?;
+            self.assets = Some((version, client, Vec::new()));
         }
-        let (client, riders) = self.assets.as_mut().unwrap();
+        let (_, client, riders) = self.assets.as_mut().unwrap();
+        if stage.rider.is_none() && riders.is_empty() {
+            *riders = rider_ids(client)?;
+        }
         let default_rider;
         let rider = match &stage.rider {
             Some(rider) => rider,
@@ -71,10 +149,19 @@ impl Preview {
         }
         self.last = None;
         self.image = None;
-        if !riders.contains(&rider.id) {
+        let paints = PaintTable::load(client);
+        // The menu normally supplies a canonical registered rider. The scene
+        // still reads its model. Only unregistered models need an archive scan.
+        if riders.is_empty() {
+            let registered = crate::host::bootstrap::character_item_identity(client, &rider.id)?
+                .and_then(|id| paints.actor_name(AssetKind::Character, id.into()));
+            if registered != Some(rider.id.as_str()) {
+                *riders = rider_ids(client)?;
+            }
+        }
+        if !riders.is_empty() && !riders.contains(&rider.id) {
             return Err("unknown asset".into());
         }
-        let paints = PaintTable::load(client);
         let rider_paint = rider
             .color
             .map(|id| {
@@ -83,7 +170,7 @@ impl Preview {
                     .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))
             })
             .transpose()?;
-        let parts = parts(client, kart, &rider.id, &rider.equipment);
+        let parts = parts(client, kart, &rider.id, &rider.equipment)?;
         let session = gpu.simulation_begin().map_err(|e| e.to_string())?;
         // Render once per selection. No view or simulation survives the handoff to racing.
         let result = with_fallback(parts, |[color, uniform_id, plate_id, decal_id]| {
@@ -136,6 +223,50 @@ impl Preview {
     }
 }
 
+fn rider_ids(client: &mut Client<'_>) -> Result<Vec<String>, String> {
+    let mut ids = client.available_ids(AssetKind::Character)?;
+    if ids.is_empty() {
+        return Err("No riders".into());
+    }
+    ids.sort_by_cached_key(|id| id.to_ascii_lowercase());
+    Ok(ids)
+}
+
+// Discovery is intentionally tolerant of unreadable tables. A persistent
+// preview must distinguish an absent optional overlay from a failed read.
+fn validate_tables(client: &mut Client<'_>) -> Result<(), String> {
+    use crate::discovery::{
+        item_table_base_candidates, item_table_overlay_candidates, region_order,
+    };
+    client
+        .race_equipment_table(false)?
+        .ok_or("missing equipment table")?;
+    client.race_equipment_table(true)?;
+    let explicit = client.region_override().is_some();
+    let mut locales = region_order(client.region(), explicit);
+    if !explicit {
+        locales.truncate(1);
+    }
+    let mut validate = |path: &str| -> Result<bool, String> {
+        if client.catalog_table(path)?.is_some() {
+            return Ok(true);
+        }
+        if client.find(path)?.is_some() {
+            return Err(format!("invalid paint table {path}"));
+        }
+        Ok(false)
+    };
+    for path in item_table_base_candidates() {
+        if validate(&path)? {
+            break;
+        }
+    }
+    for path in item_table_overlay_candidates(&locales) {
+        validate(&path)?;
+    }
+    Ok(())
+}
+
 fn numeric_catalog(client: &mut Client<'_>) -> Result<Arc<EquipmentCatalog>, String> {
     Ok(Arc::new(EquipmentCatalog::from_shared(
         client
@@ -148,7 +279,12 @@ fn numeric_catalog(client: &mut Client<'_>) -> Result<Arc<EquipmentCatalog>, Str
 
 type Parts = [Option<u16>; 4];
 
-fn parts(client: &mut Client<'_>, kart: &str, rider: &str, e: &RaceEquipmentSelection) -> Parts {
+fn parts(
+    client: &mut Client<'_>,
+    kart: &str,
+    rider: &str,
+    e: &RaceEquipmentSelection,
+) -> Result<Parts, String> {
     use EquipmentSlot::*;
     let slots = [
         (Color, &e.color_id),
@@ -157,37 +293,27 @@ fn parts(client: &mut Client<'_>, kart: &str, rider: &str, e: &RaceEquipmentSele
         (Decal, &e.decal_id),
     ];
     if slots.iter().all(|(_, s)| s.is_none()) {
-        return [None; 4];
+        return Ok([None; 4]);
     }
-    let grade = client
-        .kart_animation_and_grade(kart)
-        .ok()
-        .and_then(|a| a.grade)
-        .unwrap_or(0.);
+    let grade = client.kart_animation_and_grade(kart)?.grade.unwrap_or(0.);
     // Numeric selectors only need the authored rows. Keep title lookup
     // available for named equipment, including edits after a numeric load.
     let catalog = if slots
         .iter()
         .any(|(_, s)| matches!(s, Some(crate::EquipmentItem::Name(_))))
     {
-        cosmetics::equipment_catalog(client).ok()
+        cosmetics::equipment_catalog(client)?
     } else {
-        numeric_catalog(client).ok()
+        numeric_catalog(client)?
     };
-    slots.map(|(slot, selector)| {
+    Ok(slots.map(|(slot, selector)| {
         let (grade, id) = if slot == Uniform {
             (0., rider)
         } else {
             (grade, kart)
         };
-        Some(
-            catalog
-                .as_ref()?
-                .select(slot, selector.as_ref()?, grade, id)
-                .ok()?
-                .id,
-        )
-    })
+        Some(catalog.select(slot, selector.as_ref()?, grade, id).ok()?.id)
+    }))
 }
 
 // A valid row may reference a missing texture or a costume for a different
