@@ -6,6 +6,7 @@ pub struct AudioFrame {
     pub speed: f64,
     pub speed_kmh: f64,
     pub listener_position: [f64; 3],
+    pub listener_right: [f64; 3],
     pub spectating: bool,
     pub drifting: bool,
     pub draft_active: bool,
@@ -54,6 +55,7 @@ impl AudioFrame {
             speed: obs.speed_kmh.max(0.0),
             speed_kmh: obs.speed_kmh.max(0.0),
             listener_position: obs.position,
+            listener_right: obs.right,
             drifting: false,
             draft_active: obs.dashboard.draft_on,
             time_ms: obs.time_ms as u32,
@@ -89,6 +91,7 @@ impl AudioFrame {
             speed,
             speed_kmh: speed,
             listener_position: room.position,
+            listener_right: room.right,
             spectating: true,
             focus: if view.fixed_camera {
                 usize::MAX
@@ -104,6 +107,7 @@ impl AudioFrame {
         };
         if let Some(driver) = driver.filter(|_| !view.fixed_camera) {
             frame.listener_position = driver.position;
+            frame.listener_right = driver.right;
             frame.speed = driver.speed_kmh.max(0.0);
             frame.speed_kmh = frame.speed;
             frame.drifting = driver.drifting;

@@ -16,6 +16,8 @@ enum RecoveryProfile {
     RecoveryV3More,
 }
 
+const MORE_HITS: [u32; 6] = [13, 27, 34, 118, 119, 121];
+
 impl RecoveryProfile {
     /// Decode semantic, parameter-mapping, and era-compatible recovery profile labels.
     fn from_label(value: &str) -> Option<Self> {
@@ -57,7 +59,7 @@ impl RecoveryProfile {
         [7, 17, 32, 33, 45].contains(&item)
             || (later_recovery && item == 29)
             || (self == Self::RecoveryV2Extended && item == 27)
-            || (self == Self::RecoveryV3More && [13, 27, 34].contains(&item))
+            || (self == Self::RecoveryV3More && MORE_HITS.contains(&item))
     }
 
     fn extended(self) -> bool {
@@ -91,8 +93,8 @@ pub fn hit_recovery_profile(
 }
 
 /// A shared hit command can reach vehicles of different driving generations.
-/// Only the special bombs have a separate late-generation gate. Their recovery
-/// may be implicit (no independent duration row).
+/// Special bombs and fly variants have generation-specific gates. Only the bombs
+/// allow an implicit zero duration when the recovery row is missing.
 pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
     use RecoveryProfile::*;
     let threshold = |profiles: &[RecoveryProfile]| {
@@ -102,9 +104,12 @@ pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, Recove
             .map(|i| i as u8)
     };
     let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
-    if matches!(item, 13 | 27 | 34) {
+    if MORE_HITS.contains(&item) {
         Some((
-            authored_ms.unwrap_or(0),
+            match item {
+                13 | 27 | 34 => authored_ms.unwrap_or(0),
+                _ => authored_ms?,
+            },
             RecoveryGrades {
                 early: threshold(&[RecoveryV1, RecoveryV1Extended]),
                 mid: threshold(&[RecoveryV2, RecoveryV2Extended]),
@@ -227,4 +232,26 @@ fn mapped_vehicle_grades_select_the_driver_recovery_profile() {
             );
         }
     }
+}
+
+#[test]
+fn fly_variants_require_the_late_more_grade_on_the_actual_hit() {
+    use super::Item::*;
+    let grades = RecoveryGrades {
+        early: None,
+        mid: None,
+        late: Some(2),
+    };
+    for (item, id) in [
+        (SnowWaterFly, 118),
+        (InfectedWaterFly, 119),
+        (WaterbombFly, 121),
+    ] {
+        assert_eq!(item.hit_id(), id);
+        assert_eq!(landing_boost(id, None), None, "hit {id}");
+        for life in [0, 2000] {
+            assert_eq!(landing_boost(id, Some(life)), Some((life, grades)));
+        }
+    }
+    assert_eq!(landing_boost(120, Some(2000)), None);
 }

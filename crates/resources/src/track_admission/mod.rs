@@ -343,6 +343,10 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
         .ok_or("track has no course container for runtime admission")?;
     let mut events = Vec::new();
     let mut obstacles = Vec::new();
+    let mut course_sounds = Vec::new();
+    let mut course_sound_issues = Vec::new();
+    let mut sound_ids = std::collections::HashSet::new();
+    let course_audio = shared_course(mode) && mode != "school-speed";
     let mut dummy_visual_roots = Vec::new();
     let mut invisible_nodes = Vec::new();
     let mut map_item_descriptors = Vec::new();
@@ -363,13 +367,32 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
             item_cubes += 1;
             continue;
         }
-        if placement.kind != TrackObjectKind::Movable {
+        let dummy = placement.kind == TrackObjectKind::Dummy;
+        if placement.kind != TrackObjectKind::Movable
+            && !(course_audio && dummy && placement.name.starts_with("sound"))
+        {
             continue;
         }
         let Some(property) = ParsedProperty::read(graph, placement) else {
             continue;
         };
         if omit && property.only_item {
+            continue;
+        }
+        // Placement sound is a sibling of object/road. Never walk the render
+        // subtree here: it may mirror the very same placement sound.
+        if course_audio && sound_ids.insert(id) {
+            if let (Some(node), Some(transform)) = (property.sound, placement.transform()) {
+                // Distinct placements may share a display name and use different clips.
+                match event::placement_sound(node) {
+                    Ok(config) => course_sounds.push(
+                        json!({"placementObjectId":id, "config":config, "position":transform.position}),
+                    ),
+                    Err(reason) => course_sound_issues.push(json!({"placementObjectId":id,"reason":reason})),
+                }
+            }
+        }
+        if dummy {
             continue;
         }
         let map_kind = match property.movable_type {
@@ -462,7 +485,7 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
         &json!({
             "mode": mode,
             "provenance": {"logicalPath": path},
-            "options": {"courseSound": false, "coinItems": false},
+            "options": {"courseSound": course_audio, "coinItems": false},
             "mapItems": map_item_occurrences,
         }),
     )?;
@@ -471,6 +494,8 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
         "events": events,
         "obstacles": obstacles,
         "dummyVisualRoots": dummy_visual_roots,
+        "courseSounds": course_sounds,
+        "courseSoundIssues": course_sound_issues,
         "invisibleNodes": invisible_nodes,
         "mapItems": if item_mode { item_cubes } else { 0 },
         "mapItemDescriptors": map_item_descriptors,

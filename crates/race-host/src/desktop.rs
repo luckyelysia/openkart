@@ -40,7 +40,9 @@ use winit::{
 
 mod channels;
 pub(crate) mod content;
+pub mod garage;
 pub(crate) mod hud;
+mod lesson;
 use content::Scene;
 mod sound;
 use sound::Sound;
@@ -239,6 +241,8 @@ struct Desktop {
     assets: Option<super::VisualAssets>,
     session: Option<NativeSession<BevyRenderer>>,
     entry_renderer: Option<BevyRenderer>,
+    return_to_garage: bool,
+    lesson: Option<lesson::Run>,
     world: Option<Scene>,
     client: Option<Client<'static>>,
     window: Option<Arc<Window>>,
@@ -471,6 +475,8 @@ impl Desktop {
             assets,
             session: None,
             entry_renderer: None,
+            return_to_garage: false,
+            lesson: None,
             world: None,
             client: None,
             window: None,
@@ -651,6 +657,9 @@ impl Desktop {
             feed.release()?;
             return Ok(matches!(intent, PauseIntent::Escape).then_some(Outcome::Quit));
         }
+        if self.lesson.is_some() {
+            return Ok(matches!(intent, PauseIntent::Escape).then_some(Outcome::Quit));
+        }
         let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
         self.pacing.pause_transition(command, Instant::now());
         if command.is_some() {
@@ -673,6 +682,9 @@ impl Desktop {
     }
 
     fn manual_reset(&mut self) -> Result<bool, String> {
+        if self.lesson.is_some() {
+            return Ok(false);
+        }
         if !self
             .session
             .as_ref()
@@ -709,12 +721,7 @@ impl Desktop {
         if !update.plan.input_active {
             self.focus.release();
             self.pointer = None;
-            self.input.clear();
-            if let Some(session) = self.session.as_mut() {
-                for driver in &mut session.local_drivers {
-                    driver.clear();
-                }
-            }
+            self.clear_driver_inputs();
             self.pause_pointer.press(None);
             self.pause_keyboard.cancel();
             self.pause_key = None;
@@ -724,7 +731,7 @@ impl Desktop {
             if !update.plan.input_active || update.suspend_input {
                 feed.release()?;
             }
-        } else if update.suspend_input {
+        } else if update.suspend_input && self.lesson.is_none() {
             if let Some(session) = self.session.as_mut() {
                 let command = race_pause(
                     &mut self.observer,
@@ -766,13 +773,17 @@ impl Desktop {
                 .create_window(attributes)
                 .map_err(|err| err.to_string())?,
         );
+        self.attach_window(window);
+        Ok(())
+    }
+
+    fn attach_window(&mut self, window: Arc<Window>) {
         self.scale_factor = sanitized_scale_factor(window.scale_factor());
         let PhysicalSize { width, height } = window.inner_size();
         self.physical_size = clamp_physical_size(width, height);
         self.window = Some(window.clone());
         self.update_surface_availability();
         window.request_redraw();
-        Ok(())
     }
 
     fn hosted(&mut self, fps: u32) -> Result<Summary, String> {
@@ -1173,7 +1184,7 @@ impl Desktop {
             }
             audio.load_map_item_cues(&mut client, &boot.map_items);
             let result = world
-                .course_audio_plan(&boot.admitted_events)
+                .course_audio_plan(&boot.admitted_events, &boot.course_sounds)
                 .and_then(|(view, plan)| {
                     audio.load_course(
                         &mut client,
@@ -1295,7 +1306,9 @@ impl Desktop {
             title.push_str(&format!(" — {hint}"));
         } else if plan.notice.is_none() {
             let race = self.race.as_ref().expect("loaded race");
-            if let Some(feed) = &race.feed {
+            if let Some(lesson) = &self.lesson {
+                title.push_str(&format!(" — {}", lesson.title()));
+            } else if let Some(feed) = &race.feed {
                 match feed.slot {
                     None => title.push_str(" — Spectating"),
                     Some(i) => title.push_str(&format!(" — P{} / {}", i + 1, feed.count)),
@@ -1417,6 +1430,9 @@ impl Desktop {
     }
 
     fn restart_race(&mut self) -> Result<(), String> {
+        if let Some(lesson) = &mut self.lesson {
+            lesson.retry(self.clock.sim_ms())?;
+        }
         if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
             m.restart()?;
         }
@@ -1446,6 +1462,9 @@ impl Desktop {
     }
 
     fn clear_driver_inputs(&mut self) {
+        if let Some(lesson) = &mut self.lesson {
+            lesson.clear();
+        }
         self.input.clear();
         if let Some(session) = self.session.as_mut() {
             for driver in &mut session.local_drivers {
@@ -1628,10 +1647,12 @@ impl Desktop {
                 }
             }));
             self.release_candidate();
+        }
+        if !self.return_to_garage {
             self.entry_renderer.take();
             self.window.take();
+            event_loop.exit();
         }
-        event_loop.exit();
     }
 
     fn viewport_metrics(&self) -> ViewportMetrics {
@@ -1716,7 +1737,10 @@ impl Desktop {
     }
 
     fn input_deadline(&self, now: Instant) -> Option<Instant> {
-        if self.story_result_at.is_some() || self.race.as_ref().is_some_and(|r| r.feed.is_some()) {
+        if self.lesson.is_some()
+            || self.story_result_at.is_some()
+            || self.race.as_ref().is_some_and(|r| r.feed.is_some())
+        {
             return None;
         }
         let edge = self.input.pending_edges.first()?;
@@ -1854,6 +1878,23 @@ impl Desktop {
         {
             // Keep an early story verdict on its final driving observation.
             // Entry and recovery submit the current lifecycle observation.
+        } else if let Some(lesson) = &mut self.lesson {
+            if !lesson.finished() && self.display.plan().input_active {
+                self.clock.accumulate(elapsed_ms);
+                if let Some(frame) =
+                    lesson.drive(&mut self.input, self.clock.sim_ms(), &mut self.ticks)?
+                {
+                    world.project_drivers(
+                        &mut session.engine,
+                        &[frame],
+                        self.ticks,
+                        0,
+                        None,
+                        [false; 8],
+                    )?;
+                    session.last.project(&frame, self.ticks, false);
+                }
+            }
         } else if let Some(feed) = &mut race.feed {
             if self.settlement_complete {
                 if world.room().advance(elapsed_ms) {
@@ -2403,6 +2444,7 @@ impl ApplicationHandler for Desktop {
             return;
         }
         let result = match event {
+            WindowEvent::CloseRequested if self.lesson.is_some() => Ok(Some(Outcome::Quit)),
             WindowEvent::CloseRequested if self.room_error.is_some() => {
                 Err(self.room_error.take().unwrap())
             }
@@ -2606,6 +2648,25 @@ impl ApplicationHandler for Desktop {
                     return;
                 }
                 match event.state {
+                    _ if self.lesson.as_ref().is_some_and(lesson::Run::finished) => {
+                        match failure_key(event.state, event.repeat, key) {
+                            Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
+                            Some(FailureAction::Retry) => self.replay_after_results(),
+                            None => return,
+                        }
+                    }
+                    ElementState::Pressed
+                        if plan.input_active
+                            && key == KeyCode::KeyX
+                            && !event.repeat
+                            && self.session.as_ref().is_some_and(|s| s.last.phase == 2)
+                            && self
+                                .lesson
+                                .as_mut()
+                                .is_some_and(|lesson| lesson.change(event_at_ms)) =>
+                    {
+                        Ok(None)
+                    }
                     _ if self.story_result_at.is_some() => {
                         if !self
                             .race

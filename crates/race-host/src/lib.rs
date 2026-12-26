@@ -23,12 +23,15 @@ mod assets;
 pub mod controls;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(feature = "desktop")]
+pub use desktop::garage;
 mod discovery;
 pub mod host;
 mod item_digest;
 mod item_media;
 mod item_motion;
 mod item_tables;
+pub mod lessons;
 mod loading_text;
 pub mod match_rules;
 pub mod options;
@@ -37,7 +40,7 @@ pub use session::ResultDetail;
 pub mod story;
 mod world_session;
 pub use openkart_race_engine::{ContactEvent, GateEvent};
-pub use world_session::{authority, items, TeamScore};
+pub use world_session::{authority, items, DeadRacingPractice, TeamScore};
 pub use world_session::{RaceCheckpoint, WorldRecord, WorldSession};
 #[cfg(feature = "desktop")]
 pub mod viewer;
@@ -145,9 +148,35 @@ impl RacePack {
         selectors: Option<[&str; 3]>,
         progress: &mut dyn FnMut(&str),
     ) -> Result<(Self, Catalog), String> {
+        Self::discover_selection(directory, region, selectors, false, progress)
+    }
+
+    /// Keep full catalog archive validation when selectors include inherited
+    /// defaults, even if all three IDs can skip localized name lookup.
+    pub fn discover_with_defaults(
+        directory: &Path,
+        region: Region,
+        selectors: Option<[&str; 3]>,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(Self, Catalog), String> {
+        Self::discover_selection(directory, region, selectors, true, progress)
+    }
+
+    fn discover_selection(
+        directory: &Path,
+        region: Region,
+        selectors: Option<[&str; 3]>,
+        validate_siblings: bool,
+        progress: &mut dyn FnMut(&str),
+    ) -> Result<(Self, Catalog), String> {
         progress(loading_text::get("reading_pack"));
         let mut client = assets::Client::open_race(directory.to_owned(), region)?;
-        let catalog = match selectors.and_then(|ids| Catalog::exact(&mut client, ids)) {
+        let selection = match selectors {
+            Some(ids) if validate_siblings => Catalog::exact(&mut client, ids, true)?,
+            Some(ids) => Catalog::exact(&mut client, ids, false).ok().flatten(),
+            None => None,
+        };
+        let catalog = match selection {
             Some(catalog) => catalog,
             None => Catalog::from_client(&mut client, progress)?,
         };
@@ -1219,14 +1248,7 @@ impl Race {
             let (id, name) = item_identity
                 .as_ref()
                 .ok_or("missing legacy kart registration")?;
-            use openkart_resources::parameters::legacy_stock;
-            let (policy, fields) = if profile.era == Era::Classic {
-                legacy_stock::p1141_stock(*id, name, channel)?
-            } else {
-                legacy_stock::stock_fields(profile.era, *id, name, channel)?
-                    .map(|fields| (profile.era, fields))
-            }
-            .ok_or_else(|| {
+            let (policy, fields) = (profile.stock)(*id, name, channel)?.ok_or_else(|| {
                 format!(
                     "no {} time-attack stock for kart item {id} ({name}) at {}",
                     profile.records,
@@ -2247,7 +2269,7 @@ mod tests {
             .as_deref()
             .unwrap();
         for query in [name, "dragonSab", "missing"] {
-            assert!(Catalog::exact(&mut client, ["village_R01", query, "bazzi"]).is_none());
+            assert!(Catalog::exact(&mut client, ["village_R01", query, "bazzi"], false)?.is_none());
         }
         Ok(())
     }
