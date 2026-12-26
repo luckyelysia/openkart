@@ -1,8 +1,6 @@
 use super::*;
 
-#[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
-fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
+pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
     for (version, total, enabled) in [(872, 39, 32), (3563, 91, 80)] {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
@@ -211,14 +209,7 @@ fn natural_grid_pickup(
     Ok((state, cars, bank))
 }
 
-/// Verify the story item catalog against the authored pack tables. P3563 has
-/// 91 item rows, no cloud in any player list, and 59 free-pool AI rows
-/// (levels 1-4: 41/14/1/3). Only the four level 3/4 rows select DarkCloud2;
-/// the rest of the free rows select Cloud2. The NPC casts come from the real
-/// StoryAi free-pool draw, not from an injected slot.
-#[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn p3563_story_item_evidence_matches_catalog() -> Result<(), String> {
+pub(super) fn p3563_story_item_evidence_matches_catalog() -> Result<(), String> {
     use Item::*;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
@@ -340,13 +331,7 @@ fn p3563_story_item_evidence_matches_catalog() -> Result<(), String> {
     Ok(())
 }
 
-/// Real P3563 cloud sources. Grid draws and kart conversions naturally supply
-/// Cloud2, DarkCloud and DarkCloud2. Cloud, RainbowCloud and RainbowCloud2
-/// have no natural P3563 pick, conversion, reward or AI source; they remain
-/// explicitly injection-only in the inventory binding test.
-#[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn p3563_grid_cloud_sources_cover_natural_states() -> Result<(), String> {
+pub(super) fn p3563_grid_cloud_sources_cover_natural_states() -> Result<(), String> {
     use Item::*;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
@@ -503,9 +488,7 @@ fn p3563_grid_cloud_sources_cover_natural_states() -> Result<(), String> {
     }
     Ok(())
 }
-#[test]
-#[ignore = "requires OPENKART_P3563_DATA"]
-fn all_item_stages() -> Result<(), String> {
+pub(super) fn all_item_stages() -> Result<(), String> {
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;
     let (missions, pool) = scenario_pool(&mut client)?;

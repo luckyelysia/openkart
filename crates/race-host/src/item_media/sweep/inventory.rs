@@ -27,19 +27,8 @@ impl game::ItemCourse for InventoryCourse {
     }
 }
 
-/// Injected inventory-only coverage: each ready slot is assigned directly,
-/// the course uses a fixed landing point, kart conversions are disabled and
-/// only two ticks are run. This checks one-press consumption and authored
-/// variant binding; it is not evidence of natural drop reachability.
-///
-/// Real P3563 cloud sources are checked separately by
-/// `p3563_story_item_evidence_matches_catalog` and
-/// `p3563_grid_cloud_sources_cover_natural_states`. Cloud, RainbowCloud and
-/// RainbowCloud2 have no natural P3563 source and remain marked as
-/// injection-only here.
-#[test]
-#[ignore = "requires OPENKART_P3563_DATA"]
-fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<(), String> {
+pub(super) fn pack_inventory_consumes_one_press_and_binds_the_selected_variant(
+) -> Result<(), String> {
     use Item::*;
     let path = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
     let mut client = Client::open_with_region(Path::new(&path), Region::Cn)?;

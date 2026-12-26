@@ -1,8 +1,6 @@
 use super::*;
 
-#[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA, P1141, P1243, P1616 and P2626"]
-fn area_ufo_uses_the_rank_pool_and_the_recipients_bonus() -> Result<(), String> {
+pub(super) fn area_ufo_uses_the_rank_pool_and_the_recipients_bonus() -> Result<(), String> {
     for (v, weight) in [(872, 0), (1141, 4), (1243, 5), (1616, 2), (2626, 0)] {
         check_area_ufo(v, weight)?;
     }
@@ -292,15 +290,7 @@ fn p3563_check_emp_window(
     Ok(())
 }
 
-/// P3563 branch of the cross-pack EMP/area-UFO state check. `areaUfo` has no
-/// ordinary P3563 draw entry and `emp` is explicitly loaded alongside it; this
-/// test assigns their slots directly to isolate state clocks and defenses.
-/// It uses the non-room `tick` path, whereas ordinary rooms (`tick_on_course`)
-/// apply a 500 ms pickup delay before a drawn slot can be used, so this is not
-/// a natural-drop or ordinary-room timing claim.
-#[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn p3563_ordinary_and_area_emp() -> Result<(), String> {
+pub(super) fn p3563_ordinary_and_area_emp() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for teams in [false, true] {

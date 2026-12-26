@@ -185,9 +185,7 @@ fn fly_payloads_deduplicate_roles_per_timer_even_in_one_tick() -> Result<(), Str
     Ok(())
 }
 
-#[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
-fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
+pub(super) fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
     for version in [872, 3563] {
         let data =
             std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
@@ -249,9 +247,7 @@ fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
-fn optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
+pub(super) fn optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
     for version in [872, 3563] {
         let data =
             std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
@@ -396,9 +392,7 @@ fn scanner_starts_on_press_and_ghost_after_use() -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn p3563_optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
+pub(super) fn p3563_optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for teams in [false, true] {
@@ -432,9 +426,7 @@ fn p3563_optional_media_preserves_definitions_and_hit_motion() -> Result<(), Str
     Ok(())
 }
 
-#[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn p3563_rocket_pair_never_grants_resistance() -> Result<(), String> {
+pub(super) fn p3563_rocket_pair_never_grants_resistance() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for teams in [false, true] {

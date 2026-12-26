@@ -19,6 +19,97 @@ mod magnet;
 mod magnet_rewards_can_strike_during_launch;
 mod pack;
 
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA, P1141, P1243, P1616 and P2626"]
+fn area_ufo_uses_the_rank_pool_and_the_recipients_bonus() -> Result<(), String> {
+    area_ufo::area_ufo_uses_the_rank_pool_and_the_recipients_bonus()
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
+    launch::optional_media_preserves_definitions_and_hit_motion()
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
+    launch::rocket_pair_never_grants_resistance_in_either_pack()
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
+    catalog::story_npc_schedule_loads_all_item_missions()
+}
+
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn all_item_stages() -> Result<(), String> {
+    catalog::all_item_stages()
+}
+
+/// Verify the story item catalog against the authored pack tables. P3563 has
+/// 91 item rows, no cloud in any player list, and 59 free-pool AI rows
+/// (levels 1-4: 41/14/1/3). Only the four level 3/4 rows select DarkCloud2;
+/// the rest of the free rows select Cloud2. The NPC casts come from the real
+/// StoryAi free-pool draw, not from an injected slot.
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_story_item_evidence_matches_catalog() -> Result<(), String> {
+    catalog::p3563_story_item_evidence_matches_catalog()
+}
+
+/// Real P3563 cloud sources. Grid draws and kart conversions naturally supply
+/// Cloud2, DarkCloud and DarkCloud2. Cloud, RainbowCloud and RainbowCloud2
+/// have no natural P3563 pick, conversion, reward or AI source; they remain
+/// explicitly injection-only in the inventory binding test.
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_grid_cloud_sources_cover_natural_states() -> Result<(), String> {
+    catalog::p3563_grid_cloud_sources_cover_natural_states()
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
+    launch::p3563_optional_media_preserves_definitions_and_hit_motion()
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_rocket_pair_never_grants_resistance() -> Result<(), String> {
+    launch::p3563_rocket_pair_never_grants_resistance()
+}
+
+/// P3563 branch of the cross-pack EMP/area-UFO state check. `areaUfo` has no
+/// ordinary P3563 draw entry and `emp` is explicitly loaded alongside it; this
+/// test assigns their slots directly to isolate state clocks and defenses.
+/// It uses the non-room `tick` path, whereas ordinary rooms (`tick_on_course`)
+/// apply a 500 ms pickup delay before a drawn slot can be used, so this is not
+/// a natural-drop or ordinary-room timing claim.
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_ordinary_and_area_emp() -> Result<(), String> {
+    area_ufo::p3563_ordinary_and_area_emp()
+}
+
+/// Injected inventory-only coverage: each ready slot is assigned directly,
+/// the course uses a fixed landing point, kart conversions are disabled and
+/// only two ticks are run. This checks one-press consumption and authored
+/// variant binding; it is not evidence of natural drop reachability.
+///
+/// Real P3563 cloud sources are checked separately by
+/// `p3563_story_item_evidence_matches_catalog` and
+/// `p3563_grid_cloud_sources_cover_natural_states`. Cloud, RainbowCloud and
+/// RainbowCloud2 have no natural P3563 source and remain marked as
+/// injection-only here.
+#[test]
+#[ignore = "requires OPENKART_P3563_DATA"]
+fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<(), String> {
+    inventory::pack_inventory_consumes_one_press_and_binds_the_selected_variant()
+}
+
 fn scenario_pool(c: &mut Client<'_>) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let mut pool = BTreeSet::new();
     let mut missions = BTreeSet::new();
