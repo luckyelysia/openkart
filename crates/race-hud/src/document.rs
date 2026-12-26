@@ -62,7 +62,6 @@ pub struct HudUiDocument {
 pub struct VehicleHudArt {
     item_mode: bool,
     race_roster: bool,
-    classic_rank_rows: bool,
     story_actions: bool,
     room_stage: Option<RoomHudStage>,
     slot_frame: Option<&'static str>,
@@ -106,11 +105,6 @@ impl VehicleHudArt {
         self
     }
 
-    pub fn with_classic_rank_rows(mut self) -> Self {
-        self.classic_rank_rows = true;
-        self
-    }
-
     pub fn with_room_stage(mut self, stage: Option<RoomHudStage>) -> Self {
         self.room_stage = stage;
         self
@@ -125,7 +119,6 @@ impl VehicleHudArt {
         Self {
             item_mode: false,
             race_roster: false,
-            classic_rank_rows: false,
             story_actions: false,
             room_stage: None,
             slot_frame: None,
@@ -168,7 +161,6 @@ impl VehicleHudArt {
         Self {
             item_mode: false,
             race_roster: false,
-            classic_rank_rows: false,
             story_actions: false,
             room_stage: None,
             slot_frame: Some(slot_frame),
@@ -1262,11 +1254,20 @@ pub fn build_solo_hud_document_with_ghost_count(
 
     let mut has_rank_rows = false;
     if ghost_count > 0 && (early_monocoque || art.race_roster) {
-        if let Some(list) =
-            find_xml_mut(&mut root, "rankboard").and_then(|board| find_xml_mut(board, "ranklist"))
-        {
+        // P1141 has localized stage windows but retains the classic eight-cell
+        // rank panel. Only that panel uses rows without separate templates.
+        let mut board = find_xml_mut(&mut root, "rankboard");
+        let classic_rows = !modern_layout
+            && board
+                .as_deref_mut()
+                .and_then(|node| find_xml_mut(node, "myrank"))
+                .is_some_and(|rank| {
+                    xml_attr(rank, "fontStr") == Some("01234567")
+                        && xml_attr(rank, "fontSize") == Some("63 49")
+                });
+        if let Some(list) = board.and_then(|node| find_xml_mut(node, "ranklist")) {
             has_rank_rows = true;
-            if !modern_layout && (!localized_legacy || art.classic_rank_rows) {
+            if classic_rows {
                 list["children"] = Value::Array((0..=ghost_count).map(classic_rider_row).collect());
             } else {
                 let dir = if modern_layout {

@@ -294,15 +294,6 @@ fn vehicle_document(
     art: VehicleHudArt,
     slot_item_ids: &[u32],
 ) -> Result<openkart_race_hud::document::HudUiDocument, String> {
-    // P1141 shares the later window dialect, but still draws classic rank rows.
-    let art = if client
-        .legacy_time_attack()
-        .is_some_and(|profile| matches!(profile.era, crate::Era::Classic))
-    {
-        art.with_classic_rank_rows()
-    } else {
-        art
-    };
     let mut doc = build_solo_hud_document_with_ghost_count(
         pack,
         |paths| {
@@ -2925,7 +2916,7 @@ fn race_roster_binds_one_rank_and_name_per_seat_without_story_actions() -> Resul
 fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
     let mut errors = Vec::new();
     for version in [219, 872, 1141, 1243, 3563] {
-        if let Err(err) = verify_pack_rank_labels(version) {
+        if let Err(err) = verify_pack_rank_labels(version, crate::Region::Auto) {
             errors.push(format!("P{version}: {err}"));
         }
     }
@@ -2934,12 +2925,21 @@ fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
 }
 
 #[cfg(test)]
-fn verify_pack_rank_labels(version: u32) -> Result<(), String> {
+#[test]
+#[ignore = "requires OPENKART_TEST_P1141_DATA"]
+fn p1141_rank_rows_ignore_region_override() {
+    let tw = verify_pack_rank_labels(1141, crate::Region::Tw);
+    let kr = verify_pack_rank_labels(1141, crate::Region::Kr);
+    assert!(tw.is_ok() && kr.is_ok(), "TW {tw:?}, KR {kr:?}");
+}
+
+#[cfg(test)]
+fn verify_pack_rank_labels(version: u32, region: crate::Region) -> Result<(), String> {
     let modern = version == 3563;
     let face = if modern { "outline16" } else { "outline" };
     let path =
         std::env::var(format!("OPENKART_TEST_P{version}_DATA")).map_err(|e| e.to_string())?;
-    let mut client = Client::open(std::path::Path::new(&path))?;
+    let mut client = Client::open_with_region(std::path::Path::new(&path), region)?;
     let pack = client.resource_version()?.to_owned();
     let bank = load_hud_fonts(&mut client, modern, true)?;
     use openkart_race_hud::document::row_attr;
