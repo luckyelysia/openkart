@@ -53,28 +53,60 @@ enum Owner {
 }
 
 const INFINITE_EXCLUDED: &[&str] = &[
-    "incCharger_none", "charger_bg", "charger", "charger2", "chargerDetail",
+    "incCharger_none",
+    "charger_bg",
+    "charger",
+    "charger2",
+    "chargerDetail",
 ];
 const INFINITE_COVERED: &[&str] = &[
-    "n2o", "n2o_always", "itemIcon", "draft", "auto", "AUTO", "warnBg", "crashBg",
-    "crash", "stop", "resetting", "playWarnBg", "playCrashBg", "playCrashBg_Inside",
-    "incGauge", "chargeable", "charging", "icnExceed", "idling", "usable",
+    "n2o",
+    "n2o_always",
+    "itemIcon",
+    "draft",
+    "auto",
+    "AUTO",
+    "warnBg",
+    "crashBg",
+    "crash",
+    "stop",
+    "resetting",
+    "playWarnBg",
+    "playCrashBg",
+    "playCrashBg_Inside",
+    "incGauge",
+    "chargeable",
+    "charging",
+    "icnExceed",
+    "idling",
+    "usable",
 ];
 
 fn infinite_covered_nodes(source: &Value, geometry: &[f64]) -> BTreeSet<u32> {
-    let Some(rows) = source["nodes"].as_array() else { return BTreeSet::new() };
-    let Some(overlay) = rows.iter().find(|row| row_attr(row, "name") == Some("infinite")) else {
+    let Some(rows) = source["nodes"].as_array() else {
+        return BTreeSet::new();
+    };
+    let Some(overlay) = rows
+        .iter()
+        .find(|row| row_attr(row, "name") == Some("infinite"))
+    else {
         return BTreeSet::new();
     };
     let Some(overlay_id) = overlay["id"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
         return BTreeSet::new();
     };
-    let Some(overlay_rect) = openkart_native_ui::tree::decode_geometry_bounds(geometry, overlay_id) else {
+    let Some(overlay_rect) = openkart_native_ui::tree::decode_geometry_bounds(geometry, overlay_id)
+    else {
         return BTreeSet::new();
     };
     let by_id: BTreeMap<u32, &Value> = rows
         .iter()
-        .filter_map(|row| row["id"].as_u64().and_then(|id| u32::try_from(id).ok()).map(|id| (id, row)))
+        .filter_map(|row| {
+            row["id"]
+                .as_u64()
+                .and_then(|id| u32::try_from(id).ok())
+                .map(|id| (id, row))
+        })
         .collect();
     let mut children = BTreeMap::<u32, Vec<u32>>::new();
     let mut child_ids = BTreeSet::new();
@@ -102,7 +134,10 @@ fn infinite_covered_nodes(source: &Value, geometry: &[f64]) -> BTreeSet<u32> {
         } else {
             inherited || name.is_some_and(|name| INFINITE_COVERED.contains(&name))
         };
-        let drawable = matches!(row["kind"].as_str(), Some("Panel" | "BlinkButton" | "Play1SPanel"));
+        let drawable = matches!(
+            row["kind"].as_str(),
+            Some("Panel" | "BlinkButton" | "Play1SPanel")
+        );
         let intersects = openkart_native_ui::tree::decode_geometry_bounds(geometry, id)
             .is_some_and(|rect| {
                 rect[0] < overlay[0] + overlay[2]
@@ -119,7 +154,15 @@ fn infinite_covered_nodes(source: &Value, geometry: &[f64]) -> BTreeSet<u32> {
     }
     let mut found = BTreeSet::new();
     for id in by_id.keys().filter(|id| !child_ids.contains(id)) {
-        visit(*id, false, &by_id, &children, overlay_rect, geometry, &mut found);
+        visit(
+            *id,
+            false,
+            &by_id,
+            &children,
+            overlay_rect,
+            geometry,
+            &mut found,
+        );
     }
     found
 }
@@ -151,7 +194,9 @@ impl ResettingButton {
             .parse::<u32>()
             .map_err(|_| "Invalid resetting BlinkButton blinkGap")?;
         Ok(Some(Self {
-            node: row["id"].as_u64().ok_or("Missing resetting BlinkButton id")? as u32,
+            node: row["id"]
+                .as_u64()
+                .ok_or("Missing resetting BlinkButton id")? as u32,
             gap_ms,
             visible: boolean("visible", true)?,
             blinking: boolean("autoStart", false)?,
@@ -267,8 +312,13 @@ impl Dashboard {
                 v.parse::<f64>().map_err(|_| format!("Invalid {path} {k}"))
             })
         };
-        let panel_nodes = panels.iter().map(|name| (name.clone(), ids[name])).collect();
-        let infinite_nodes: Vec<u32> = infinite_covered_nodes(source, geometry).into_iter().collect();
+        let panel_nodes = panels
+            .iter()
+            .map(|name| (name.clone(), ids[name]))
+            .collect();
+        let infinite_nodes: Vec<u32> = infinite_covered_nodes(source, geometry)
+            .into_iter()
+            .collect();
         let infinite_painted = infinite_nodes.iter().map(|id| (*id, false)).collect();
         let owner = if ids.contains_key("hand") || ids.contains_key("boostHand") {
             Owner::Bike(Tacho1::default())
@@ -279,7 +329,10 @@ impl Dashboard {
                 row_attr(row, "hudSourceTemplate") == Some(path)
                     && row_attr(row, "hudThemedNineFace") == Some("true")
             });
-            Owner::Nine { state: Nine::default(), themed_face }
+            Owner::Nine {
+                state: Nine::default(),
+                themed_face,
+            }
         } else if ids.contains_key("indiBoostMask1") {
             let spec = |prefix: &str, length: f64| -> Result<GaugeSpec, String> {
                 let field = |k: &str, a: &str, d: f64| -> Result<f64, String> {
@@ -418,11 +471,20 @@ impl Dashboard {
     }
 
     pub(crate) fn bind_plays(&self, plays: Vec<Play>) -> Result<Vec<PanelPlay>, String> {
-        plays.into_iter().map(|play| {
-            let node = self.panel_node(&play.name)
-                .ok_or_else(|| format!("Missing authored dashboard panel {}", play.name))?;
-            Ok(PanelPlay { node, name: play.name, duration_ms: play.duration_ms, source_tick_ms: play.source_tick_ms })
-        }).collect()
+        plays
+            .into_iter()
+            .map(|play| {
+                let node = self
+                    .panel_node(&play.name)
+                    .ok_or_else(|| format!("Missing authored dashboard panel {}", play.name))?;
+                Ok(PanelPlay {
+                    node,
+                    name: play.name,
+                    duration_ms: play.duration_ms,
+                    source_tick_ms: play.source_tick_ms,
+                })
+            })
+            .collect()
     }
 
     pub fn plan(
@@ -449,7 +511,7 @@ impl Dashboard {
             }
         };
         let mut c = match &mut self.owner {
-            Owner::Nine {state, themed_face} => {
+            Owner::Nine { state, themed_face } => {
                 let mut c = state.update(&input)?;
                 c.visibility
                     .insert("transformerFaceBg".into(), *themed_face);
@@ -638,14 +700,17 @@ mod tests {
         let (patches, _) = dashboard.plan(&input, false).unwrap();
         for (node, value) in [(2, "true"), (3, "false"), (4, "true")] {
             assert!(patches.iter().any(|patch| patch.node == node
-                && patch.kind == AttributeKind::Visible && patch.value == value));
+                && patch.kind == AttributeKind::Visible
+                && patch.value == value));
         }
         assert!(patches.iter().any(|patch| patch.node == 4
-            && patch.kind == AttributeKind::BlinkFrame && patch.value == "true"));
+            && patch.kind == AttributeKind::BlinkFrame
+            && patch.value == "true"));
         input.frame_tick_ms = 1201;
         let (patches, _) = dashboard.plan(&input, false).unwrap();
         assert!(patches.iter().any(|patch| patch.node == 4
-            && patch.kind == AttributeKind::BlinkFrame && patch.value == "false"));
+            && patch.kind == AttributeKind::BlinkFrame
+            && patch.value == "false"));
     }
 
     #[test]
@@ -709,12 +774,21 @@ mod tests {
             {"id":3,"kind":"Panel","attrs":[["name","indiBoostFullFrame"],["hudSourceTemplate",path]]}
         ]});
         let mut dashboard = Dashboard::bind(&rows, Some(path), &[]).unwrap().unwrap();
-        let mut input = Input { frame_tick_ms: 100, main_ratio: 0.8, ..Default::default() };
+        let mut input = Input {
+            frame_tick_ms: 100,
+            main_ratio: 0.8,
+            ..Default::default()
+        };
         dashboard.plan(&input, true).unwrap();
         input.frame_tick_ms = 200;
         let (patches, _) = dashboard.plan(&input, true).unwrap();
-        let alpha = patches.iter().find(|patch| patch.node == 3
-            && patch.kind == AttributeKind::Opacity).unwrap().value.parse::<f64>().unwrap();
+        let alpha = patches
+            .iter()
+            .find(|patch| patch.node == 3 && patch.kind == AttributeKind::Opacity)
+            .unwrap()
+            .value
+            .parse::<f64>()
+            .unwrap();
         assert!(alpha > 0. && alpha < 1.);
         dashboard.set_item_mode(true);
         dashboard.reset();
@@ -729,8 +803,10 @@ mod tests {
     #[test]
     fn infinite_boost_only_suppresses_overlapping_covered_descendants() {
         let path = "gui_/tachometer/v1/tacho.bml";
-        let row = |id, kind, name, children| json!({"id":id,"kind":kind,
-            "attrs":[["name",name],["hudSourceTemplate",path]],"children":children});
+        let row = |id, kind, name, children| {
+            json!({"id":id,"kind":kind,
+            "attrs":[["name",name],["hudSourceTemplate",path]],"children":children})
+        };
         let source = json!({"nodes":[
             row(1,"Container","root",json!([2,3,4,5,7])),
             row(2,"Panel","infinite",json!([])),
@@ -742,16 +818,24 @@ mod tests {
         ]});
         let mut geometry = vec![0.; 17 * 7];
         for (id, x, y, width, height) in [
-            (1, 0., 0., 100., 100.), (2, 10., 10., 30., 30.),
-            (3, 12., 12., 5., 5.), (4, 15., 15., 5., 5.),
-            (5, 18., 18., 5., 5.), (6, 19., 19., 2., 2.),
+            (1, 0., 0., 100., 100.),
+            (2, 10., 10., 30., 30.),
+            (3, 12., 12., 5., 5.),
+            (4, 15., 15., 5., 5.),
+            (5, 18., 18., 5., 5.),
+            (6, 19., 19., 2., 2.),
             (7, 80., 80., 5., 5.),
         ] {
             let start = (id as usize - 1) * 17;
             geometry[start..start + 5].copy_from_slice(&[f64::from(id), x, y, width, height]);
         }
-        assert_eq!(infinite_covered_nodes(&source, &geometry), BTreeSet::from([3, 4, 6]));
-        let mut dashboard = Dashboard::bind(&source, Some(path), &geometry).unwrap().unwrap();
+        assert_eq!(
+            infinite_covered_nodes(&source, &geometry),
+            BTreeSet::from([3, 4, 6])
+        );
+        let mut dashboard = Dashboard::bind(&source, Some(path), &geometry)
+            .unwrap()
+            .unwrap();
         for (frame_tick_ms, unlimited) in [(1, true), (2, false)] {
             let (patches, _) = dashboard
                 .plan(
@@ -803,7 +887,9 @@ mod tests {
                 input.display_speed = speed;
                 let (patches, _) = dashboard.plan(&input, false).unwrap();
                 assert!(patches.iter().any(|patch| {
-                    patch.node == 2 && patch.kind == AttributeKind::Visible && patch.value == visible.to_string()
+                    patch.node == 2
+                        && patch.kind == AttributeKind::Visible
+                        && patch.value == visible.to_string()
                 }));
             }
         }
@@ -813,9 +899,17 @@ mod tests {
     fn x_dashboard_retry_restores_idle_without_playing_release() {
         let path = "gui_/tachometer/dual/tacho.bml";
         let rows = [
-            "xgen_bg1", "xgen_bg2", "xgen_bg3",
-            "indiBoostBar", "indiBoostMask1", "indiBoostMask2", "indiBoostMask3",
-            "teamBoostBar", "teamBoostMask1", "teamBoostMask2", "teamBoostMask3",
+            "xgen_bg1",
+            "xgen_bg2",
+            "xgen_bg3",
+            "indiBoostBar",
+            "indiBoostMask1",
+            "indiBoostMask2",
+            "indiBoostMask3",
+            "teamBoostBar",
+            "teamBoostMask1",
+            "teamBoostMask2",
+            "teamBoostMask3",
         ]
         .into_iter()
         .enumerate()
