@@ -85,7 +85,8 @@ impl AttackSlot {
 }
 #[test]
 fn attack_rocket_holds_retargets_and_releases_once() {
-    let mut slot = AttackSlot::new(1, Some(6));
+    let mut slot = AttackSlot::new(1, Some(7));
+    assert_eq!(slot.icon(), 7.);
     assert!(!slot.trigger(true, true, false, None));
     assert_eq!(slot.aim, game::Aim::Seeking);
     assert!(!slot.trigger(false, true, false, Some(4)));
@@ -94,10 +95,23 @@ fn attack_rocket_holds_retargets_and_releases_once() {
     assert!(!slot.trigger(false, false, false, Some(3)));
     assert!(!slot.trigger(true, true, false, Some(2)));
     assert!(!slot.trigger(false, false, true, Some(2)));
+    assert!(!slot.trigger(true, true, false, Some(2)));
+    assert!(!slot.trigger(false, false, false, None));
+    assert_eq!(slot.aim, game::Aim::Idle);
     assert!(slot.trigger(true, false, false, Some(1)));
+}
+
+#[test]
+fn attack_booster_pickup_uses_the_press_without_a_lock_or_release() {
+    let mut slot = AttackSlot::new(0, Some(6));
+    assert!(!slot.trigger(true, true, false, None));
     slot.pickup();
+    assert_eq!(slot.icon(), 6.);
     assert!(slot.trigger(true, true, false, None));
     assert_eq!(slot.aim, game::Aim::Idle);
+    assert!(!slot.trigger(false, true, false, Some(1)));
+    assert!(!slot.trigger(false, false, false, Some(1)));
+    assert!(!slot.trigger(true, false, true, None));
 }
 #[test]
 fn story_attack_slot() {
@@ -120,6 +134,38 @@ fn story_attack_slot() {
 }
 fn npc_parameters(actor: &ScenarioObservation) -> game::ItemParameters {
     game::ItemParameters::story_npc(actor.ex)
+}
+
+// Only exact mission keys contribute a prize. In particular, "Shild" has
+// no entry here even though the general resource loader accepts that alias.
+fn mission_prize(key: &str, p3563: bool) -> Option<String> {
+    use game::Item::*;
+    let item = match key {
+        "Cloud" if !p3563 => Cloud,
+        "Cloud2" if p3563 => Cloud,
+        "Devil" => Devil,
+        "Ufo" => Ufo,
+        "WaterFly" => WaterFly,
+        "Magnet" => Magnet,
+        "Booster" => Booster,
+        "Rocket" => Rocket,
+        "Banana" => Banana,
+        "WaterBomb" => WaterBomb,
+        "Shield" => Shield,
+        "Angel" => Angel,
+        _ => return None,
+    };
+    Some(item.name().to_owned())
+}
+
+#[test]
+fn mission_keys_are_exact_and_both_cloud_keys_award_zero() {
+    for (p3563, key, other) in [(false, "Cloud", "Cloud2"), (true, "Cloud2", "Cloud")] {
+        assert_eq!(mission_prize(key, p3563).as_deref(), Some("cloud"));
+        assert_eq!(mission_prize(other, p3563), None);
+        assert_eq!(mission_prize("Shield", p3563).as_deref(), Some("shield"));
+        assert_eq!(mission_prize("Shild", p3563), None);
+    }
 }
 
 /// Only a mission drives its own local item clock.
@@ -160,7 +206,7 @@ impl StoryItems {
         let tables = ItemTables::load(c, track, game_type, None)?;
         let ammo = number(level, "RocketCount").unwrap_or_default();
         let attack_slot = AttackSlot::new(ammo, number(level, "useItemId"));
-        let pool: Vec<_> = if attack {
+        let list = if attack {
             if attack_slot.pickup_id == 7 || ammo > 0 {
                 "Rocket"
             } else {
@@ -168,11 +214,21 @@ impl StoryItems {
             }
         } else {
             attr(level, "item").ok_or("missing item pool")?
+        };
+        let known_pack = c.is_p872() || c.is_p3563();
+        let pool: Vec<_> = if known_pack {
+            list.split(';')
+                .filter_map(|s| mission_prize(s, c.is_p3563()))
+                .collect()
+        } else {
+            list.split(';')
+                .filter(|s| !s.is_empty())
+                .map(canonical)
+                .collect()
+        };
+        if pool.is_empty() {
+            return Err("empty story item pool".into());
         }
-        .split(';')
-        .filter(|s| !s.is_empty())
-        .map(canonical)
-        .collect();
         let draws = Draws::list(&pool);
         let (mut bank, accessories) = RaceItems::from_tables(
             c,
@@ -213,18 +269,19 @@ impl StoryItems {
 
         let mut story = Self::new(bank);
         if !attack && story.bank.rules.karts.len() > 1 {
-            let ai = game::StoryAi::for_pack(
-                attr(level, "aiItemLevel")
-                    .unwrap_or("0")
-                    .parse()
-                    .map_err(|_| "invalid aiItemLevel")?,
-                attr(level, "isAiItemFree")
-                    .unwrap_or("true")
-                    .parse()
-                    .map_err(|_| "invalid isAiItemFree")?,
-                attr(level, "item").unwrap_or_default(),
-                c.is_p3563(),
-            );
+            let ai_level = attr(level, "aiItemLevel")
+                .unwrap_or("0")
+                .parse()
+                .map_err(|_| "invalid aiItemLevel")?;
+            let free = attr(level, "isAiItemFree")
+                .unwrap_or("true")
+                .parse()
+                .map_err(|_| "invalid isAiItemFree")?;
+            let ai = if known_pack {
+                game::StoryAi::for_pack(ai_level, free, list, c.is_p3563())
+            } else {
+                game::StoryAi::with_basic_cloud(ai_level, free, list)
+            };
             // Stage-only definitions must not change the player's box draw list.
             story
                 .bank
@@ -466,9 +523,9 @@ fn story_p3563_pack() -> Result<(), String> {
 fn p3563_story_npc_schedule_keeps_players_pool_separate() -> Result<(), String> {
     let path = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
     let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
-    // Both packs spell Shield as Shild here. Only the player pool normalizes it.
+    // Neither mission list matches the misspelled shield token.
     let items = pack.story_mission("chapter_nymph:17:0")?.items.unwrap();
-    assert!(items.bank.rules.draws.names().any(|name| name == "shield"));
+    assert!(!items.bank.rules.draws.names().any(|name| name == "shield"));
     let ai = items.game.story_ai.unwrap();
     assert_eq!(
         ai.items().collect::<Vec<_>>(),

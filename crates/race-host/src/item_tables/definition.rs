@@ -8,7 +8,8 @@ pub(crate) fn sources<'a>(
     name: &'a str,
 ) -> Result<Vec<(&'a str, usize, Value)>, String> {
     let (root, index) = variant(name);
-    // Free NPC draws use Cloud2 even when the pack only supplies the original cloud.
+    // Packs without a verified story variant can still request Cloud2.
+    // A document fallback does not change the item's crossing behavior.
     // Only fall back for an absent document. A broken definition must still fail.
     let (root, doc) = if name == "cloud2" {
         match c.find_exact("item/cloud2/item.bml")? {

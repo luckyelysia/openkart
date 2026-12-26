@@ -20,23 +20,25 @@ pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String>
                 .story_ai
                 .unwrap_or_else(|| panic!("P{version} {id}"));
             active += usize::from(ai.items().next().is_some());
-            let cloud = ai
-                .items()
-                .find(|item| matches!(item, Item::Cloud2 | Item::DarkCloud2));
-            if let Some(cloud) = cloud {
-                let expected = if version == 3563
-                    && matches!(
-                        id.as_str(),
-                        "extra1:19:0" | "extra1:20:0" | "mecha_2:9:0" | "mecha_3:9:0"
-                    ) {
-                    dark += 1;
-                    Item::DarkCloud2
-                } else {
-                    Item::Cloud2
+            if let Some(cloud) = ai.items().find(|item| item.cloud()) {
+                let expected = match (version, id.as_str()) {
+                    (
+                        872,
+                        "chapter2:16:0" | "chapter2:18:0" | "chapter2:19:0" | "chapter3:15:0"
+                        | "chapter3:16:0" | "chapter3:18:0" | "chapter_china:20:0" | "extra1:19:0"
+                        | "extra1:20:0",
+                    ) => Item::DarkCloud,
+                    (872, _) => Item::Cloud,
+                    (3563, "extra1:19:0" | "extra1:20:0" | "mecha_2:9:0" | "mecha_3:9:0") => {
+                        Item::DarkCloud2
+                    }
+                    (3563, _) => Item::Cloud2,
+                    _ => unreachable!(),
                 };
                 assert_eq!(cloud, expected, "P{version} {id}");
+                dark += usize::from(matches!(cloud, Item::DarkCloud | Item::DarkCloud2));
                 // A trailing player and seed 19 select the first free-pool
-                // entry in every pack, including those with only cloud assets.
+                // entry. Each pack constructs its own variant after the draw.
                 free += 1;
                 let rules = &mut items.bank.rules;
                 rules.cubes.fill([1e6; 3]);
@@ -44,7 +46,7 @@ pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String>
                     .map(|i| racer(i as u8, 100. * i as f64))
                     .collect();
                 items.game.rng = 19;
-                for now in [8, 3016] {
+                for now in [8, 3008, 3016] {
                     items.game.tick(
                         rules,
                         &cars,
@@ -53,6 +55,10 @@ pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String>
                         0,
                         fixed_destination,
                     )?;
+                    if now <= 3008 {
+                        assert!(items.game.casts.is_empty(), "P{version} {id}");
+                        assert_eq!(items.game.rng, 19, "P{version} {id}");
+                    }
                 }
                 assert!(
                     items.game.events.iter().any(|event| event.owner != 0
@@ -66,7 +72,7 @@ pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String>
         }
         assert_eq!(active, enabled, "P{version}");
         assert_eq!(free, if version == 872 { 29 } else { 59 });
-        assert_eq!(dark, if version == 872 { 0 } else { 4 });
+        assert_eq!(dark, if version == 872 { 9 } else { 4 });
     }
     Ok(())
 }

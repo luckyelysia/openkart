@@ -1,12 +1,12 @@
-//! P3563 story stages schedule one NPC action for the whole field.
+//! Story stages schedule one NPC action for the whole field.
 use super::{
     Item::{self, *},
     Racer,
 };
 use serde::Serialize;
 
-// The order is also the order of the cumulative draw. The mission list maps
-// "Cloud2" to 0, not 114. Mine has no entry in the restricted list.
+// The order is also the order of the cumulative draw. Only P872 can match
+// the cloud entry by name. Mine has no entry in the restricted list.
 const TABLE: [(Item, u32, &str); 10] = [
     (Cloud2, 10, ""),
     (Ufo, 3, "Ufo"),
@@ -26,6 +26,8 @@ pub struct StoryAi {
     weights: [u32; 10],
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     dark_cloud: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    legacy_cloud: bool,
     anchor: u32,
 }
 
@@ -46,7 +48,23 @@ impl StoryAi {
         Self::for_pack(level, free, list, true)
     }
 
+    /// P872 and P3563 share the draw, but construct different cloud families.
     pub fn for_pack(level: u16, free: bool, list: &str, p3563: bool) -> Self {
+        let mut ai = Self::with_basic_cloud(level, free, list);
+        // Both mission maps yield ID 0 for their cloud key, but only the
+        // P872 selection table contains ID 0. The P3563 entry is 114.
+        if !p3563 && !free && list.split(';').any(|key| key == "Cloud") {
+            ai.weights[0] = TABLE[0].1;
+        }
+        if ai.weights[0] > 0 && level > 0 {
+            ai.dark_cloud = level > 2;
+            ai.legacy_cloud = !p3563;
+        }
+        ai
+    }
+
+    /// Keep the plain Cloud2 schedule for packs without a verified variant.
+    pub fn with_basic_cloud(level: u16, free: bool, list: &str) -> Self {
         let weights = TABLE.map(|(_, weight, key)| {
             if free || (!key.is_empty() && list.split(';').any(|s| s == key)) {
                 weight
@@ -57,17 +75,19 @@ impl StoryAi {
         Self {
             level: level.into(),
             weights,
-            dark_cloud: p3563 && free && level > 2,
+            dark_cloud: false,
+            legacy_cloud: false,
             anchor: 0,
         }
     }
 
     // The same weighted entry selects a different cloud after the draw.
     fn variant(&self, item: Item) -> Item {
-        if self.dark_cloud && item == Cloud2 {
-            DarkCloud2
-        } else {
-            item
+        match (item, self.legacy_cloud, self.dark_cloud) {
+            (Cloud2, true, false) => Cloud,
+            (Cloud2, true, true) => DarkCloud,
+            (Cloud2, false, true) => DarkCloud2,
+            _ => item,
         }
     }
 

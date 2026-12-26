@@ -1,4 +1,4 @@
-//! P3563 story scheduling. Fixed seeds exercise the production draw order.
+//! Story scheduling. Fixed seeds exercise the production draw order.
 use super::*;
 use Item::*;
 
@@ -203,16 +203,28 @@ fn free_story_cloud_changes_at_level_three_without_an_extra_draw() {
         (2, true, Cloud2),
         (3, true, DarkCloud2),
         (4, true, DarkCloud2),
-        (3, false, Cloud2),
+        (1, false, Cloud),
+        (2, false, Cloud),
+        (3, false, DarkCloud),
+        (4, false, DarkCloud),
     ] {
         let mut ai = StoryAi::for_pack(level, true, "", current);
         assert_eq!(ai.items().next(), Some(expected));
         let mut seed = 19;
-        assert!(ai.decide(8, &cars, &mut seed).is_none());
+        for now in [8, 3008] {
+            assert!(ai.decide(now, &cars, &mut seed).is_none());
+            assert_eq!(seed, 19);
+        }
         let cast = ai.decide(3016, &cars, &mut seed).unwrap();
         assert_eq!((cast.actor, cast.item, cast.target), (1, expected, 1));
         assert_eq!(seed, 2_205_685_447);
     }
     let restricted = StoryAi::new(3, false, "Cloud2;DarkCloud2;Rocket");
     assert_eq!(restricted.items().collect::<Vec<_>>(), [Rocket]);
+    let legacy = StoryAi::for_pack(3, false, "Cloud;DarkCloud;Rocket", false);
+    assert_eq!(legacy.items().collect::<Vec<_>>(), [DarkCloud, Rocket]);
+    assert_eq!(
+        StoryAi::with_basic_cloud(3, true, "").items().next(),
+        Some(Cloud2)
+    );
 }

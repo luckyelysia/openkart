@@ -7,9 +7,9 @@ fn story_npc_schedule_keeps_the_players_pool_separate_in_both_packs() -> Result<
     for version in [872, 3563] {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
-        // Both packs spell Shield as Shild here. Only the player pool normalizes it.
+        // Neither mission list matches the misspelled shield token.
         let items = pack.story_mission("chapter_nymph:17:0")?.items.unwrap();
-        assert!(items.bank.rules.draws.names().any(|name| name == "shield"));
+        assert!(!items.bank.rules.draws.names().any(|name| name == "shield"));
         let ai = items.game.story_ai.unwrap();
         assert_eq!(
             ai.items().collect::<Vec<_>>(),
@@ -239,6 +239,121 @@ fn story_cubes_keep_their_own_prize_across_ranks_and_respawns() -> Result<(), St
             step = items.game.ready[cube];
         }
         items.bank.rules.cubes[cube] = [1e6; 3];
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn story_prizes_require_an_exact_shield_token() -> Result<(), String> {
+    use game::test_fixtures::{fixed_destination, racer};
+    for version in [872, 3563] {
+        let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+        let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
+        for (id, expected, first) in [
+            ("chapter_nymph:6:0", &[7, 9, 6, 5, 4, 3][..], Ufo),
+            ("chapter_nymph:11:0", &[7, 9, 6, 5, 4, 3], Ufo),
+            ("chapter_nymph:17:0", &[7, 9, 5, 4, 3], WaterBomb),
+            ("chapter_pirate:20:0", &[7, 9, 6, 5, 4, 3], Ufo),
+            ("chapter3:13:0", &[7, 9, 6, 5, 4], WaterBomb),
+            ("chapter_themePark:9:0", &[7, 9, 6, 4], WaterBomb),
+        ] {
+            if version == 872 && matches!(id, "chapter3:13:0" | "chapter_themePark:9:0") {
+                continue;
+            }
+            let mut items = pack.story_mission(id)?.items.unwrap();
+            let ids = items.bank.rules.draws.tiers[0]
+                .iter()
+                .map(|name| game::Item::parse(name).unwrap().slot_id())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, expected, "P{version} {id}");
+            if version == 3563 {
+                // Seed 1 draws 41 at setup. Supply one contact in place of track geometry.
+                items.bank.rules.cubes = vec![[0.; 3]];
+                items.reset();
+                let cars: Vec<_> = (0..items.bank.rules.karts.len())
+                    .map(|i| racer(i as u8, 100. * i as f64))
+                    .collect();
+                items
+                    .game
+                    .tick(&items.bank.rules, &cars, 16, 1, 0, fixed_destination)?;
+                assert_eq!(items.game.cars[0].slot, Some(first), "{id}");
+            }
+        }
+        let shield = pack.story_mission("chapter2:19:0")?.items.unwrap();
+        assert!(shield
+            .bank
+            .rules
+            .draws
+            .names()
+            .any(|name| name == Shield.name()));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn story_cloud_crossings_follow_the_cast_variant() -> Result<(), String> {
+    use game::test_fixtures::racer;
+    for (version, white, dark) in [(872, Cloud, DarkCloud), (3563, Cloud2, DarkCloud2)] {
+        let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+        let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
+        for (id, expected) in [("chapter_nymph:6:0", white), ("extra1:19:0", dark)] {
+            let mut items = pack.story_mission(id)?.items.unwrap();
+            let rules = &mut items.bank.rules;
+            rules.cubes.fill([1e6; 3]);
+            // Model two eligible receivers on one side of a fixed curtain.
+            // Actual story NPCs cannot trigger a curtain.
+            let mut cars: Vec<_> = (0..rules.karts.len())
+                .map(|i| Racer {
+                    pos: [0., 0., 1.],
+                    ..racer(i as u8, 100. * i as f64)
+                })
+                .collect();
+            let frame = |_, _| Ok([0., 0., 0., 0., 0., 1., 0., 1., 0.]);
+            let state = &mut items.game;
+            state.rng = 19;
+            for now in [8, 3008, 3016] {
+                state.tick_story(rules, &cars, now, u64::from(now / 16), 0, frame)?;
+                if now <= 3008 {
+                    assert!(state.casts.is_empty());
+                    assert_eq!(state.rng, 19);
+                }
+            }
+            let cast = &state.casts[0];
+            assert_eq!(cast.item, expected, "P{version} {id}");
+            assert_eq!(cast.impact, 3682);
+            for now in [3688, 3704, 3720] {
+                if now == 3704 {
+                    cars[0].pos[2] -= 2.;
+                }
+                if now == 3720 {
+                    cars[1].pos[2] -= 2.;
+                }
+                state.tick_story(rules, &cars, now, u64::from(now / 16), 0, frame)?;
+                let cast = &state.casts[0];
+                let view = state.presentation();
+                let profile = match expected {
+                    Cloud2 => Some(0),
+                    DarkCloud2 => Some(1),
+                    _ => None,
+                };
+                if version == 872 && now >= 3704 {
+                    assert_eq!((cast.phase, cast.end), ("disappear", 4370));
+                } else {
+                    assert_eq!(
+                        (cast.phase, cast.end),
+                        ("set", if version == 872 { 33682 } else { 13682 })
+                    );
+                }
+                for (slot, at) in [(0, 3704), (1, 3720)] {
+                    assert_eq!(
+                        view.cloud_screen(slot),
+                        profile.filter(|_| now >= at).map(|p| (p, at))
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }
