@@ -756,3 +756,104 @@ fn late_siren_samples_do_not_extend_contact() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn projected_traps_consume_only_the_first_contact_at_the_radius() -> Result<(), String> {
+    use Item::*;
+    for (item, radius) in [
+        (Banana, 2.),
+        (BigBanana, 7.5),
+        (Oil, 2.),
+        (ForceZone, 3.),
+        (Mine, 2.),
+    ] {
+        let mut rules = test_rules(item);
+        rules.defs.get_mut(item.name()).unwrap().radius = radius;
+        for target in 0..3 {
+            let mut game = ItemState::new(3, 0, 42);
+            let mut cars = field();
+            let mut course = FixedSite([0.; 3]);
+            for (car, team) in cars.iter_mut().zip([1, 1, 2]) {
+                car.team = Some(team);
+                car.pos = [radius + 0.01, 0., 0.];
+            }
+            game.cars[0].slot = Some(item);
+            for now in [0, 2500, 2512, 2528, 2544] {
+                cars[0].pressed = now == 0;
+                if now == 2512 {
+                    cars[target].pos[0] = radius;
+                }
+                if now == 2528 {
+                    cars[target].pos[0] = radius + 0.01;
+                }
+                if now == 2544 {
+                    for car in &mut cars {
+                        car.pos = [0.; 3];
+                    }
+                }
+                game.tick_on_course(&rules, &cars, now, steps(now), 0, &mut course)?;
+                if now == 0 {
+                    continue;
+                }
+                let hits: Vec<_> = game.events.iter().map(|e| (e.target, e.outcome)).collect();
+                let expected = (now == 2512).then_some((target as u8, Outcome::Hit));
+                assert_eq!(
+                    hits,
+                    expected.as_slice(),
+                    "{item:?} target {target} at {now}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn siren_body_contacts_skip_the_team_and_repeat_after_recovery() -> Result<(), String> {
+    struct Contact;
+    impl ItemCourse for Contact {
+        fn contact_sources(&self) -> Option<[u8; 8]> {
+            Some([2, 0, 2, 0, 0, 0, 0, 0])
+        }
+        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
+            unreachable!()
+        }
+        fn traps(
+            &mut self,
+            _: usize,
+            _: &Racer,
+            _: Item,
+        ) -> Result<Option<Vec<TrapSite>>, &'static str> {
+            unreachable!()
+        }
+    }
+    for item in [Item::Siren, Item::SirenShield] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        d.use_ms = if item == Item::Siren { 3000 } else { 200 };
+        d.affect_ms = 2000;
+        d.duration.insert("siren", 2000);
+        for enemy in [0, 2] {
+            let mut cars = field();
+            for car in &mut cars {
+                car.team = Some(1);
+            }
+            cars[enemy].team = Some(2);
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[1].slot = Some(item);
+            for step in [0, 1, 124, 125] {
+                cars[1].pressed = step == 0;
+                game.tick_on_course(&rules, &cars, step * 16, step.into(), 0, &mut Contact)?;
+                let hits: Vec<_> = game
+                    .events
+                    .iter()
+                    .filter(|e| e.outcome == Outcome::Hit)
+                    .map(|e| e.target)
+                    .collect();
+                let expected = matches!(step, 0 | 125).then_some(enemy as u8);
+                assert_eq!(hits, expected.as_slice(), "{item:?} step {step}");
+            }
+        }
+    }
+    Ok(())
+}

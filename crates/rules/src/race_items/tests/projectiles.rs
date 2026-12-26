@@ -330,3 +330,120 @@ fn lockdown_variants_keep_distinct_rewards_and_share_the_pulse() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn concurrent_blasts_register_each_driver_once_per_source() -> Result<(), String> {
+    use Item::*;
+    use Outcome::{Hit, Miss};
+    for item in [
+        WaterBomb,
+        CokeBomb,
+        InfectedBomb,
+        SnowBomb,
+        PrisonBomb,
+        PumpkinBomb,
+        TimeBomb,
+        TimeCokeBomb,
+        TimeInfectedBomb,
+        TimeSnowBomb,
+    ] {
+        let mut rules = test_rules(item);
+        let d = rules.defs.get_mut(item.name()).unwrap();
+        let (fuse, radius) = if item.timer() {
+            (3000, 15.)
+        } else {
+            (1000, 10.)
+        };
+        d.use_ms = fuse;
+        d.radius = radius;
+        d.duration.insert("set", 1000);
+        let mut cars = [racer(0, 20.), racer(1, 20.), racer(2, 20.)];
+        let mut game = ItemState::new(3, 0, 42);
+        for i in 0..2 {
+            cars[i].team = Some(1);
+            cars[i].pressed = true;
+            game.cars[i].slot = Some(item);
+        }
+        cars[2].team = Some(2);
+        cars[2].pos[0] = radius + 0.01;
+        game.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        cars.iter_mut().for_each(|car| car.pressed = false);
+        for (elapsed, x, expected) in [
+            (fuse - 1, 0., &[][..]),
+            (
+                fuse,
+                radius + 0.01,
+                &[(0, 0, Hit), (0, 1, Hit), (1, 0, Miss), (1, 1, Miss)],
+            ),
+            (fuse + 1, radius, &[(0, 2, Hit), (1, 2, Miss)]),
+            (fuse + 500, radius + 0.01, &[]),
+            (fuse + 999, 0., &[]),
+        ] {
+            let now = 16 + elapsed;
+            cars[2].pos[0] = x;
+            game.tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
+            // Both sources register contact. The first stun prevents a second spin.
+            let contacts: Vec<_> = game
+                .events
+                .iter()
+                .map(|e| (e.owner, e.target, e.outcome))
+                .collect();
+            assert_eq!(contacts, expected, "{item:?} at {elapsed}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn emp_before_flight_during_flight_and_after_impact() -> Result<(), String> {
+    for item in [Item::Ufo, Item::AreaUfo] {
+        let mut rules = test_rules(item);
+        rules
+            .defs
+            .get_mut(item.name())
+            .unwrap()
+            .duration
+            .insert("area", 1000);
+        rules.defs.extend(test_rules(Item::Emp).defs);
+        rules.defs.get_mut("emp").unwrap().use_ms = 500;
+        for press in [16, 1531, 1533, 3033] {
+            let mut cars = field();
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[1].slot = Some(item);
+            game.cars[2].slot = Some(Item::Emp);
+            let mut times = [32, 1532, press, 3032];
+            times.sort_unstable();
+            for now in times {
+                cars[1].pressed = now == 32;
+                cars[2].pressed = now == press;
+                game.tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
+                if now == press {
+                    let cleared = item == Item::Ufo && (32..3032).contains(&press);
+                    assert_eq!(
+                        game.casts
+                            .iter()
+                            .any(|c| c.item == Item::Emp && c.phase == "hit" && c.target == 2),
+                        cleared,
+                        "{item:?} at {press}"
+                    );
+                    if press == 1533 && item == Item::AreaUfo {
+                        assert!(game
+                            .casts
+                            .iter()
+                            .any(|c| c.phase == "area" && c.target == 0));
+                        assert!(game.casts.iter().any(|c| c.phase == "hit" && c.target == 2));
+                    }
+                }
+                if now == 1532 {
+                    assert_eq!(
+                        game.events
+                            .iter()
+                            .any(|e| e.item == item && e.target == 2 && e.outcome == Outcome::Hit),
+                        item == Item::AreaUfo || press != 1531
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

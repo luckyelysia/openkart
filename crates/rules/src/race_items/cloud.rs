@@ -219,3 +219,73 @@ fn crossing_on_the_first_set_update_excludes_scenario_bots() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+fn curtain_reentry_is_scoped_to_each_crossing_driver() -> Result<(), String> {
+    use super::test_fixtures::*;
+    use Item::*;
+    for item in [
+        Cloud,
+        DarkCloud,
+        RainbowCloud,
+        Cloud2,
+        DarkCloud2,
+        RainbowCloud2,
+    ] {
+        let mut bank = test_rules(item);
+        let def = bank.defs.get_mut(item.name()).unwrap();
+        def.use_ms = 666;
+        def.duration.insert("disappear", 666);
+        for target in 0..3 {
+            let mut cars = field();
+            for (car, team) in cars.iter_mut().zip([1, 1, 2]) {
+                car.team = Some(team);
+                car.pos = [20.01, 0., 1.];
+            }
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[0].slot = Some(item);
+            // Cross just outside, move parallel onto the edge, then cross back.
+            for (now, x, z) in [
+                (0, 20.01, 1.),
+                (666, 20.01, -1.),
+                (680, 20., -1.),
+                (700, 20., 1.),
+                (800, 20., -1.),
+                (2700, 20., 1.),
+                (2701, 20., -1.),
+            ] {
+                cars[0].pressed = now == 0;
+                cars[target].pos = [x, 0., z];
+                game.tick_story(&bank, &cars, now, steps(now), 0, |_, _| {
+                    Ok([0., 0., 0., 0., 0., 1., 0., 1., 0.])
+                })?;
+                let view = game.presentation();
+                for slot in 0..3 {
+                    let expected = item.cloud_profile().and_then(|profile| match now {
+                        700 | 800 if slot == target => Some((profile, 700)),
+                        2701 if slot == target => Some((profile, 2701)),
+                        _ => None,
+                    });
+                    assert_eq!(
+                        view.cloud_screen(slot),
+                        expected,
+                        "{item:?} at {now} for {slot}"
+                    );
+                }
+                if item.cloud_profile().is_none() && now >= 666 {
+                    let phase = match now {
+                        666 | 680 => Some("set"),
+                        700 | 800 => Some("disappear"),
+                        _ => None,
+                    };
+                    assert_eq!(
+                        game.casts.first().map(|c| c.phase),
+                        phase,
+                        "{item:?} at {now}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
