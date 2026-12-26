@@ -33,6 +33,7 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Course {
+    pub(super) p2626: bool,
     pub(super) legacy_pack: Option<&'static str>,
     pub(super) speed: Option<crate::SpeedGrade>,
     pub key: Id,
@@ -279,6 +280,7 @@ fn parse(
         None
     };
     Ok(Course {
+        p2626: false,
         legacy_pack,
         speed,
         key,
@@ -297,6 +299,54 @@ fn parse(
     })
 }
 
+// The two CN documents are digest-bound to this pack. Never dispatch a
+// matching step through another generation's scripts or replay loader.
+fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> {
+    let runner = number(row, "id")?;
+    let timed = runner == 20
+        && matches!(
+            key,
+            Id::School(3 | 7 | 10 | 12 | 16..=18 | 24 | 27 | 28 | 30 | 31 | 33 | 35)
+        );
+    // Shadow challenges only name a step. Keep them visible but unplayable.
+    let (track, limit_ms) = if runner == 21 {
+        ("", None)
+    } else {
+        (
+            attr(row, "track").ok_or("Missing course track")?,
+            Some(number(row, "time")?),
+        )
+    };
+    let laps = attr(row, "lap").map_or(Ok(1), |_| number(row, "lap"))?;
+    let speed = if timed {
+        Some(match attr(row, "speed") {
+            None | Some("1") => SpeedGrade::S2,
+            Some("0") => SpeedGrade::S1,
+            _ => return Err("Unknown P2626 school speed".into()),
+        })
+    } else {
+        None
+    };
+    Ok(Course {
+        p2626: true,
+        legacy_pack: None,
+        speed,
+        key,
+        track: track.into(),
+        limit_ms,
+        laps,
+        kind: if timed {
+            Kind::Timed
+        } else {
+            Kind::Unsupported
+        },
+        grade: None,
+        title: attr(locale, "name").ok_or("Missing lesson title")?.into(),
+        start_hint: attr(row, "startTutoScene").map(str::to_owned),
+        pass_message: attr(locale, "passMsg").map(str::to_owned),
+    })
+}
+
 /// Only the matching native catalog is eligible, even if legacy files coexist.
 pub fn list(data: &Path) -> Result<Vec<Course>, String> {
     Ok(load(data, None)?.0)
@@ -307,7 +357,17 @@ pub(super) fn load(
     data: &Path,
     selected: Option<Id>,
 ) -> Result<(Vec<Course>, Option<OutRun>), String> {
-    let mut client = Client::open_with_region(data, crate::Region::Auto)?;
+    load_client(
+        Client::open_with_region(data, crate::Region::Auto)?,
+        selected,
+    )
+}
+
+pub(super) fn load_client(
+    mut client: Client<'_>,
+    selected: Option<Id>,
+) -> Result<(Vec<Course>, Option<OutRun>), String> {
+    let p2626 = client.is_p2626();
     let legacy_pack = client.legacy_time_attack().map(|pack| pack.records);
     let (rules, locale, school) = if client.is_p872() {
         (
@@ -315,7 +375,7 @@ pub(super) fn load(
             "track_/common/challengeLocale@cn.bml",
             false,
         )
-    } else if client.is_p3563() {
+    } else if client.is_p3563() || (p2626 && client.region() == "cn") {
         (
             "etc_/riderSchool/riderSchool@cn.xml",
             "etc_/riderSchool/riderSchoolLocale@cn.xml",
@@ -353,6 +413,11 @@ pub(super) fn load(
     {
         return Err("Incomplete classic school catalog".into());
     }
+    if p2626
+        && (index.len() != 36 || (1..=36).any(|id| !index.contains_key(id.to_string().as_str())))
+    {
+        return Err("Incomplete P2626 school catalog".into());
+    }
     let localized: Vec<_> = if school {
         rows(&locale, "category")
             .filter(|cat| legacy_pack.is_some() || attr(cat, "catLevel") != Some("0"))
@@ -376,6 +441,10 @@ pub(super) fn load(
                     .map_err(|_| "Invalid exam key")?,
             )
         };
+        if p2626 {
+            courses.push(p2626_course(key, rule, item)?);
+            continue;
+        }
         let mut course = parse(key, rule, item, legacy_pack)?;
         if course.kind == Kind::OutRun {
             if selected.is_some_and(|id| id != key) {

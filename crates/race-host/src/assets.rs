@@ -281,7 +281,15 @@ impl ItemTable {
 
 pub(crate) const P2626_RACE_PART: &str = "DataPack1_00000.rho5";
 
-const P2626_RACE_MEMBERS: [(&str, &str); 4] = [
+const P2626_RACE_MEMBERS: [(&str, &str); 6] = [
+    (
+        "etc_/riderSchool/riderSchool@cn.xml",
+        "1913678892828a43cad84236b69afd1224c903b723cfd8c265d49e2c0fad3f72",
+    ),
+    (
+        "etc_/riderSchool/riderSchoolLocale@cn.xml",
+        "08fdd9a69eaaff40c01c276dc7fad63b89a719582ae447bdeca0822887404d75",
+    ),
     (
         "etc_/toon.png",
         "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c",

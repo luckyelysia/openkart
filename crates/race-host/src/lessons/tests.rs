@@ -311,6 +311,7 @@ fn grade_cache_must_agree_with_exam_records() {
     let path = dir.path();
     let file = path.join("lessons-v1.json");
     let course = Course {
+        p2626: false,
         legacy_pack: None,
         speed: None,
         key: Id::Exam(0x45),
@@ -348,6 +349,7 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let mut course = Course {
+        p2626: false,
         legacy_pack: None,
         speed: None,
         key: Id::School(21),
@@ -393,6 +395,7 @@ fn sample(ms: u32, finish: bool) -> crate::RolloutFrame {
 #[test]
 fn speed_booster_requires_consumption_and_a_timely_finish() -> Result<(), String> {
     let course = Course {
+        p2626: false,
         legacy_pack: None,
         speed: None,
         key: Id::School(6),
@@ -429,6 +432,7 @@ fn speed_booster_requires_consumption_and_a_timely_finish() -> Result<(), String
 #[test]
 fn change_requires_both_receipt_and_finish_before_timeout() -> Result<(), String> {
     let course = Course {
+        p2626: false,
         legacy_pack: None,
         speed: None,
         key: Id::School(19),
@@ -632,6 +636,7 @@ fn legacy_writes_preserve_modern_school_and_exam_records() {
     let file = path.join("lessons-v1.json");
     std::fs::write(&file, r#"{"exams":{"21":120000},"school":{"9":4000}}"#).unwrap();
     let mut course = Course {
+        p2626: false,
         legacy_pack: None,
         speed: None,
         key: Id::School(9),
@@ -714,3 +719,5 @@ fn exam_admission_and_timeouts() -> Result<(), String> {
     }
     Ok(())
 }
+
+mod p2626;

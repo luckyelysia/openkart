@@ -60,12 +60,22 @@ impl Attempt {
         sample: &crate::RolloutFrame,
         driver: LessonObservation,
     ) -> Result<Vec<LessonAction>, String> {
+        // This school judges the current stage tick and completed route
+        // count. An earlier interpolated finish cannot rescue a late tick.
+        let (now, complete) = if course.p2626 {
+            (sample.elapsed_ms, sample.lap > course.laps)
+        } else {
+            (
+                sample.finish_ms.unwrap_or(sample.elapsed_ms),
+                sample.finish_ms.is_some(),
+            )
+        };
         let frame = CourseFrame {
             left_course: driver.left_course,
             has_lesson: self.driving.is_some(),
-            now_ms: sample.finish_ms.unwrap_or(sample.elapsed_ms) as u32,
+            now_ms: now as u32,
             limit_ms: course.limit_ms.unwrap_or_default().into(),
-            checkpoint_complete: sample.finish_ms.is_some(),
+            checkpoint_complete: complete,
             ..Default::default()
         };
         let objective = match course.kind {
@@ -165,6 +175,47 @@ fn driving_hint(surface: &str) -> Option<&'static str> {
     })
 }
 
+impl Course {
+    fn hint(&self, surface: &str) -> Option<&'static str> {
+        if !self.p2626 {
+            return driving_hint(surface);
+        }
+        // Only events with a scene in this school's route table emit a cue.
+        match surface {
+            "event:turnLeft" | "event:turnRight" | "event:slow" => driving_hint(surface),
+            "event:driftLeft" => Some("\u{c88c}\u{b4dc}\u{b9bd}"),
+            "event:driftRight" => Some("\u{c6b0}\u{b4dc}\u{b9bd}"),
+            "event:booster" => Some("\u{c544}\u{c774}\u{d15c}"),
+            _ => None,
+        }
+    }
+
+    fn prepare(&self, data: &Path, kart: &str, character: &str) -> Result<PreparedRace, String> {
+        let mut options = RaceOptions::new(self.laps);
+        if let Some(speed) = self.speed {
+            options.speed = speed;
+        } else if let Id::Exam(id) = self.key {
+            use crate::SpeedGrade;
+            options.speed = match id >> 4 {
+                0 => SpeedGrade::Rookie,
+                1 => SpeedGrade::Beginner,
+                2 => SpeedGrade::L3,
+                3 => SpeedGrade::L2,
+                4 => SpeedGrade::L1,
+                _ => return Err("Unknown exam speed group".into()),
+            };
+        }
+        let mut race = PreparedRace::load(data, &self.track, kart, character, options, Region::Cn)?;
+        if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
+            pack.preparation
+                .as_mut()
+                .ok_or("Missing lesson preparation")?
+                .lesson_hints = true;
+        }
+        Ok(race)
+    }
+}
+
 impl Session {
     pub fn enter(
         data: &Path,
@@ -181,29 +232,12 @@ impl Session {
         if course.kind == Kind::Unsupported {
             return Err("Unsupported course objective".into());
         }
-        let progress = Progress::read(directory).map_err(|e| e.to_string())?;
-        let mut options = RaceOptions::new(course.laps);
-        if let Some(speed) = course.speed {
-            options.speed = speed;
-        } else if let Id::Exam(id) = key {
-            use crate::SpeedGrade;
-            options.speed = match id >> 4 {
-                0 => SpeedGrade::Rookie,
-                1 => SpeedGrade::Beginner,
-                2 => SpeedGrade::L3,
-                3 => SpeedGrade::L2,
-                4 => SpeedGrade::L1,
-                _ => return Err("Unknown exam speed group".into()),
-            };
-        }
-        let mut race =
-            PreparedRace::load(data, &course.track, kart, character, options, Region::Cn)?;
-        if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
-            pack.preparation
-                .as_mut()
-                .ok_or("Missing lesson preparation")?
-                .lesson_hints = true;
-        }
+        let progress = if course.p2626 {
+            Progress::default()
+        } else {
+            Progress::read(directory).map_err(|e| e.to_string())?
+        };
+        let mut race = course.prepare(data, kart, character)?;
         if course.kind == Kind::Ranked {
             let field = ranked::Field::load(race, data, &course)?;
             return Ok(Self {
@@ -278,7 +312,7 @@ impl Session {
                     if item_tag(surface).is_some() {
                         Err("Unexpected item script on a driving course")
                     } else {
-                        Ok(driving_hint(surface))
+                        Ok(course.hint(surface))
                     }
                 })
                 .collect::<Result<_, _>>()?

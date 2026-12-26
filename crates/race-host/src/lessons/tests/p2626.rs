@@ -1,0 +1,302 @@
+use super::*;
+use crate::assets::{Client, P2626_RACE_PART};
+use std::fs;
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn timed_school() -> Result<(), String> {
+    let data = legacy_data(2626);
+    let dir = tempfile::tempdir().unwrap();
+    let all = list(&data)?;
+    assert_eq!(all.len(), 36);
+    assert_eq!(
+        all.iter().filter(|c| c.kind != Kind::Unsupported).count(),
+        14
+    );
+    // A pre-existing school clear and grade must stay invisible and unchanged.
+    let file = dir.path().join("lessons-v1.json");
+    let saved = r#"{"exams":{"21":120000},"school":{"3":8000}}"#;
+    fs::write(&file, saved).unwrap();
+    let progress = Progress::read(dir.path()).unwrap();
+    assert_eq!(progress.license_grade(), Some(1));
+    let wrong = tempfile::tempdir().unwrap();
+    // Keep the original declared etc_ mount so lookup reaches the supplemental part.
+    for file in ["aaa.pk", "character_erini.rho.gz"] {
+        fs::copy(data.join(file), wrong.path().join(file)).unwrap();
+    }
+    fs::copy(
+        data.join("DataPack1_00001.rho5"),
+        wrong.path().join(P2626_RACE_PART),
+    )
+    .unwrap();
+
+    for (step, track, limit, laps) in [
+        (3, "village_L01_04", 12000, 1),
+        (7, "village_L02_01", 17000, 1),
+        (10, "village_L04_01", 18000, 1),
+        (12, "forest_I01", 110000, 3),
+        (16, "village_L03_01", 14000, 1),
+        (17, "village_L04_03", 18300, 1),
+        (18, "village_R01", 123000, 2),
+        (24, "desert_R01", 133000, 2),
+        (27, "village_C115", 31000, 1),
+        (28, "ice_C001", 46000, 1),
+        (30, "factory_R01", 83000, 1),
+        (31, "ice_R01", 133000, 2),
+        (33, "pirate_R02", 122000, 2),
+        (35, "tomb_R02", 111000, 2),
+    ] {
+        let key = Id::School(step);
+        let other = Client::open_with_region(&data, Region::Kr)?;
+        assert!(
+            matches!(catalog::load_client(other, Some(key)), Err(e) if e == "Unsupported lesson catalog")
+        );
+        assert!(
+            matches!(catalog::load(wrong.path(), Some(key)), Err(e) if e.contains("unexpected archive digest"))
+        );
+        let mut s = Session::enter(&data, dir.path(), key, "kart_/baramX", "dao")
+            .map_err(|e| format!("{step}: {e}"))?;
+        assert_eq!(s.progress().license_grade(), None);
+        assert_eq!(progress.completion_ms(s.course()), None);
+        check_hints(&mut s, step)?;
+        let c = s.course();
+        assert_eq!(
+            (c.kind, c.track.as_str(), c.limit_ms, c.laps),
+            (Kind::Timed, track, Some(limit), laps)
+        );
+        assert_eq!(
+            c.speed,
+            Some(if matches!(step, 12 | 18) {
+                crate::SpeedGrade::S1
+            } else {
+                crate::SpeedGrade::S2
+            })
+        );
+        let (early, finished) = school_crossings(&data, c)?;
+
+        let first = s.advance(Action::default(), false, false)?.driver;
+        assert!(first.phase < 2);
+        let idle = Action::default();
+        for _ in 0..10000 {
+            let f = s.advance(idle, false, false)?;
+            if let Some(v) = f.verdict {
+                assert!(!v.passed && v.elapsed_ms > limit && v.elapsed_ms <= limit + 16);
+                assert!(f.driver.finish_ms.is_none());
+                break;
+            }
+        }
+        assert!(s.verdict().is_some());
+        s.retry()?;
+        for (ms, lap, crossed, want) in [
+            (limit - 1, finished, true, Some(true)),
+            (limit, finished, true, Some(true)),
+            (limit + 1, finished, true, Some(false)),
+            (limit, early, true, None),
+            (limit + 1, laps, false, Some(false)),
+        ] {
+            let driver = crate::RolloutFrame {
+                phase: 2,
+                elapsed_ms: ms.into(),
+                finish_ms: crossed.then_some(f64::from(ms.min(limit))),
+                lap,
+                ..Default::default()
+            };
+            let got = s
+                .accept_driver(driver, Action::default(), false, false)?
+                .verdict;
+            assert_eq!(
+                got,
+                want.map(|passed| Verdict {
+                    passed,
+                    elapsed_ms: ms
+                }),
+                "{step}"
+            );
+            assert_eq!(s.progress().completion_ms(s.course()), None);
+            if got.is_some() {
+                assert!(s.advance(Action::default(), false, false).is_err());
+            }
+            s.retry()?;
+            assert_eq!(s.verdict(), None);
+            let next = s.advance(Action::default(), false, false)?.driver;
+            assert_eq!(
+                (next.time_ms, next.position, next.lap),
+                (first.time_ms, first.position, first.lap)
+            );
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), saved);
+        assert!(!dir.path().join("lessons.lock").exists());
+        eprintln!("{step} {track} laps {early}/{finished} limit {limit} ok");
+    }
+    Ok(())
+}
+
+// Cross the mounted finish gate with a short segment through its first
+// triangle. Seed only the approach, let the route solver count the lap.
+fn school_crossings(data: &Path, course: &Course) -> Result<(u32, u32), String> {
+    use crate::host::engine::call_sim;
+    let mut race = course.prepare(data, "kart_/baramX", "dao")?;
+    assert_eq!(Some(race.0.speed), course.speed);
+    let mut sim = race.session_for_grid(0, &mut [])?;
+    let id = sim.session;
+    let engine = &mut sim.engine;
+    let mut read = |kind, offset, count| {
+        engine
+            .simulation_read(id, 3, kind, 0, offset, count)
+            .map_err(|e| e.to_string())
+    };
+    // Track ABI: finish section and configured target, then the first
+    // inbound edge and its gate (two triangles, forward vector and flags).
+    let route = read(5, 120, 3)?;
+    assert_eq!(route[2], f64::from(course.laps));
+    let finish = route[0] as u32;
+    let section = read(0, finish * 8, 8)?;
+    assert!(section[6] > 0.);
+    let edge = read(3, section[5] as u32 * 2, 2)?;
+    let gate = read(2, edge[1] as u32 * 22, 22)?;
+    let mut segment = [0.; 6];
+    for i in 0..3 {
+        let p = (gate[i] + gate[i + 3] + gate[i + 6]) / 3.;
+        segment[i] = p - gate[18 + i];
+        segment[i + 3] = p + gate[18 + i];
+    }
+    let mut cross = |lap: u32| -> Result<u32, String> {
+        engine
+            .simulation_write(id, 3, 6, 0, 0, &[edge[0], lap.into()])
+            .map_err(|e| e.to_string())?;
+        engine
+            .simulation_write(id, 3, 4, 0, 0, &segment)
+            .map_err(|e| e.to_string())?;
+        let job = call_sim(engine, id, "track_route_begin", &[0., 2.])?;
+        while call_sim(engine, id, "track_route_step", &[job])? != 0. {}
+        let state = engine
+            .simulation_read(id, 3, 6, 0, 0, 2)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(state[0], route[0], "{}", course.track);
+        Ok(state[1] as u32)
+    };
+    let counts = (cross(course.laps - 1)?, cross(course.laps)?);
+    assert_eq!(counts, (course.laps, course.laps + 1));
+    Ok(counts)
+}
+
+fn check_hints(s: &mut Session, step: u8) -> Result<(), String> {
+    let want: &[(usize, &str)] = match step {
+        3 => &[(2, "좌회전"), (8, "우회전")],
+        7 => &[(2, "좌회전"), (6, "우회전"), (10, "좌회전"), (16, "좌회전")],
+        10 => &[
+            (1, "우드립"),
+            (5, "좌드립"),
+            (10, "우드립"),
+            (14, "좌드립"),
+            (19, "아이템"),
+        ],
+        16 => &[(1, "슬로우"), (13, "슬로우")],
+        17 => &[
+            (1, "우드립"),
+            (3, "우드립"),
+            (5, "우드립"),
+            (7, "좌드립"),
+            (9, "좌드립"),
+            (11, "아이템"),
+        ],
+        _ => &[],
+    };
+    let got: Vec<_> = s
+        .hints
+        .iter()
+        .enumerate()
+        .filter_map(|(i, x)| x.map(|h| (i, h)))
+        .collect();
+    assert_eq!(got, want);
+    for &(section, name) in want {
+        let driver = crate::RolloutFrame {
+            phase: 2,
+            lap: 1,
+            section: section as u32,
+            time_ms: 4500.,
+            elapsed_ms: 1500.,
+            ..Default::default()
+        };
+        let f = s.accept_driver(driver, Action::default(), false, false)?;
+        assert!(
+            matches!(f.cues.as_slice(), [LessonAction::ShowAction {name: n, at_ms: 4500}] if *n == name)
+        );
+        s.retry()?;
+        assert_eq!(s.attempt.hint, None);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn unsupported_steps_do_not_load_another_school_or_replay() -> Result<(), String> {
+    let data = legacy_data(2626);
+    let mut client = Client::open_with_region(&data, Region::Cn)?;
+    for name in [
+        "riderSchool@kr.xml",
+        "riderSchoolLocale@tw.xml",
+        "outRun/outRun21.xml",
+        "outRun/L2_3_beach_R01_1.ksv",
+    ] {
+        assert!(client
+            .find_exact(&format!("etc_/riderSchool/{name}"))?
+            .is_none());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for c in list(&data)? {
+        if c.kind != Kind::Unsupported {
+            continue;
+        }
+        if c.key == Id::School(6) {
+            assert_eq!(c.limit_ms, Some(24000));
+        }
+        if matches!(c.key, Id::School(21 | 23 | 29 | 32 | 34 | 36)) {
+            assert!(c.track.is_empty() && c.limit_ms.is_none());
+        }
+        assert!(
+            matches!(Session::enter(&data, dir.path(), c.key, "kart_/baramX", "dao"), Err(e) if e == "Unsupported course objective")
+        );
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn curve_driven_by_inputs_only() -> Result<(), String> {
+    let data = legacy_data(2626);
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(&data, dir.path(), Id::School(3), "kart_/baramX", "dao")?;
+    let mut shown = 0;
+    for tick in 1..1200 {
+        let obs = s.observe(DRIVER)?;
+        let x = obs.ahead[2].or(obs.ahead[0]).unwrap_or_default()[0];
+        let f = s.advance(
+            Action {
+                forward: tick >= 186,
+                left: x > 2.,
+                right: x < -2.,
+                boost: tick % 2 == 0,
+                ..Default::default()
+            },
+            false,
+            false,
+        )?;
+        shown += f
+            .cues
+            .iter()
+            .filter(|e| matches!(e, LessonAction::ShowAction { .. }))
+            .count();
+        if let Some(v) = f.verdict {
+            assert!(v.passed && v.elapsed_ms <= 12000);
+            assert_eq!(f.driver.lap, 2);
+            assert!(f.driver.finish_ms.is_some());
+            assert_eq!(shown, 2);
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+            eprintln!("curve finish {v:?}");
+            return Ok(());
+        }
+    }
+    Err("Missing curve result".into())
+}

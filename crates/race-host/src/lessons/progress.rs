@@ -68,6 +68,9 @@ impl Progress {
     }
 
     pub fn completion_ms(&self, course: &Course) -> Option<u32> {
+        if course.p2626 {
+            return None;
+        }
         match course.key {
             Id::School(id) => match course.legacy_pack {
                 Some(pack) => self.legacy.get(pack)?.get(&id),
@@ -83,6 +86,10 @@ impl Progress {
     }
 
     pub(super) fn complete(directory: &Path, course: &Course, elapsed: u32) -> io::Result<Self> {
+        // In-race only. These steps overlap the modern school namespace.
+        if course.p2626 {
+            return Ok(Self::default());
+        }
         fs::create_dir_all(directory)?;
         let lock = fs::OpenOptions::new()
             .create(true)
