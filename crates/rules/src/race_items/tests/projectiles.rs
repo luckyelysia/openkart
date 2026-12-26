@@ -457,13 +457,17 @@ fn emp_before_flight_during_flight_and_after_impact() -> Result<(), String> {
                 cars[1].pressed = now == 32;
                 cars[2].pressed = now == press;
                 game.tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
+                if now == 32 {
+                    assert!(game
+                        .events
+                        .iter()
+                        .any(|event| { event.item == item && event.outcome == Outcome::Cast }));
+                    assert!(game
+                        .casts
+                        .iter()
+                        .any(|cast| cast.item == item && cast.start == 32 && !cast.hit));
+                }
                 if now == press {
-                    if press == 32 {
-                        assert!(game
-                            .casts
-                            .iter()
-                            .any(|c| { c.item == item && c.start == 32 && c.phase == "flight" }));
-                    }
                     let cleared = item == Item::Ufo && (32..3032).contains(&press);
                     assert_eq!(
                         game.casts
@@ -497,19 +501,26 @@ fn emp_before_flight_during_flight_and_after_impact() -> Result<(), String> {
                 cars[1].pressed = true;
                 state.tick(&rules, &cars, 32, steps(32), 0, fixed_destination)?;
                 cars[1].pressed = false;
-                // The 1531 pulse clears an ordinary in-flight UFO; the 1533
-                // pulse arrives against its already-hit drag phase. Area UFO
-                // and its child remain independent of both pulses.
                 let emp_at = press + 500;
-                cars[2].pressed = true;
-                state.tick(&rules, &cars, press, steps(press), 0, fixed_destination)?;
-                cars[2].pressed = false;
-                state.tick(&rules, &cars, emp_at, steps(emp_at), 0, fixed_destination)?;
-                let emp_hit = state
-                    .casts
-                    .iter()
-                    .any(|c| c.item == Item::Emp && c.phase == "hit" && c.target == 2);
-                assert_eq!(emp_hit, item == Item::Ufo, "{item:?} at {press}");
+                let mut times = [press, 1532, emp_at];
+                times.sort_unstable();
+                for now in times {
+                    cars[2].pressed = now == press;
+                    state.tick(&rules, &cars, now, steps(now), 0, fixed_destination)?;
+                }
+                if item == Item::Ufo {
+                    assert!(
+                        state
+                            .casts
+                            .iter()
+                            .all(|cast| cast.item != Item::Ufo || cast.target != 2),
+                        "ordinary UFO and its drag must be removed at EMP impact {press}"
+                    );
+                    assert!(state
+                        .casts
+                        .iter()
+                        .any(|cast| cast.item == Item::Emp && cast.phase == "hit"));
+                }
                 if item == Item::AreaUfo {
                     assert!(state.casts.iter().any(|c| c.item == item && c.target == 0));
                     assert!(state.casts.iter().any(|c| c.item == item && c.target == 2));

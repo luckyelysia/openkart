@@ -328,35 +328,40 @@ mod slot_timing {
     }
 
     #[test]
-    fn pickup_front_is_unusable_at_499_and_usable_from_500_on_regular_ticks() -> Result<(), String>
-    {
+    fn pickup_front_is_unusable_at_499_and_usable_from_500_on_grid_ticks() -> Result<(), String> {
         let (mut rules, mut cars, mut game) = setup();
-        rules.cubes.clear();
-        game.cars[1].slot = Some(Item::Booster);
-        game.cars[1].usable_at[0] = 500;
+        rules.defs.extend(test_rules(Item::Booster).defs);
+        rules.draws = Draws::list(&["booster".into()]);
+        tick(true, &mut game, &rules, &cars, 0)?;
+        assert_eq!(game.cars[1].slot, Some(Item::Booster));
         let seed = game.rng;
 
+        let mut before = game.clone();
         cars[1].pressed = true;
         cars[1].held = true;
-        tick(false, &mut game, &rules, &cars, 499)?;
-        assert!(game.events.is_empty());
-        assert!(game.casts.is_empty());
-        assert_eq!(game.cars[1].slot, Some(Item::Booster));
-        assert_eq!(game.rng, seed);
+        tick(true, &mut before, &rules, &cars, 499)?;
+        assert!(before.events.is_empty());
+        assert!(before.casts.is_empty());
+        assert_eq!(before.cars[1].slot, Some(Item::Booster));
+        assert_eq!(before.rng, seed);
 
-        tick(false, &mut game, &rules, &cars, 500)?;
-        assert_eq!(game.events.len(), 1);
-        assert_eq!(game.events[0].outcome, Outcome::Cast);
-        assert_eq!(game.cars[1].slot, None);
-
-        let mut after = setup().2;
-        after.cars[1].slot = Some(Item::Booster);
-        after.cars[1].usable_at[0] = 500;
+        let mut exact = game.clone();
+        cars[1].pressed = false;
+        cars[1].held = false;
+        tick(true, &mut exact, &rules, &cars, 499)?;
         cars[1].pressed = true;
         cars[1].held = true;
-        tick(false, &mut after, &rules, &cars, 501)?;
-        assert_eq!(after.events.len(), 1);
-        assert_eq!(after.events[0].outcome, Outcome::Cast);
+        tick(true, &mut exact, &rules, &cars, 500)?;
+        assert_eq!(exact.events.len(), 1);
+        assert_eq!(exact.events[0].outcome, Outcome::Cast);
+        assert_eq!(exact.cars[1].slot, None);
+
+        cars[1].pressed = false;
+        cars[1].held = false;
+        let mut after = game.clone();
+        tick(true, &mut after, &rules, &cars, 501)?;
+        assert_eq!(after.presentation().slots[1].0[0], 6.);
+        assert_eq!(after.presentation().pickups[1], None);
         Ok(())
     }
 
