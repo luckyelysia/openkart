@@ -905,8 +905,8 @@ mod tests {
             [
                 "track_/course/track.bml",
                 "track/course/track.bml",
-                "track_/course/track.eml",
-                "track/course/track.eml",
+                "track_/course/track.Eml",
+                "track/course/track.Eml",
                 "track_/course/track.kml",
                 "track/course/track.kml",
                 "track_/course/track.xml",
@@ -4072,7 +4072,7 @@ fn race_track_config(
         }
         let id = crate::assets::token(id)?;
         let roots = [format!("track_/{id}"), format!("track/{id}")];
-        for extension in ["bml", "eml", "kml", "xml"] {
+        for extension in ["bml", "Eml", "kml", "xml"] {
             for root in &roots {
                 probe(root, extension)?;
             }
