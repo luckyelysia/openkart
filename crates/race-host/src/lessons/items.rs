@@ -130,6 +130,7 @@ impl Field {
         exercise: Exercise,
     ) -> Result<Self, String> {
         let team = exercise == Exercise::Team;
+        let exam = matches!(course.key, Id::Exam(_));
         let count = if team { 4 } else { 1 };
         let entries = (0..count)
             .map(|slot| Entry {
@@ -151,17 +152,16 @@ impl Field {
             .as_ref()
             .and_then(|p| p.lesson_surfaces())
             .ok_or("Missing item lesson route")?;
-        let route = check_route(
-            exercise,
-            course.legacy_pack.is_some() || matches!(course.key, Id::Exam(_)),
-            surfaces,
-        )?;
+        let route = check_route(exercise, course.legacy_pack.is_some() || exam, surfaces)?;
+        let escape_exam = exam && exercise == Exercise::Escape;
         let mut parameters = session.item_parameters?;
         if matches!(
             exercise,
             Exercise::Pickup | Exercise::Booster | Exercise::Shield
         ) {
             parameters.capacity = 1;
+        } else if escape_exam {
+            parameters.capacity = 2;
         }
         let mut grid = session
             .engine
@@ -173,7 +173,7 @@ impl Field {
             .map_err(|e| e.to_string())?;
         grid.configure_item_start(session.item_start)?;
         let mut client = Client::open_with_region(data, Region::Cn)?;
-        if client.is_p872() != matches!(course.key, Id::Exam(_))
+        if client.is_p872() != exam
             || client.legacy_time_attack().map(|pack| pack.records) != course.legacy_pack
         {
             return Err("Item lesson pack changed".into());
@@ -218,11 +218,13 @@ impl Field {
         }
         bank.load_gear(&mut client)?;
         bank.equip(race.0.loadout.rider, count as usize)?;
-        if team || exercise == Exercise::Pickup {
+        if team || exercise == Exercise::Pickup || escape_exam {
             let asset = client.read_track(&course.track)?;
             bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
-            if bank.rules.cubes.is_empty()
-                || (exercise == Exercise::Pickup && bank.rules.cubes.len() != 5)
+            let count = bank.rules.cubes.len();
+            if (team && count == 0)
+                || (exercise == Exercise::Pickup && count != 5)
+                || (escape_exam && count != 0)
             {
                 return Err("Unexpected item lesson cubes".into());
             }
@@ -249,7 +251,7 @@ impl Field {
             initial,
             roster,
             exercise,
-            exam: matches!(course.key, Id::Exam(_)),
+            exam,
             limit: course.limit_ms.ok_or("Missing lesson limit")?,
             bank,
             parameters,
@@ -430,17 +432,24 @@ impl Field {
                     .get(item.name())
                     .ok_or("Missing school attack definition")?;
                 let (impact, end) = attack_deadlines(start, d.use_ms, d.affect_ms)?;
+                let fixed_fly =
+                    self.exam && self.exercise == Exercise::Escape && item == Item::WaterFly;
                 let flight = item
                     .flight()
                     .map(|kind| {
                         let [x, y, z] = pos;
-                        ItemFlightState::new(
+                        let mut flight = ItemFlightState::new(
                             kind,
                             start.into(),
                             d.use_ms.into(),
                             self.launcher,
                             (item == Item::WaterBomb).then_some([x, -z, y]),
-                        )
+                        )?;
+                        // The driver owns the receipt but is only the target of the fly.
+                        if fixed_fly {
+                            flight.fix_source();
+                        }
+                        Ok::<_, &'static str>(flight)
                     })
                     .transpose()?;
                 // Reserve the high half of the event ordinal for stage casts.
@@ -451,7 +460,11 @@ impl Field {
                     start,
                     impact,
                     end,
-                    from: pos,
+                    from: if fixed_fly {
+                        [self.launcher[12], self.launcher[14], -self.launcher[13]]
+                    } else {
+                        pos
+                    },
                     target,
                     owner: target,
                     launched: false,

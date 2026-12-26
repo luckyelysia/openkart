@@ -22,10 +22,12 @@ fn catalogs() -> Result<(), String> {
     );
     assert_eq!(
         old.iter().filter(|c| c.kind != Kind::Unsupported).count(),
-        27
+        28
     );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
-    for id in [0x23, 0x33, 0x34, 0x42] {
+    assert_eq!(exam(0x23).kind, Kind::Items(Exercise::Escape));
+    assert_eq!(exam(0x23).track, "village_L03_04");
+    for id in [0x33, 0x34, 0x42] {
         assert_eq!(exam(id).kind, Kind::Unsupported);
     }
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
@@ -665,7 +667,7 @@ fn exam_admission_and_timeouts() -> Result<(), String> {
     for c in list(&path)? {
         let Id::Exam(id) = c.key else { unreachable!() };
         let session = Session::enter(&path, dir.path(), c.key, "practiceR4", "dao");
-        if matches!(id, 0x23 | 0x33 | 0x34 | 0x42) {
+        if matches!(id, 0x33 | 0x34 | 0x42) {
             assert_eq!(
                 session.err().as_deref(),
                 Some("Unsupported course objective")
@@ -683,6 +685,7 @@ fn exam_admission_and_timeouts() -> Result<(), String> {
             0x16 => (Kind::Swap, 8000),
             0x17 => (Kind::Targets, 60000),
             0x21 => (Kind::Devil, 18000),
+            0x23 => (Kind::Items(Exercise::Escape), 15000),
             0x41 => (Kind::Devil, 44000),
             _ => continue,
         };

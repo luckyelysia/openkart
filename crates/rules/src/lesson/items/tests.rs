@@ -23,20 +23,40 @@ fn pickup_needs_a_local_grant_then_a_finish() {
 
 #[test]
 fn escape_separates_route_and_hit() {
+    let mut hit_only = Script::new(Escape);
+    assert_eq!(
+        hit_only.item(Local, Item::WaterBomb, Outcome::Hit),
+        Some("좌우연타")
+    );
+    let mut wave_only = Script::new(Escape);
+    assert_eq!(wave_only.enter(Local, "waterbomb"), Some(Wave));
     let mut s = Script::new(Escape);
     assert_eq!(s.enter(Local, "waterfly"), None);
     assert_eq!(s.enter(Local, "waterbomb"), Some(Wave));
     assert_eq!(s.enter(Local, "waterbomb"), None);
     assert_eq!(s.hit(Rival, Item::WaterFly), Some("좌우연타"));
     s.goal(Partner, 0);
-    assert_eq!(s.verdict(true, 15000, 15000, false), Some(false));
+    for incomplete in [hit_only, wave_only, s] {
+        for ms in [14999, 15000, 15001] {
+            assert_eq!(incomplete.verdict(true, ms, 15000, false), Some(false));
+            assert_eq!(
+                incomplete.verdict(false, ms, 15000, false),
+                (ms > 15000).then_some(false)
+            );
+        }
+    }
 
     let mut s = Script::new(Escape);
     assert_eq!(s.enter(Rival, "waterbomb"), Some(Wave));
     assert_eq!(s.enter(Rival, "waterfly"), Some(Fly));
     assert_eq!(Fly.prompt(Escape), None);
     assert_eq!(s.enter(Local, "waterfly"), None);
-    assert_eq!(s.verdict(false, 15000, 15000, false), None);
+    for ms in [14999, 15000, 15001] {
+        assert_eq!(
+            s.verdict(false, ms, 15000, false),
+            (ms > 15000).then_some(false)
+        );
+    }
     deadlines(&s, true, 15000);
     deadlines(&s, true, 13900);
 }

@@ -162,6 +162,12 @@ fn exam_kind(id: u8, row: &Value, locale: &Value) -> Kind {
         ),
         0x16 => (Kind::Swap, "village_C107", "8000", Some("timeBomb")),
         0x21 => (Kind::Devil, "village_L03_02", "18000", None),
+        0x23 if get("id") == Some("0x23") && get("require") == Some("0x22") => (
+            Kind::Items(Exercise::Escape),
+            "village_L03_04",
+            "15000",
+            None,
+        ),
         0x41 => (Kind::Devil, "village_C114", "42000", None),
         _ => return Kind::Unsupported,
     };
@@ -171,7 +177,7 @@ fn exam_kind(id: u8, row: &Value, locale: &Value) -> Kind {
         && get("time") == Some(time)
         && get("secondPerLevel") == (id == 0x41).then_some("1000")
         && get("wrongWayOff") == (!swap).then_some("true")
-        && get("itemSlotCnt") == matches!(kind, Kind::Items(_)).then_some("1")
+        && get("itemSlotCnt") == matches!(id, 0x01 | 0x02 | 0x12).then_some("1")
         && get("itemslot0") == opening
         && get("itemslot1") == swap.then_some("magnet")
         && get("oneTime") == swap.then_some("true")

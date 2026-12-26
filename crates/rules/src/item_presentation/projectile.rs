@@ -120,6 +120,8 @@ pub struct ItemFlightState {
     pub life: f64,
     pub matrix: Mat4,
     launch: Mat4,
+    #[serde(skip)]
+    fixed_source: bool,
     base: Vec3,
     start: Option<Vec3>,
     control: Option<Vec3>,
@@ -161,12 +163,18 @@ impl ItemFlightState {
             life,
             matrix,
             launch,
+            fixed_source: false,
             base,
             start: None,
             control: None,
             destination,
             last_rocket_tick: f64::NEG_INFINITY,
         })
+    }
+
+    /// A stationary stage launcher has no moving vehicle pose of its own.
+    pub fn fix_source(&mut self) {
+        self.fixed_source = true;
     }
 
     /// Advance rocket on the race clock (idempotent for repeated ticks <= last_rocket_tick).
@@ -247,6 +255,11 @@ impl ItemFlightState {
             }
             FlightKind::WaterFly => {
                 if elapsed < 400.0 {
+                    let source = if self.fixed_source {
+                        &self.launch
+                    } else {
+                        source
+                    };
                     // Both launches join the same path at 400 ms. The raised
                     // one uses a 500 ms divisor and single-precision products.
                     let height = if raised_fly_launch {

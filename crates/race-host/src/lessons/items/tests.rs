@@ -35,12 +35,13 @@ fn validate_route_in_authored_order() {
     route.swap(4, 12);
     route.swap(4, 5);
     assert!(check_route(Exercise::Team, true, route.into_iter()).is_err());
-    assert!(check_route(
-        Exercise::Escape,
-        true,
-        ["", "", "event:waterfly", "", "event:waterbomb"].into_iter()
-    )
-    .is_err());
+
+    let mut route = [""; 10];
+    route[2] = "event:waterbomb";
+    route[4] = "event:waterfly";
+    assert!(check_route(Exercise::Escape, true, route.into_iter()).is_ok());
+    route.swap(2, 4);
+    assert!(check_route(Exercise::Escape, true, route.into_iter()).is_err());
 }
 
 #[test]
@@ -205,7 +206,15 @@ fn pickup(s: &mut Session) -> Result<(), String> {
 }
 
 fn escape(s: &mut Session) -> Result<(), String> {
-    for alternate in [false, true] {
+    // Give both exam attempts the same late start. With the starting boost
+    // this kart can finish even after waiting out both hits.
+    let exam = s.course().key == Id::Exam(0x23);
+    let attempts = if exam {
+        &[(218, false, false), (218, true, true), (186, false, true)][..]
+    } else {
+        &[(186, false, false), (186, true, true)][..]
+    };
+    for &(throttle, alternate, pass) in attempts {
         retry(s)?;
         let Simulation::Items(initial) = &mut s.simulation else {
             unreachable!()
@@ -217,13 +226,16 @@ fn escape(s: &mut Session) -> Result<(), String> {
             .sample_ahead(0, [100., 120., 140., 160., 180.])?;
         let mut fly = false;
         let mut hits = Vec::new();
+        let mut armed = std::collections::BTreeSet::new();
         let mut wave = false;
         for tick in 1..1300 {
-            let a = drive(s, 1, tick, alternate)?;
+            let mut a = drive(s, 1, tick, alternate)?;
+            a.forward = tick >= throttle;
             let f = s.advance(a, false, false)?;
             let q = field(s);
             if q.grid.gate_events().iter().any(|e| e.pass.gate == 2) {
                 assert!(!wave);
+                assert_ne!(f.driver.position, start.position);
                 wave = true;
                 assert_eq!(q.state.items.casts.len(), 5);
                 for (i, c) in q.state.items.casts.iter().enumerate() {
@@ -254,6 +266,24 @@ fn escape(s: &mut Session) -> Result<(), String> {
                     (cast.item, cast.start, cast.target),
                     (Item::WaterFly, f.driver.time_ms as u32, 0)
                 );
+                if exam {
+                    assert_eq!(cast.from, start.position);
+                    assert_eq!(cast.impact, cast.start + 2000);
+                }
+            }
+            if exam {
+                assert_eq!(f.driver.slot_count, 2);
+                assert_eq!(f.driver.slots, [-1.; 3]);
+                for c in &q.state.items.casts {
+                    if c.item == Item::WaterBomb && c.phase == "set" {
+                        assert_eq!((c.impact, c.end), (c.start + 1000, c.start + 2000));
+                        armed.insert(c.impact);
+                    }
+                    if c.item == Item::WaterFly && f.driver.time_ms < f64::from(c.start + 400) {
+                        let flight = c.flight.as_ref().unwrap();
+                        assert_eq!(&flight.matrix[12..14], &launcher[12..14]);
+                    }
+                }
             }
             // Check the live objective separately from the physical finish.
             assert_eq!(q.state.script.verdict(true, 0, q.limit, false), Some(fly));
@@ -271,18 +301,22 @@ fn escape(s: &mut Session) -> Result<(), String> {
             hits.extend(current.iter().map(|e| e.item));
             if let Some(v) = f.verdict {
                 check_finish(q, true);
-                assert_eq!(v.passed, alternate);
-                assert_eq!(f.driver.finish_ms.is_some(), alternate);
+                assert_eq!(v.passed, pass);
+                assert_eq!(f.driver.finish_ms.is_some(), pass);
+                assert_eq!(v.elapsed_ms <= q.limit, pass);
                 break;
             }
         }
         assert!(wave && fly);
+        if exam {
+            assert_eq!(armed.len(), 5);
+        }
         assert_eq!(hits, [Item::WaterBomb, Item::WaterFly]);
-        assert_eq!(s.verdict().map(|v| v.passed), Some(alternate));
-        assert_eq!(s.progress().completion_ms(s.course()).is_some(), alternate);
+        assert_eq!(s.verdict().map(|v| v.passed), Some(pass));
+        assert_eq!(s.progress().completion_ms(s.course()).is_some(), pass);
         eprintln!(
-            "{:?} escape alternate={alternate} {:?}",
-            s.course().legacy_pack,
+            "{:?} escape throttle={throttle} alternate={alternate} {:?}",
+            s.course().key,
             s.verdict()
         );
     }
@@ -420,6 +454,118 @@ fn modern_driving() -> Result<(), String> {
             .unwrap()
             .completion_ms(s.course())
             .is_some());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CN exam pack"]
+fn exam_escape() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(
+        data.as_ref(),
+        dir.path(),
+        Id::Exam(0x23),
+        "practiceR4",
+        "dao",
+    )?;
+    let start = s.observe(DRIVER)?;
+    let q = field(&s);
+    assert_eq!(q.roster.entries().len(), 1);
+    assert_eq!(q.roster.entries()[0].slot, 0);
+    assert!(q.bank.rules.cubes.is_empty());
+    let bomb = &q.bank.rules.defs[Item::WaterBomb.name()];
+    assert_eq!(
+        (bomb.use_ms, bomb.life("set"), bomb.affect_ms, bomb.radius),
+        (1000, 1000, 2000, 10.)
+    );
+    let fly = &q.bank.rules.defs[Item::WaterFly.name()];
+    assert_eq!((fly.use_ms, fly.affect_ms), (2000, 1000));
+
+    // Restart during the salvo, then during each kind of immobilization.
+    for hit in [None, Some(Item::WaterBomb), Some(Item::WaterFly)] {
+        for tick in 1..1000 {
+            let action = drive(&mut s, 1, tick, true)?;
+            let f = s.advance(action, false, false)?;
+            let casts = &field(&s).state.items.casts;
+            let stop = match hit {
+                None => casts.len() == 5 && casts.iter().all(|c| c.launched && !c.hit),
+                Some(item) => casts.iter().any(|c| {
+                    c.item == item
+                        && c.is_anchored_hit()
+                        && f.driver.time_ms >= f64::from(c.impact + 64)
+                }),
+            };
+            if stop {
+                retry(&mut s)?;
+                assert_eq!(s.observe(DRIVER)?, start);
+                break;
+            }
+        }
+        assert_eq!(field(&s).grid.revision().simulation, 1);
+    }
+    escape(&mut s)?;
+    assert_eq!(s.progress().license_grade(), None);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CN exam pack"]
+fn exam_escape_counts_presses_not_releases_or_held_frames() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(
+        data.as_ref(),
+        dir.path(),
+        Id::Exam(0x23),
+        "practiceR4",
+        "dao",
+    )?;
+    let trapped = |s: &Session| {
+        field(s)
+            .state
+            .items
+            .casts
+            .iter()
+            .find(|c| c.is_anchored_hit())
+            .map(|c| (c.item, c.impact))
+    };
+    for enough in [false, true] {
+        retry(&mut s)?;
+        let mut trapped_ticks = 0;
+        let mut released = Vec::new();
+        for tick in 1..1100 {
+            let mut a = drive(&mut s, 1, tick, false)?;
+            let Some((item, at)) = trapped(&s) else {
+                s.advance(a, false, false)?;
+                continue;
+            };
+            let (required, life) = match item {
+                Item::WaterBomb => (11, 2000),
+                Item::WaterFly => (7, 1000),
+                _ => unreachable!(),
+            };
+            // Tap only left, then keep the last press down.
+            let presses = required - u32::from(!enough);
+            trapped_ticks += 1;
+            a.left = trapped_ticks % 2 == 0 || trapped_ticks >= 2 * presses;
+            a.right = false;
+            let f = s.advance(a, false, false)?;
+            if trapped(&s).is_none() {
+                let age = f.driver.time_ms as u32 - at;
+                let expected = if enough { life / 2 } else { life };
+                eprintln!("{item:?} presses={presses} released after {age} ms");
+                assert!((expected..=expected + 16).contains(&age));
+                trapped_ticks = 0;
+                released.push(item);
+                if item == Item::WaterFly {
+                    break;
+                }
+            }
+        }
+        assert_eq!(released, [Item::WaterBomb, Item::WaterFly]);
+        assert_eq!(s.verdict(), None);
     }
     Ok(())
 }
