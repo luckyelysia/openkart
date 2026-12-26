@@ -235,7 +235,10 @@ pub fn minimap_marker_tint(
 }
 
 pub fn minimap_tint_words(tint: Option<u32>) -> [f64; 2] {
-    [f64::from(tint.is_some()), f64::from(tint.unwrap_or(0x00ff_ffff) & 0x00ff_ffff)]
+    [
+        f64::from(tint.is_some()),
+        f64::from(tint.unwrap_or(0x00ff_ffff) & 0x00ff_ffff),
+    ]
 }
 
 pub fn minimap_rect(layout: &DisplayLayout, bounds: [f64; 4]) -> Result<[f64; 4], String> {

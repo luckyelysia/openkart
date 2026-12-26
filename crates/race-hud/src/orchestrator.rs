@@ -151,21 +151,43 @@ impl LiveTimingNodes {
         let mut patches = Vec::new();
         let mut text = |node: Option<u32>, value: String| {
             if let Some(node) = node {
-                patches.push(NodePatch { node, kind: AttributeKind::Text, value });
+                patches.push(NodePatch {
+                    node,
+                    kind: AttributeKind::Text,
+                    value,
+                });
             }
         };
         let total = input.total_laps.max(1);
-        let lap = if input.finished { total } else { input.lap.clamp(1, total) };
-        let lap_text = if self.lap_pair { format!("{lap}/{total}") } else { lap.to_string() };
+        let lap = if input.finished {
+            total
+        } else {
+            input.lap.clamp(1, total)
+        };
+        let lap_text = if self.lap_pair {
+            format!("{lap}/{total}")
+        } else {
+            lap.to_string()
+        };
         text(self.lap, lap_text);
         if !self.lap_pair {
-            text(self.total_lap, if early { format!(" {total}") } else { total.to_string() });
+            text(
+                self.total_lap,
+                if early {
+                    format!(" {total}")
+                } else {
+                    total.to_string()
+                },
+            );
         }
         let format = match style {
             HudStyle::Classic => format_classic_time,
             HudStyle::Modern => format_race_time,
         };
-        for (node, digit) in self.time.into_iter().zip(format(input.elapsed_ms))
+        for (node, digit) in self
+            .time
+            .into_iter()
+            .zip(format(input.elapsed_ms))
             .chain(self.best.into_iter().zip(format(input.best_lap_ms)))
         {
             text(node, digit);
@@ -179,16 +201,28 @@ impl LiveTimingNodes {
 fn live_timing_binding_supports_combined_classic_laps_and_the_accepted_clock() {
     let nodes: LiveTimingNodes = serde_json::from_value(serde_json::json!({
         "lap": 1, "totalLap": 2, "lapPair": true, "time": [3, 4, 5], "best": [6, 7, 8]
-    })).unwrap();
+    }))
+    .unwrap();
     let input = HudInput {
-        lap: 2, total_laps: 3, elapsed_ms: 64_520., best_lap_ms: 31_230., ..Default::default()
+        lap: 2,
+        total_laps: 3,
+        elapsed_ms: 64_520.,
+        best_lap_ms: 31_230.,
+        ..Default::default()
     };
-    let patch = crate::presentation::native_ui_patch(nodes.patches(&input, HudStyle::Classic, false));
+    let patch =
+        crate::presentation::native_ui_patch(nodes.patches(&input, HudStyle::Classic, false));
     let rows = patch["nodes"].as_array().unwrap();
     assert_eq!(rows[0]["attrsPatch"]["text"], "2/3");
     assert!(rows.iter().all(|row| row["id"] != 2));
-    assert_eq!(rows[2]["attrsPatch"]["text"], format_classic_time(input.elapsed_ms)[1]);
-    assert_eq!(rows[6]["attrsPatch"]["text"], format_classic_time(input.best_lap_ms)[2]);
+    assert_eq!(
+        rows[2]["attrsPatch"]["text"],
+        format_classic_time(input.elapsed_ms)[1]
+    );
+    assert_eq!(
+        rows[6]["attrsPatch"]["text"],
+        format_classic_time(input.best_lap_ms)[2]
+    );
 }
 
 /// Icon node handles for one top-left booster/item slot.
@@ -397,7 +431,9 @@ impl RaceHud {
     }
 
     pub fn reset(&mut self) {
-        if let Some(boost) = &mut self.retained_boost { boost.reset(); }
+        if let Some(boost) = &mut self.retained_boost {
+            boost.reset();
+        }
         if let Some(dashboard) = &mut self.dashboard {
             dashboard.reset();
         }
@@ -561,7 +597,11 @@ impl RaceHud {
 
     pub(crate) fn invalidate_patches(&mut self) {
         self.clear_patch_cache();
-        self.last_horizontal = self.groups.iter().map(|group| (group.node, f64::NAN)).collect();
+        self.last_horizontal = self
+            .groups
+            .iter()
+            .map(|group| (group.node, f64::NAN))
+            .collect();
     }
 
     pub fn bind_dashboard(&mut self, dashboard: crate::dashboard::Dashboard) {
@@ -589,7 +629,9 @@ impl RaceHud {
     }
 
     pub fn dashboard_owns_boost(&self) -> bool {
-        self.dashboard.as_ref().is_some_and(crate::dashboard::Dashboard::owns_boost)
+        self.dashboard
+            .as_ref()
+            .is_some_and(crate::dashboard::Dashboard::owns_boost)
     }
 
     /// Plan a local solo display. The authored dashboard, when admitted,
@@ -602,7 +644,14 @@ impl RaceHud {
         presentation: crate::presentation::HudPresentation,
         nodes: crate::presentation::HudPresentationNodes,
     ) -> Result<HudFramePlan, String> {
-        self.plan_solo_sampled(input, Some(dashboard_input), layout, presentation, nodes, true)
+        self.plan_solo_sampled(
+            input,
+            Some(dashboard_input),
+            layout,
+            presentation,
+            nodes,
+            true,
+        )
     }
 
     pub fn plan_solo_sampled(
@@ -622,7 +671,9 @@ impl RaceHud {
         // Pending drift charge contributes to the fill. Only inventory settlement pulses the solo HUD.
         let mut plan = self.plan_presented_frame(input, layout, presentation, nodes, false)?;
         if let Some(boost) = &mut self.retained_boost {
-            let tick = dashboard_input.map_or(presentation.timing.time_ms as u32, |sample| sample.frame_tick_ms);
+            let tick = dashboard_input.map_or(presentation.timing.time_ms as u32, |sample| {
+                sample.frame_tick_ms
+            });
             let patches = boost.patches(tick, ratio, plan.request_gauge_full)?;
             for patch in patches {
                 self.push(&mut plan.patches, Some(patch.node), patch.kind, patch.value);
@@ -643,7 +694,12 @@ impl RaceHud {
         }
         let patches = std::mem::take(&mut self.dashboard_patches);
         for patch in &patches {
-            self.push(&mut plan.patches, Some(patch.node), patch.kind, patch.value.clone());
+            self.push(
+                &mut plan.patches,
+                Some(patch.node),
+                patch.kind,
+                patch.value.clone(),
+            );
         }
         self.dashboard_patches = patches;
         Ok(plan)
@@ -668,7 +724,10 @@ impl RaceHud {
         allow_gauge_ratio_pulse: bool,
     ) -> Result<HudFramePlan, String> {
         input.time_ms = presentation.timing.time_ms;
-        if self.last_presentation_time.is_some_and(|time| input.time_ms < time) {
+        if self
+            .last_presentation_time
+            .is_some_and(|time| input.time_ms < time)
+        {
             self.reset();
         }
         input.elapsed_ms = presentation.timing.elapsed_ms;
@@ -682,8 +741,12 @@ impl RaceHud {
             self.push(&mut plan.patches, Some(patch.node), patch.kind, patch.value);
         }
         if presentation.pause_menu_visible {
-            self.push(&mut plan.patches, nodes.pause, AttributeKind::WindowRect,
-                format!("0 0 {} {}", layout.canvas_width, layout.canvas_height));
+            self.push(
+                &mut plan.patches,
+                nodes.pause,
+                AttributeKind::WindowRect,
+                format!("0 0 {} {}", layout.canvas_width, layout.canvas_height),
+            );
         }
         self.last_presentation_time = Some(input.time_ms);
         Ok(plan)
@@ -800,12 +863,8 @@ impl RaceHud {
             .reorder_start
             .map(|start| (input.time_ms - start) / 350.)
             .filter(|v| (0.0..=1.0).contains(v));
-        let layouts = slot_layouts_with(
-            self.slot_style,
-            self.slot_definitions,
-            slot_count,
-            progress,
-        );
+        let layouts =
+            slot_layouts_with(self.slot_style, self.slot_definitions, slot_count, progress);
         if let Some(background) = self.overlay.slot_background {
             // The backing starts at the leftmost slot, whose classic index
             // is count - 1. Reordering only changes the icon rectangles.
@@ -1261,10 +1320,20 @@ mod tests {
         let mut hud = RaceHud::new(HudStyle::Classic, pack, overlay, Vec::new());
         let layout = DisplayLayout::from_metrics([800, 600], 1., [800., 600.], false);
         let mut frame = |tick, gauge_ratio, gauge_full| {
-            let input = HudInput { gauge_ratio, gauge_full, ..Default::default() };
-            let timing = HudTiming { time_ms: f64::from(tick), ..Default::default() };
+            let input = HudInput {
+                gauge_ratio,
+                gauge_full,
+                ..Default::default()
+            };
+            let timing = HudTiming {
+                time_ms: f64::from(tick),
+                ..Default::default()
+            };
             let presentation = HudPresentation::new(timing, true, Default::default());
-            let dashboard = crate::tachometer::Input { frame_tick_ms: tick, ..Default::default() };
+            let dashboard = crate::tachometer::Input {
+                frame_tick_ms: tick,
+                ..Default::default()
+            };
             let plan = hud
                 .plan_solo_presented(input, &dashboard, &layout, presentation, Default::default())
                 .unwrap();
@@ -1290,7 +1359,10 @@ mod tests {
         let mut hud = RaceHud::new(HudStyle::Modern, pack, overlay, Vec::new());
         let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], false);
         for (rank, glyph) in [(1, "1"), (2, "2"), (1, "1")] {
-            let input = HudInput { rank, ..Default::default() };
+            let input = HudInput {
+                rank,
+                ..Default::default()
+            };
             let plan = hud.plan(&input, &layout).unwrap();
             assert_eq!(find(&plan, 201, AttributeKind::Text), Some(glyph));
             assert_eq!(find(&plan, 202, AttributeKind::Text), Some(glyph));
@@ -1318,7 +1390,10 @@ mod tests {
         let (_, gauge) = mq_speed_text(210.0);
         assert_eq!(find(&plan, 42, AttributeKind::Text), Some(gauge.as_str()));
         assert_eq!(find(&plan, 200, AttributeKind::Visible), Some("true"));
-        assert_eq!(find(&plan, 200, AttributeKind::ControlStartMs), Some("3000"));
+        assert_eq!(
+            find(&plan, 200, AttributeKind::ControlStartMs),
+            Some("3000")
+        );
         assert_eq!(find(&plan, 201, AttributeKind::Text), Some("2"));
         assert_eq!(find(&plan, 202, AttributeKind::Text), Some("2"));
         assert!(plan.request_gauge_full);
