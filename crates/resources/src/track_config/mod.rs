@@ -7,8 +7,8 @@ mod advertisements;
 mod flag_course;
 pub use advertisements::theme_directories as advertisement_theme_directories;
 pub use advertisements::{
-    p2626_advertisement_directories, p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG,
-    P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
+    p2626_advertisement_directories, p3563_advertisement_directories, P2626_ADVERTISEMENT_COMMON,
+    P2626_ADVERTISEMENT_CONFIG, P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
 pub(crate) use flag_course::{
     read_graph as flag_course_from_asset, read_parsed as flag_course_from_track,
@@ -133,7 +133,11 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
     let filename = text(&input["filename"]);
     let root = &input["root"];
     Ok(match operation {
-        "p2626Advertisements" => json!(p2626_advertisement_directories(root, text(&input["theme"]))?),
+        "p2626Advertisements" => json!(p2626_advertisement_directories(
+            root,
+            &input["common"],
+            text(&input["theme"])
+        )?),
         "flagCourse" => json!(flag_course::read(input)?),
         op if op.starts_with("road") => return track_summary::rules(op, input),
         "exactAttribute" => attr(node, name, true)?

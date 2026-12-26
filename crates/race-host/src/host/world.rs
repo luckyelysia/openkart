@@ -43,8 +43,8 @@ use openkart_race_engine::{
 use openkart_resources::scene_settings;
 use openkart_resources::track_config::{
     advertisement_theme_directories, p2626_advertisement_directories,
-    p3563_advertisement_directories, P2626_ADVERTISEMENT_CONFIG, P3563_ADVERTISEMENT_COMMON,
-    P3563_ADVERTISEMENT_GENERAL,
+    p3563_advertisement_directories, P2626_ADVERTISEMENT_COMMON, P2626_ADVERTISEMENT_CONFIG,
+    P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -871,6 +871,59 @@ mod tests {
         let directories =
             track_texture_directories(&mut client, "track_/abyss_R02", "abyss_R02", false)?;
         check_advertisements(&mut client, &directories, "tomb/village")
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_story_tracks_resolve_offline_advertisements() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let mut client = Client::open_with_region(Path::new(&data), crate::Region::Cn)?;
+        assert!(client.is_p2626());
+        for (id, alternate, count) in [
+            ("sword_I01", "village", 1),
+            ("moonhill_I01_sn08", "mine", 5),
+            ("china_R02_sn11", "village", 6),
+        ] {
+            let track = client.read_track(id)?;
+            let directories =
+                track_texture_directories(&mut client, parent(&track.path)?, id, false)?;
+            let scene = ResourceAsset::new("track", &track.bytes).map_err(msg)?;
+            let manifest: SceneManifest =
+                serde_json::from_str(&scene.scene_requirements().map_err(msg)?)
+                    .map_err(|e| e.to_string())?;
+            let names = manifest
+                .textures
+                .into_iter()
+                .filter_map(|binding| binding.name)
+                .filter(|name| name.starts_with("ad_"))
+                .collect::<BTreeSet<_>>();
+            assert_eq!(names.len(), count, "{id}");
+            for name in names {
+                let candidates = scene_texture_candidates(&name, &directories, true);
+                let (path, bytes) = client
+                    .find_first(&candidates)?
+                    .ok_or_else(|| format!("{id} missing {name}"))?;
+                assert_eq!(
+                    path,
+                    format!("zeta_/cn/ppl/ingame/default/{alternate}/{name}.png")
+                );
+                let decoded = decode_texture(&path, &bytes)?;
+                let width = if name.starts_with("ad_board_") {
+                    128
+                } else {
+                    256
+                };
+                assert_eq!((decoded.width, decoded.height), (width, 64));
+                let pixels = &decoded.levels[0].1;
+                assert_eq!(pixels.len(), width as usize * 64 * 4);
+                assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] != 0), "{path}");
+                assert!(
+                    pixels.chunks_exact(4).any(|pixel| pixel != &pixels[..4]),
+                    "{path}"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn check_advertisements(
@@ -3588,6 +3641,13 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
         }
     }
     if client.is_p2626() {
+        let common = client
+            .find_exact(P2626_ADVERTISEMENT_COMMON)?
+            .ok_or_else(|| format!("Missing {P2626_ADVERTISEMENT_COMMON}"))?;
+        if common.source_name != crate::assets::P2626_RACE_PART || common.source_kind != "rho5" {
+            return Err(format!("Unverified {P2626_ADVERTISEMENT_COMMON}"));
+        }
+        let common = openkart_resources::text_archive_xml(&common.bytes)?;
         let source = client
             .find_exact(P2626_ADVERTISEMENT_CONFIG)?
             .ok_or_else(|| format!("Missing {P2626_ADVERTISEMENT_CONFIG}"))?;
@@ -3595,7 +3655,7 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
             return Err(format!("Unverified {P2626_ADVERTISEMENT_CONFIG}"));
         }
         let config = openkart_resources::text_archive_xml(&source.bytes)?;
-        return p2626_advertisement_directories(&config, theme);
+        return p2626_advertisement_directories(&config, &common, theme);
     }
     let base = "zeta_/cn/ppl";
     let paths = [format!("{base}/ppl.bml"), format!("{base}/ppl.xml")];

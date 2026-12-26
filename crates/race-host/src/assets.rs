@@ -7,6 +7,7 @@ use openkart_archive::{
     decode_pack_index, pack_mounts, pack_region, rho5_part_name, PackMount, Rho5Archive, RhoArchive,
 };
 use openkart_resources::parameters::legacy_stock;
+use openkart_resources::track_config::P2626_ADVERTISEMENT_COMMON;
 use openkart_resources::{
     binary_xml, parse_decimal_number, text_archive_xml, text_xml_root, Reader,
 };
@@ -278,6 +279,14 @@ impl ItemTable {
     }
 }
 
+pub(crate) const P2626_RACE_PART: &str = "DataPack1_00000.rho5";
+
+#[derive(Clone)]
+struct P2626RaceFiles {
+    toon: Vec<u8>,
+    common: Vec<u8>,
+}
+
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
     layout: Option<(PackIndex, bool)>,
@@ -294,7 +303,7 @@ pub(crate) struct Client<'a> {
     pub(crate) story_sweep: bool,
     training_kart: Option<String>,
     rho5: Option<Vec<Rho5Container>>,
-    p2626_toon: Option<Vec<u8>>,
+    p2626_race_files: Option<P2626RaceFiles>,
     #[cfg(test)]
     equipment_reads: Option<std::collections::BTreeSet<String>>,
     #[cfg(test)]
@@ -351,7 +360,7 @@ impl<'a> Client<'a> {
             story_sweep: false,
             training_kart: None,
             rho5: None,
-            p2626_toon: None,
+            p2626_race_files: None,
             #[cfg(test)]
             equipment_reads: None,
             #[cfg(test)]
@@ -372,7 +381,7 @@ impl<'a> Client<'a> {
             region_override: self.region_override,
             archives: HashMap::new(),
             rho5: self.rho5.clone(),
-            p2626_toon: self.p2626_toon.clone(),
+            p2626_race_files: self.p2626_race_files.clone(),
             item_tables: self.item_tables.clone(),
             equipment_catalog: self.equipment_catalog.clone(),
             paints: self.paints.clone(),
@@ -393,7 +402,7 @@ impl<'a> Client<'a> {
         self.release_item_tables();
         self.rho5 = None;
         self.layout = None;
-        self.p2626_toon = None;
+        self.p2626_race_files = None;
     }
 
     // Catalog scans can open hundreds of individual RHO files. Only the
@@ -674,15 +683,15 @@ impl<'a> Client<'a> {
                 self.record_equipment_read(path);
                 return Ok(found);
             }
-            let toon = self.p2626_toon(path)?;
+            let member = self.p2626_race_member(path)?;
             #[cfg(test)]
-            if toon.is_some() {
+            if member.is_some() {
                 self.record_equipment_read(path);
             }
-            return Ok(toon.map(|bytes| ExactPackFile {
+            return Ok(member.map(|bytes| ExactPackFile {
                 bytes,
                 source_kind: "rho5",
-                source_name: "DataPack1_00000.rho5".into(),
+                source_name: P2626_RACE_PART.into(),
                 container: "rho5:datapack1".into(),
                 authoritative: false,
             }));
@@ -1002,30 +1011,51 @@ impl<'a> Client<'a> {
         Ok(found.map(|(bytes, _)| bytes))
     }
 
-    // Observed missing race texture in the admitted CN pack. No other member
-    // of this part (including its different item table) gains ownership.
-    fn p2626_toon(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        const PATH: &str = "etc_/toon.png";
-        const PART: &str = "DataPack1_00000.rho5";
-        if !path.eq_ignore_ascii_case(PATH) {
+    // Only these race assets may come from the unlisted part. In particular,
+    // its item table must never override the declared mount.
+    fn p2626_race_member(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        const TOON: &str = "etc_/toon.png";
+        let toon = path.eq_ignore_ascii_case(TOON);
+        if !toon && !path.eq_ignore_ascii_case(P2626_ADVERTISEMENT_COMMON) {
             return Ok(None);
         }
-        if self.p2626_toon.is_none() {
-            let file = self.directory.join(PART);
+        if self.p2626_race_files.is_none() {
+            let file = self.directory.join(P2626_RACE_PART);
             verify_pack_file(
                 &file,
                 "beff3273cfd48b6f94005a3acaa7b90cef5baef6294eae8ba5cf90b85f471368",
-            )?;
+            )
+            .map_err(|e| format!("{path}: {e}"))?;
             let mut archive = Rho5Archive::open(&[file], Some("cn"))?;
-            let bytes = archive.read(PATH)?;
-            if format!("{:x}", Sha256::digest(&bytes))
-                != "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c"
-            {
-                return Err(format!("{PART}: unexpected member digest for {PATH}"));
-            }
-            self.p2626_toon = Some(bytes);
+            let mut read = |member: &str, digest: &str| -> Result<Vec<u8>, String> {
+                let bytes = archive
+                    .read(member)
+                    .map_err(|e| format!("{P2626_RACE_PART}: {member}: {e}"))?;
+                if format!("{:x}", Sha256::digest(&bytes)) != digest {
+                    return Err(format!(
+                        "{P2626_RACE_PART}: unexpected member digest for {member}"
+                    ));
+                }
+                Ok(bytes)
+            };
+            self.p2626_race_files = Some(P2626RaceFiles {
+                toon: read(
+                    TOON,
+                    "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c",
+                )?,
+                common: read(
+                    P2626_ADVERTISEMENT_COMMON,
+                    "3b563f3996a8fbf6acb90889a2c186c5cdd2932ad407e9be3340470c45708061",
+                )?,
+            });
         }
-        Ok(self.p2626_toon.clone())
+        Ok(self.p2626_race_files.as_ref().map(|files| {
+            if toon {
+                files.toon.clone()
+            } else {
+                files.common.clone()
+            }
+        }))
     }
 
     fn find_in_rho5_with_provenance(
@@ -1033,7 +1063,7 @@ impl<'a> Client<'a> {
         path: &str,
     ) -> Result<Option<(Vec<u8>, bool)>, String> {
         if self.is_p2626() {
-            return Ok(self.p2626_toon(path)?.map(|bytes| (bytes, false)));
+            return Ok(self.p2626_race_member(path)?.map(|bytes| (bytes, false)));
         }
         let Some(archives) = self.rho5.as_mut() else {
             return Ok(None);
@@ -2037,7 +2067,10 @@ mod tests {
         let mut client = Client::open_race(pack.0.clone(), Region::Cn).unwrap();
         let mounts = client.mounts().unwrap();
         client.rho5 = Some(Vec::new());
-        client.p2626_toon = Some(vec![0]);
+        client.p2626_race_files = Some(P2626RaceFiles {
+            toon: vec![0],
+            common: vec![1],
+        });
         let mut selection = crate::RacePack {
             records: crate::Records::Disabled,
             directory: Some(pack.0.clone()),
@@ -2077,7 +2110,7 @@ mod tests {
         assert!(client.item_tables.is_empty());
         assert!(Arc::ptr_eq(&mounts, &client.mounts().unwrap()));
         assert_eq!(client.region(), "cn");
-        assert!(client.rho5.is_none() && client.p2626_toon.is_none());
+        assert!(client.rho5.is_none() && client.p2626_race_files.is_none());
         assert!(Client::open_race(pack.0.clone(), Region::Cn).is_err());
 
         fs::write(index_path, wire).unwrap();
@@ -2128,6 +2161,19 @@ mod tests {
             client.find("etc_/itemTable.kml").unwrap().unwrap(),
             table.bytes
         );
+        assert!(client
+            .p2626_race_member("etc_/itemTable.kml")
+            .unwrap()
+            .is_none());
+        let common = client.find_exact("etc_/ppl.xml").unwrap().unwrap();
+        assert_eq!(common.source_name, "DataPack1_00000.rho5");
+        assert!(!common.authoritative);
+        assert_eq!(
+            text_archive_xml(&common.bytes).unwrap()["name"],
+            "pplCommon"
+        );
+        assert_eq!(client.find("etc_/ppl.xml").unwrap().unwrap(), common.bytes);
+        assert!(client.find("etc/ppl.xml").unwrap().is_none());
         let toon = client.find_exact("etc_/toon.png").unwrap().unwrap();
         assert_eq!(toon.source_name, "DataPack1_00000.rho5");
         assert!(!toon.authoritative);
@@ -2144,6 +2190,28 @@ mod tests {
             .modern_layout()
             .unwrap_err()
             .contains("mixes classic and modern"));
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_rejects_missing_or_wrong_advertisement_part() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let index = dir.path().join("aaa.pk");
+        fs::copy(Path::new(&data).join("aaa.pk"), &index).map_err(|e| e.to_string())?;
+        let mut client = Client::open(dir.path())?;
+        assert!(client.is_p2626());
+        let missing = client
+            .p2626_race_member(P2626_ADVERTISEMENT_COMMON)
+            .unwrap_err();
+        assert!(missing.contains("etc_/ppl.xml") && missing.contains(P2626_RACE_PART));
+        fs::copy(index, dir.path().join(P2626_RACE_PART)).map_err(|e| e.to_string())?;
+        let wrong = client
+            .p2626_race_member(P2626_ADVERTISEMENT_COMMON)
+            .unwrap_err();
+        assert!(wrong.contains("unexpected archive digest"));
+        assert!(client.p2626_race_files.is_none());
+        Ok(())
     }
 
     #[test]

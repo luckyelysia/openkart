@@ -3,6 +3,7 @@ use super::{attr, boolean, list, text, Result, Value};
 const PPL_ROOT: &str = "zeta_/cn/ppl";
 pub const P2626_ADVERTISEMENT_CONFIG: &str = "zeta_/cn/ppl/ppl.xml";
 pub const P3563_ADVERTISEMENT_GENERAL: &str = "zeta_/cn/ppl/ppl.bml";
+pub const P2626_ADVERTISEMENT_COMMON: &str = "etc_/ppl.xml";
 pub const P3563_ADVERTISEMENT_COMMON: &str = "etc_/ppl.xml";
 
 fn segment(value: &str) -> Result<&str> {
@@ -33,8 +34,15 @@ fn ingame_group(config: &Value) -> Result<&Value> {
 /// Offline selection for the admitted P2626 CN archive. Its default assets
 /// use their own canonical prefix. The shipped world row can stand in for an
 /// omitted default row: their entire archived in-game asset trees are equal.
-pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Vec<String>> {
-    let ingame = ingame_group(config)?;
+pub fn p2626_advertisement_directories(
+    general: &Value,
+    common: &Value,
+    theme: &str,
+) -> Result<Vec<String>> {
+    if common["name"] != "pplCommon" {
+        return Err("Expected pplCommon advertisement configuration".into());
+    }
+    let ingame = ingame_group(general)?;
     let mut default = None;
     let mut world = None;
     for entry in list(&ingame["children"]) {
@@ -50,7 +58,8 @@ pub fn p2626_advertisement_directories(config: &Value, theme: &str) -> Result<Ve
     if default.or(world) != Some(true) {
         return Err("Missing enabled offline advertisement row".into());
     }
-    theme_directories(config, "default", theme)
+    // The common table is registered first, then the regional table.
+    campaign_directories(&[common, general], "default", theme)
 }
 
 /// P3563 selects the single authored in-game campaign and reads the theme
@@ -76,13 +85,18 @@ pub fn p3563_advertisement_directories(
 /// Resolve a selected campaign's texture directories in authored priority
 /// order. A reverse substitution is valid only for a mirrored pair.
 pub fn theme_directories(config: &Value, folder: &str, theme: &str) -> Result<Vec<String>> {
+    campaign_directories(&[config], folder, theme)
+}
+
+fn campaign_directories(configs: &[&Value], folder: &str, theme: &str) -> Result<Vec<String>> {
     let mount = format!("{PPL_ROOT}/ingame/{}", segment(folder)?);
     let theme = segment(theme)?;
     let mut directories = vec![format!("{mount}/{theme}")];
-    if let Some(alternates) = list(&config["children"])
-        .iter()
-        .find(|row| text(&row["name"]) == "altTheme")
-    {
+    for alternates in configs.iter().filter_map(|config| {
+        list(&config["children"])
+            .iter()
+            .find(|row| text(&row["name"]) == "altTheme")
+    }) {
         for row in list(&alternates["children"]) {
             let original = attr(row, "orgTheme", true)?;
             let alternate = attr(row, "altTheme", true)?;
@@ -95,7 +109,7 @@ pub fn theme_directories(config: &Value, folder: &str, theme: &str) -> Result<Ve
             };
             if let Some(other) = other.filter(|other| *other != theme) {
                 directories.push(format!("{mount}/{}", segment(other)?));
-                break;
+                return Ok(directories);
             }
         }
     }
@@ -169,6 +183,7 @@ mod tests {
 
     #[test]
     fn p2626_offline_path_uses_default_prefix_and_preserves_theme_priority() {
+        let common = node("pplCommon", &[], vec![]);
         let config = node(
             "pplGeneral",
             &[],
@@ -190,21 +205,22 @@ mod tests {
             ],
         );
         assert_eq!(
-            p2626_advertisement_directories(&config, "village").unwrap(),
+            p2626_advertisement_directories(&config, &common, "village").unwrap(),
             [
                 "zeta_/cn/ppl/ingame/default/village",
                 "zeta_/cn/ppl/ingame/default/village2",
             ]
         );
         assert_eq!(
-            p2626_advertisement_directories(&config, "village2").unwrap()[1],
+            p2626_advertisement_directories(&config, &common, "village2").unwrap()[1],
             "zeta_/cn/ppl/ingame/default/village"
         );
-        assert!(p2626_advertisement_directories(&config, "../village").is_err());
+        assert!(p2626_advertisement_directories(&config, &common, "../village").is_err());
     }
 
     #[test]
     fn p2626_offline_path_rejects_missing_disabled_and_conflicting_rows() {
+        let common = node("pplCommon", &[], vec![]);
         for group_rows in [
             vec![],
             vec![group(&[("village", "true")])],
@@ -214,15 +230,56 @@ mod tests {
         ] {
             assert!(p2626_advertisement_directories(
                 &node("pplGeneral", &[], group_rows),
+                &common,
                 "village"
             )
             .is_err());
         }
         assert!(p2626_advertisement_directories(
             &node("pplGeneral", &[], vec![group(&[("default", "true")])]),
+            &common,
             "village",
         )
         .is_ok());
+    }
+
+    #[test]
+    fn p2626_uses_common_substitutions_before_regional_ones() {
+        let mapping = |alternate| {
+            node(
+                "altTheme",
+                &[],
+                vec![node(
+                    "theme",
+                    &[("orgTheme", "sword"), ("altTheme", alternate)],
+                    vec![],
+                )],
+            )
+        };
+        let general = node(
+            "pplGeneral",
+            &[],
+            vec![group(&[("world", "true")]), mapping("forest")],
+        );
+        let common = node("pplCommon", &[], vec![mapping("village")]);
+        assert_eq!(
+            p2626_advertisement_directories(&general, &common, "sword").unwrap(),
+            [
+                "zeta_/cn/ppl/ingame/default/sword",
+                "zeta_/cn/ppl/ingame/default/village"
+            ]
+        );
+        assert_eq!(
+            p2626_advertisement_directories(&general, &common, "village").unwrap(),
+            ["zeta_/cn/ppl/ingame/default/village"]
+        );
+        for invalid in [
+            Value::Null,
+            general.clone(),
+            node("pplCommon", &[], vec![mapping("../mine")]),
+        ] {
+            assert!(p2626_advertisement_directories(&general, &invalid, "sword").is_err());
+        }
     }
 
     #[test]
