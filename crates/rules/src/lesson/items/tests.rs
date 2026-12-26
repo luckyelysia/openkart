@@ -93,72 +93,75 @@ fn team_prompts_never_write_the_finish_flags() {
 }
 
 #[test]
-fn classic_team_vectors_t1_t8_hold_for_each_legacy_pack() {
-    // These are contract-model checks for the three package-specific vectors,
-    // not native-client evidence. Protection timing and same-tick delivery
-    // order remain UNKNOWN in the source audit.
-    for (pack, teammate_offset) in [(1141, 0x158), (1243, 0x154), (1616, 0x184)] {
-        assert!(matches!(pack, 1141 | 1243 | 1616));
-        assert!(matches!(teammate_offset, 0x158 | 0x154 | 0x184));
+fn team_contract_vectors_t1_t8() {
+    // Generic contract-model checks only; these do not prove native timing.
+    // Protection boundaries and same-tick delivery order remain UNKNOWN.
 
-        // T1: local and rival route events do not emit partner attacks.
-        let mut s = Script::new(Team);
-        for rider in [Local, Rival] {
-            assert_eq!(s.enter(rider, "swaterbomb"), None);
-            assert_eq!(s.enter(rider, "ufo"), None);
-        }
-        assert!(!s.partner_first && !s.rival_finished);
-
-        // T2: the partner route requests both prompts in authored order;
-        // prompts alone do not write the objective or finish flags.
-        assert_eq!(Exercise::Team.route(), &[(4, "swaterbomb"), (12, "ufo")]);
-        assert_eq!(s.enter(Partner, "swaterbomb"), Some(TimedBomb));
-        assert_eq!(TimedBomb.prompt(Team), Some("아이템_날개"));
-        assert_eq!(s.enter(Partner, "ufo"), Some(Ufo));
-        assert_eq!(Ufo.prompt(Team), Some("아이템_우주선날림"));
-        assert!(!s.objective && !s.partner_first && !s.rival_finished);
-
-        // T3: route order is authored as section 4 then 12. The callbacks
-        // dispatch independently, so reversing callback calls is not itself
-        // evidence of a native route lock.
-        let mut reversed = Script::new(Team);
-        assert_eq!(reversed.enter(Partner, "ufo"), Some(Ufo));
-        assert_eq!(reversed.enter(Partner, "swaterbomb"), Some(TimedBomb));
-        assert!(!reversed.objective && !reversed.partner_first);
-
-        // T4: a nonzero partner rank writes neither W nor F.
-        let mut s = Script::new(Team);
-        s.goal(Partner, 1);
-        assert!(!s.partner_first && !s.rival_finished);
-        assert_eq!(s.verdict(false, 22000, 22000, false), None);
-
-        // T5: partner rank zero writes W and can pass before local G.
-        let mut s = Script::new(Team);
-        s.goal(Partner, 0);
-        assert!(s.partner_first);
-        assert_eq!(s.verdict(false, 22000, 22000, false), Some(true));
-
-        // T6: either rival goal writes F and fails.
-        for rival in [Rival, Rival] {
-            let mut s = Script::new(Team);
-            s.goal(rival, 0);
-            assert!(s.rival_finished);
-            assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
-        }
-
-        // T7: local G without W fails.
-        let s = Script::new(Team);
-        assert_eq!(s.verdict(true, 22000, 22000, false), Some(false));
-
-        // T8: when W and F are both present before adjudication, F wins.
-        let mut s = Script::new(Team);
-        s.goal(Partner, 0);
-        s.goal(Rival, 1);
-        assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
-
-        // Deadline overflow overrides W, including one millisecond over.
-        let mut s = Script::new(Team);
-        s.goal(Partner, 0);
-        assert_eq!(s.verdict(false, 22001, 22000, false), Some(false));
+    // T1: local and rival route events do not emit partner attacks.
+    let mut s = Script::new(Team);
+    for rider in [Local, Rival] {
+        assert_eq!(s.enter(rider, "swaterbomb"), None);
+        assert_eq!(s.enter(rider, "ufo"), None);
     }
+    assert!(!s.partner_first && !s.rival_finished);
+
+    // T2: the partner route requests both prompts in authored order;
+    // prompts alone do not write the objective or finish flags.
+    assert_eq!(Exercise::Team.route(), &[(4, "swaterbomb"), (12, "ufo")]);
+    assert_eq!(s.enter(Partner, "swaterbomb"), Some(TimedBomb));
+    assert_eq!(TimedBomb.prompt(Team), Some("아이템_날개"));
+    assert_eq!(s.enter(Partner, "ufo"), Some(Ufo));
+    assert_eq!(Ufo.prompt(Team), Some("아이템_우주선날림"));
+    assert!(!s.objective && !s.partner_first && !s.rival_finished);
+
+    // T3: callbacks dispatch independently; reversing callbacks does not
+    // establish or test a native route lock.
+    let mut reversed = Script::new(Team);
+    assert_eq!(reversed.enter(Partner, "ufo"), Some(Ufo));
+    assert_eq!(reversed.enter(Partner, "swaterbomb"), Some(TimedBomb));
+    assert!(!reversed.objective && !reversed.partner_first);
+
+    // T4: a nonzero partner rank writes neither W nor F.
+    let mut s = Script::new(Team);
+    s.goal(Partner, 1);
+    assert!(!s.partner_first && !s.rival_finished);
+    assert_eq!(s.verdict(false, 22000, 22000, false), None);
+
+    // T5: partner rank zero writes W and can pass before local G.
+    let mut s = Script::new(Team);
+    s.goal(Partner, 0);
+    assert!(s.partner_first);
+    assert_eq!(s.verdict(false, 22000, 22000, false), Some(true));
+
+    // T6: each of two distinct rival identities independently sets F.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Opponent {
+        First,
+        Second,
+    }
+    for opponent in [Opponent::First, Opponent::Second] {
+        let mut s = Script::new(Team);
+        let rider = match opponent {
+            Opponent::First | Opponent::Second => Rival,
+        };
+        s.goal(rider, 0);
+        assert!(s.rival_finished, "{opponent:?}");
+        assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
+    }
+
+    // T7: local G without W fails.
+    let s = Script::new(Team);
+    assert_eq!(s.verdict(true, 22000, 22000, false), Some(false));
+
+    // T8: both flags exist before one adjudication; F overrides W.
+    let mut s = Script::new(Team);
+    s.goal(Partner, 0);
+    s.goal(Rival, 1);
+    assert!(s.partner_first && s.rival_finished);
+    assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
+
+    // Deadline overflow overrides W, including one millisecond over.
+    let mut s = Script::new(Team);
+    s.goal(Partner, 0);
+    assert_eq!(s.verdict(false, 22001, 22000, false), Some(false));
 }

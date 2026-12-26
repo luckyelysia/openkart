@@ -255,12 +255,11 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                             assert!(frame.driver.continuous_distance > 100.);
                             assert_eq!(f.stats.used, 0);
                         }
-                        assert!(
-                            f.actors
-                                .iter()
-                                .skip(usize::from(step != 22))
-                                .any(|a| a.route.lap > 1.)
-                        );
+                        assert!(f
+                            .actors
+                            .iter()
+                            .skip(usize::from(step != 22))
+                            .any(|a| a.route.lap > 1.));
                     } else if step != 22 {
                         assert!(f.actors[0].route.lap > 1.);
                     }
