@@ -2,6 +2,23 @@
 use super::*;
 use std::collections::BTreeMap;
 
+fn redact_data_paths(output: &str) -> String {
+    let mut redacted = String::with_capacity(output.len());
+    let mut rest = output;
+    while let Some(data) = rest.find("/Data/") {
+        let path_start = rest[..data]
+            .rfind(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '"' | '\'' | '(' | '[' | '{' | ',')
+            })
+            .map_or(0, |boundary| boundary + 1);
+        redacted.push_str(&rest[..path_start]);
+        redacted.push_str("<Data>/");
+        rest = &rest[data + "/Data/".len()..];
+    }
+    redacted.push_str(rest);
+    redacted
+}
+
 pub fn audit(data: &Path, region: Region) -> Result<Value, String> {
     let (mut pack, catalog) = RacePack::discover(data, region, &mut |_| {})?;
     let c = pack.prepared.as_mut().ok_or("missing pack")?;
@@ -193,13 +210,12 @@ mod tests {
             let candidate = track
                 .strip_suffix("_crz")
                 .map(|folder| admission::check_track(c, &format!("{folder}:track_crz")));
-            println!(
-                "RESOURCE {}",
-                json!({
-                    "key": key, "track": track, "laps": laps, "ai": difficulty,
-                    "seats": seats, "route": check, "candidate": candidate, "items": item_media,
-                })
-            );
+            let resource = json!({
+                "key": key, "track": track, "laps": laps, "ai": difficulty,
+                "seats": seats, "route": check, "candidate": candidate, "items": item_media,
+            })
+            .to_string();
+            println!("RESOURCE {}", redact_data_paths(&resource));
             item_media?;
             let geometry = if let Some(variant) = candidate {
                 variants += 1;
@@ -251,5 +267,21 @@ mod tests {
             Some("story level missing")
         );
         Ok(())
+    }
+
+    #[test]
+    fn resource_output_redacts_absolute_data_paths_and_keeps_diagnostics() {
+        let raw = json!({
+            "key": "chapter_item:7:0",
+            "track": "pirate_R02",
+            "route": "missing track asset \"/Users/test/client/Data/track/pirate_R02/course.1s\""
+        })
+        .to_string();
+        let redacted = redact_data_paths(&raw);
+        assert!(!redacted.contains("/Users/test/client/Data"));
+        assert!(redacted.contains("chapter_item:7:0"));
+        assert!(redacted.contains("pirate_R02"));
+        assert!(redacted.contains("missing track asset"));
+        assert!(redacted.contains("<Data>/track/pirate_R02/course.1s"));
     }
 }
