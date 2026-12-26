@@ -36,7 +36,13 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Arc;
 
-fn track_asset(track: &str) -> String {
+fn track_asset(track: &str, p2626: bool) -> String {
+    if let Some(base) = track
+        .strip_suffix("_crz")
+        .filter(|base| p2626 && crate::assets::p2626_crazy_course(base))
+    {
+        return format!("{base}:track_crz");
+    }
     match track.strip_suffix("_rvs") {
         Some(base) => format!("{base}:track_rvs"),
         None => track.to_string(),
@@ -920,7 +926,7 @@ impl RacePack {
             report,
             items,
             fleet,
-            track: track_asset(&track),
+            track: track_asset(&track, c.is_p2626()),
             track_issue: None,
             laps,
             kart: fixed("isFixedKart", "fixedKartId")?,

@@ -80,13 +80,22 @@ pub(super) fn check_track(c: &mut Client<'_>, track: &str) -> Result<Value, Stri
     let g = openkart_resources::parse_track(&read.bytes)?;
     let f =
         openkart_resources::track_admission::runtime_features_for_track(&g, "time-attack", root)?;
-    let blocks = f["admissionLedger"]["records"]
+    let mut blocks = f["admissionLedger"]["records"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|r| r["decision"] == "block" && !devil::handles(track, r))
         .map(|r| r["reason"].as_str().unwrap_or("blocked"))
         .collect::<std::collections::BTreeSet<_>>();
+    // The variant's own geometry and item placements are readable. That
+    // alone does not establish its race mechanics or AI route.
+    if c.is_p2626()
+        && track
+            .strip_suffix(":track_crz")
+            .is_some_and(crate::assets::p2626_crazy_course)
+    {
+        blocks.insert("crazy course race mechanics are unsupported");
+    }
     let cubes = openkart_resources::track_admission::story_cubes(&g)?.len();
     let mut z = zone::Zone::default();
     Ok(
@@ -173,6 +182,7 @@ impl Checks {
     ) -> Result<Vec<Value>, String> {
         let c = pack.prepared.as_mut().ok_or("missing pack")?;
         let base = format!("{}/{}", root(c), token(ch)?);
+        let p2626 = c.is_p2626();
         let steps = document(c, &format!("{base}/scenarioSteps.bml"))?;
         let mut menu = Vec::new();
         for step in rows(&steps, "Step") {
@@ -207,7 +217,7 @@ impl Checks {
                         }
                     };
                     if let Some(track) = v["track"].as_str() {
-                        let asset = track_asset(track);
+                        let asset = track_asset(track, p2626);
                         self.tracks
                             .entry(asset.clone())
                             .or_insert_with(|| catalog.resolve(AssetKind::Track, &asset).is_ok());

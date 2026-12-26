@@ -72,6 +72,8 @@ pub struct DriverActorOptions {
     pub character_scale: f64,
     pub reverse: bool,
     pub hide_character: bool,
+    /// Disable only the assembled rider root, independently of the kart's mount.
+    pub disable_character_root: bool,
     pub wheel_fixed: bool,
     pub ignore_wheel_steer: bool,
     pub ext_wheel_type: u32,
@@ -93,6 +95,7 @@ impl Default for DriverActorOptions {
             character_scale: 1.0,
             reverse: false,
             hide_character: false,
+            disable_character_root: false,
             wheel_fixed: false,
             ignore_wheel_steer: false,
             ext_wheel_type: 0,

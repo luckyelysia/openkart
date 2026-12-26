@@ -150,6 +150,128 @@ mod tests {
         Ok(path)
     }
 
+    #[test]
+    fn crazy_course_selection_is_pack_and_folder_specific() {
+        assert_eq!(
+            track_asset("factory_I04_crz", true),
+            "factory_I04:track_crz"
+        );
+        assert_eq!(track_asset("factory_I04_crz", false), "factory_I04_crz");
+        assert_eq!(track_asset("factory_I04", true), "factory_I04");
+        assert_eq!(track_asset("forest_I07_crz", true), "forest_I07_crz");
+        assert_eq!(
+            track_asset("factory_I04_rvs", true),
+            "factory_I04:track_rvs"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn story_p2626_crazy_courses() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let mut c = Client::open_with_region(Path::new(&data), Region::Cn)?;
+        assert!(c.is_p2626());
+        for (base, regular, crazy) in [
+            ("factory_I04", 51, 66),
+            ("world_I03", 41, 75),
+            ("gold_I03", 37, 66),
+            ("ice_I03", 41, 52),
+        ] {
+            let route = track_asset(&format!("{base}_crz"), c.is_p2626());
+            let normal = c.read_track(base)?;
+            let variant = c.read_track(&route)?;
+            assert_eq!(normal.path, format!("track_/{base}/track.1s"));
+            assert_eq!(variant.path, format!("track_/{base}/track_crz.1s"));
+            let cubes = |bytes: &[u8]| {
+                openkart_resources::track_admission::story_cubes(&openkart_resources::parse_track(
+                    bytes,
+                )?)
+            };
+            let normal = cubes(&normal.bytes)?;
+            let variant = cubes(&variant.bytes)?;
+            assert_eq!((normal.len(), variant.len()), (regular, crazy), "{base}");
+            assert!(variant.iter().all(|p| !normal.contains(p)), "{base}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn story_p2626_invisible_driver_assembly() -> Result<(), String> {
+        use crate::{Race, RaceEquipmentSelection, RaceOptions};
+        use openkart_race_engine::{resources::ResourceAsset, HeadlessRaceHost};
+
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let mut snapshots = Vec::new();
+        for (id, name) in [(1, "bazzi"), (84, "invisible")] {
+            let (pack, catalog) = RacePack::discover(Path::new(&data), Region::Cn, &mut |_| {})?;
+            let actor = catalog.resolve_item(AssetKind::Character, &EquipmentItem::Id(id))?;
+            assert_eq!(actor, name);
+            let kart = catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(873))?;
+            let race = Race::load_from_pack(
+                pack.for_story_sweep(),
+                "transFormer_I01",
+                &kart,
+                &actor,
+                RaceOptions::new(2),
+                Some(RaceEquipmentSelection {
+                    character_id: Some(EquipmentItem::Id(id)),
+                    ..Default::default()
+                }),
+                None,
+                &mut |_| {},
+            )?;
+            assert_eq!(race.loadout.rider.character, Some(id));
+            let v = race.legacy()?.visuals.as_ref().ok_or("missing visuals")?;
+            assert_eq!(v.character_root, "character_/bazzi");
+            let mut client = Client::open_with_region(Path::new(&data), Region::Cn)?;
+            let boot = race.bootstrap(
+                &mut HeadlessRaceHost::new(),
+                &mut client,
+                v,
+                0,
+                true,
+                None,
+                &mut [],
+            )?;
+            let mut options = v.driver_options(&boot.driver_options);
+            let (clips, motions, award, _) = openkart_race_hud::character_motion::bind_character(
+                &v.character_root,
+                options.character_animation_type,
+                |path| {
+                    client
+                        .find(path)?
+                        .map(|bytes| {
+                            ResourceAsset::new("characterAnimation", &bytes)
+                                .map_err(|e| e.to_string())
+                        })
+                        .transpose()
+                },
+            )?;
+            options.award_motions = award;
+            let asset = |a: &crate::VisualAsset| {
+                ResourceAsset::from_shared_graph(a.graph.clone(), a.len).map_err(|e| e.to_string())
+            };
+            let mut snapshot = openkart_race_engine::driver_assembly_snapshot(
+                &asset(&v.kart)?,
+                &asset(&v.character)?,
+                &clips.iter().collect::<Vec<_>>(),
+                &motions,
+                &options,
+                None,
+                None,
+            )
+            .map_err(|e| e.to_string())?;
+            assert_eq!(snapshot["riderMountVisible"], true);
+            assert_eq!(snapshot["riderRootVisible"].take(), id == 1);
+            assert_eq!(snapshot["models"][1]["nodes"].as_array().unwrap().len(), 16);
+            snapshots.push(snapshot);
+        }
+        assert_eq!(snapshots[0], snapshots[1]);
+        Ok(())
+    }
+
     fn id(node: &Value, key: &str) -> Result<u16, String> {
         required(node, key)?
             .parse()
@@ -224,13 +346,12 @@ mod tests {
                     assert!(error.starts_with("no kart asset matched"), "{key}: {error}");
                     missing_kart = true;
                 }
-                if driver == 84 {
+                assert!(character_model.is_ok(), "{key}: {character_model:?}");
+                if matches!(driver, 1 | 84) {
                     assert_eq!(
-                        character_model.as_ref().unwrap_err(),
-                        r#"no character asset matched "invisible""#
+                        character_model.as_deref().unwrap(),
+                        "character_/bazzi/model.1s"
                     );
-                } else {
-                    assert!(character_model.is_ok(), "{key}: {character_model:?}");
                 }
                 seats.push(json!({
                     "kart": vehicle, "character": driver,
@@ -249,16 +370,12 @@ mod tests {
                     Err("missing cube model".to_owned())
                 }
             });
-            let route = track_asset(track);
+            let route = track_asset(track, c.is_p2626());
             let check = admission::check_track(c, &route);
-            let candidate = track
-                .strip_suffix("_crz")
-                .map(|folder| admission::check_track(c, &format!("{folder}:track_crz")));
             let resource = json!({
                 "key": key, "track": track, "laps": laps, "ai": difficulty,
                 "seats": seats,
                 "route": redact_result(&check, &roots),
-                "candidate": candidate.as_ref().map(|result| redact_result(result, &roots)),
                 "items": redact_result(&item_media, &roots),
             })
             .to_string();
@@ -276,10 +393,19 @@ mod tests {
             resource_output.push('\n');
             println!("RESOURCE {resource}");
             item_media?;
-            let geometry = if let Some(variant) = candidate {
+            let geometry = if let Some(base) = track.strip_suffix("_crz") {
                 variants += 1;
-                assert!(check.is_err());
-                variant?
+                assert_eq!(route, format!("{base}:track_crz"));
+                let expected = match number {
+                    9 => ("factory_I04", 66),
+                    11 => ("world_I03", 75),
+                    15 => ("gold_I03", 66),
+                    17 => ("ice_I03", 52),
+                    _ => panic!("unexpected crazy course {key}"),
+                };
+                let geometry = check?;
+                assert_eq!((base, geometry["cubes"].as_u64().unwrap()), expected);
+                geometry
             } else if let Err(error) = &check {
                 assert!(
                     error.starts_with("missing track asset")
@@ -292,7 +418,14 @@ mod tests {
             } else {
                 check?
             };
-            assert_eq!(geometry["blocks"], json!([]));
+            if route.ends_with(":track_crz") {
+                assert_eq!(
+                    geometry["blocks"],
+                    json!(["crazy course race mechanics are unsupported"])
+                );
+            } else {
+                assert_eq!(geometry["blocks"], json!([]));
+            }
             assert!(geometry["cubes"].as_u64().unwrap() > 0);
             if number == 30 {
                 assert_eq!(
@@ -309,7 +442,7 @@ mod tests {
         }
         assert_eq!(keys.len(), 30);
         assert_eq!(resource_output.lines().count(), 30);
-        assert_eq!(resource_output.matches(".1s").count(), 436);
+        assert_eq!(resource_output.matches(".1s").count(), 457);
         assert_eq!((missing_karts, missing_routes, variants), (16, 4, 4));
         let wrong = c.read_track("forest_I07:track_nonexistent").err();
         assert_eq!(

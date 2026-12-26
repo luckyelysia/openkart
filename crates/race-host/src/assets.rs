@@ -32,6 +32,10 @@ const PARAMETER_FILES: [&str; 8] = [
     "param.xml",
 ];
 
+pub(crate) fn p2626_crazy_course(base: &str) -> bool {
+    matches!(base, "factory_I04" | "world_I03" | "gold_I03" | "ice_I03")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KartLinkedCharacter {
     pub name: String,
@@ -803,6 +807,29 @@ impl<'a> Client<'a> {
 
     pub(crate) fn read_track(&mut self, id: &str) -> Result<AssetRead, String> {
         if let Some((id, variant)) = id.split_once(':') {
+            if self.is_p2626() && variant == "track_crz" && p2626_crazy_course(id) {
+                let table = document(self, "track_/common/track@zz.bml")?;
+                if !rows(&table, "track").any(|r| table_attr(r, "id") == Some(id))
+                    || !rows(&table, "track_crz").any(|r| table_attr(r, "refId") == Some(id))
+                {
+                    return Err(format!("unregistered track variant {id}:{variant}"));
+                }
+                let path = format!("track_/{id}/track_crz.1s");
+                let file = self
+                    .find_exact(&path)?
+                    .ok_or_else(|| format!("Missing authored track variant {id}:{variant}"))?;
+                if !file
+                    .source_name
+                    .eq_ignore_ascii_case(&format!("track_{id}.rho"))
+                {
+                    return Err(format!("wrong archive for {path}: {}", file.source_name));
+                }
+                return Ok(AssetRead {
+                    path,
+                    bytes: file.bytes,
+                    absence_authoritative: file.authoritative,
+                });
+            }
             let candidates = AssetKind::Track
                 .roots()
                 .iter()
@@ -856,7 +883,25 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn read_character(&mut self, id: &str) -> Result<(String, Vec<u8>), String> {
+        if self.is_p2626() && id.eq_ignore_ascii_case("invisible") {
+            // This character owns only its parameter file. Keep the item identity
+            // separate from the directory supplying the model, textures and clips.
+            let parameter = "character_/invisible/parameter.bml";
+            let root = document(self, parameter)?;
+            let folder = table_attr(&root, "addModelFolder")
+                .filter(|&folder| root["name"] == "Character" && folder == "bazzi")
+                .ok_or_else(|| format!("{parameter}: invalid shared character folder"))?;
+            let path = format!("character_/{folder}/model.1s");
+            let model = self
+                .find_exact(&path)?
+                .ok_or_else(|| format!("missing shared character model {path}"))?;
+            return Ok((path, model.bytes));
+        }
         self.read_asset(AssetKind::Character, id)
+    }
+
+    pub(crate) fn disable_character_root(&self, id: Option<u16>) -> bool {
+        self.is_p2626() && id == Some(84)
     }
 
     pub(crate) fn find_parameter(
@@ -1076,9 +1121,13 @@ impl<'a> Client<'a> {
             .iter()
             .map(|root| format!("{root}/{id}"))
             .collect::<Vec<_>>();
+        let ordinary = kind == AssetKind::Track && self.is_p2626() && p2626_crazy_course(id);
         let matches = |dir: &str, path: &str| {
-            mount_relative(dir, path)
-                .is_some_and(|file| !file.contains('/') && asset_file_name_matches(kind, file))
+            mount_relative(dir, path).is_some_and(|file| {
+                !file.contains('/')
+                    && !(ordinary && file.eq_ignore_ascii_case("track_crz.1s"))
+                    && asset_file_name_matches(kind, file)
+            })
         };
         let mounts = self.mounts()?;
         for dir in &dirs {
@@ -1197,6 +1246,24 @@ impl<'a> Client<'a> {
             }
         }
         drop(add);
+        if kind == AssetKind::Character
+            && self.is_p2626()
+            && matches("invisible")
+            && !seen.contains("invisible")
+        {
+            // As with shared karts, an unavailable alias must not remove the
+            // ordinary entries from the catalog. Loading it still fails hard.
+            let model = self
+                .read_character("invisible")
+                .and_then(|(_, bytes)| openkart_resources::parse_model(&bytes, "model"));
+            if model.is_ok_and(|g| {
+                g.root_id()
+                    .and_then(|id| g.model_node_view(id))
+                    .is_some_and(|node| node.class() == "ReCharacter")
+            }) {
+                ids.push("invisible".into());
+            }
+        }
         if kind == AssetKind::Kart && !qualified && (exact.is_none() || ids.is_empty()) {
             let mut validated = HashMap::new();
             for table in crate::discovery::item_table_roots(self) {
@@ -1752,6 +1819,61 @@ fn format_missing_asset_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn p2626_missing_shared_character_and_crazy_member_fail_closed() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let mut c = Client::open_with_region(Path::new(&data), Region::Cn)?;
+        assert!(c.is_p2626());
+        // Keep a valid ordinary track in the requested directory but remove
+        // its variant, and leave the character parameter without its model.
+        let mut mounts = c.mounts()?.to_vec();
+        mounts.retain(|m| {
+            !matches!(
+                m.mount_path.as_str(),
+                "character_/bazzi" | "track_/factory_I04"
+            )
+        });
+        let mut ordinary = mounts
+            .iter()
+            .find(|m| m.mount_path == "track_/transFormer_I01")
+            .ok_or("missing ordinary track")?
+            .clone();
+        ordinary.mount_path = "track_/factory_I04".into();
+        mounts.push(ordinary);
+        c.declared_mounts = Ok(Arc::new(MountIndex::new(mounts.into())));
+        assert_eq!(
+            c.read_character("invisible").unwrap_err(),
+            "missing shared character model character_/bazzi/model.1s"
+        );
+        assert!(c.read_character("dao").is_ok());
+        let characters = c.available_ids(AssetKind::Character)?;
+        assert!(characters.iter().any(|s| s == "dao"));
+        assert!(!characters.iter().any(|s| s == "invisible"));
+        assert_eq!(
+            c.read_track("factory_I04")?.path,
+            "track_/factory_I04/track.1s"
+        );
+        assert_eq!(
+            c.read_track("factory_I04:track_crz").err().as_deref(),
+            Some("Missing authored track variant factory_I04:track_crz")
+        );
+        // A different course can even have the same number of item cubes.
+        let mut mounts = c.mounts()?.to_vec();
+        mounts.retain(|m| m.mount_path != "track_/factory_I04");
+        let other = mounts
+            .iter_mut()
+            .find(|m| m.mount_path == "track_/gold_I03")
+            .ok_or("missing other variant")?;
+        other.mount_path = "track_/factory_I04".into();
+        c.declared_mounts = Ok(Arc::new(MountIndex::new(mounts.into())));
+        assert!(c
+            .read_track("factory_I04:track_crz")
+            .err()
+            .is_some_and(|e| e.starts_with("wrong archive")));
+        Ok(())
+    }
 
     #[test]
     fn indexed_mounts_keep_all_owners_and_longest_prefix_first() {

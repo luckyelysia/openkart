@@ -738,6 +738,9 @@ pub(crate) fn driver_topology(
     )?;
     builder.authored(character_root, character_mount, false, 0)?;
     let driver = builder.objects[&character_root];
+    if options.disable_character_root {
+        builder.skeleton[2 + driver as usize * 19] = 0.;
+    }
 
     let mut config = json!({
         "toonTexture": toon,
@@ -1871,6 +1874,33 @@ mod driver_topology_tests {
         )
         .unwrap_err();
         assert!(err.contains("ReToonRigid"), "{err}");
+    }
+
+    #[test]
+    fn disabled_rider_keeps_the_mount_children_and_model_bindings() {
+        let kart = minimal_kart("Relement", "ReToonRigid");
+        let mut character = minimal_character();
+        character.objects.insert(2, character.objects[&1].clone());
+        character.objects.get_mut(&1).unwrap()["children"] = json!([{"$object": 2}]);
+        let build = |disable_character_root| {
+            let options = crate::DriverActorOptions {
+                disable_character_root,
+                ..Default::default()
+            };
+            driver_topology(&kart, &character, [1, 2, 3, 4], &options, 1, &[], None).unwrap()
+        };
+        let (mut visible, config, root) = build(false);
+        let (hidden, hidden_config, hidden_root) = build(true);
+        let rider = config["models"][1]["nodes"][0][1].as_u64().unwrap() as usize;
+        let child = config["models"][1]["nodes"][1][1].as_u64().unwrap() as usize;
+        assert_eq!(hidden[2 + child * 19], 1.);
+        assert_eq!(visible[2 + rider * 19], 1.);
+        visible[2 + rider * 19] = 0.;
+        assert_eq!(hidden[2 + rider * 19], 0.);
+        assert_eq!(
+            (hidden, hidden_config, hidden_root),
+            (visible, config, root)
+        );
     }
 
     #[test]

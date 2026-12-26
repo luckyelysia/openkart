@@ -1707,7 +1707,7 @@ impl WorldScene {
             visuals.plate_path.as_deref(),
             visuals.decal_path.as_deref(),
             visuals.rider_costume.as_ref(),
-            boot.driver_options.clone(),
+            visuals.driver_options(&boot.driver_options),
             &boot.vehicle_presentation,
         )?;
         let (kart_path, suit_path, face_path, clip_paths) = paths;
@@ -1831,7 +1831,7 @@ impl WorldScene {
                     .map_err(msg)?;
             let root = parent(&v.kart.path)?;
             let display = &peer.display;
-            let options = display.options.clone();
+            let options = v.driver_options(&display.options);
             let presentation = &display.presentation;
             let linked = uploader.linked_assets(display.linked.as_ref())?;
             let animation = vehicle_effects(
@@ -2085,7 +2085,7 @@ impl WorldScene {
                         .map(|bytes| ResourceAsset::new("model", bytes))
                         .transpose()
                         .map_err(msg)?;
-                    let driver_options = if ghost_kart.is_some() {
+                    let mut driver_options = if ghost_kart.is_some() {
                         super::bootstrap::ghost_driver(
                             uploader.client,
                             ghost_kart_root,
@@ -2094,6 +2094,14 @@ impl WorldScene {
                         .0
                     } else {
                         boot.driver_options.clone()
+                    };
+                    driver_options.disable_character_root = if ghost_character.is_some() {
+                        let id = item("character")
+                            .and_then(|n| u16::try_from(n).ok())
+                            .or_else(|| recorded.and_then(|meta| meta.character_item_id));
+                        uploader.client.disable_character_root(id)
+                    } else {
+                        visuals.disable_character_root
                     };
                     let actor = uploader.driver_appearance(
                         ghost_kart_root,

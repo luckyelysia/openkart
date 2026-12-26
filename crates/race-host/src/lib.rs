@@ -574,8 +574,22 @@ pub(crate) struct VisualAssets {
     pub(crate) plate_path: Option<String>,
     pub(crate) decal_path: Option<String>,
     pub(crate) character_root: String,
+    pub(crate) disable_character_root: bool,
     pub(crate) rider_costume: Option<host::cosmetics::RiderCostume>,
     pub(crate) decorations: Vec<host::cosmetics::RiderDecoration>,
+}
+
+#[cfg(feature = "desktop")]
+impl VisualAssets {
+    fn driver_options(
+        &self,
+        kart: &openkart_race_engine::DriverActorOptions,
+    ) -> openkart_race_engine::DriverActorOptions {
+        openkart_race_engine::DriverActorOptions {
+            disable_character_root: self.disable_character_root,
+            ..kart.clone()
+        }
+    }
 }
 
 /// Options applied while loading a race session.
@@ -1290,6 +1304,7 @@ impl Race {
         let (rider, decorations) =
             host::cosmetics::resolve_rider(&mut client, character, &selection)?;
         let character_item_id = rider.character;
+        let disable_character_root = client.disable_character_root(character_item_id);
         let kart_item_id = item_identity.as_ref().map(|(id, _)| *id);
         progress(&crate::loading_text::get("reading_kart").replace("{kart_id}", kart_id));
         let (kart_path, kart_bytes) = client.read_kart(kart)?;
@@ -1434,6 +1449,7 @@ impl Race {
                     plate_path: cosmetics.plate_path.clone(),
                     decal_path: cosmetics.decal_path.clone(),
                     character_root,
+                    disable_character_root,
                     rider_costume,
                     decorations,
                 }),

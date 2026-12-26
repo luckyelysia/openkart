@@ -168,7 +168,7 @@ pub fn driver_assembly_snapshot(
         flying,
         None,
     )?;
-    Ok(assembly.config)
+    driver_snapshot(assembly)
 }
 
 /// Runs local driver assembly on the CPU and returns the resulting actor configuration,
@@ -198,12 +198,18 @@ pub fn driver_vehicle_snapshot(
         None,
         linked,
     )?;
+    driver_snapshot(assembly)
+}
+
+#[cfg(feature = "test-fixtures")]
+fn driver_snapshot(assembly: DriverAssembly) -> Result<serde_json::Value, RuntimeError> {
     let rider = assembly.config["models"][1]["nodes"][0][1]
         .as_u64()
         .ok_or_else(|| RuntimeError::message("Rider root omitted from assembly"))?
         as usize;
     let mount = assembly.skeleton[1 + rider * 19] as usize;
     let mut config = assembly.config;
+    config["riderRootVisible"] = (assembly.skeleton[2 + rider * 19] != 0.).into();
     config["riderMountVisible"] = (assembly.skeleton[2 + mount * 19] != 0.).into();
     Ok(config)
 }
