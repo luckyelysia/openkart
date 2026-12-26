@@ -1060,13 +1060,67 @@ mod nine_seat {
         Ok(field)
     }
 
-    type Sample = ([(u32, f64, u64); 8], u64);
-    fn sample(m: &Mission, tick: u32, field: &[ScenarioObservation]) -> Result<Sample, String> {
-        let progress = std::array::from_fn(|i| {
-            let route = &field[i].route;
-            (route.section(), route.lap, route.distance.to_bits())
-        });
+    fn standings(s: &HeadlessSession, field: &[ScenarioObservation]) -> Vec<u32> {
+        let mut rows = vec![(0, 0., s.last.continuous_distance)];
+        rows.extend(field.iter().map(|o| (o.route_actor, 0., o.route.distance)));
+        openkart_race_hud::rank::rank_rows(&rows)
+            .into_iter()
+            .map(|(slot, _, _)| slot)
+            .collect()
+    }
+
+    fn idle(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
+        let (order, events) = match m.report.mission.as_str() {
+            "chapter_item:24:0" => ([8, 1, 2, 7, 3, 6, 4, 5, 0], [0, 2, 6]),
+            "chapter_item:22:0" => ([1, 8, 2, 3, 6, 7, 4, 5, 0], [1, 3, 29]),
+            _ => unreachable!(),
+        };
+        let mut counts = [0; 3];
+        for tick in 0..10_000 {
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            let done = m.update(s)?;
+            let field = inspect(m, s, &mut counts)?;
+            assert!(!s.last.finished);
+            if done {
+                assert_eq!(m.report.reason, Some("opponentFinished"));
+                assert_eq!(m.report.passed, Some(false));
+                assert_eq!(m.rider_results, [(order[0], FinishOutcome::BeatTarget)]);
+                for o in &field {
+                    assert_eq!(o.route.lap > f64::from(m.laps), o.route_actor == order[0]);
+                }
+                assert_eq!(standings(s, &field), order);
+                assert_eq!(counts, events);
+                eprintln!(
+                    "{} idle step {tick}, standings {order:?}, slot 8 casts/hits/boxes {counts:?}",
+                    m.report.mission
+                );
+                return Ok(());
+            }
+        }
+        Err(format!("no idle verdict for {}", m.report.mission))
+    }
+
+    type Sample = ([(u32, f64, u64); 9], u64);
+    fn sample(
+        m: &Mission,
+        s: &HeadlessSession,
+        tick: u32,
+        field: &[ScenarioObservation],
+    ) -> Result<Sample, String> {
+        let mut progress = [(
+            s.last.section,
+            f64::from(s.last.route_lap),
+            s.last.continuous_distance.to_bits(),
+        ); 9];
+        for (slot, o) in progress[1..].iter_mut().zip(field) {
+            *slot = (o.route.section(), o.route.lap, o.route.distance.to_bits());
+        }
         Ok((progress, m.items.as_ref().unwrap().game.checksum(tick)?))
+    }
+
+    enum Drive {
+        Center { ahead: f64, dead_zone: f64 },
+        InsideLine,
     }
 
     // Use ordinary edges throughout. Look one steering sample ahead and counter
@@ -1074,14 +1128,14 @@ mod nine_seat {
     fn drive_to_verdict(
         m: &mut Mission,
         s: &mut HeadlessSession,
-        ahead: f64,
-        dead_zone: f64,
+        drive: Drive,
     ) -> Result<Vec<(Vec<InputEdge>, Sample)>, String> {
         let mut pilot = pilot::Pilot::default();
         let mut held = Action::default();
+        let inside = matches!(drive, Drive::InsideLine);
         let mut previous = 0.;
         let mut next_item = 0;
-        let mut prefix = Vec::new();
+        let mut recording = Vec::new();
         let mut counts = [0; 3];
         let sections = s.story_track.as_ref().unwrap().sections.len() as u32;
         let mut gates = [sections - 1; 9];
@@ -1095,6 +1149,18 @@ mod nine_seat {
                     ..Default::default()
                 }
             } else {
+                // On the oval, vary the lookahead and aim a few units inside
+                // the center line to take the bends clear of the pack.
+                let (ahead, dead_zone, offset) = match drive {
+                    Drive::Center { ahead, dead_zone } => (ahead, dead_zone, 0.),
+                    Drive::InsideLine => match s.last.route_lap {
+                        0 | 1 => (50., 0.04, 6.),
+                        2 => (40., 0.02, 0.),
+                        3 => (58., 0.02, 3.),
+                        4 => (46., 0.02, 6.),
+                        _ => (75., 0.02, 0.),
+                    },
+                };
                 let points = s
                     .engine
                     .sample_ahead(s.session, [ahead, ahead * 2.])
@@ -1104,7 +1170,7 @@ mod nine_seat {
                 let [a, _, b] = points[0].ok_or("missing lookahead")?;
                 let dot = |v: [f64; 3]| (a - x) * v[0] + (b - z) * v[2];
                 let angle = dot(s.last.right).atan2(dot(s.last.forward));
-                let mut steer = angle + (angle - previous);
+                let mut steer = angle + (angle - previous) + offset / ahead;
                 previous = angle;
                 if m.items
                     .as_ref()
@@ -1118,12 +1184,20 @@ mod nine_seat {
                 }
                 if !keys.brake || s.last.speed_kmh > 35. {
                     keys = Action {
-                        forward: s.last.speed_kmh < 300.,
+                        forward: if inside {
+                            s.last.speed_kmh < 220.
+                                && !(held.forward && s.last.small_boost_ready == Some(true))
+                        } else {
+                            s.last.speed_kmh < 300.
+                        },
                         left: steer > dead_zone,
                         right: steer < -dead_zone,
                         drift: steer.abs() > 0.27 && s.last.speed_kmh > 120.,
-                        instant_boost: s.last.small_boost_ready == Some(true)
-                            && !held.instant_boost,
+                        instant_boost: if inside {
+                            tick % 4 < 2
+                        } else {
+                            s.last.small_boost_ready == Some(true) && !held.instant_boost
+                        },
                         ..Default::default()
                     };
                 }
@@ -1131,7 +1205,7 @@ mod nine_seat {
             };
             edges.extend_from_slice(buttons.edges(held, &mut [InputEdge::default(); 8]));
             held = buttons;
-            if now > 0 && now >= next_item {
+            if now > 0 && now >= next_item && (!inside || use_on_oval(m, s)) {
                 edges.extend([true, false].map(|down| InputEdge {
                     action: action::BOOST,
                     down,
@@ -1154,27 +1228,98 @@ mod nine_seat {
                 );
                 gates[i] = gate;
             }
-            if tick <= 600 {
-                prefix.push((edges.clone(), sample(m, tick, &field)?));
+            if inside || tick <= 600 {
+                recording.push((edges.clone(), sample(m, s, tick, &field)?));
             }
             if done {
-                assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
-                assert_eq!(s.last.route_lap, m.laps as i32);
-                assert!(field.iter().all(|o| o.route.lap >= f64::from(m.laps)));
-                assert_eq!(field[7].route.lap, f64::from(m.laps + 1));
-                assert_eq!(m.rider_results, [(8, FinishOutcome::BeatTarget)]);
-                let mut rows = vec![(0, 0., s.last.continuous_distance)];
-                rows.extend(field.iter().map(|o| (o.route_actor, 0., o.route.distance)));
-                let places = openkart_race_hud::rank::rank_rows(&rows);
-                assert_eq!(places[0].0, 8);
+                let places = standings(s, &field);
                 eprintln!(
-                    "{} step {tick}, standings {places:?}, slot 8 casts/hits/boxes {counts:?}",
-                    m.report.mission
+                    "{} step {tick}, {} ms, standings {places:?}, slot 8 casts/hits/boxes {counts:?}, lead {:.3} m",
+                    m.report.mission, m.report.finish_ms.unwrap(), m.report.lead_m.unwrap()
                 );
-                return Ok(prefix);
+                if inside {
+                    check_win(m, s, &field);
+                } else {
+                    assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
+                    assert_eq!(s.last.route_lap, m.laps as i32);
+                    assert!(field.iter().all(|o| o.route.lap >= f64::from(m.laps)));
+                    assert_eq!(field[7].route.lap, f64::from(m.laps + 1));
+                    assert_eq!(m.rider_results, [(8, FinishOutcome::BeatTarget)]);
+                    assert_eq!(places[0], 8);
+                }
+                return Ok(recording);
             }
         }
         Err(format!("no verdict for {}", m.report.mission))
+    }
+
+    fn use_on_oval(m: &Mission, s: &HeadlessSession) -> bool {
+        // Save speed items for the exits and straights. In the last two laps
+        // hold targeted attacks while leading, until another kart passes.
+        match m.items.as_ref().unwrap().game.cars[0].slot {
+            Some(Item::Magnet | Item::Booster) => {
+                matches!(s.last.section, 3 | 7 | 8)
+                    || (s.last.section == 4 && s.last.position[2] < -320.)
+            }
+            Some(Item::Rocket | Item::Ufo) if s.last.route_lap >= 4 => {
+                m.report.lead_m.unwrap() <= 0.
+            }
+            _ => true,
+        }
+    }
+
+    fn check_win(m: &Mission, s: &HeadlessSession, field: &[ScenarioObservation]) {
+        assert!(s.last.finished);
+        assert_eq!(s.last.route_lap, m.laps as i32 + 1);
+        assert!(field.iter().all(|o| o.route.lap <= f64::from(m.laps)));
+        assert_eq!(standings(s, field)[0], 0);
+        assert!(m.report.lead_m.unwrap() > 0.);
+        assert_eq!(m.report.reason, Some("finishLine"));
+        assert_eq!(m.report.passed, Some(true));
+        // The story verdict is available on the crossing tick, before results.
+        assert_eq!(m.report.finish_ms, Some(s.last.elapsed_ms as u32));
+        let missed: Vec<_> = (1..=8)
+            .map(|slot| (slot, FinishOutcome::MissedTarget))
+            .collect();
+        assert_eq!(m.rider_results, missed);
+    }
+
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn story_p2626_nine_seat_22_player_win() -> Result<(), String> {
+        let mut race = load_stage("chapter_item:22:0")?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        let initial = serde_json::to_value(&m.report).unwrap();
+        let items = m.items.as_ref().unwrap().game.checksum(0)?;
+        let run = drive_to_verdict(m, &mut s, Drive::InsideLine)?;
+        let report = serde_json::to_value(&m.report).unwrap();
+
+        restart(m, &mut s, &initial)?;
+        assert!(!s.last.finished && s.last.results.is_none());
+        assert_eq!(s.last.elapsed_ms, 0.);
+        assert_eq!(m.items.as_ref().unwrap().game.checksum(0)?, items);
+        // Replay the exact edges through the first crossing, including the
+        // local route and the complete field's item state on every tick.
+        for (tick, (edges, want)) in run.iter().enumerate() {
+            let last = tick + 1 == run.len();
+            let tick = tick as u32;
+            s.advance(f64::from(tick * TICK_MS), edges)?;
+            assert!(!m.update(&mut s)?);
+            assert_eq!(s.last.finished, last, "retry step {tick}");
+            let field = observe(&mut s)?;
+            assert_eq!(sample(m, &s, tick, &field)?, *want, "retry step {tick}");
+            if last {
+                check_win(m, &s, &field);
+                assert_eq!(serde_json::to_value(&m.report).unwrap(), report);
+                eprintln!(
+                    "{} win replay matched {} steps",
+                    m.report.mission,
+                    run.len()
+                );
+            }
+        }
+        s.try_end()
     }
 
     fn inspect(
@@ -1240,7 +1385,7 @@ mod nine_seat {
             .all(|tag| !tag.to_lowercase().contains("warp")));
         let m = race.story.as_mut().unwrap();
         let initial = serde_json::to_value(&m.report).unwrap();
-        let prefix = drive_to_verdict(m, &mut s, ahead, dead_zone)?;
+        let prefix = drive_to_verdict(m, &mut s, Drive::Center { ahead, dead_zone })?;
         assert_eq!(prefix.len(), 601);
         assert_eq!(m.report.reason, Some("opponentFinished"));
         assert_eq!(m.report.passed, Some(false));
@@ -1252,17 +1397,13 @@ mod nine_seat {
                 let tick = tick as u32;
                 s.advance(f64::from(tick * TICK_MS), edges)?;
                 assert!(!m.update(&mut s)?);
-                let got = sample(m, tick, &observe(&mut s)?)?;
+                let field = observe(&mut s)?;
+                let got = sample(m, &s, tick, &field)?;
                 assert_eq!(got, *want, "{id} retry {retry} step {tick}");
             }
         }
         restart(m, &mut s, &initial)?;
-        drive_attempt(m, &mut s, false)?;
-        assert_eq!(m.report.reason, Some("opponentFinished"));
-        assert_eq!(m.report.passed, Some(false));
-        assert!(observe(&mut s)?
-            .iter()
-            .any(|o| o.route.lap > f64::from(m.laps)));
+        idle(m, &mut s)?;
         s.try_end()
     }
 
