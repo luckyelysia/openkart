@@ -55,11 +55,11 @@ impl ItemView {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Cloud {
     right: [f64; 2],
-    previous: [Option<Point>; 8],
+    previous: SeatRows<Option<Point>>,
 }
 
 impl Cloud {
-    pub(super) fn new(frame: [f64; 9]) -> Result<Self, &'static str> {
+    pub(super) fn new(frame: [f64; 9], count: usize) -> Result<Self, &'static str> {
         let [x, z] = [frame[5] as f32, -frame[3] as f32];
         let len = (x * x + z * z).sqrt();
         if len == 0. || !len.is_finite() {
@@ -67,7 +67,7 @@ impl Cloud {
         }
         Ok(Self {
             right: [f64::from(x / len), f64::from(z / len)],
-            previous: [None; 8],
+            previous: SeatRows::from_fn(count, |_| None),
         })
     }
     pub(super) fn observe(&mut self, field: &[Racer]) {
@@ -103,7 +103,7 @@ impl Cloud {
 fn segment_must_cut_the_curtain() {
     let c = Cloud {
         right: [1., 0.],
-        previous: [None; 8],
+        previous: Default::default(),
     };
     let cross = |x, y| c.intersects([x, y, -6.], [x, y, 3.], [0.; 3]);
     assert!(cross(19.99, 0.) && cross(0., 4.));
@@ -115,7 +115,7 @@ fn segment_must_cut_the_curtain() {
 fn cloud_contacts_include_closed_edges_and_reject_parallel_motion() {
     let curtain = Cloud {
         right: [1., 0.],
-        previous: [None; 8],
+        previous: Default::default(),
     };
     for x in [-20., 20.] {
         assert!(curtain.intersects([x, 0., -1.], [x, 0., 1.], [0.; 3]));

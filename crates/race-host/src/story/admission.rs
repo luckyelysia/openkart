@@ -3,6 +3,8 @@ use super::*;
 use crate::{AssetKind, Catalog, EquipmentItem};
 use std::collections::BTreeMap;
 
+// Public admission remains narrower than the internal story fleet until
+// the caller can identify a verified pack, stage and difficulty.
 const SEATS: usize = 8;
 
 pub(super) fn fleet_size(count: usize) -> Result<(), String> {
@@ -313,6 +315,7 @@ mod tests {
         assert!(reason.contains("9 seats"));
         assert!(reason.contains("8 opponents"));
         assert!(reason.contains("at most 7 opponents"));
+        assert!(fleet_size(9).unwrap_err().contains("10 seats"));
     }
 
     #[test]

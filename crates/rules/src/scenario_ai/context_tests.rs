@@ -2058,3 +2058,68 @@ fn stage_path_selection_survives_fleet_restart() {
         }
     });
 }
+
+#[test]
+fn eight_authored_opponents_keep_the_last_route_and_restart_independently() {
+    let mut config = test_fixtures::route_config();
+    let source = config.drivers[0].clone();
+    for count in [0, 1, 7, 8, 9] {
+        config.drivers = (1..=count)
+            .map(|slot| ActorSource {
+                start_slot: Some(slot),
+                ..source.clone()
+            })
+            .collect();
+        assert_eq!(
+            ScenarioFleet::new(config.clone()).is_ok(),
+            matches!(count, 1 | 7 | 8)
+        );
+    }
+    config.drivers.pop();
+    let mut invalid = config.clone();
+    invalid.exam = "school-22".into();
+    assert!(ScenarioFleet::new(invalid).is_err());
+    for slot in [None, Some(0), Some(7), Some(9)] {
+        let mut invalid = config.clone();
+        invalid.drivers[7].start_slot = slot;
+        assert!(ScenarioFleet::new(invalid).is_err());
+    }
+    config.drivers[7].start_tick = -100;
+    let mut app = World::new();
+    test_fixtures::prepare_course(&mut app, false);
+    core::in_world(&mut app, || {
+        let mut fleet = ScenarioFleet::new(config).unwrap();
+        for _ in 0..2 {
+            fleet.initialize().unwrap();
+            let grid = fleet.tick(0, false, false);
+            assert_eq!(grid.len(), 8);
+            assert_eq!(grid[7].position.x.abs(), 8.);
+            for (index, row) in grid.iter().enumerate() {
+                assert_eq!(row.route_actor, index as u32 + 1);
+                assert!(row.route.lap <= 2.);
+            }
+            assert_eq!(fleet.contacts, 0);
+            let rows = fleet.tick(99, true, false);
+            assert_eq!(rows[7].speed, 0.);
+            assert!(rows[0].speed > 0.);
+            fleet.tick(100, true, false);
+            let moving = fleet.tick(116, true, false);
+            assert!(moving[7].speed > 0.);
+            for i in 0..7 {
+                set_position(&fleet, i, V::new(30., 0., 30.));
+            }
+            set_position(&fleet, 7, V::default());
+            incoming_player();
+            let hit = fleet.tick(132, true, true);
+            assert_eq!(fleet.contacts, 1);
+            assert!(hit[7].contact_at.is_some());
+            assert!(hit[0].contact_at.is_none());
+            set_lap(8, 3.);
+            let finished = fleet.tick(148, true, true);
+            assert_eq!(finished[7].route.lap, 3.);
+            assert_ne!(finished[0].route.lap, 3.);
+            assert_eq!(fleet.contacts, 1);
+            fleet.reset().unwrap();
+        }
+    });
+}

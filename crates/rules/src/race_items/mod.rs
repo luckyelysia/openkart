@@ -28,6 +28,9 @@ mod tick;
 pub use mine::MineMotion;
 pub mod recovery;
 mod rocket;
+mod seats;
+use seats::GRID_SEATS;
+pub use seats::{SeatRows, STORY_SEATS};
 mod slot_lock;
 use slot_lock::SlotLocks;
 mod story_ai;
@@ -218,7 +221,7 @@ impl Bonus {
             .map_or_else(|| item.to_owned(), |(v, _)| v.clone())
     }
 }
-fn no_guards(mask: &u8) -> bool {
+fn no_guards(mask: &u16) -> bool {
     *mask == 0
 }
 
@@ -230,10 +233,10 @@ pub struct Cast {
     pub headband_pending: bool,
     pub launched: bool,
     pub impact_anchor: Option<[f64; 16]>,
-    pub contacts: u8,
+    pub contacts: u16,
     /// Suppress duplicate guard cues while the same protection is active.
     #[serde(skip_serializing_if = "no_guards")]
-    pub siren_guarded: u8,
+    pub siren_guarded: u16,
     pub phase: &'static str,
     pub flight: Option<ItemFlightState>,
     pub owner: usize,
@@ -465,8 +468,8 @@ pub struct ItemState {
     pub now: u32,
     pub step: u64,
     offset: usize,
-    pub allies: [u8; 8],
-    pub capacity: [u8; 8],
+    pub allies: SeatRows<u16>,
+    pub capacity: SeatRows<u8>,
     pub awards: u32,
     pub doubles: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]

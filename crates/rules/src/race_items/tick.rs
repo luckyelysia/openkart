@@ -70,6 +70,10 @@ impl ItemState {
         course: &mut dyn ItemCourse,
         room: bool,
     ) -> Result<Vec<Action>, &'static str> {
+        let limit = if room { GRID_SEATS } else { STORY_SEATS };
+        if field.len() != self.cars.len() || field.len() > limit {
+            return Err("Invalid item field size");
+        }
         let before_tick = self.clone();
         match self.tick_items_inner(bank, field, now, step, offset, course, room) {
             Ok(actions) => Ok(actions),
@@ -103,6 +107,11 @@ impl ItemState {
         self.history.deadline_overflow = false;
         self.history.invalid_area_size = false;
         let progress = course.progress_keys();
+        // Grid comparison keys and pair responses have only eight entries.
+        // Story races compare distances and use proximity contacts.
+        if field.len() > GRID_SEATS && progress.is_some() {
+            return Err("Grid progress supplied for a story fleet");
+        }
         let keys = progress.as_ref().map(|rows| rows.as_slice());
         // A driver may have escaped early, or the millisecond deadline may
         // fall inside this step. Release before processing input or new hits.
@@ -183,14 +192,14 @@ impl ItemState {
                 }
             }
         }
-        let mut contacted = [false; 8];
-        let mut new_front = [false; 8];
+        let mut contacted = [false; STORY_SEATS];
+        let mut new_front = [false; STORY_SEATS];
         for (i, c) in self.cars.iter_mut().enumerate() {
             c.slot_locks.expire_deferred(now);
             self.capacity[i] = field[i].parameters.capacity.min(3) as u8;
             self.allies[i] = field.iter().enumerate().fold(0, |mask, (j, p)| {
                 let allied = i == j || (p.team.is_some() && p.team == field[i].team);
-                mask | (u8::from(allied) << j)
+                mask | (u16::from(allied) << j)
             });
             // Escape releases the slot immediately but still displays the blink.
             if !c.slot_locks.active() && c.hit_until <= step {
@@ -472,7 +481,10 @@ impl ItemState {
                     // change before the three barricade sites are sampled.
                     target: route.filter(|_| item.barrier()).map_or(k, |r| r.0),
                     from,
-                    cloud: cloud.map(Cloud::new).transpose()?.map(Box::new),
+                    cloud: cloud
+                        .map(|frame| Cloud::new(frame, field.len()))
+                        .transpose()?
+                        .map(Box::new),
                     banana_pose: site.and_then(|s| s.fixed).map(Box::new),
                     // Only room sites can be triggered by their owner. Count
                     // the large banana's grace from the authored Set boundary.
@@ -572,10 +584,13 @@ impl ItemState {
             self.select_devil_recipients(field, &mut queue, first);
         }
         let sources = course.contact_sources();
+        if field.len() > GRID_SEATS && sources.is_some() {
+            return Err("Grid contacts supplied for a story fleet");
+        }
         // Check the entire batch before advancing any projectile. The order of
         // the launchers in the grid must not change which UFO gets dispelled.
-        let mut dispel = [false; 8];
-        let mut affected = [false; 8];
+        let mut dispel = [false; STORY_SEATS];
+        let mut affected = [false; STORY_SEATS];
         for cast in &queue {
             if cast.item == Item::Emp && !cast.hit && cast.impact <= now {
                 dispel[cast.target] = queue

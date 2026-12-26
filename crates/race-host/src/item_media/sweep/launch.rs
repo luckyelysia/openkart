@@ -175,7 +175,7 @@ fn fly_payloads_deduplicate_roles_per_timer_even_in_one_tick() -> Result<(), Str
     }
     media.accept_view(view.clone(), view.now + 250);
     assert_eq!(media.cues.len(), 2);
-    assert_eq!(media.released, [0; 8]);
+    assert_eq!(media.released, [0; STORY_SEATS]);
     media.cues.clear();
     media.accept_view(view.clone(), view.now + 250);
     assert!(media.cues.is_empty());

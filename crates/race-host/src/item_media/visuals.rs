@@ -227,7 +227,7 @@ impl ItemMedia {
         if let Some(ids) = teams.filter(|ids| {
             ids.contains(&1) && ids.contains(&2) && ids.iter().all(|id| matches!(id, 1 | 2))
         }) {
-            for (i, &id) in ids.iter().enumerate().take(8) {
+            for (i, &id) in ids.iter().enumerate().take(STORY_SEATS) {
                 if id == 1 {
                     self.repaint_owners |= 1 << i;
                 }
@@ -375,7 +375,7 @@ impl ItemMedia {
             self.cues.extend(event);
         }
         for (slot, &state) in view.balloons.iter().enumerate() {
-            if self.view.balloons[slot] != state {
+            if self.view.balloons.get(slot).copied().unwrap_or_default() != state {
                 self.balloon_state[slot] = Some(u32::from(state));
                 if slot == self.focus && state > 0 {
                     self.cues.push(format!("balloon-{}", state - 1));
@@ -582,4 +582,28 @@ fn super_magnet_combines_the_beam_and_caster_shield() -> Result<(), String> {
     assert!(m.placement("superMagnet", 0, 3100).is_none());
     assert!(m.placement("superMagnet-shield", 0, 3100).is_none());
     Ok(())
+}
+
+#[test]
+fn full_story_media_tracks_the_last_actor_across_reset() {
+    let mut media = ItemMedia {
+        positions: vec![[0.; 3]; STORY_SEATS],
+        ..Default::default()
+    };
+    let mut game = ItemState::new(STORY_SEATS, 0, 1);
+    for _ in 0..2 {
+        media.reset();
+        assert_eq!(media.released[8], 0);
+        game.cars[8].pop_until = 1;
+        media.accept_view(game.presentation(), 0);
+        assert_eq!(media.balloon_state[8], Some(1));
+        assert_eq!(media.balloon_state[0], Some(0));
+        media.release(8);
+        assert_eq!((media.released[0], media.released[8]), (0, 1));
+        #[cfg(feature = "desktop")]
+        {
+            media.set_water_teams(Some(&[2, 2, 2, 2, 2, 2, 2, 2, 1]));
+            assert_eq!(media.repaint_owners, 0x100);
+        }
+    }
 }

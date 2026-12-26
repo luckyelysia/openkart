@@ -120,12 +120,13 @@ impl StoryAi {
         }
         let mut order: Vec<_> = (0..n).collect();
         order.sort_by(|&a, &b| field[b].distance.total_cmp(&field[a].distance));
-        let mut rank = [0usize; 8];
+        let mut rank = [0usize; super::STORY_SEATS];
         for (place, &index) in order.iter().enumerate() {
             rank[index] = place;
         }
-        let mut actors = [0; 8];
+        let mut actors = [0; super::STORY_SEATS];
         for i in 1..n {
+            // The weight is based on rank separation, independent of storage width.
             let gap = rank[0].abs_diff(rank[i]) as u32;
             actors[i] = (8 - gap) * if gap == 1 { self.level } else { 1 };
         }

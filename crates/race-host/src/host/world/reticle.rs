@@ -559,7 +559,8 @@ mod tests {
                         items.view.aims[0] = aim;
                         items.view.secondary_aims[0] = second;
                         items.view.aims[1] = if victim { Locked(0) } else { Idle };
-                        items.view.aiming_rockets = u8::from(aim != Idle) | (u8::from(victim) << 1);
+                        items.view.aiming_rockets =
+                            u16::from(aim != Idle) | (u16::from(victim) << 1);
                         reticle.update(&items, 100);
                         let sprites = reticle.project(
                             &obs,

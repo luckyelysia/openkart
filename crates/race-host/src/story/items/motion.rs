@@ -376,7 +376,7 @@ mod tests {
         cars[1].pos = [x, z, -y];
         cars[1].anchor = npc.kart_anchor(false);
         cars[1].parameters = npc_parameters(&npc);
-        let mut routes = [0; 8];
+        let mut routes = [0; game::STORY_SEATS];
         routes[1] = npc.route_actor;
         let mut course = StoryCourse {
             session: &mut s,

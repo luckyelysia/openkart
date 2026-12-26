@@ -397,12 +397,21 @@ fn slot(index: usize) -> f64 {
         (index >> 1) as f64
     } * f(2.))
 }
-const MAX_DRIVERS: usize = 7;
+pub(crate) const MAX_DRIVERS: usize = 8;
 
 impl ScenarioFleet {
     pub fn new(config: Configuration) -> Result<Self> {
+        // Only an ordinary story fleet reserves all eight NPC references.
+        // The authored grid includes the player at zero.
+        let full_story = config.drivers.len() == MAX_DRIVERS
+            && config.exam.is_empty()
+            && config
+                .drivers
+                .iter()
+                .enumerate()
+                .all(|(i, d)| !d.ex && d.start_slot == Some(i + 1));
         if config.drivers.is_empty()
-            || config.drivers.len() > MAX_DRIVERS
+            || (!full_story && config.drivers.len() >= MAX_DRIVERS)
             || config.total_laps == 0
             || !config.start.position.is_finite()
             || !config.start.forward.is_finite()
@@ -421,9 +430,12 @@ impl ScenarioFleet {
                 .drivers
                 .iter()
                 .enumerate()
-                .try_fold(0u8, |slots, (index, driver)| {
-                    let bit =
-                        1u8.checked_shl(driver.start_slot.unwrap_or(index).try_into().ok()?)?;
+                .try_fold(0u16, |slots, (index, driver)| {
+                    let slot = driver.start_slot.unwrap_or(index);
+                    if slot >= MAX_DRIVERS + usize::from(full_story) {
+                        return None;
+                    }
+                    let bit = 1u16 << slot;
                     (slots & bit == 0).then_some(slots | bit)
                 })
                 .is_none()

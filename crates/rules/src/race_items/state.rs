@@ -32,6 +32,8 @@ impl ItemState {
     pub fn new(n: usize, boxes: usize, seed: u32) -> Self {
         Self {
             cars: vec![Inventory::default(); n],
+            allies: SeatRows::from_fn(n, |_| 0),
+            capacity: SeatRows::from_fn(n, |_| 0),
             ready: vec![0; boxes],
             rng: seed,
             ..Default::default()

@@ -19,7 +19,7 @@ use openkart_rules::item_presentation::{
     identity_mat4, place_world_matrix,
     projectile::{item_cube_anchor, mat4_set_position},
 };
-use openkart_rules::race_items::{Draws, Item, ItemRules, ItemView};
+use openkart_rules::race_items::{Draws, Item, ItemRules, ItemView, STORY_SEATS};
 #[cfg(test)]
 use openkart_rules::{
     item_presentation::{FlightKind, ItemFlightState},
@@ -75,12 +75,12 @@ pub(crate) struct ItemMedia {
     #[cfg(feature = "desktop")]
     pub opening_slot: bool,
     #[cfg(any(feature = "desktop", test))]
-    repaint_owners: u8,
+    repaint_owners: u16,
     #[cfg(feature = "desktop")]
     pub water_textures: BTreeSet<String>,
     pub teams: bool,
-    balloon_state: [Option<u32>; 8],
-    released: [usize; 8],
+    balloon_state: [Option<u32>; STORY_SEATS],
+    released: [usize; STORY_SEATS],
     pub cubes: Vec<Cube>,
     pub targets: Vec<bool>,
     pub positions: Vec<Point>,
@@ -148,8 +148,8 @@ impl ItemMedia {
             c.ready = 0
         }
 
-        self.balloon_state = [Some(0); 8];
-        self.released = [0; 8];
+        self.balloon_state = [Some(0); STORY_SEATS];
+        self.released = [0; STORY_SEATS];
         self.positions[0] = [0.; 3];
         self.targets.fill(true);
         self.last_sound = None;

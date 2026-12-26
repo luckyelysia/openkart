@@ -13,6 +13,7 @@ mod protection;
 mod rockets;
 mod slot_lock;
 mod story_npc;
+mod story_seats;
 mod traps;
 
 // The synthetic vectors use the X axis, unchanged by the course transform.

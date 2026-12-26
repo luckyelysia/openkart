@@ -14,7 +14,7 @@ type Point = [f64; 3];
 pub struct Stats {
     #[cfg(test)]
     #[serde(skip)]
-    pub(super) input_masks: (u8, u8),
+    pub(super) input_masks: (u16, u16),
     #[cfg(test)]
     #[serde(skip)]
     pub(super) npc_boost: Option<(usize, u32)>,
@@ -719,7 +719,7 @@ impl StoryItems {
 
 struct StoryCourse<'a, E: RaceEngine> {
     session: &'a mut NativeSession<E>,
-    routes: [u32; 8],
+    routes: [u32; game::STORY_SEATS],
 }
 
 impl<E: RaceEngine> StoryCourse<'_, E> {
@@ -791,11 +791,11 @@ impl StoryItems {
         let parameters = s.item_parameters?;
         self.bank.media.cues.clear();
         motion::update(s, &mut self.game.casts, now)?;
-        if others.len() + 1 != self.bank.rules.karts.len() {
+        if others.len() >= game::STORY_SEATS || others.len() + 1 != self.bank.rules.karts.len() {
             return Err("story opponent count changed".into());
         }
         let mut field = Vec::with_capacity(self.bank.rules.karts.len());
-        let mut routes = [0; 8];
+        let mut routes = [0; game::STORY_SEATS];
         for i in 0..self.bank.rules.karts.len() {
             let (pos, anchor, distance, pressed, route) = if i == 0 {
                 let f = &s.last;
@@ -851,9 +851,11 @@ impl StoryItems {
         #[cfg(feature = "capture-fixtures")]
         for (i, car) in field.iter_mut().enumerate() {
             if !school {
-                car.team = self.fixture_teams.map(|mask| (mask >> i) & 1);
+                car.team = self
+                    .fixture_teams
+                    .map(|mask| ((u16::from(mask) >> i) & 1) as u8);
             }
-            if i > 0 && self.fixture_hold & (1 << i) != 0 {
+            if i > 0 && u16::from(self.fixture_hold) & (1 << i) != 0 {
                 car.held = true;
                 car.pressed = true;
             }
@@ -862,8 +864,8 @@ impl StoryItems {
         {
             stats.input_masks = field.iter().fold((0, 0), |(press, hold), car| {
                 (
-                    press | (u8::from(car.pressed) << car.slot),
-                    hold | (u8::from(car.held) << car.slot),
+                    press | (u16::from(car.pressed) << car.slot),
+                    hold | (u16::from(car.held) << car.slot),
                 )
             });
             stats.npc_boost = None;

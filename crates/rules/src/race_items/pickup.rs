@@ -47,8 +47,8 @@ impl ItemState {
         now: u32,
         step: u64,
         pickup_usable_at: u32,
-        contacted: &mut [bool; 8],
-        new_front: &mut [bool; 8],
+        contacted: &mut [bool; STORY_SEATS],
+        new_front: &mut [bool; STORY_SEATS],
     ) -> Result<(), &'static str> {
         for (j, b) in bank.cubes.iter().enumerate() {
             if self.ready[j] > step {

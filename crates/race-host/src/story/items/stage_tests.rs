@@ -118,7 +118,7 @@ fn p3563_stage_items() -> Result<(), String> {
                 if now == 3008 || (now == 3016 && level.starts_with("chapter3")) {
                     assert_eq!(items.game.rng, seed);
                 }
-                assert_eq!(stats.input_masks, (u8::from(now == 40), 0));
+                assert_eq!(stats.input_masks, (u16::from(now == 40), 0));
                 assert!(items.game.ready[0] > items.game.step);
                 assert_eq!(items.game.capacity[1], 0);
                 assert_eq!(items.game.capacity[0], if leading { 1 } else { 3 });

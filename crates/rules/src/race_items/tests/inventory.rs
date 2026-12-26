@@ -710,7 +710,7 @@ fn full_winner_does_not_pass_box_to_another_car_in_range() -> Result<(), String>
     assert!(game.cars[0].slot.is_none());
     assert!(game.events.is_empty());
     let view = game.presentation();
-    assert_eq!(view.pickups, [None; 8]);
+    assert_eq!(*view.pickups, [None; 8]);
     assert_eq!(view.cues.len(), 1);
     let cue = &view.cues[0];
     assert_eq!(

@@ -1331,3 +1331,23 @@ fn projected_standings_preserve_grid_ties_replay_priority_and_verified_results()
     assert!(rows[0].0.out);
     assert_eq!(rows.iter().map(|r| r.1).collect::<Vec<_>>(), [3, 2, 1]);
 }
+
+#[test]
+fn story_standings_keep_the_eighth_opponent_in_both_directions() {
+    let local = ProgressRow {
+        distance: 0.,
+        finish: None,
+        out: false,
+    };
+    for (last, expected) in [(-1., 9), (10., 1)] {
+        let mut progress = ParticipantProgress::new(0, 9);
+        for distance in 1..=7 {
+            progress.story_driver(distance as f64);
+        }
+        progress.story_driver(last);
+        let rows = progress.standings(local);
+        assert_eq!(rows.len(), 9);
+        assert_eq!(rows[8].1, expected);
+        assert_eq!(rows[0].1, if last < 0. { 8 } else { 9 });
+    }
+}

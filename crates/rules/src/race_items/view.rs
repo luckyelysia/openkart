@@ -99,37 +99,37 @@ pub struct ItemView {
     pub active: Vec<Visible>,
     pub cues: Vec<PhaseEvent>,
     pub taken: Vec<u32>,
-    pub allies: [u8; 8],
-    pub aims: [Aim; 8],
+    pub allies: SeatRows<u16>,
+    pub aims: SeatRows<Aim>,
     #[serde(default, skip_serializing_if = "no_secondary_aims")]
-    pub secondary_aims: [Aim; 8],
+    pub secondary_aims: SeatRows<Aim>,
     #[serde(default)]
-    pub aiming_rockets: u8,
+    pub aiming_rockets: u16,
     #[serde(default, skip_serializing_if = "no_talismans")]
-    pub talismans: [Option<Talisman>; 8],
-    pub capacity: [u8; 8],
-    pub scan_mask: u8,
-    pub balloons: [u8; 8],
+    pub talismans: SeatRows<Option<Talisman>>,
+    pub capacity: SeatRows<u8>,
+    pub scan_mask: u16,
+    pub balloons: SeatRows<u8>,
     pub scanned: Vec<Vec<f64>>,
     /// Ordinary HUD icons and lock flags. Scans use the actual inventory.
     pub slots: Vec<([f64; 3], [bool; 3])>,
     #[serde(default, skip_serializing_if = "no_locks")]
-    pub slot_locks: [Option<SlotLockView>; 8],
+    pub slot_locks: SeatRows<Option<SlotLockView>>,
     /// One visible acquisition icon per driver, sampled at the snapshot time.
     #[serde(default, skip_serializing_if = "no_pickups")]
-    pub pickups: [Option<u8>; 8],
+    pub pickups: SeatRows<Option<u8>>,
 }
-fn no_secondary_aims(aims: &[Aim; 8]) -> bool {
-    aims.iter().all(Aim::idle)
+fn no_secondary_aims(aims: &SeatRows<Aim>) -> bool {
+    aims.len() == GRID_SEATS && aims.iter().all(Aim::idle)
 }
-fn no_locks(locks: &[Option<SlotLockView>; 8]) -> bool {
-    locks.iter().all(Option::is_none)
+fn no_locks(locks: &SeatRows<Option<SlotLockView>>) -> bool {
+    locks.len() == GRID_SEATS && locks.iter().all(Option::is_none)
 }
-fn no_pickups(pickups: &[Option<u8>; 8]) -> bool {
-    pickups.iter().all(Option::is_none)
+fn no_pickups(pickups: &SeatRows<Option<u8>>) -> bool {
+    pickups.len() == GRID_SEATS && pickups.iter().all(Option::is_none)
 }
-fn no_talismans(t: &[Option<Talisman>; 8]) -> bool {
-    t.iter().all(Option::is_none)
+fn no_talismans(t: &SeatRows<Option<Talisman>>) -> bool {
+    t.len() == GRID_SEATS && t.iter().all(Option::is_none)
 }
 impl ItemView {
     pub fn aim(&self, slot: usize) -> Option<Option<usize>> {
@@ -141,8 +141,8 @@ impl ItemView {
     }
     pub fn hidden(&self, focus: usize, other: usize) -> bool {
         other != focus
-            && other < 8
-            && focus < 8
+            && other < self.allies.len()
+            && focus < self.allies.len()
             && self.allies[focus] & (1 << other) == 0
             && self.invisible(other)
     }
@@ -156,7 +156,7 @@ impl ItemView {
         })
     }
     pub fn scanned(&self, focus: usize) -> Option<Vec<Vec<f64>>> {
-        (focus < 8 && self.scan_mask & (1 << focus) != 0).then(|| {
+        (focus < self.allies.len() && self.scan_mask & (1 << focus) != 0).then(|| {
             self.scanned
                 .iter()
                 .enumerate()
@@ -171,14 +171,31 @@ impl ItemView {
         })
     }
     pub fn validate(&self, count: usize, step: u32, boxes: usize) -> bool {
-        self.talismans
-            .iter()
-            .flatten()
-            .all(|t| t.settled <= t.matched && t.matched <= 5 && t.keys.iter().all(|k| *k < 4))
+        let width = count.max(GRID_SEATS);
+        count <= STORY_SEATS
+            && [
+                self.allies.len(),
+                self.aims.len(),
+                self.secondary_aims.len(),
+                self.talismans.len(),
+                self.capacity.len(),
+                self.balloons.len(),
+                self.slot_locks.len(),
+                self.pickups.len(),
+            ]
+            .into_iter()
+            .all(|len| len == width)
+            && (self.scan_mask | self.aiming_rockets) >> width == 0
+            && self.allies.iter().all(|mask| mask >> width == 0)
+            && self
+                .talismans
+                .iter()
+                .flatten()
+                .all(|t| t.settled <= t.matched && t.matched <= 5 && t.keys.iter().all(|k| *k < 4))
             && self
                 .aims
                 .iter()
-                .zip(self.secondary_aims)
+                .zip(self.secondary_aims.iter().copied())
                 .enumerate()
                 .all(|(i, (&first, second))| {
                     let valid = |aim| match aim {
@@ -201,7 +218,6 @@ impl ItemView {
             && self.capacity.iter().all(|n| *n <= 3)
             && self.now == step.saturating_sub(1).saturating_mul(TICK_MS)
             && self.slots.len() == count
-            && count <= 8
             && self.slot_locks[count..].iter().all(Option::is_none)
             && self.pickups[count..].iter().all(Option::is_none)
             && self.slots.iter().all(|s| {
@@ -251,14 +267,14 @@ impl ItemView {
 impl ItemState {
     pub fn presentation(&self) -> ItemView {
         let scan_mask = self.cars.iter().enumerate().fold(0, |m, (i, c)| {
-            m | (u8::from(c.scan_until_ms > self.now) << i)
+            m | (u16::from(c.scan_until_ms > self.now) << i)
         });
-        let balloons = std::array::from_fn(|i| match self.cars.get(i) {
+        let balloons = SeatRows::from_fn(self.cars.len(), |i| match self.cars.get(i) {
             Some(c) if c.pop_until > self.step => 1,
             Some(c) if c.balloon_ready > self.step => 2,
             _ => 0,
         });
-        let mut pickups = [None; 8];
+        let mut pickups = SeatRows::from_fn(self.cars.len(), |_| None);
         let slots = self
             .cars
             .iter()
@@ -271,19 +287,23 @@ impl ItemState {
             .collect();
         ItemView {
             now: self.now,
-            slot_locks: std::array::from_fn(|i| {
+            slot_locks: SeatRows::from_fn(self.cars.len(), |i| {
                 self.cars.get(i)?.lock_view(i, &self.casts, self.now)
             }),
             balloons,
             capacity: self.capacity,
             allies: self.allies,
-            talismans: std::array::from_fn(|i| self.cars.get(i).and_then(|c| c.talisman)),
-            aims: std::array::from_fn(|i| self.cars.get(i).map_or(Aim::Idle, |c| c.aim)),
-            secondary_aims: std::array::from_fn(|i| {
+            talismans: SeatRows::from_fn(self.cars.len(), |i| {
+                self.cars.get(i).and_then(|c| c.talisman)
+            }),
+            aims: SeatRows::from_fn(self.cars.len(), |i| {
+                self.cars.get(i).map_or(Aim::Idle, |c| c.aim)
+            }),
+            secondary_aims: SeatRows::from_fn(self.cars.len(), |i| {
                 self.cars.get(i).map_or(Aim::Idle, |c| c.secondary_aim)
             }),
             aiming_rockets: self.cars.iter().enumerate().fold(0, |mask, (i, c)| {
-                mask | (u8::from(c.held_item == Some(Item::Rocket)) << i)
+                mask | (u16::from(c.held_item == Some(Item::Rocket)) << i)
             }),
             scan_mask,
             scanned: if scan_mask == 0 {
