@@ -36,7 +36,7 @@ impl Attempt {
     fn new(course: &Course) -> Self {
         let driving = (course.kind == Kind::Driving).then(|| {
             Lesson::new(match course.key {
-                Id::Exam(_) => LessonProfile::Classic,
+                Id::Exam(_) | Id::School(0) => LessonProfile::Classic,
                 Id::School(_) => LessonProfile::P3563,
             })
         });
@@ -143,7 +143,9 @@ impl Session {
         }
         let progress = Progress::read(directory).map_err(|e| e.to_string())?;
         let mut options = RaceOptions::new(course.laps);
-        if let Id::Exam(id) = key {
+        if let Some(speed) = course.speed {
+            options.speed = speed;
+        } else if let Id::Exam(id) = key {
             use crate::SpeedGrade;
             options.speed = match id >> 4 {
                 0 => SpeedGrade::Rookie,

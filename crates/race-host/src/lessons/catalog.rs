@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, path::Path};
 pub enum Id {
     /// Numeric value of the hexadecimal challenge key.
     Exam(u8),
-    /// Decimal step, never the shared runner id.
+    /// Decimal school course number (step for catalogs with shared runners).
     School(u8),
 }
 
@@ -20,6 +20,8 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Course {
+    pub(super) legacy_pack: Option<&'static str>,
+    pub(super) speed: Option<crate::SpeedGrade>,
     pub key: Id,
     pub title: String,
     pub track: String,
@@ -37,7 +39,28 @@ fn number(node: &Value, key: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("Invalid course field {key}"))
 }
 
-fn parse(key: Id, row: &Value, locale: &Value) -> Result<Course, String> {
+fn legacy_kind(id: u8, row: &Value) -> Kind {
+    match (id, attr(row, "type")) {
+        (0, Some("2")) => Kind::Driving,
+        (2 | 12, Some("1")) | (4 | 13..=18, Some("2")) => Kind::Timed,
+        (9, Some("1"))
+            if attr(row, "track") == Some("village_C107")
+                && attr(row, "itemslot0") == Some("timeBomb")
+                && attr(row, "itemslot1") == Some("magnet")
+                && attr(row, "oneTime") == Some("true") =>
+        {
+            Kind::ChangeItem
+        }
+        _ => Kind::Unsupported,
+    }
+}
+
+fn parse(
+    key: Id,
+    row: &Value,
+    locale: &Value,
+    legacy_pack: Option<&'static str>,
+) -> Result<Course, String> {
     let mut limit_ms = attr(row, "time").map(|_| number(row, "time")).transpose()?;
     let mut track = attr(row, "track").ok_or("Missing course track")?;
     let mut grade = None;
@@ -65,6 +88,7 @@ fn parse(key: Id, row: &Value, locale: &Value) -> Result<Course, String> {
                 _ => Kind::Unsupported,
             }
         }
+        Id::School(id) if legacy_pack.is_some() => legacy_kind(id, row),
         Id::School(step) => match (step, number(row, "id")?) {
             (1, 0) => Kind::Driving,
             (_, 20) => Kind::Timed,
@@ -89,14 +113,31 @@ fn parse(key: Id, row: &Value, locale: &Value) -> Result<Course, String> {
     {
         return Err("Invalid course parameters".into());
     }
+    let speed = if legacy_pack.is_some() && attr(row, "speed").is_some() {
+        let selector = u8::try_from(number(row, "speed")?).map_err(|_| "Invalid school speed")?;
+        Some(
+            crate::SpeedGrade::ALL
+                .into_iter()
+                .find(|grade| grade.historical_s_selector() == Some(selector))
+                .ok_or("Unknown school speed")?,
+        )
+    } else {
+        None
+    };
     Ok(Course {
+        legacy_pack,
+        speed,
         key,
         track: track.into(),
         limit_ms,
         laps,
         kind,
         grade,
-        title: attr(locale, "name").ok_or("Missing lesson title")?.into(),
+        title: match (legacy_pack, key, attr(locale, "name")) {
+            (Some(_), Id::School(4), None) => "Driving practice",
+            (_, _, title) => title.ok_or("Missing lesson title")?,
+        }
+        .into(),
         start_hint: attr(row, "startTutoScene").map(str::to_owned),
         pass_message: attr(locale, "passMsg").map(str::to_owned),
     })
@@ -105,6 +146,7 @@ fn parse(key: Id, row: &Value, locale: &Value) -> Result<Course, String> {
 /// Only the matching native catalog is eligible, even if legacy files coexist.
 pub fn list(data: &Path) -> Result<Vec<Course>, String> {
     let mut client = Client::open_with_region(data, crate::Region::Auto)?;
+    let legacy_pack = client.legacy_time_attack().map(|pack| pack.records);
     let (rules, locale, school) = if client.is_p872() {
         (
             "track_/common/challenge.bml",
@@ -117,12 +159,20 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
             "etc_/riderSchool/riderSchoolLocale@cn.xml",
             true,
         )
+    } else if legacy_pack.is_some() {
+        (
+            "etc/riderSchool/riderSchool@cn.bml",
+            "etc/riderSchool/riderSchoolLocale@cn.bml",
+            true,
+        )
     } else {
         return Err("Unsupported lesson catalog".into());
     };
     let rules = document(&mut client, rules)?;
     let locale = document(&mut client, locale)?;
-    let (tag, field) = if school {
+    let (tag, field) = if legacy_pack.is_some() {
+        ("item", "id")
+    } else if school {
         ("item", "step")
     } else {
         ("challenge", "id")
@@ -136,9 +186,14 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
             return Err("Duplicate course rule".into());
         }
     }
+    if legacy_pack.is_some()
+        && (index.len() != 19 || (0..19).any(|id| !index.contains_key(id.to_string().as_str())))
+    {
+        return Err("Incomplete classic school catalog".into());
+    }
     let localized: Vec<_> = if school {
         rows(&locale, "category")
-            .filter(|cat| attr(cat, "catLevel") != Some("0"))
+            .filter(|cat| legacy_pack.is_some() || attr(cat, "catLevel") != Some("0"))
             .flat_map(|cat| rows(cat, tag))
             .collect()
     } else {
@@ -158,7 +213,7 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
                     .map_err(|_| "Invalid exam key")?,
             )
         };
-        let mut course = parse(key, rule, item)?;
+        let mut course = parse(key, rule, item, legacy_pack)?;
         if let Id::Exam(id) = key {
             if course.pass_message.is_none() {
                 let k = format!(
@@ -173,6 +228,12 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
             }
         }
         courses.push(course);
+    }
+    // The driving practice has a rule but no entry in the CN category list.
+    if legacy_pack.is_some() {
+        if let Some(rule) = index.remove("4") {
+            courses.push(parse(Id::School(4), rule, &Value::Null, legacy_pack)?);
+        }
     }
     if courses.is_empty() || school && !index.is_empty() {
         return Err("Incomplete lesson catalog".into());

@@ -67,40 +67,49 @@ fn driving() -> Result<(), String> {
                 .passed
         );
         s.retry()?;
-        let mut direction = 0;
-        let mut prompts = 0;
-        for _ in 0..5000 {
-            let a = Action {
-                forward: direction != 1,
-                brake: direction == 1,
-                right: direction == 2,
-                left: direction == 3,
-                ..Default::default()
-            };
-            let f = s.advance(a, false, false)?;
-            for cue in f.cues {
-                match cue {
-                    LessonAction::PlayOk => direction += 1,
-                    LessonAction::ShowAction { name, .. } if name != "ok@zz" => prompts += 1,
-                    _ => {}
-                }
-            }
-            if f.verdict.is_some() {
-                break;
-            }
-        }
-        assert_eq!(direction, 3, "{key:?} prompts={prompts}");
-        assert_eq!(prompts, if key == Id::Exam(0) { 8 } else { 4 });
-        let result = s.verdict().unwrap();
-        assert!(result.passed);
-        drop(s);
+        let elapsed = verify_directions(s, if key == Id::Exam(0) { 8 } else { 4 })?;
         let restarted = Session::enter(&path, dir.path(), key, kart, "dao")?;
         assert_eq!(
             restarted.progress().completion_ms(restarted.course()),
-            Some(result.elapsed_ms)
+            Some(elapsed)
         );
     }
     Ok(())
+}
+
+fn verify_directions(mut s: Session, expected_prompts: usize) -> Result<u32, String> {
+    let key = s.course().key;
+    let mut direction = 0;
+    let mut prompts = 0;
+    for _ in 0..5000 {
+        let a = Action {
+            forward: direction != 1,
+            brake: direction == 1,
+            right: direction == 2,
+            left: direction == 3,
+            ..Default::default()
+        };
+        let f = s.advance(a, false, false)?;
+        for cue in f.cues {
+            match cue {
+                LessonAction::PlayOk => direction += 1,
+                LessonAction::ShowAction { name, .. } if name != "ok@zz" => prompts += 1,
+                _ => {}
+            }
+        }
+        if f.verdict.is_some() {
+            break;
+        }
+    }
+    assert_eq!(direction, 3, "{key:?} prompts={prompts}");
+    assert_eq!(prompts, expected_prompts);
+    let result = s.verdict().unwrap();
+    assert!(result.passed);
+    assert_eq!(
+        s.progress().completion_ms(s.course()),
+        Some(result.elapsed_ms)
+    );
+    Ok(result.elapsed_ms)
 }
 
 #[test]
@@ -144,6 +153,8 @@ fn grade_cache_must_agree_with_exam_records() {
     let path = dir.path();
     let file = path.join("lessons-v1.json");
     let course = Course {
+        legacy_pack: None,
+        speed: None,
         key: Id::Exam(0x45),
         title: String::new(),
         track: String::new(),
@@ -179,6 +190,8 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     let mut course = Course {
+        legacy_pack: None,
+        speed: None,
         key: Id::School(21),
         title: String::new(),
         track: String::new(),
@@ -214,6 +227,8 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
 #[test]
 fn change_requires_both_receipt_and_finish_before_timeout() -> Result<(), String> {
     let course = Course {
+        legacy_pack: None,
+        speed: None,
         key: Id::School(19),
         title: String::new(),
         track: String::new(),
@@ -312,4 +327,115 @@ fn garage_review_boundary_precedes_finish_and_save() -> Result<(), String> {
         Some(15000)
     );
     Ok(())
+}
+
+fn legacy_data(version: u16) -> PathBuf {
+    std::env::var_os(format!("OPENKART_TEST_P{version}_DATA"))
+        .unwrap()
+        .into()
+}
+
+#[test]
+#[ignore = "requires three classic CN school packs"]
+fn legacy_catalogs_and_progress() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cleared = Vec::new();
+    for version in [1141, 1243, 1616] {
+        let data = legacy_data(version);
+        let courses = list(&data)?;
+        assert_eq!(courses.len(), 19);
+        for step in 0..19 {
+            let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
+            assert!(!course.title.is_empty());
+            assert_eq!(course.speed, (step == 17).then_some(crate::SpeedGrade::S3));
+            assert_eq!(
+                course.kind,
+                match step {
+                    0 => Kind::Driving,
+                    2 | 4 | 12..=18 => Kind::Timed,
+                    9 => Kind::ChangeItem,
+                    _ => Kind::Unsupported,
+                }
+            );
+            if course.kind == Kind::Unsupported {
+                assert!(Session::enter(&data, dir.path(), course.key, "solid5", "bazzi").is_err());
+                continue;
+            }
+            let mut session = Session::enter(&data, dir.path(), course.key, "solid5", "bazzi")?;
+            assert_eq!(session.progress().completion_ms(course), None);
+            assert!(
+                !session
+                    .advance(Action::default(), false, true)?
+                    .verdict
+                    .unwrap()
+                    .passed
+            );
+            assert!(session.progress().completion_ms(course).is_none());
+            session.retry()?;
+            assert!(session.verdict().is_none());
+            if step == 0 {
+                verify_directions(session, 8)?;
+            }
+        }
+        let change = courses
+            .into_iter()
+            .find(|c| c.key == Id::School(9))
+            .unwrap();
+        assert_eq!(change.limit_ms, Some(6000));
+        assert_eq!(change.track, "village_C107");
+        for (elapsed, passed) in [(6000, true), (6001, false)] {
+            let mut attempt = Attempt::new(&change);
+            attempt.changed = true;
+            attempt.update(
+                &change,
+                elapsed,
+                true,
+                LessonObservation::from_driver(false, false, false, 0., 0.),
+            )?;
+            assert_eq!(attempt.result.unwrap().passed, passed);
+        }
+        let ms = u32::from(version);
+        Progress::complete(dir.path(), &change, ms).unwrap();
+        cleared.push((change, ms));
+    }
+    let progress = Progress::read(dir.path()).unwrap();
+    for (course, ms) in cleared {
+        assert_eq!(progress.completion_ms(&course), Some(ms));
+    }
+    assert_eq!(progress.license_grade(), None);
+    Ok(())
+}
+
+#[test]
+fn legacy_writes_preserve_modern_school_and_exam_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let file = path.join("lessons-v1.json");
+    std::fs::write(&file, r#"{"exams":{"21":120000},"school":{"9":4000}}"#).unwrap();
+    let mut course = Course {
+        legacy_pack: None,
+        speed: None,
+        key: Id::School(9),
+        title: String::new(),
+        track: String::new(),
+        limit_ms: Some(6000),
+        laps: 1,
+        kind: Kind::ChangeItem,
+        grade: None,
+        start_hint: None,
+        pass_message: None,
+    };
+    for (pack, ms) in [("p1141-cn", 5700), ("p1243-cn", 5800), ("p1616-cn", 5900)] {
+        course.legacy_pack = Some(pack);
+        assert_eq!(Progress::read(path).unwrap().completion_ms(&course), None);
+        Progress::complete(path, &course, ms).unwrap();
+        let progress = Progress::complete(path, &course, 5500).unwrap();
+        assert_eq!(progress.completion_ms(&course), Some(ms));
+    }
+    course.legacy_pack = None;
+    let progress = Progress::read(path).unwrap();
+    assert_eq!(progress.completion_ms(&course), Some(4000));
+    course.key = Id::Exam(0x15);
+    assert_eq!(progress.completion_ms(&course), Some(120000));
+    assert_eq!(progress.license_grade(), Some(1));
 }
