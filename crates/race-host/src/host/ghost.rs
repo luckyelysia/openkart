@@ -1399,6 +1399,37 @@ fn export_new(path: &Path, bytes: &[u8]) -> &'static str {
     }
 }
 
+fn export_recording_new(
+    recorder: &BestRecorder,
+    path: &Path,
+    best_time_ms: i64,
+    stamps: &[f64],
+) -> Result<&'static str, String> {
+    validate_export_timestamps(stamps)?;
+    let bytes = recorder.encoded(best_time_ms, stamps)?;
+    Ok(export_new(path, &bytes))
+}
+
+fn validate_export_timestamps(stamps: &[f64]) -> Result<(), String> {
+    if stamps.len() % 9 != 0 {
+        return Err("KSV export has an incomplete stamp".into());
+    }
+    let mut previous = None;
+    for (index, stamp) in stamps.chunks_exact(9).enumerate() {
+        let time = stamp[0];
+        if !time.is_finite() || time.fract() != 0. || !(0. ..=i16::MAX as f64).contains(&time) {
+            return Err(format!(
+                "KSV export timestamp at frame {index} is outside the non-negative i16 range"
+            ));
+        }
+        if previous.is_some_and(|previous| time < previous) {
+            return Err("KSV export timestamps are not in playback order".into());
+        }
+        previous = Some(time);
+    }
+    Ok(())
+}
+
 #[test]
 fn standalone_export_never_replaces() {
     let root = tempfile::tempdir().unwrap();
@@ -1406,6 +1437,105 @@ fn standalone_export_never_replaces() {
     assert_eq!(export_new(&path, b"first"), "saved");
     assert_eq!(export_new(&path, b"next"), "exists");
     assert_eq!(fs::read(path).unwrap(), b"first");
+}
+
+fn export_stamps(last_time: usize) -> Vec<f64> {
+    let mut stamps = Vec::with_capacity((last_time + 1) * 9);
+    for time in 0..=last_time {
+        stamps.extend_from_slice(&[time as f64, 0., 0., 0., 10000., 0., 0., 0., 0.]);
+    }
+    stamps
+}
+
+fn export_test_competition() -> CompetitionIdentity {
+    CompetitionIdentity::new(
+        "p3553",
+        "village_R01",
+        SpeedGrade::Standard,
+        3,
+        RaceMode::TimeAttack,
+    )
+}
+
+#[test]
+fn long_export_last_nonnegative_i16_timestamp_round_trips() {
+    let recorder = BestRecorder::new(export_test_competition(), "village_R01");
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("long.ksv");
+    let stamps = export_stamps(i16::MAX as usize);
+
+    assert_eq!(
+        export_recording_new(&recorder, &path, 3_276_700, &stamps).unwrap(),
+        "saved"
+    );
+    let playback = GhostPlayback::from_file(&path).unwrap();
+    let words = playback.flat_words();
+    assert_eq!(words[words.len() - 9], i16::MAX as f64);
+    assert_eq!(playback.samples(), i16::MAX as usize + 1);
+}
+
+#[test]
+fn long_export_rejects_first_unreadable_timestamp_without_creating_file() {
+    let recorder = BestRecorder::new(export_test_competition(), "village_R01");
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("overflow.ksv");
+    let stamps = export_stamps(i16::MAX as usize + 1);
+
+    let error = export_recording_new(&recorder, &path, 3_276_800, &stamps).unwrap_err();
+    assert!(error.contains("non-negative i16 range"), "{error}");
+    assert!(!path.exists());
+
+    let existing = root.path().join("existing.ksv");
+    fs::write(&existing, b"prior valid file").unwrap();
+    let error = export_recording_new(&recorder, &existing, 3_276_800, &stamps).unwrap_err();
+    assert!(error.contains("non-negative i16 range"), "{error}");
+    assert_eq!(fs::read(existing).unwrap(), b"prior valid file");
+}
+
+#[test]
+fn explicit_export_preserves_bytes_order_and_existing_file() {
+    let recorder = BestRecorder::new(export_test_competition(), "village_R01");
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("normal.ksv");
+    let stamps = export_stamps(3);
+    let expected = recorder.encoded(400, &stamps).unwrap();
+
+    assert_eq!(
+        export_recording_new(&recorder, &path, 400, &stamps).unwrap(),
+        "saved"
+    );
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    GhostPlayback::from_file(&path).unwrap();
+    assert_eq!(
+        export_recording_new(&recorder, &path, 400, &stamps).unwrap(),
+        "exists"
+    );
+    assert_eq!(fs::read(&path).unwrap(), expected);
+
+    let descending = [
+        0., 0., 0., 0., 10000., 0., 0., 0., 0., 2., 0., 0., 0., 10000., 0., 0., 0., 0., 1., 0., 0.,
+        0., 10000., 0., 0., 0., 0.,
+    ];
+    let error = validate_export_timestamps(&descending).unwrap_err();
+    assert!(error.contains("playback order"), "{error}");
+}
+
+#[test]
+fn timestamp_overflow_does_not_block_personal_best_record() {
+    let identity = export_test_competition();
+    let root = tempfile::tempdir().unwrap();
+    let stamps = [
+        0., 0., 0., 0., 10000., 0., 0., 0., 0., 32768., 0., 0., 0., 10000., 0., 0., 0., 0.,
+    ];
+
+    let saved = BestRecorder::new(identity.clone(), "village_R01")
+        .save_in(root.path(), 3_276_800, Ok(stamps.to_vec()))
+        .unwrap();
+
+    assert!(saved.record_written);
+    assert!(saved.new_record);
+    assert!(saved.ghost_error.is_some());
+    assert!(identity.load_best_record_in(root.path()).unwrap().is_some());
 }
 
 impl BestRecorder {
@@ -1520,10 +1650,15 @@ impl BestRecorder {
         if let Some(path) = output {
             if let Ok(words) = &stamps {
                 if words.len() >= 18 {
-                    *status = Some(match self.encoded(best_time_ms, words) {
-                        Ok(bytes) => export_new(path, &bytes),
-                        Err(_) => "encodeFailed",
-                    });
+                    *status = Some(
+                        match export_recording_new(self, path, best_time_ms, words) {
+                            Ok(result) => result,
+                            Err(error) => {
+                                eprintln!("KSV export failed: {error}");
+                                "encodeFailed"
+                            }
+                        },
+                    );
                 }
             }
         }
