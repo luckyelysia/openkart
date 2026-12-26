@@ -2166,3 +2166,186 @@ fn area_ufo_pools_allow_individual_and_team_rooms() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "local Data directory, run through direct/tests/item_continuity.py"]
+fn item_continuity_breakpoints() -> Result<(), String> {
+    use super::m2_authority::neutral;
+    use crate::item_media::ItemMedia;
+    use crate::{RaceMode, RaceOptions, Region, SpeedGrade};
+    let env = |name| std::env::var(name).map_err(|e| format!("{name}: {e}"));
+    let count: u8 = env("OPENKART_TEST_SEATS")?.parse().unwrap();
+    let teams = env("OPENKART_TEST_TEAM")? == "1";
+    let mut options = RaceOptions::new(2);
+    options.mode = RaceMode::grid(true, teams);
+    if std::env::var_os("OPENKART_TEST_L1").is_some() {
+        options.speed = SpeedGrade::L1;
+    }
+    let data = env("OPENKART_TEST_DATA")?;
+    let mut race = PreparedRace::load_room_driver(
+        data.as_ref(),
+        "village_R01",
+        &env("OPENKART_TEST_KART")?,
+        "dao",
+        options,
+        Region::Cn,
+        None,
+    )?;
+    let mut drivers = roster(count);
+    if teams {
+        drivers = drivers.with_teams((0..count).map(|i| 1 + i % 2).collect())?;
+    }
+    let mut a = race.authority(
+        drivers,
+        POLICY,
+        Limits {
+            loading_steps: 20,
+            first_finish_steps: None,
+            grace_steps: 4,
+            finish_steps: 50,
+        },
+    )?;
+    a.enable_items(42, vec![[1e5; 3]])?;
+    let m = a.manifest().clone();
+    a.begin_loading(0)?;
+    for e in m.roster.entries() {
+        a.loaded(0, RACE, e.participant, &m)?;
+    }
+    let inputs = |step, skip| {
+        (1..=u64::from(count))
+            .filter(|&i| i != skip)
+            .map(|i| neutral(RACE, step, i))
+            .collect::<Vec<_>>()
+    };
+    for t in 0..220 {
+        a.advance(RACE, t + 1, &inputs(t, 0))?;
+    }
+    let start = a.checkpoint()?;
+    let owner = usize::from(count) - 1;
+
+    for point in ["flight", "control", "gift", "lock"] {
+        a.restore(&start)?;
+        let item = if point == "lock" {
+            Item::SlotLock
+        } else {
+            Item::WaterFly
+        };
+        let bank = &mut a.world.item_field.as_mut().unwrap().bank;
+        // A mode may omit the padlock from its draw pool. Exercise only
+        // the same pack's authored definition, without changing its draws.
+        if item == Item::SlotLock && !bank.defs.contains_key(item.name()) {
+            use crate::item_tables::definition::{parse, sources, Profile};
+            let mut client = crate::assets::Client::open_with_region(data.as_ref(), Region::Cn)?;
+            let docs = sources(&mut client, item.name())?;
+            let profiles = docs
+                .iter()
+                .map(|(root, index, doc)| Profile::new(root, *index, doc))
+                .collect::<Vec<_>>();
+            bank.defs
+                .insert(item.name().into(), parse(item.name(), &profiles)?);
+            println!("fixture lock outside draw pool");
+        }
+        // Force the award branch independently of the selected kart's odds.
+        if point == "gift" {
+            bank.bonuses
+                .entry(bank.karts[owner])
+                .or_default()
+                .firing
+                .insert(item.name().into(), ("shield".into(), 100));
+        }
+        a.world.items.as_mut().unwrap().cars[owner].slot = Some(item);
+        let mut batch = inputs(220, u64::from(count));
+        batch.push(tap(220, u64::from(count)));
+        a.advance(RACE, 221, &batch)?;
+        let target = loop {
+            let s = a.items().unwrap();
+            let view = s.presentation();
+            let found = match point {
+                "flight" => s
+                    .casts
+                    .iter()
+                    .find(|c| c.item == item && !c.hit && c.impact > view.now)
+                    .map(|c| c.target),
+                "control" => s
+                    .cars
+                    .iter()
+                    .position(|c| c.hit_until > u64::from(a.steps())),
+                "lock" => view.slot_locks.iter().position(Option::is_some),
+                _ => (s.cars[owner].slot == Some(Item::Shield)).then_some(owner),
+            };
+            if let Some(i) = found {
+                break i;
+            }
+            let t = u64::from(a.steps());
+            if t >= 450 {
+                return Err(format!("breakpoint not reached: {point}"));
+            }
+            a.advance(RACE, t + 1, &inputs(t, 0))?;
+        };
+        let saved = a.checkpoint()?;
+        let t = u64::from(a.steps());
+        let id = target as u64 + 1;
+        let mut media = ItemMedia::default();
+        media.spectator = true;
+        media.focus = owner;
+        for phase in ["", "-hit", "-set"] {
+            media
+                .sounds
+                .insert(format!("{}{phase}", item.name()), "test".into());
+        }
+        let first = a.items().unwrap().presentation();
+        media.accept_view(first.clone(), first.now);
+        if point == "flight" {
+            assert!(!media.cues.is_empty());
+        }
+        media.cues.clear();
+        let mut expected = vec![];
+        for replay in [false, true] {
+            if replay {
+                a.restore(&saved)?;
+            }
+            for offset in 0..10 {
+                let missing = offset < 8;
+                let batch = a.advance_reconnecting(
+                    RACE,
+                    t + offset + 1,
+                    &inputs(t + offset, if missing { id } else { 0 }),
+                    if (2..8).contains(&offset) {
+                        1 << target
+                    } else {
+                        0
+                    },
+                )?;
+                if !missing {
+                    assert!(matches!(
+                        batch[target].decision,
+                        crate::host::inputs::Decision::Received(_)
+                    ));
+                }
+                assert!(!a.is_dnf(ParticipantId(id))?);
+                let state = a.items().unwrap();
+                let view = state.presentation();
+                let wire = serde_json::to_vec(&view).unwrap();
+                let received = serde_json::from_slice(&wire).unwrap();
+                assert_eq!(view, received);
+                if replay {
+                    assert_eq!(state, &expected[offset as usize]);
+                } else {
+                    expected.push(state.clone());
+                }
+                for focus in [target, (target + 1) % usize::from(count), target] {
+                    media.focus = focus;
+                    media.accept_view(received.clone(), view.now);
+                    if replay || focus != target {
+                        assert!(media.cues.is_empty());
+                    }
+                    media.cues.clear();
+                    media.accept_view(received.clone(), view.now);
+                    assert!(media.cues.is_empty());
+                }
+            }
+        }
+        println!("observed {point} step={t} seat={id}");
+    }
+    Ok(())
+}

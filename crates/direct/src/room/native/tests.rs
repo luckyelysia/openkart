@@ -2265,3 +2265,125 @@ fn draft_prediction_rebases_and_cold_views_need_no_trail_history() -> Outcome<()
     assert!(sink.baseline(&snap, 2).is_err());
     Ok(())
 }
+
+#[test]
+#[ignore = "local Data directory, run through tests/item_continuity.py"]
+fn item_continuity_cell() -> Outcome<()> {
+    let source = Source::legacy(std::env::var("OPENKART_TEST_DATA")?);
+    let count: u8 = std::env::var("OPENKART_TEST_SEATS")?.parse()?;
+    assert!(matches!(count, 2 | 8));
+    let mut rules: Rules = serde_json::from_value(serde_json::json!({
+        "rider":{"kart":std::env::var("OPENKART_TEST_KART")?, "character":"dao"},
+        "items":{"seed":1459,"boxes":[[537.298,30.199,-638.592]]}
+    }))?;
+    if std::env::var("OPENKART_TEST_TEAM")? == "1" {
+        rules.teams = Some((0..count).map(|i| 1 + i % 2).collect());
+    }
+    let race = RaceId(43);
+    let (_, mut grid) = prepare(&rules, source.clone(), "desert_I01", count, race)?;
+    let m = grid.manifest().clone();
+    assert_eq!(m.roster.teams(), rules.teams.as_deref());
+    grid.begin_loading(0)?;
+    let mut seats = vec![];
+    for car in m.roster.entries() {
+        grid.loaded(0, race, car.participant, &m)?;
+        seats.push(Seat::new(&m.roster, car.participant, POLICY)?);
+    }
+    let mut rows = vec![];
+    let mut bytes = vec![];
+    let mut pickup = None;
+    let mut resumed = false;
+    for t in 0..1000u32 {
+        let mut inputs = vec![];
+        let gap = pickup.is_some_and(|p| t > p && t <= p + 40);
+        for (index, seat) in seats.iter_mut().enumerate() {
+            if t < 350 && !(gap && index == 1) {
+                seat.future.insert(t, Controls::default());
+            }
+            inputs.extend(seat.due()?);
+        }
+        let reload = if gap && seats[1].missing > POLICY.hold_steps {
+            2
+        } else {
+            0
+        };
+        let now = u64::from(t) + 1;
+        let saved = (gap && reload != 0 && !resumed)
+            .then(|| grid.checkpoint())
+            .transpose()?;
+        let batch = grid.advance_reconnecting(race, now, &inputs, reload)?;
+        for seat in &mut seats {
+            seat.commit();
+        }
+        let row = record::Step::capture(&grid, &batch, reload, &World::capture(&grid), &mut bytes)?;
+        if let Some(checkpoint) = saved {
+            grid.restore(&checkpoint)?;
+            let again = grid.advance_reconnecting(race, now, &inputs, reload)?;
+            assert!(
+                row == record::Step::capture(
+                    &grid,
+                    &again,
+                    reload,
+                    &World::capture(&grid),
+                    &mut bytes
+                )?
+            );
+        }
+        rows.push(row);
+        let state = grid.items().unwrap();
+        if pickup.is_none()
+            && state.events.iter().any(|e| {
+                e.owner == 1 && matches!(e.outcome, openkart_race_host::items::Outcome::Pickup(0))
+            })
+        {
+            pickup = Some(t);
+        }
+        if pickup.is_some_and(|p| t == p + 41) {
+            assert!(matches!(batch[1].decision, Decision::Received(_)));
+            assert!(!grid.is_dnf(seats[1].id)?);
+            assert!(state.cars[1].names().count() > 0);
+            for index in [1, 0, 1] {
+                let mut snap = NetworkSnapshot::capture(&grid, &seats, index, 0, true);
+                snap.frames = grid.frames().to_vec();
+                let wire = encode(race, &Reliable::Baseline(Box::new(snap)))?;
+                let Reliable::Baseline(snap) = decode::<Reliable>(race, &wire)? else {
+                    panic!("missing baseline")
+                };
+                let (tx, rx) = watch::channel(None);
+                let mut sink = FrameSink::new(tx, count.into(), Some(1), rules.teams.clone());
+                sink.baseline(&snap, index as u8 + 1)?;
+                sink.flush()?;
+                assert_eq!(
+                    rx.borrow()
+                        .as_ref()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .status
+                        .item_view
+                        .as_ref(),
+                    Some(&state.presentation())
+                );
+            }
+            resumed = true;
+        }
+        if grid.pending().is_some() {
+            break;
+        }
+    }
+    assert!(resumed, "missing pickup or rejoin {pickup:?}");
+    let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    std::fs::create_dir(&root)?;
+    let _scratch = Scratch(root.clone());
+    let steps = rows.len();
+    record::save(
+        root.to_str().unwrap(),
+        &m,
+        &rules,
+        rows,
+        &rules.finish(grid.pending().ok_or("no settlement")?.as_ref()),
+    )?;
+    record::verify(root.join("race.okr").to_str().unwrap(), source)?;
+    println!("verified steps={steps} pickup={}", pickup.unwrap());
+    Ok(())
+}
