@@ -756,18 +756,23 @@ fn configure_grid(
     rules: &Rules,
     peers: impl Iterator<Item = Result<PreparedRace, String>>,
 ) -> Result<Authority, GridError> {
-    // Only a failed read identifies a peer. Assembly checks can involve any
-    // pair of vehicles, regardless of which row was consumed last.
+    // The host can peek at a peer before checking the primary spawn. Only
+    // attribute the returned error to that peer if its load error propagated.
     let mut failed = None;
     let peers = peers.enumerate().map(|(index, peer)| {
-        if peer.is_err() {
-            failed = Some(index + 1);
+        if let Err(reason) = &peer {
+            failed = Some((index + 1, reason.clone()));
         }
         peer
     });
     let mut a = p
         .authority_with_peers(roster, POLICY, LIMITS, peers)
-        .map_err(|e| GridError(failed, e))?;
+        .map_err(|e| {
+            let slot = failed
+                .filter(|(_, reason)| *reason == e)
+                .map(|(slot, _)| slot);
+            GridError(slot, e)
+        })?;
     if rules.contact {
         a.enable_car_contact().map_err(|e| GridError(None, e))?;
     }
@@ -1528,7 +1533,18 @@ pub fn client() -> Outcome<()> {
         _ => return Err("direct-client [--rules FILE] IP:PORT TRACK DATA INVITE_JSON SHA256 or \
             direct-client [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256".into()),
     };
-    let connection = native::Connection::load(addr, track, source, Path::new(file), pin, rules)?;
+    let connection = native::Connection::load(
+        addr,
+        track,
+        source.clone(),
+        Path::new(file),
+        pin,
+        rules.clone(),
+    )
+    .map_err(|error| match error.downcast::<GridError>() {
+        Ok(grid) => rules.preflight_error(&source, track, *grid).into(),
+        Err(other) => other,
+    })?;
     let mode = if visual {
         ClientMode::Console { keyboard }
     } else {

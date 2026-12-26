@@ -29,6 +29,7 @@ def check_preflight():
     subprocess.run([sys.executable, "-c", script, content], check=True, stdout=subprocess.DEVNULL)
     route = content / "tracks/ring/route.json"
     doc = json.loads(route.read_text())
+    second = doc["spawns"][1]
     doc["spawns"][1] = [-4, 0, -57.5]
     route.write_text(json.dumps(doc))
     profile = root / "profile.json"
@@ -41,7 +42,12 @@ def check_preflight():
         ("team", 2, {"teams": [1]}, "2", "one valid ID per racer"),
         ("reader", 3, {"riders": [{}, {"kart": "missing"}, {}]}, "2", "kart=missing"),
         *[(f"overlap-{n}", n, {"riders": [{}] * n}, "all", "Grid footprints overlap") for n in (3, 8)],
+        ("double", 2, {"riders": [{}, {"kart": "missing"}]}, "all", "Unsupported grid corner"),
     ]:
+        if name == "double":
+            # The first spawn fails before the host consumes its peeked peer error.
+            doc["spawns"][:2] = [[-4, 0, -48.25], second]
+            route.write_text(json.dumps(doc))
         rules.write_text(json.dumps(settings))
         extra = ["--seat-profile", "8", profile] if name == "profile" else []
         room = root / name
@@ -55,6 +61,22 @@ def check_preflight():
         print(name, log.splitlines()[0])
         if f"seat={seat} " not in log or cause not in log:
             errors.append(name)
+
+    # A local roster error must surface before the client attempts a connection.
+    invite = root / "invite.json"
+    invite.write_text(json.dumps({"race": 42, "count": 2, "seat": 1, "cert": [], "token": [0] * 32}))
+    rules.write_text(json.dumps({"teams": [1]}))
+    result = subprocess.run(
+        [bins / "direct-client", "--rules", rules, "--content", content, "--kart", "box",
+         "--character", "pilot", "127.0.0.1:1", "ring", invite, "0" * 64],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15,
+    )
+    log = result.stdout
+    print("client-team", log.strip())
+    assert result.returncode and "ready=" not in log, log
+    expected = "seat=2 source=default kart=box character=pilot mode=speed-team pack=content track=ring"
+    if expected not in log or "one valid ID per racer" not in log or "GridError" in log:
+        errors.append("client-team")
     assert not errors, errors
 
 
