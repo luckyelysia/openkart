@@ -92,6 +92,8 @@ fn legacy_kind(id: u8, row: &Value) -> Kind {
         (0, Some("2")) => Kind::Driving,
         (2 | 12, Some("1")) | (4 | 13..=18, Some("2")) => Kind::Timed,
         (1 | 6 | 7, Some("1")) => item_kind(row, id, true),
+        (3 | 5 | 8, Some("1")) if targets::classic(id, row).is_some() => Kind::Targets,
+        (10, Some("1")) if devil::classic(row) => Kind::Devil,
         // The original timing for Angel and local protection of a teammate is UNKNOWN.
         (11, _) => Kind::Unsupported,
         (9, Some("1"))

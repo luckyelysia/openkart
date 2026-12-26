@@ -32,6 +32,32 @@ pub(super) fn matches(step: u8, row: &Value) -> bool {
         )
 }
 
+pub(super) fn classic(row: &Value) -> bool {
+    attr(row, "id") == Some("10")
+        && attr(row, "type") == Some("1")
+        && attr(row, "track") == Some("village_L03_02")
+        && attr(row, "time") == Some("15000")
+        && attr(row, "wrongWayOff") == Some("true")
+        && [
+            "step",
+            "speed",
+            "lap",
+            "itemSlotCnt",
+            "itemslot0",
+            "itemslot1",
+            "itemslot2",
+            "cubeItem",
+            "oneTime",
+            "nonLimitItem",
+            "targetName",
+            "goalArrow",
+            "targetArrow",
+            "startTutoScene",
+        ]
+        .iter()
+        .all(|k| attr(row, k).is_none())
+}
+
 pub(super) fn tag(surface: &str) -> Option<&'static str> {
     match surface {
         "event:devil" => Some("devil"),
@@ -67,6 +93,7 @@ impl Encounters {
 pub(super) struct Script {
     encounters: Encounters,
     delay: u32,
+    classic: bool,
 }
 
 impl Script {
@@ -76,7 +103,7 @@ impl Script {
         definition: &Definition,
     ) -> Result<Self, &'static str> {
         let (length, gates) = match step {
-            14 => (13, SINGLE),
+            10 | 14 => (13, SINGLE),
             25 => (34, SERIES),
             _ => return Err("Unknown devil lesson"),
         };
@@ -96,13 +123,19 @@ impl Script {
             return Err("Incomplete devil route");
         }
         let delay = definition.life("pre");
-        if (delay, definition.affect_ms) != (1000, 3000) {
+        let affect = if step == 10 { 5000 } else { 3000 };
+        if (delay, definition.affect_ms) != (1000, affect) {
             return Err("Unexpected devil timing");
         }
         Ok(Self {
             encounters: Encounters { gates, next: 0 },
             delay,
+            classic: step == 10,
         })
+    }
+
+    pub(super) fn classic_clock(&self) -> bool {
+        self.classic
     }
 
     pub(super) fn encountered(&self) -> bool {
@@ -151,7 +184,7 @@ impl Script {
 mod tests {
     use super::*;
     use crate::assets::{document, rows, Client};
-    use crate::lessons::{list, Id, Kind, PathBuf, Region, Session};
+    use crate::lessons::{list, Id, Kind, PathBuf, Region};
     use openkart_simulation::race_driver::GatePass;
 
     fn gate(slot: u8, index: u32) -> crate::GateEvent {
@@ -241,12 +274,13 @@ mod tests {
             ..definition()
         };
         assert!(Script::load(14, route.into_iter(), &longer).is_err());
-        assert!(Script::load(10, route.into_iter(), &longer).is_err());
+        assert!(Script::load(10, route.into_iter(), &definition()).is_err());
+        assert!(Script::load(10, route.into_iter(), &longer).is_ok());
     }
 
     #[test]
     #[ignore = "requires three classic CN school packs"]
-    fn classic_devil_timing_does_not_authorize_the_modern_resolver() -> Result<(), String> {
+    fn classic_devil_route_and_definition() -> Result<(), String> {
         for version in [1141, 1243, 1616] {
             let data =
                 PathBuf::from(std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap());
@@ -254,7 +288,7 @@ mod tests {
                 .into_iter()
                 .find(|c| c.key == Id::School(10))
                 .unwrap();
-            assert_eq!(course.kind, Kind::Unsupported);
+            assert_eq!(course.kind, Kind::Devil);
             assert_eq!(course.track, "village_L03_02");
             assert_eq!(course.limit_ms, Some(15000));
             let mut client = Client::open_with_region(&data, Region::Cn)?;
@@ -295,13 +329,28 @@ mod tests {
                     .collect();
                 assert_eq!(values, [Some(life); 3], "P{version} {name}");
             }
-            let dir = tempfile::tempdir().unwrap();
-            assert_eq!(
-                Session::enter(&data, dir.path(), course.key, "solid5", "bazzi")
-                    .err()
-                    .as_deref(),
-                Some("Unsupported course objective")
-            );
+            let rules = document(&mut client, "etc/riderSchool/riderSchool@cn.bml")?;
+            let row = rows(&rules, "item")
+                .find(|r| attr(r, "id") == Some("10"))
+                .unwrap();
+            assert!(classic(row));
+            assert!(!matches(14, row));
+            for key in [
+                "time",
+                "track",
+                "itemSlotCnt",
+                "itemslot0",
+                "cubeItem",
+                "step",
+                "startTutoScene",
+            ] {
+                let mut altered = row.clone();
+                altered["attributes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .insert(0, serde_json::json!({"name":key,"value":"unexpected"}));
+                assert!(!classic(&altered));
+            }
         }
         Ok(())
     }

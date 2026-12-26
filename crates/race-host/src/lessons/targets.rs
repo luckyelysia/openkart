@@ -43,6 +43,41 @@ pub(super) fn select(step: u8, row: &Value) -> Option<Drill> {
     .then_some(drill)
 }
 
+pub(super) fn classic(id: u8, row: &Value) -> Option<Drill> {
+    let (drill, track, model) = match (id, attr(row, "id")?) {
+        (3, "3") => (Drill::ClassicMissile, "village_C005", Some("target2")),
+        (5, "5") => (Drill::ClassicWater, "village_C108", None),
+        (8, "8") => (Drill::ClassicMagnet, "village_C107", Some("iron")),
+        _ => return None,
+    };
+    let missile = drill == Drill::ClassicMissile;
+    (attr(row, "type")? == "1"
+        && attr(row, "track")? == track
+        && attr(row, "time")?.parse::<u32>().ok()? == drill.limit_ms()
+        && attr(row, "itemSlotCnt")? == "1"
+        && attr(row, "itemslot0")? == drill.slot()?.name()
+        && attr(row, "targetName") == model
+        && attr(row, "targetArrow") == (drill != Drill::ClassicMagnet).then_some("true")
+        && attr(row, "goalArrow") == (!missile).then_some("true")
+        && attr(row, "wrongWayOff") == missile.then_some("true")
+        && attr(row, "hideMiniMap") == missile.then_some("true")
+        && attr(row, "showTimeUI") == missile.then_some("false")
+        && attr(row, "nonLimitItem") == drill.unlimited().then_some("true")
+        && attr(row, "startTutoScene") == drill.prompt()
+        && [
+            "step",
+            "speed",
+            "lap",
+            "itemslot1",
+            "itemslot2",
+            "cubeItem",
+            "oneTime",
+        ]
+        .iter()
+        .all(|k| attr(row, k).is_none()))
+    .then_some(drill)
+}
+
 struct Target {
     pos: game::Point,
     anchor: [f64; 16],
@@ -176,14 +211,25 @@ impl Field {
             .as_deref()
             .ok_or("Missing school pack")?;
         let mut client = Client::open_with_region(path, Region::Cn)?;
-        if !client.is_p3563() || course.legacy_pack.is_some() {
-            return Err("Unsupported target school pack".into());
-        }
-        let table = crate::assets::document(&mut client, "etc_/riderSchool/riderSchool@cn.xml")?;
+        let legacy = course.legacy_pack.is_some();
+        let (path, key) =
+            if legacy && client.legacy_time_attack().map(|p| p.records) == course.legacy_pack {
+                ("etc/riderSchool/riderSchool@cn.bml", "id")
+            } else if !legacy && client.is_p3563() {
+                ("etc_/riderSchool/riderSchool@cn.xml", "step")
+            } else {
+                return Err("Unsupported target school pack".into());
+            };
+        let table = crate::assets::document(&mut client, path)?;
         let row = crate::assets::rows(&table, "item")
-            .find(|r| attr(r, "step").and_then(|s| s.parse::<u8>().ok()) == Some(step))
+            .find(|r| attr(r, key).and_then(|s| s.parse::<u8>().ok()) == Some(step))
             .ok_or("Missing target lesson")?;
-        let drill = select(step, row).ok_or("Unexpected target lesson")?;
+        let drill = if legacy {
+            classic(step, row)
+        } else {
+            select(step, row)
+        }
+        .ok_or("Unexpected target lesson")?;
         if race.0.ids[0] != course.track
             || attr(row, "track") != Some(course.track.as_str())
             || course.laps != 1
@@ -250,7 +296,17 @@ impl Field {
                 return Err("Overlapping school cube contacts".into());
             }
         }
-        if drill == Drill::Water {
+        if drill == Drill::ClassicMissile
+            && bank.rules.defs.get(Item::Rocket.name()).map(|d| d.use_ms) != Some(1500)
+        {
+            return Err("Unexpected school rocket duration".into());
+        }
+        if drill == Drill::ClassicMagnet
+            && bank.rules.defs.get(Item::Magnet.name()).map(|d| d.use_ms) != Some(3000)
+        {
+            return Err("Unexpected school magnet duration".into());
+        }
+        if matches!(drill, Drill::Water | Drill::ClassicWater) {
             let water = bank
                 .rules
                 .defs
@@ -269,6 +325,24 @@ impl Field {
             }],
         )?;
         let session = race.session_for_grid(0, &mut [])?;
+        if legacy {
+            let expected: &[&str] = match drill {
+                Drill::ClassicMissile => &[""; 2],
+                Drill::ClassicWater => &["", "", "event:waterbomb", "", "", ""],
+                Drill::ClassicMagnet => &[""; 5],
+                _ => return Err("Unexpected classic school target".into()),
+            };
+            let surfaces = race
+                .0
+                .legacy()?
+                .preparation
+                .as_ref()
+                .and_then(|p| p.lesson_surfaces())
+                .ok_or("Missing target lesson route")?;
+            if surfaces.ne(expected.iter().copied()) {
+                return Err("Unexpected target lesson route".into());
+            }
+        }
         let mut parameters = session.item_parameters?;
         parameters.capacity = 1;
         let mut grid = session

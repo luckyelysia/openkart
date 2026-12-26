@@ -100,6 +100,19 @@ impl Script {
             return;
         }
         match (self.drill, event.target, event.item, event.outcome) {
+            (Drill::ClassicMissile, 1, Item::Rocket, Outcome::Hit)
+            | (Drill::ClassicWater, 1, Item::WaterBomb, Outcome::Hit) => {
+                self.classic(ClassicEvent::Item {
+                    item: event.item,
+                    state: 2,
+                });
+            }
+            (Drill::ClassicMagnet, 1, Item::Magnet, Outcome::Cast) if pulling => {
+                self.classic(ClassicEvent::Item {
+                    item: event.item,
+                    state: 1,
+                });
+            }
             (Drill::Missile, 1, Item::Rocket, Outcome::Hit)
             | (Drill::Water, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
             (Drill::Magnet, 1, Item::Magnet, Outcome::Cast) if pulling => self.hits = 1,
@@ -185,6 +198,40 @@ mod tests {
                 assert_eq!(s.verdict(!immediate, t, false), Some(t <= limit));
             }
             assert_eq!(s.verdict(true, limit, true), Some(false));
+        }
+    }
+
+    #[test]
+    fn classic_receipts_require_a_local_resolved_target() {
+        for drill in [
+            Drill::ClassicMissile,
+            Drill::ClassicWater,
+            Drill::ClassicMagnet,
+        ] {
+            let item = drill.slot().unwrap();
+            let beam = item == Item::Magnet;
+            let outcome = if beam { Outcome::Cast } else { Outcome::Hit };
+            let mut script = Script::new(drill);
+            script.resolve(&event(1, item, Outcome::Cast), false);
+            assert_eq!(script, Script::new(drill));
+            for receipt in [
+                event(1, item, Outcome::Miss),
+                event(1, item, Outcome::Blocked),
+                event(1, Item::Shield, Outcome::Hit),
+                event(1, Item::Magnet, Outcome::Hit),
+                event(0, item, outcome),
+                event(2, item, outcome),
+                ItemEvent {
+                    owner: 1,
+                    ..event(1, item, outcome)
+                },
+            ] {
+                script.resolve(&receipt, beam);
+                assert_eq!(script, Script::new(drill));
+            }
+            script.resolve(&event(1, item, outcome), beam);
+            assert_eq!(script.verdict(true, 1, false), Some(true));
+            assert!(!script.removed(0));
         }
     }
 

@@ -136,7 +136,12 @@ impl State {
         };
         let frame = CourseFrame {
             left_course: left || driver.left_course,
-            now_ms: driver.finish_ms.unwrap_or(driver.elapsed_ms) as u32,
+            // The classic stage samples its update clock even if the route
+            // already recorded an earlier crossing in the same update.
+            now_ms: match &self.task {
+                Task::Devil(script) if script.classic_clock() => driver.elapsed_ms,
+                _ => driver.finish_ms.unwrap_or(driver.elapsed_ms),
+            } as u32,
             limit_ms: limit.into(),
             checkpoint_complete: driver.finish_ms.is_some(),
             ..Default::default()
@@ -171,11 +176,21 @@ impl Field {
         course: &Course,
     ) -> Result<Self, String> {
         let mut client = Client::open_with_region(data, Region::Cn)?;
-        if !client.is_p3563() || course.legacy_pack.is_some() || course.laps != 1 {
+        let legacy = course.legacy_pack.is_some();
+        if client.legacy_time_attack().map(|p| p.records) != course.legacy_pack
+            || (!legacy && !client.is_p3563())
+            || course.laps != 1
+            || race.0.laps != 1
+            || race.0.ids[0] != course.track
+        {
             return Err("Unsupported school item pack".into());
         }
         let (step, opening, pool): (u8, _, &[Item]) =
             match (course.key, course.track.as_str(), course.limit_ms) {
+                (Id::School(10), "village_L03_02", Some(15000)) if legacy => {
+                    (10, None, &[Item::Devil])
+                }
+                _ if legacy => return Err("Unexpected classic school item course".into()),
                 (Id::School(8), "village_C107", Some(5400)) => {
                     (8, Some(Item::TimeBomb), &[Item::TimeBomb, Item::Magnet])
                 }
@@ -703,6 +718,217 @@ mod tests {
             assert!(field(&s).state.items.casts.is_empty());
             assert!(matches!(&field(&s).state.task, Task::Devil(s) if !s.encountered()));
             assert_eq!(s.observe(DRIVER)?.slots[0], opening);
+        }
+        Ok(())
+    }
+
+    // Sample a copy of the actual gate cast at exact millisecond boundaries.
+    // The driving tests below never insert a cast or alter the grid clock.
+    fn check_classic_clock(f: &Field, driver: &crate::RolloutFrame) -> Result<(), String> {
+        let car = Racer {
+            slot: 0,
+            team: None,
+            pos: driver.position,
+            anchor: kart_pose(driver.position, driver.right, driver.forward, driver.up),
+            distance: driver.continuous_distance,
+            finish_ms: None,
+            active: true,
+            pressed: false,
+            booster_ready: false,
+            held: false,
+            cancel: false,
+            parameters: f.parameters,
+            balloon: None,
+        };
+        let mut items = f.state.items.clone();
+        let start = items.casts[0].start;
+        let field = [car];
+        for offset in [999, 1000, 1001, 5999, 6000, 6001] {
+            let now = start + offset;
+            let effects = items.tick(&f.bank.rules, &field, now, items.step + 1, 0, |_, _| {
+                Err("unexpected route query")
+            })?;
+            let phase = match offset {
+                0..1000 => Some("pre"),
+                1000..6000 => Some("hit"),
+                _ => None,
+            };
+            assert_eq!(items.casts.first().map(|c| c.phase), phase);
+            if offset == 1000 {
+                assert!(matches!(effects.as_slice(), [game::Action::Impact(0)]));
+                let c = &items.casts[0];
+                assert_eq!((c.impact, c.end), (now, start + 6000));
+                let reaction = f.bank.motion.command(c.item, c.phase, now, c.end - now);
+                assert!(matches!(
+                    reaction,
+                    ItemReaction::Reverse { longitudinal: false, until } if until == start + 6000
+                ));
+            } else {
+                assert!(effects.is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    fn classic_steer(s: &mut Session, tick: u32, compensate: bool) -> Result<Action, String> {
+        let o = s.observe(DRIVER)?;
+        let inverted = field(s).state.items.casts.iter().any(|c| c.phase == "hit");
+        let x = o.ahead[2].unwrap_or_default()[0] * if compensate && inverted { -1. } else { 1. };
+        Ok(Action {
+            forward: tick >= 186,
+            left: x > 5.,
+            right: x < -5.,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    #[ignore = "requires three classic CN school packs"]
+    fn classic_devil_drives() -> Result<(), String> {
+        for version in [1141, 1243, 1616] {
+            let dir = tempfile::tempdir().unwrap();
+            let data =
+                PathBuf::from(std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap());
+            let mut s = Session::enter(&data, dir.path(), Id::School(10), "solid5", "bazzi")?;
+            assert_eq!(s.roster().entries().len(), 1);
+            let initial = s.observe(DRIVER)?.position;
+            // Abandon a live reversal, then replay the same approach.
+            let mut approach = Vec::new();
+            for tick in 1..800 {
+                let action = classic_steer(&mut s, tick, false)?;
+                let d = s.advance(action, false, false)?.driver;
+                approach.push((d.position, d.forward));
+                if field(&s).state.items.casts.iter().any(|c| c.phase == "hit") {
+                    break;
+                }
+            }
+            assert!(field(&s).state.items.casts.iter().any(|c| c.phase == "hit"));
+            for compensate in [false, true] {
+                s.retry()?;
+                assert_eq!(s.observe(DRIVER)?.position, initial);
+                assert_eq!(
+                    field(&s).state.items,
+                    State::new(field(&s).task.clone(), None).items
+                );
+                assert!(
+                    matches!(&field(&s).state.task, Task::Devil(script) if !script.encountered())
+                );
+                let mut start = None;
+                let mut reacted = false;
+                for tick in 1..1250 {
+                    let action = classic_steer(&mut s, tick, compensate)?;
+                    let frame = s.advance(action, false, false)?;
+                    if let Some(pose) = approach.get(tick as usize - 1) {
+                        assert_eq!((frame.driver.position, frame.driver.forward), *pose);
+                    }
+                    let f = field(&s);
+                    let driver = frame.driver;
+                    assert!(frame.cues.is_empty());
+                    assert_eq!(driver.slots, [-1.; 3]);
+                    let now = driver.time_ms as u32;
+                    if let Some(gate) = f.grid.gate_events().iter().find(|g| g.pass.gate == 2) {
+                        assert_eq!(gate.slot, 0);
+                        assert!(start.replace(now).is_none());
+                        assert_eq!(frame.verdict, None);
+                        check_classic_clock(f, &driver)?;
+                        let mut control = State::new(f.task.clone(), None);
+                        let Task::Devil(script) = &mut control.task else {
+                            unreachable!()
+                        };
+                        assert!(script
+                            .enter(&crate::GateEvent { slot: 1, ..*gate }, &driver)
+                            .is_none());
+                        let goal = crate::RolloutFrame {
+                            finish_ms: Some(driver.elapsed_ms),
+                            ..driver
+                        };
+                        assert!(!control.verdict(&goal, f.limit, false)?.unwrap().passed);
+                        let Task::Devil(mut duplicate) = f.state.task.clone() else {
+                            unreachable!()
+                        };
+                        assert!(duplicate.enter(gate, &driver).is_none());
+                    }
+                    if let Some(t) = start {
+                        let expected = match now - t {
+                            0..1000 => Some("pre"),
+                            1000..6000 => Some("hit"),
+                            _ => None,
+                        };
+                        assert_eq!(f.state.items.casts.len(), usize::from(expected.is_some()));
+                        if let Some(c) = f.state.items.casts.first() {
+                            assert_eq!(
+                                (c.item, c.owner, c.target, c.start),
+                                (Item::Devil, 0, 0, t)
+                            );
+                            assert_eq!(Some(c.phase), expected);
+                            if c.phase == "hit" {
+                                reacted = true;
+                                assert_eq!((c.impact, c.end), (t + 1000, t + 6000));
+                            }
+                        }
+                    }
+                    if let Some(v) = frame.verdict {
+                        eprintln!(
+                            "P{version} school=10 compensate={compensate} T={start:?} G={:?} {v:?}",
+                            driver.finish_ms
+                        );
+                        assert_eq!(driver.finish_ms.is_some(), compensate);
+                        assert_eq!(v.passed, compensate);
+                        assert!(reacted);
+                        if compensate {
+                            for ms in [f.limit - 1, f.limit, f.limit + 1] {
+                                // G is already set. Only this update's elapsed clock changes.
+                                let sample = crate::RolloutFrame {
+                                    elapsed_ms: ms.into(),
+                                    ..driver
+                                };
+                                assert_eq!(
+                                    f.state.verdict(&sample, f.limit, false)?,
+                                    Some(Verdict {
+                                        passed: ms <= f.limit,
+                                        elapsed_ms: ms
+                                    })
+                                );
+                            }
+                            assert!(!f.state.verdict(&driver, f.limit, true)?.unwrap().passed);
+                        }
+                        break;
+                    }
+                }
+                let v = s.verdict().expect("missing devil verdict");
+                assert_eq!(
+                    Progress::read(dir.path())
+                        .unwrap()
+                        .completion_ms(s.course()),
+                    compensate.then_some(v.elapsed_ms)
+                );
+            }
+            s.retry()?;
+            assert!(field(&s).state.items.casts.is_empty());
+            assert!(matches!(&field(&s).state.task, Task::Devil(script) if !script.encountered()));
+
+            // Controlled resistance, separate from both unmodified drives.
+            // Blocking the effect must not undo the local gate objective.
+            let Simulation::Swap(f) = &mut s.simulation else {
+                unreachable!()
+            };
+            f.bank.rules.gear[0].pet_devil = Some(100);
+            let mut blocked = false;
+            for tick in 1..1250 {
+                let action = classic_steer(&mut s, tick, false)?;
+                let frame = s.advance(action, false, false)?;
+                let effects = &field(&s).state.items;
+                blocked |= effects
+                    .events
+                    .iter()
+                    .any(|e| e.item == Item::Devil && e.outcome == game::Outcome::Blocked);
+                assert!(!effects.casts.iter().any(|c| c.phase == "hit"));
+                if frame.verdict.is_some() {
+                    break;
+                }
+            }
+            assert!(blocked);
+            assert!(s.verdict().unwrap().passed);
         }
         Ok(())
     }

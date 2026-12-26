@@ -20,6 +20,10 @@ fn catalogs() -> Result<(), String> {
         new.iter().filter(|c| c.kind != Kind::Unsupported).count(),
         42
     );
+    assert_eq!(
+        old.iter().filter(|c| c.kind != Kind::Unsupported).count(),
+        16
+    );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
     assert_eq!(exam(0x45).track, "northeu_R01");
@@ -538,7 +542,7 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                 .iter()
                 .filter(|c| c.kind != Kind::Unsupported)
                 .count(),
-            14
+            18
         );
         for step in 0..19 {
             let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
@@ -553,7 +557,9 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
                     6 => Kind::Items(Exercise::Escape),
                     7 => Kind::Items(Exercise::Shield),
                     9 => Kind::ChangeItem,
-                    3 | 5 | 8 | 10 | 11 => Kind::Unsupported,
+                    3 | 5 | 8 => Kind::Targets,
+                    10 => Kind::Devil,
+                    11 => Kind::Unsupported,
                     _ => unreachable!(),
                 }
             );
