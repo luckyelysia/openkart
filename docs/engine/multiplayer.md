@@ -216,8 +216,14 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Item revision 46 and the live grid HUD use the same ordering for automatic
-targeting and displayed places. The sources of the two integer progress keys
+Item revision 47 keeps opponents who have finished ahead of the caster
+on the lightning target list while they remain in the standings. They receive
+no warning or hit. If they are the only targets, the event is still `Cast`.
+Story races select cloud variants by pack and level. P872 uses IDs 0 and 1,
+and P3563 uses 114 and 115. Both packs match mission prize keys exactly.
+
+Since item revision 46, automatic targeting and the live grid HUD have used
+the same ordering. The sources of the two integer progress keys
 remain UNKNOWN. With only continuous distance, both keys tie and distance is
 compared at single precision. The higher vehicle ID wins equal progress or
 equal finish times. Verified results take precedence on the final board.
@@ -245,7 +251,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `e6b731e1a4cc340d79d8c56b9ac0db6bfb798cb94bf6c697740c2ed6ab4fad14`.
+has digest `a44735f9f8f222f6675e737ef35695a03fdd9f85f57c100e8be985466841f358`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

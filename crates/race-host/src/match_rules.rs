@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 pub const PHYSICS_REVISION: u16 = 5;
 /// Revision 3 clears the nonclassic drift tail even on separating overlaps.
 pub const CONTACT_REVISION: u16 = 3;
-/// Grid targeting uses single-precision progress and lightning keeps its phase deadlines.
-pub const ITEM_REVISION: u16 = 46;
+/// Lightning lists ranked finishers. Story clouds and prize keys follow the mission pack.
+pub const ITEM_REVISION: u16 = 47;
 /// Revision 2 separates team item victories from the speed points table.
 pub const TEAM_REVISION: u16 = 2;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
@@ -234,7 +234,7 @@ pub(crate) fn sample(policy: Policy) -> MatchRules {
 }
 
 #[test]
-fn item_revision_rejects_previous_targeting_and_lightning_timing() {
+fn item_revision_rejects_incompatible_targeting_and_lightning_rules() {
     let mut current = sample(Policy {
         ahead: 1,
         hold_steps: 1,
@@ -247,10 +247,12 @@ fn item_revision_rejects_previous_targeting_and_lightning_timing() {
         digest: [0; 32],
     });
     let mut previous = current.clone();
-    previous.items.as_mut().unwrap().revision = 45;
-    assert_eq!(
-        current.validate(&previous),
-        Err("Incompatible rules.items.revision".into())
-    );
-    assert_ne!(current.digest(), previous.digest());
+    for revision in [44, 45, 46] {
+        previous.items.as_mut().unwrap().revision = revision;
+        assert_eq!(
+            current.validate(&previous),
+            Err("Incompatible rules.items.revision".into())
+        );
+        assert_ne!(current.digest(), previous.digest());
+    }
 }

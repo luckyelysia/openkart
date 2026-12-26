@@ -227,10 +227,10 @@ mod tests {
             Ok(())
         };
         recover(&pending, None)?;
-        for revision in [44, 45] {
+        for revision in [44, 45, 46] {
             pending.manifest.rules.items.as_mut().unwrap().revision = revision;
             pending.manifest.rules_digest = pending.manifest.rules.digest();
-            recover(&pending, Some("rules.items.revision"))?;
+            recover(&pending, Some("Incompatible rules.items.revision"))?;
         }
         pending.manifest = Agreement::from(&manifest);
         pending.result.winning_team = Some(2);

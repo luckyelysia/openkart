@@ -426,15 +426,15 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         .to_string()
         .contains("rules.contact"));
     record.agreement = Agreement::from(&m);
-    // Both older item revisions already used physics revision 5.
-    for revision in [44, 45] {
+    // These older item revisions already used physics revision 5.
+    for revision in [44, 45, 46] {
         record.agreement.rules.items.as_mut().unwrap().revision = revision;
         record.agreement.rules_digest = record.agreement.rules.digest();
-        assert!(read(&record)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("rules.items.revision"));
+        assert_eq!(
+            read(&record).err().unwrap().to_string(),
+            "Incompatible rules.items.revision",
+            "revision {revision}"
+        );
     }
     record.agreement = Agreement::from(&m);
     record.agreement.rules.items.as_mut().unwrap().seed = 1;
