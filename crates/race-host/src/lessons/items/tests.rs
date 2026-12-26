@@ -132,7 +132,7 @@ fn check_finish(q: &Field, earned: bool) {
 fn pickup(s: &mut Session) -> Result<(), String> {
     assert_eq!(s.course().limit_ms, Some(10000));
     assert_eq!(s.course().track, "village_L01_02");
-    let modern = s.course().legacy_pack.is_none();
+    let modern = s.course().key == Id::School(2);
     let mut unspent = None;
     for (collect, use_boost) in [(false, true), (true, false), (true, true)] {
         retry(s)?;
@@ -328,7 +328,7 @@ fn shield(s: &mut Session) -> Result<(), String> {
             if let Some(v) = f.verdict {
                 check_finish(q, press == Some(395));
                 assert_eq!(v.passed, press == Some(395));
-                let timely = limit == 10000 || v.passed;
+                let timely = limit >= 10000 || v.passed;
                 assert_eq!(f.driver.finish_ms.is_some(), timely);
                 assert_eq!(v.elapsed_ms <= limit, timely);
                 break;
@@ -422,4 +422,50 @@ fn modern_driving() -> Result<(), String> {
             .is_some());
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires CN exam pack"]
+fn exam_item_drives() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let enter = |id| Session::enter(data.as_ref(), dir.path(), Id::Exam(id), "practiceR4", "dao");
+    pickup(&mut enter(1)?)?;
+    shield(&mut enter(0x12)?)?;
+    let mut s = enter(2)?;
+    for spend in [false, true] {
+        retry(&mut s)?;
+        assert_eq!(s.observe(DRIVER)?.slots[0], 6.);
+        let mut consumed = false;
+        for tick in 1..900 {
+            let mut a = drive(&mut s, 1, tick, false)?;
+            // Hold through the countdown. Only a fresh press can consume it.
+            a.boost = tick < 220 || (spend && tick == 320);
+            a.swap = tick == 290;
+            let frame = s.advance(a, false, false)?;
+            assert!(frame.cues.is_empty());
+            assert_eq!(frame.driver.slot_count, 1);
+            let q = field(&s);
+            for event in &q.state.items.events {
+                assert_eq!(
+                    (event.owner, event.item, event.outcome),
+                    (0, Item::Booster, Outcome::Cast)
+                );
+                assert!(spend && tick == 320 && !consumed);
+                consumed = true;
+            }
+            assert_eq!(frame.driver.slots[0], if consumed { -1. } else { 6. });
+            if let Some(v) = frame.verdict {
+                assert!(frame.driver.finish_ms.is_some());
+                assert_eq!(v.passed, spend);
+                assert_eq!(consumed, spend);
+                check_finish(q, spend);
+                eprintln!("exam 02 consumed={consumed} {v:?}");
+                break;
+            }
+        }
+        assert_eq!(s.verdict().map(|v| v.passed), Some(spend));
+        assert_eq!(s.progress().completion_ms(s.course()).is_some(), spend);
+    }
+    retry(&mut s)
 }

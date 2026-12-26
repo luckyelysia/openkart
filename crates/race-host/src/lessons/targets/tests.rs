@@ -410,129 +410,154 @@ fn classic_input(s: &mut Session, id: u8, pass: bool, tick: u32) -> Result<Actio
 #[ignore = "requires three classic CN school packs"]
 fn classic_target_drives() -> Result<(), String> {
     for version in [1141, 1243, 1616] {
-        for id in [3, 5, 8] {
-            let dir = tempfile::tempdir().unwrap();
-            let mut s = Session::enter(
-                &pack(version),
-                dir.path(),
-                Id::School(id),
-                "solid5",
-                "bazzi",
-            )?;
-            assert_eq!(s.course().kind, Kind::Targets);
-            assert_eq!(s.roster().entries().len(), 1);
-            assert_eq!(field(&s).layout.targets.len(), 1);
-            let drill = field(&s).drill;
-            for pass in [false, true] {
-                reset(&mut s)?;
-                let mut outcomes = Vec::new();
-                let mut prompts = 0;
-                let mut cast = None;
-                let mut locked = false;
-                let mut water_gate = false;
-                let mut in_range = None;
-                let mut marked = None;
-                for tick in 1..2200 {
-                    let action = classic_input(&mut s, id, pass, tick)?;
-                    let frame = s.advance(action, false, false)?;
-                    let f = field(&s);
-                    assert_eq!(frame.driver.slot_count, 1);
-                    for cue in frame.cues {
-                        assert!(
-                            matches!(cue, LessonAction::ShowAction { name: "아이템_미사일", at_ms } if at_ms == frame.driver.time_ms as u32)
-                        );
-                        prompts += 1;
-                    }
-                    let car = f.items.cars[0];
-                    locked |= car.aim == Aim::Locked(1);
-                    if id == 5 {
-                        water_gate |= f
-                            .grid
-                            .gate_events()
-                            .iter()
-                            .any(|g| g.slot == 0 && g.pass.gate == 2);
-                        if let Some(c) = f.items.casts.iter().find(|c| c.phase == "set") {
-                            in_range = Some(game::diff(c.from, f.layout.targets[0].pos) <= 100.);
-                        }
-                    }
-                    for e in &f.items.events {
-                        assert_eq!(e.owner, 0);
-                        assert_eq!(Some(e.item), drill.slot());
-                        outcomes.push(e.outcome);
-                        match e.outcome {
-                            Outcome::Cast => {
-                                assert!(cast.replace(e.id).is_none());
-                                if id != 5 {
-                                    assert!(locked);
-                                    assert_eq!(e.target, 1);
-                                }
-                                if id == 8 {
-                                    let beam = f.items.casts.iter().find(|c| c.id == e.id).unwrap();
-                                    assert_eq!(beam.impact - beam.start, 3000);
-                                }
-                            }
-                            Outcome::Hit => {
-                                assert_eq!((e.target, e.cast), (1, cast));
-                                assert_ne!(id, 8);
-                            }
-                            Outcome::Miss => assert!(matches!(id, 3 | 8)),
-                            _ => panic!("unexpected event {e:?}"),
-                        }
-                    }
-                    let consumed = match id {
-                        3 => false,
-                        5 => cast.is_some(),
-                        _ => tick >= 211,
-                    };
-                    assert_eq!(car.slot, if consumed { None } else { drill.slot() });
-                    assert!(!f.script.removed(0));
-                    let goal = frame.driver.finish_ms.is_some();
-                    let hit = match id {
-                        8 => cast.is_some(),
-                        _ => outcomes.contains(&Outcome::Hit),
-                    };
-                    assert_eq!(f.script.verdict(true, 0, false) == Some(true), hit);
-                    if hit && marked.is_none() {
-                        assert!(!goal);
-                        assert_eq!(frame.verdict.is_some(), id == 3);
-                        marked = Some(frame.driver.elapsed_ms as u32);
-                    }
-                    if let Some(v) = frame.verdict {
-                        eprintln!(
-                            "P{version} school={id} {outcomes:?} M={marked:?} G={:?} {v:?}",
-                            frame.driver.finish_ms
-                        );
-                        assert_eq!(v.passed, pass);
-                        assert_eq!(goal, id == 5 || (id == 8 && pass));
-                        if pass {
-                            let limit = drill.limit_ms();
-                            for ms in [limit - 1, limit, limit + 1] {
-                                assert_eq!(f.script.verdict(goal, ms, false), Some(ms <= limit));
-                            }
-                            assert_eq!(f.script.verdict(goal, limit, true), Some(false));
-                        }
-                        break;
-                    }
-                }
-                let v = s.verdict().expect("missing target verdict");
-                assert_eq!(prompts, usize::from(id == 3));
-                assert_eq!(marked.is_some(), pass);
-                if id == 5 {
-                    assert!(water_gate);
-                    assert_eq!(in_range, Some(pass));
-                }
-                use Outcome::*;
-                let expected: &[_] = match (id, pass) {
-                    (3, true) => &[Miss, Cast, Hit],
-                    (3, false) | (8, false) => &[Miss],
-                    (5, true) => &[Cast, Hit],
-                    _ => &[Cast],
-                };
-                assert_eq!(outcomes, expected);
-                check_save(&s, pass.then_some(v.elapsed_ms));
-            }
+        drive_single_targets(version)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P872 CN challenge pack"]
+fn exam_single_targets() -> Result<(), String> {
+    drive_single_targets(872)
+}
+
+fn drive_single_targets(version: u16) -> Result<(), String> {
+    let exam = version == 872;
+    for (id, key) in [(3, 4), (5, 0x11), (8, 0x14)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::enter(
+            &pack(version),
+            dir.path(),
+            if exam { Id::Exam(key) } else { Id::School(id) },
+            if exam { "practiceR4" } else { "solid5" },
+            if exam { "dao" } else { "bazzi" },
+        )?;
+        assert_eq!(s.course().kind, Kind::Targets);
+        assert_eq!(s.roster().entries().len(), 1);
+        assert_eq!(field(&s).layout.targets.len(), 1);
+        let drill = field(&s).drill;
+        for pass in [false, true] {
             reset(&mut s)?;
+            let mut outcomes = Vec::new();
+            let mut prompts = 0;
+            let mut cast = None;
+            let mut locked = false;
+            let mut water_gate = false;
+            let mut in_range = None;
+            let mut marked = None;
+            for tick in 1..2200 {
+                let action = if exam && id == 3 && pass {
+                    Action {
+                        forward: tick >= 186,
+                        right: (201..235).contains(&tick),
+                        boost: tick == 193 || (211..226).contains(&tick),
+                        ..Default::default()
+                    }
+                } else {
+                    classic_input(&mut s, id, pass, tick)?
+                };
+                let frame = s.advance(action, false, false)?;
+                let f = field(&s);
+                assert_eq!(frame.driver.slot_count, 1);
+                for cue in frame.cues {
+                    assert!(
+                        matches!(cue, LessonAction::ShowAction { name: "아이템_미사일", at_ms } if at_ms == frame.driver.time_ms as u32)
+                    );
+                    prompts += 1;
+                }
+                let car = f.items.cars[0];
+                locked |= car.aim == Aim::Locked(1);
+                if id == 5 {
+                    water_gate |= f
+                        .grid
+                        .gate_events()
+                        .iter()
+                        .any(|g| g.slot == 0 && g.pass.gate == 2);
+                    if let Some(c) = f.items.casts.iter().find(|c| c.phase == "set") {
+                        in_range = Some(game::diff(c.from, f.layout.targets[0].pos) <= 100.);
+                    }
+                }
+                for e in &f.items.events {
+                    assert_eq!(e.owner, 0);
+                    assert_eq!(Some(e.item), drill.slot());
+                    outcomes.push(e.outcome);
+                    match e.outcome {
+                        Outcome::Cast => {
+                            assert!(cast.replace(e.id).is_none());
+                            if id != 5 {
+                                assert!(locked);
+                                assert_eq!(e.target, 1);
+                            }
+                            if id == 8 {
+                                let beam = f.items.casts.iter().find(|c| c.id == e.id).unwrap();
+                                assert_eq!(beam.impact - beam.start, 3000);
+                            }
+                        }
+                        Outcome::Hit => {
+                            assert_eq!((e.target, e.cast), (1, cast));
+                            assert_ne!(id, 8);
+                        }
+                        Outcome::Miss => assert!(matches!(id, 3 | 8)),
+                        _ => panic!("unexpected event {e:?}"),
+                    }
+                }
+                let consumed = match id {
+                    3 => false,
+                    5 => cast.is_some(),
+                    _ => tick >= 211,
+                };
+                assert_eq!(car.slot, if consumed { None } else { drill.slot() });
+                assert_eq!(
+                    f.script.removed(0),
+                    exam && id == 3 && outcomes.contains(&Outcome::Hit)
+                );
+                let goal = frame.driver.finish_ms.is_some();
+                let hit = match id {
+                    8 => cast.is_some(),
+                    _ => outcomes.contains(&Outcome::Hit),
+                };
+                assert_eq!(f.script.verdict(true, 0, false) == Some(true), hit);
+                if hit && marked.is_none() {
+                    assert!(!goal);
+                    assert_eq!(frame.verdict.is_some(), id == 3);
+                    marked = Some(frame.driver.elapsed_ms as u32);
+                }
+                if let Some(v) = frame.verdict {
+                    eprintln!(
+                        "P{version} {:?} {outcomes:?} M={marked:?} G={:?} {v:?}",
+                        s.course().key,
+                        frame.driver.finish_ms
+                    );
+                    assert_eq!(v.passed, pass);
+                    assert_eq!(goal, id == 5 || (id == 8 && (exam || pass)));
+                    if pass {
+                        let limit = drill.limit_ms();
+                        for ms in [limit - 1, limit, limit + 1] {
+                            assert_eq!(f.script.verdict(goal, ms, false), Some(ms <= limit));
+                        }
+                        assert_eq!(f.script.verdict(goal, limit, true), Some(false));
+                    }
+                    break;
+                }
+            }
+            let v = s.verdict().expect("missing target verdict");
+            assert_eq!(prompts, usize::from(id == 3 && !exam));
+            assert_eq!(marked.is_some(), pass);
+            if id == 5 {
+                assert!(water_gate);
+                assert_eq!(in_range, Some(pass));
+            }
+            use Outcome::*;
+            let expected: &[_] = match (id, pass) {
+                (3, true) => &[Miss, Cast, Hit],
+                (3, false) | (8, false) => &[Miss],
+                (5, true) => &[Cast, Hit],
+                _ => &[Cast],
+            };
+            assert_eq!(outcomes, expected);
+            check_save(&s, pass.then_some(v.elapsed_ms));
         }
+        reset(&mut s)?;
     }
     Ok(())
 }
@@ -618,4 +643,62 @@ fn exam_series_drive() -> Result<(), String> {
     }
     reset(&mut s)?;
     Ok(())
+}
+
+#[test]
+#[ignore = "requires P872 CN challenge pack"]
+fn exam_factory_targets() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(&pack(872), dir.path(), Id::Exam(0x17), "practiceR4", "dao")?;
+    assert_eq!(field(&s).layout.targets.len(), 2);
+    assert_eq!(field(&s).bank.rules.cubes.len(), 8);
+    for both in [false, true] {
+        reset(&mut s)?;
+        let mut hits = Vec::new();
+        let mut pickups = Vec::new();
+        let mut casts = Vec::new();
+        for tick in 1..=4000 {
+            let target = match hits.len() {
+                0 => 1,
+                1 if both => 2,
+                _ => 0,
+            };
+            let action = steer(&mut s, tick, target)?;
+            let frame = s.advance(action, false, false)?;
+            let f = field(&s);
+            assert!(frame.cues.is_empty());
+            assert_eq!(frame.driver.slot_count, 2);
+            for e in &f.items.events {
+                assert_eq!((e.owner, e.item), (0, Item::Rocket));
+                match e.outcome {
+                    Outcome::Pickup(i) => pickups.push(i),
+                    Outcome::Cast => casts.push(e.target),
+                    Outcome::Hit => {
+                        hits.push(e.target);
+                        assert!(f.script.removed(usize::from(e.target) - 1));
+                        assert_eq!(frame.verdict.is_some(), hits.len() == 2);
+                    }
+                    _ => panic!("unexpected event {e:?}"),
+                }
+            }
+            if let Some(v) = frame.verdict {
+                assert_eq!(v.passed, both);
+                assert_eq!(frame.driver.finish_ms.is_some(), !both);
+                assert_eq!(pickups, [1, 5]);
+                assert_eq!(casts, hits);
+                assert_eq!(hits, if both { vec![1, 2] } else { vec![1] });
+                for ms in [59999, 60000, 60001] {
+                    assert_eq!(
+                        f.script.verdict(!both, ms, false),
+                        Some(both && ms <= 60000)
+                    );
+                }
+                eprintln!("exam 17 hits={hits:?} {v:?}");
+                break;
+            }
+        }
+        let v = s.verdict().unwrap();
+        check_save(&s, both.then_some(v.elapsed_ms));
+    }
+    reset(&mut s)
 }

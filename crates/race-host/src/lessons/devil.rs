@@ -1,6 +1,6 @@
-//! Ordered local gate encounters. The objective is independent of immunity.
+//! Local gate encounters. The objective is independent of immunity.
 use crate::assets::table_attr as attr;
-use openkart_rules::race_items::{Cast, Definition, Item};
+use openkart_rules::race_items::{Cast, Cloud, Definition, Item};
 use serde_json::Value;
 
 pub(super) fn matches(step: u8, row: &Value) -> bool {
@@ -91,9 +91,15 @@ impl Encounters {
 
 #[derive(Clone)]
 pub(super) struct Script {
-    encounters: Encounters,
+    route: Route,
     delay: u32,
     classic: bool,
+}
+
+#[derive(Clone)]
+enum Route {
+    Ordered(Encounters),
+    L1 { reversals: [bool; 2], cloud: bool },
 }
 
 impl Script {
@@ -128,10 +134,82 @@ impl Script {
             return Err("Unexpected devil timing");
         }
         Ok(Self {
-            encounters: Encounters { gates, next: 0 },
+            route: Route::Ordered(Encounters { gates, next: 0 }),
             delay,
             classic: step == 10,
         })
+    }
+
+    pub(super) fn l1<'a>(
+        surfaces: impl Iterator<Item = &'a str>,
+        definition: &Definition,
+    ) -> Result<Self, &'static str> {
+        let mut expected = [""; 34];
+        expected[6] = "devil0";
+        expected[16] = "devil1";
+        expected[25] = "cloud70";
+        if surfaces.ne(expected) || (definition.life("pre"), definition.affect_ms) != (1000, 5000) {
+            return Err("Unexpected L1 route or reversal clock");
+        }
+        Ok(Self {
+            route: Route::L1 {
+                reversals: [false; 2],
+                cloud: false,
+            },
+            delay: definition.life("pre"),
+            classic: true,
+        })
+    }
+
+    pub(super) fn timed(&self) -> bool {
+        matches!(self.route, Route::L1 { .. })
+    }
+
+    pub(super) fn cloud_pending(&self) -> bool {
+        matches!(self.route, Route::L1 { cloud: false, .. })
+    }
+
+    pub(super) fn cloud(
+        &mut self,
+        gate: &crate::GateEvent,
+        start: u32,
+        frame: [f64; 9],
+        definition: &Definition,
+    ) -> Result<Option<Cast>, &'static str> {
+        let Route::L1 { cloud: seen, .. } = &mut self.route else {
+            return Ok(None);
+        };
+        if gate.slot != 0 || gate.pass.gate != 25 || *seen {
+            return Ok(None);
+        }
+        let (cloud, from) = Cloud::challenge(frame, 70.)?;
+        let (impact, end) =
+            super::items::attack_deadlines(start, definition.use_ms, definition.affect_ms)?;
+        *seen = true;
+        Ok(Some(Cast {
+            id: gate.id | (1 << 31),
+            item: Item::Cloud,
+            owner: 0,
+            target: 0,
+            from,
+            start,
+            impact,
+            end,
+            phase: "hit",
+            launched: false,
+            hit: false,
+            warned: false,
+            contacts: 0,
+            siren_guarded: 0,
+            flight: None,
+            impact_anchor: None,
+            headband_pending: false,
+            owner_trigger_at: None,
+            mine_up: None,
+            mine_launch: None,
+            banana_pose: None,
+            cloud: Some(Box::new(cloud)),
+        }))
     }
 
     pub(super) fn classic_clock(&self) -> bool {
@@ -139,7 +217,10 @@ impl Script {
     }
 
     pub(super) fn encountered(&self) -> bool {
-        self.encounters.next != 0
+        match &self.route {
+            Route::Ordered(e) => e.next != 0,
+            Route::L1 { reversals, .. } => reversals.contains(&true),
+        }
     }
 
     pub(super) fn enter(
@@ -147,8 +228,25 @@ impl Script {
         gate: &crate::GateEvent,
         driver: &crate::RolloutFrame,
     ) -> Option<Cast> {
-        if !self.encounters.accept(gate) {
-            return None;
+        match &mut self.route {
+            Route::L1 {
+                reversals: seen, ..
+            } => {
+                // These flags are independent. Neither one gates the finish.
+                let index = match (gate.slot, gate.pass.gate) {
+                    (0, 6) => 0,
+                    (0, 16) => 1,
+                    _ => return None,
+                };
+                if std::mem::replace(&mut seen[index], true) {
+                    return None;
+                }
+            }
+            Route::Ordered(e) => {
+                if !e.accept(gate) {
+                    return None;
+                }
+            }
         }
         let start = driver.time_ms as u32;
         // The recipient's pre-effect starts immediately, in parallel with Use.
@@ -254,6 +352,32 @@ mod tests {
             route[6] = bad;
             assert!(Script::load(25, route.into_iter(), &definition()).is_err());
         }
+    }
+
+    #[test]
+    fn l1_gates_are_independent_local_and_single_use() {
+        let mut route = [""; 34];
+        route[6] = "devil0";
+        route[16] = "devil1";
+        route[25] = "cloud70";
+        let d = Definition {
+            affect_ms: 5000,
+            ..definition()
+        };
+        let mut script = Script::l1(route.into_iter(), &d).unwrap();
+        let driver = crate::RolloutFrame::default();
+        for i in [16, 6] {
+            assert!(script.enter(&gate(1, i), &driver).is_none());
+            assert!(script.enter(&gate(0, i), &driver).is_some());
+            assert!(script.enter(&gate(0, i), &driver).is_none());
+        }
+        let frame = [10., 3., 4., 0., 1., -2., 0., 0., 0.];
+        assert!(script.cloud(&gate(1, 25), 0, frame, &d).unwrap().is_none());
+        let cast = script.cloud(&gate(0, 25), 0, frame, &d).unwrap().unwrap();
+        assert_eq!(cast.from, [10., 3., -66.]);
+        assert!(script.cloud(&gate(0, 25), 1, frame, &d).unwrap().is_none());
+        route[10] = "devil2";
+        assert!(Script::l1(route.into_iter(), &d).is_err());
     }
 
     #[test]

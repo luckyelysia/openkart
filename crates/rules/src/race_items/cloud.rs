@@ -59,6 +59,19 @@ pub struct Cloud {
 }
 
 impl Cloud {
+    /// A single-driver challenge places the curtain along the horizontal
+    /// route tangent, independent of the driver's current steering.
+    pub fn challenge(frame: [f64; 9], ahead: f32) -> Result<(Self, Point), &'static str> {
+        let cloud = Self::new(frame, 1)?;
+        let [a, b] = cloud.right;
+        let center = [
+            f64::from(frame[0] as f32 - b as f32 * ahead),
+            frame[1],
+            f64::from(frame[2] as f32 + a as f32 * ahead),
+        ];
+        Ok((cloud, center))
+    }
+
     pub(super) fn new(frame: [f64; 9], count: usize) -> Result<Self, &'static str> {
         let [x, z] = [frame[5] as f32, -frame[3] as f32];
         let len = (x * x + z * z).sqrt();

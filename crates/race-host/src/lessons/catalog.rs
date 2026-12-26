@@ -108,6 +108,85 @@ fn legacy_kind(id: u8, row: &Value) -> Kind {
     }
 }
 
+// Challenge IDs are hexadecimal. Validate the base loadout independently
+// of school rows, including defaults for omitted slots and the CN time delta.
+fn exam_kind(id: u8, row: &Value, locale: &Value) -> Kind {
+    let get = |key| attr(row, key);
+    if get("track").is_none()
+        || attr(locale, "track").is_some()
+        || attr(locale, "time") != (id == 0x41).then_some("2000")
+        || [
+            "speed",
+            "step",
+            "itemslot2",
+            "nonLimitItem",
+            "startTutoScene",
+        ]
+        .iter()
+        .any(|key| get(key).is_some() || attr(locale, key).is_some())
+        || [
+            "itemSlotCnt",
+            "itemslot0",
+            "itemslot1",
+            "cubeItem",
+            "targetName",
+            "lap",
+            "type",
+        ]
+        .iter()
+        .any(|key| attr(locale, key).is_some())
+    {
+        return Kind::Unsupported;
+    }
+    if targets::exam(id, row).is_some() {
+        return Kind::Targets;
+    }
+    let (kind, track, time, opening) = match id {
+        0x01 => (
+            Kind::Items(Exercise::Pickup),
+            "village_L01_02",
+            "10000",
+            None,
+        ),
+        0x02 => (
+            Kind::Items(Exercise::Booster),
+            "village_C001",
+            "10000",
+            Some("booster"),
+        ),
+        0x12 => (
+            Kind::Items(Exercise::Shield),
+            "village_L02_03",
+            "15000",
+            Some("shield"),
+        ),
+        0x16 => (Kind::Swap, "village_C107", "8000", Some("timeBomb")),
+        0x21 => (Kind::Devil, "village_L03_02", "18000", None),
+        0x41 => (Kind::Devil, "village_C114", "42000", None),
+        _ => return Kind::Unsupported,
+    };
+    let swap = id == 0x16;
+    if get("type") == Some(if id == 0x41 { "4" } else { "1" })
+        && get("track") == Some(track)
+        && get("time") == Some(time)
+        && get("secondPerLevel") == (id == 0x41).then_some("1000")
+        && get("wrongWayOff") == (!swap).then_some("true")
+        && get("itemSlotCnt") == matches!(kind, Kind::Items(_)).then_some("1")
+        && get("itemslot0") == opening
+        && get("itemslot1") == swap.then_some("magnet")
+        && get("oneTime") == swap.then_some("true")
+        && get("lap") == swap.then_some("1")
+        && get("targetName") == swap.then_some("iron")
+        && get("goalArrow") == swap.then_some("true")
+        && get("targetArrow").is_none()
+        && get("cubeItem") == (id == 1).then_some("booster")
+    {
+        kind
+    } else {
+        Kind::Unsupported
+    }
+}
+
 fn parse(
     key: Id,
     row: &Value,
@@ -136,15 +215,9 @@ fn parse(
             }
             match id {
                 0 => Kind::Driving,
-                0x31 if targets::exam(row).is_some()
-                    && attr(row, "track") == Some(track)
-                    && attr(locale, "time").is_none() =>
-                {
-                    Kind::Targets
-                }
                 0x03 | 0x05 | 0x10 | 0x13 | 0x15 | 0x20 | 0x22 | 0x24 | 0x25 | 0x30 | 0x32
                 | 0x35 | 0x43 | 0x44 | 0x45 => Kind::Timed,
-                _ => Kind::Unsupported,
+                _ => exam_kind(id, row, locale),
             }
         }
         Id::School(id) if legacy_pack.is_some() => legacy_kind(id, row),

@@ -9,6 +9,10 @@ pub enum Drill {
     Water,
     Series,
     ExamSeries,
+    ExamPair,
+    ExamMissile,
+    ExamMagnet,
+    ExamWater,
     ClassicMissile,
     ClassicWater,
     ClassicMagnet,
@@ -17,31 +21,43 @@ pub enum Drill {
 impl Drill {
     pub fn limit_ms(self) -> u32 {
         match self {
-            Self::Missile | Self::ClassicMissile => 30000,
+            Self::Missile | Self::ClassicMissile | Self::ExamMissile => 30000,
             Self::Magnet => 5500,
-            Self::Water => 8000,
+            Self::Water | Self::ExamMagnet => 8000,
+            Self::ExamPair => 60000,
             Self::Series => 23500,
             Self::ExamSeries => 27000,
-            Self::ClassicWater => 11000,
+            Self::ClassicWater | Self::ExamWater => 11000,
             Self::ClassicMagnet => 5000,
         }
     }
 
     pub fn slot(self) -> Option<Item> {
         match self {
-            Self::Missile | Self::ClassicMissile => Some(Item::Rocket),
-            Self::Magnet | Self::ClassicMagnet => Some(Item::Magnet),
-            Self::Water | Self::ClassicWater => Some(Item::WaterBomb),
-            Self::Series | Self::ExamSeries => None,
+            Self::Missile | Self::ClassicMissile | Self::ExamMissile => Some(Item::Rocket),
+            Self::Magnet | Self::ClassicMagnet | Self::ExamMagnet => Some(Item::Magnet),
+            Self::Water | Self::ClassicWater | Self::ExamWater => Some(Item::WaterBomb),
+            Self::Series | Self::ExamSeries | Self::ExamPair => None,
         }
     }
 
     pub fn series(self) -> bool {
-        matches!(self, Self::Series | Self::ExamSeries)
+        matches!(self, Self::Series | Self::ExamSeries | Self::ExamPair)
+    }
+
+    fn target_count(self) -> usize {
+        match self {
+            Self::Series | Self::ExamSeries => 5,
+            Self::ExamPair => 2,
+            _ => 1,
+        }
     }
 
     pub fn unlimited(self) -> bool {
-        matches!(self, Self::Missile | Self::Magnet | Self::ClassicMissile)
+        matches!(
+            self,
+            Self::Missile | Self::Magnet | Self::ClassicMissile | Self::ExamMissile
+        )
     }
 
     pub fn prompt(self) -> Option<&'static str> {
@@ -119,11 +135,14 @@ impl Script {
                     state: 1,
                 });
             }
-            (Drill::Missile, 1, Item::Rocket, Outcome::Hit)
-            | (Drill::Water, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
-            (Drill::Magnet, 1, Item::Magnet, Outcome::Cast) if pulling => self.hits = 1,
-            // The sixth registered object is the retained iron post.
-            (Drill::Series | Drill::ExamSeries, target @ 1..=5, Item::Rocket, Outcome::Hit) => {
+            (Drill::Missile | Drill::ExamMissile, 1, Item::Rocket, Outcome::Hit)
+            | (Drill::Water | Drill::ExamWater, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
+            (Drill::Magnet | Drill::ExamMagnet, 1, Item::Magnet, Outcome::Cast) if pulling => {
+                self.hits = 1
+            }
+            (drill, target @ 1.., Item::Rocket, Outcome::Hit)
+                if drill.series() && usize::from(target) <= drill.target_count() =>
+            {
                 self.hits |= 1 << (target - 1);
             }
             _ => {}
@@ -131,8 +150,8 @@ impl Script {
     }
 
     pub fn removed(&self, index: usize) -> bool {
-        (self.drill == Drill::Missile || self.drill.series())
-            && index < 5
+        (matches!(self.drill, Drill::Missile | Drill::ExamMissile) || self.drill.series())
+            && index < self.drill.target_count()
             && self.hits & (1 << index) != 0
     }
 
@@ -140,10 +159,10 @@ impl Script {
         if left || elapsed_ms > self.drill.limit_ms() {
             return Some(false);
         }
-        let complete = self.hits == if self.drill.series() { 0b11111 } else { 1 };
+        let complete = self.hits == (1 << self.drill.target_count()) - 1;
         match self.drill {
-            Drill::Missile | Drill::ClassicMissile => complete.then_some(true),
-            Drill::ExamSeries if complete => Some(true),
+            Drill::Missile | Drill::ClassicMissile | Drill::ExamMissile => complete.then_some(true),
+            Drill::ExamSeries | Drill::ExamPair if complete => Some(true),
             _ => finished.then_some(complete),
         }
     }
@@ -162,6 +181,26 @@ mod tests {
             outcome,
             cast: Some(0),
         }
+    }
+
+    #[test]
+    fn exam_pair_ignores_duplicates_and_other_recipients() {
+        let mut s = Script::new(Drill::ExamPair);
+        let hit = |target| event(target, Item::Rocket, Outcome::Hit);
+        for e in [
+            hit(2),
+            hit(2),
+            hit(3),
+            ItemEvent { owner: 1, ..hit(1) },
+            event(1, Item::Rocket, Outcome::Cast),
+        ] {
+            s.resolve(&e, false);
+        }
+        assert_eq!(s.verdict(false, 60000, false), None);
+        assert_eq!(s.verdict(true, 60000, false), Some(false));
+        s.resolve(&hit(1), false);
+        assert_eq!(s.verdict(false, 60000, false), Some(true));
+        assert_eq!(s.verdict(false, 60001, false), Some(false));
     }
 
     #[test]

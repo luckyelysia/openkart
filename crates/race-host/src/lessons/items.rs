@@ -21,6 +21,7 @@ pub(super) struct Field {
     pub(super) roster: Roster,
     exercise: Exercise,
     limit: u32,
+    exam: bool,
     bank: RaceItems,
     parameters: ItemParameters,
     route: Vec<Option<&'static str>>,
@@ -39,9 +40,11 @@ struct State {
 impl State {
     fn new(exercise: Exercise, roster: &Roster, cubes: usize) -> Self {
         let mut items = ItemState::for_grid(roster.entries().iter().map(|e| e.vehicle.0), cubes, 0);
-        if exercise == Exercise::Shield {
-            items.cars[0].slot = Some(Item::Shield);
-        }
+        items.cars[0].slot = match exercise {
+            Exercise::Shield => Some(Item::Shield),
+            Exercise::Booster => Some(Item::Booster),
+            _ => None,
+        };
         Self {
             items,
             script: Script::new(exercise),
@@ -77,6 +80,7 @@ fn check_route<'a>(
     let sections = match exercise {
         Exercise::Pickup if !legacy => 6,
         Exercise::Pickup | Exercise::Shield => 5,
+        Exercise::Booster => 2,
         Exercise::Escape => 10,
         Exercise::Team => 18,
     };
@@ -147,9 +151,16 @@ impl Field {
             .as_ref()
             .and_then(|p| p.lesson_surfaces())
             .ok_or("Missing item lesson route")?;
-        let route = check_route(exercise, course.legacy_pack.is_some(), surfaces)?;
+        let route = check_route(
+            exercise,
+            course.legacy_pack.is_some() || matches!(course.key, Id::Exam(_)),
+            surfaces,
+        )?;
         let mut parameters = session.item_parameters?;
-        if matches!(exercise, Exercise::Pickup | Exercise::Shield) {
+        if matches!(
+            exercise,
+            Exercise::Pickup | Exercise::Booster | Exercise::Shield
+        ) {
             parameters.capacity = 1;
         }
         let mut grid = session
@@ -162,7 +173,9 @@ impl Field {
             .map_err(|e| e.to_string())?;
         grid.configure_item_start(session.item_start)?;
         let mut client = Client::open_with_region(data, Region::Cn)?;
-        if client.legacy_time_attack().map(|pack| pack.records) != course.legacy_pack {
+        if client.is_p872() != matches!(course.key, Id::Exam(_))
+            || client.legacy_time_attack().map(|pack| pack.records) != course.legacy_pack
+        {
             return Err("Item lesson pack changed".into());
         }
         let tables = ItemTables::load(
@@ -172,7 +185,7 @@ impl Field {
             None,
         )?;
         let pool: &[Item] = match exercise {
-            Exercise::Pickup => &[Item::Booster],
+            Exercise::Pickup | Exercise::Booster => &[Item::Booster],
             Exercise::Escape => &[Item::WaterBomb, Item::WaterFly],
             Exercise::Shield => &[Item::WaterFly, Item::Shield],
             Exercise::Team => &[Item::TimeBomb, Item::Ufo, Item::Emp],
@@ -236,6 +249,7 @@ impl Field {
             initial,
             roster,
             exercise,
+            exam: matches!(course.key, Id::Exam(_)),
             limit: course.limit_ms.ok_or("Missing lesson limit")?,
             bank,
             parameters,
@@ -285,7 +299,9 @@ impl Field {
             let mut frame = input.frame().clone();
             frame.edges.retain(|e| {
                 let use_item = crate::action::uses_item(e.action as u32);
-                pressed[i] |= use_item && e.down != 0.;
+                pressed[i] |= use_item
+                    && e.down != 0.
+                    && (!self.exam || e.action as u32 == crate::action::BOOST);
                 !use_item
             });
             inputs.push(frame);
@@ -318,7 +334,7 @@ impl Field {
                         active: eligible[i],
                         pressed: pressed[i],
                         booster_ready: f.item_booster_ready,
-                        held: controls[i].boost || controls[i].swap,
+                        held: controls[i].boost || (!self.exam && controls[i].swap),
                         cancel: false,
                         parameters: self.parameters,
                         balloon: None,

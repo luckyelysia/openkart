@@ -5,6 +5,7 @@ use crate::race_items::{Item, Outcome};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exercise {
     Pickup,
+    Booster,
     Escape,
     Shield,
     Team,
@@ -29,7 +30,7 @@ impl Exercise {
     /// Check the authored route in traversal order before accepting any input.
     pub fn route(self) -> &'static [(u32, &'static str)] {
         match self {
-            Self::Pickup => &[],
+            Self::Pickup | Self::Booster => &[],
             Self::Escape => &[(2, "waterbomb"), (4, "waterfly")],
             Self::Shield => &[(1, "waterfly")],
             Self::Team => &[(4, "swaterbomb"), (12, "ufo")],
@@ -85,6 +86,14 @@ impl Script {
     pub fn item(&mut self, first: Rider, item: Item, outcome: Outcome) -> Option<&'static str> {
         match outcome {
             Outcome::Pickup(_) if self.exercise == Exercise::Pickup && first == Rider::Local => {
+                self.objective = true;
+                None
+            }
+            Outcome::Cast
+                if self.exercise == Exercise::Booster
+                    && first == Rider::Local
+                    && item == Item::Booster =>
+            {
                 self.objective = true;
                 None
             }

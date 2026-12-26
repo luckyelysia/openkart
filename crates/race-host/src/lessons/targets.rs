@@ -43,29 +43,38 @@ pub(super) fn select(step: u8, row: &Value) -> Option<Drill> {
     .then_some(drill)
 }
 
-pub(super) fn exam(row: &Value) -> Option<Drill> {
-    (attr(row, "id")? == "0x31"
-        && attr(row, "type")? == "1"
-        && attr(row, "track")? == "village_L04_02"
-        && attr(row, "time")?.parse::<u32>().ok()? == Drill::ExamSeries.limit_ms()
-        && attr(row, "cubeItem")? == "rocket"
-        && attr(row, "wrongWayOff")? == "true"
+pub(super) fn exam(id: u8, row: &Value) -> Option<Drill> {
+    let (drill, track, model) = match (id, attr(row, "id")?) {
+        (0x04, "0x04") => (Drill::ExamMissile, "village_C005", Some("target2")),
+        (0x11, "0x11") => (Drill::ExamWater, "village_C108", None),
+        (0x14, "0x14") => (Drill::ExamMagnet, "village_C107", Some("iron")),
+        (0x17, "0x17") => (Drill::ExamPair, "factory_C001", None),
+        (0x31, "0x31") => (Drill::ExamSeries, "village_L04_02", None),
+        _ => return None,
+    };
+    (attr(row, "type")? == "1"
+        && attr(row, "track")? == track
+        && attr(row, "time")?.parse::<u32>().ok()? == drill.limit_ms()
+        && attr(row, "cubeItem") == drill.series().then_some("rocket")
+        && attr(row, "itemSlotCnt") == (!drill.series()).then_some("1")
+        && attr(row, "itemslot0") == drill.slot().map(Item::name)
+        && attr(row, "targetName") == model
+        && attr(row, "wrongWayOff") == matches!(id, 4 | 0x31).then_some("true")
+        && attr(row, "targetArrow") == matches!(id, 4 | 0x11 | 0x17).then_some("true")
+        && attr(row, "goalArrow") == matches!(id, 0x11 | 0x14).then_some("true")
+        && attr(row, "oneTime") == (id == 0x17).then_some("true")
         && [
             "step",
             "speed",
             "lap",
-            "itemSlotCnt",
-            "itemslot0",
             "itemslot1",
             "itemslot2",
-            "targetName",
             "nonLimitItem",
             "startTutoScene",
-            "oneTime",
         ]
         .iter()
         .all(|k| attr(row, k).is_none()))
-    .then_some(Drill::ExamSeries)
+    .then_some(drill)
 }
 
 pub(super) fn classic(id: u8, row: &Value) -> Option<Drill> {
@@ -183,7 +192,9 @@ impl Layout {
         }
         let mut targets = Vec::new();
         let series = drill.series();
-        let names: &[_] = if series {
+        let names: &[_] = if drill == Drill::ExamPair {
+            &["target_scaver", "target_brodi"]
+        } else if series {
             &[
                 "target0", "target1", "target2", "target3", "target4", "iron",
             ]
@@ -193,13 +204,21 @@ impl Layout {
         for &name in names {
             targets.push(dummies.remove(name).ok_or("Missing school target")?);
         }
-        let ordinals: &[u64] = if series { &[1, 2, 3, 4, 5, 6] } else { &[] };
+        let ordinals: &[u64] = if drill == Drill::ExamPair {
+            &[1, 2, 3, 4, 5, 6, 7, 8]
+        } else if series {
+            &[1, 2, 3, 4, 5, 6]
+        } else {
+            &[]
+        };
         if !dummies.is_empty() || cubes != ordinals {
             return Err("Unexpected school target or cube layout".into());
         }
         Ok(Self {
             targets,
-            magnet_cube: cubes.iter().position(|&ordinal| ordinal == 5),
+            magnet_cube: cubes
+                .iter()
+                .position(|&ordinal| ordinal == 5 && drill != Drill::ExamPair),
         })
     }
 }
@@ -235,7 +254,7 @@ impl Field {
         let mut client = Client::open_with_region(path, Region::Cn)?;
         let legacy = course.legacy_pack.is_some();
         let (path, tag) = match course.key {
-            Id::Exam(0x31) if client.is_p872() => ("track_/common/challenge.bml", "challenge"),
+            Id::Exam(_) if client.is_p872() => ("track_/common/challenge.bml", "challenge"),
             Id::School(_)
                 if legacy
                     && client.legacy_time_attack().map(|p| p.records) == course.legacy_pack =>
@@ -251,7 +270,7 @@ impl Field {
         let (row, drill) = crate::assets::rows(&table, tag)
             .find_map(|row| {
                 let drill = match course.key {
-                    Id::Exam(_) => exam(row),
+                    Id::Exam(id) => exam(id, row),
                     Id::School(id) if legacy => classic(id, row),
                     Id::School(step) => select(step, row),
                 }?;
@@ -270,12 +289,18 @@ impl Field {
         let graph = parse_track(&client.read_track(&course.track)?.bytes)?;
         let layout = Layout::read(&graph, drill)?;
         let model = attr(row, "targetName").unwrap_or("target");
-        let stage = if drill == Drill::ExamSeries {
+        let is_exam = matches!(course.key, Id::Exam(_));
+        let stage = if is_exam {
             "challengeItem"
         } else {
             "riderSchoolItem"
         };
-        for name in std::iter::once(model).chain(drill.series().then_some("iron")) {
+        let models: &[_] = match drill {
+            Drill::ExamPair => &["scaver", "brodi"],
+            Drill::Series | Drill::ExamSeries => &[model, "iron"],
+            _ => &[model],
+        };
+        for name in models {
             let file = client
                 .find_exact(&format!("stage_/{stage}/{name}.1s"))?
                 .ok_or("Missing school target model")?;
@@ -297,6 +322,7 @@ impl Field {
         let tables = ItemTables::load(&mut client, &course.track, "ItemIndi", None)?;
         let pool = match drill.slot() {
             Some(item) => vec![item.name().to_owned()],
+            None if drill == Drill::ExamPair => vec![Item::Rocket.name().to_owned()],
             None => vec![
                 Item::Rocket.name().to_owned(),
                 Item::Magnet.name().to_owned(),
@@ -322,24 +348,25 @@ impl Field {
                 .targets
                 .iter()
                 .any(|t| game::diff(p, t.pos) <= bank.rules.radius.powi(2))
-                || bank.rules.cubes[..i]
-                    .iter()
-                    .any(|&q| game::diff(p, q) <= (2. * bank.rules.radius).powi(2))
+                || layout.magnet_cube.is_some()
+                    && bank.rules.cubes[..i]
+                        .iter()
+                        .any(|&q| game::diff(p, q) <= (2. * bank.rules.radius).powi(2))
             {
                 return Err("Overlapping school cube contacts".into());
             }
         }
-        if drill == Drill::ClassicMissile
+        if matches!(drill, Drill::ClassicMissile | Drill::ExamMissile)
             && bank.rules.defs.get(Item::Rocket.name()).map(|d| d.use_ms) != Some(1500)
         {
             return Err("Unexpected school rocket duration".into());
         }
-        if drill == Drill::ClassicMagnet
+        if matches!(drill, Drill::ClassicMagnet | Drill::ExamMagnet)
             && bank.rules.defs.get(Item::Magnet.name()).map(|d| d.use_ms) != Some(3000)
         {
             return Err("Unexpected school magnet duration".into());
         }
-        if matches!(drill, Drill::Water | Drill::ClassicWater) {
+        if matches!(drill, Drill::Water | Drill::ClassicWater | Drill::ExamWater) {
             let water = bank
                 .rules
                 .defs
@@ -358,11 +385,12 @@ impl Field {
             }],
         )?;
         let session = race.session_for_grid(0, &mut [])?;
-        if legacy {
+        if legacy || is_exam && drill != Drill::ExamSeries {
             let expected: &[&str] = match drill {
-                Drill::ClassicMissile => &[""; 2],
-                Drill::ClassicWater => &["", "", "event:waterbomb", "", "", ""],
-                Drill::ClassicMagnet => &[""; 5],
+                Drill::ClassicMissile | Drill::ExamMissile => &[""; 2],
+                Drill::ClassicWater | Drill::ExamWater => &["", "", "event:waterbomb", "", "", ""],
+                Drill::ClassicMagnet | Drill::ExamMagnet => &[""; 5],
+                Drill::ExamPair => &[""; 7],
                 _ => return Err("Unexpected classic school target".into()),
             };
             let surfaces = race
@@ -377,11 +405,21 @@ impl Field {
             }
         }
         let mut parameters = session.item_parameters?;
-        // The exam uses the two-slot challenge default. School drills specify one.
-        parameters.capacity = if drill == Drill::ExamSeries { 2 } else { 1 };
+        // Only the multi-target exams omit the single-slot override.
+        parameters.capacity = if is_exam && drill.series() { 2 } else { 1 };
+        let scene = (session.step_track_scene && session.track_scene_nodes > 0).then(|| {
+            (
+                session.track_scene,
+                crate::host::session::track_scene_packet(
+                    session.track_scene_nodes,
+                    0.,
+                    session.last.position,
+                ),
+            )
+        });
         let mut grid = session
             .engine
-            .into_static_grid(session.session, session.race, &[])
+            .into_course_grid(session.session, session.race, &[], &[0], scene)
             .map_err(|e| e.to_string())?;
         grid.configure_item_start(session.item_start)?;
         bank.motion.install(&mut grid)?;
@@ -436,9 +474,15 @@ impl Field {
         )?;
         let mut frame = input.frame().clone();
         let mut pressed = false;
+        let slot_uses_item = !matches!(
+            self.drill,
+            Drill::ExamMissile | Drill::ExamWater | Drill::ExamMagnet | Drill::ExamPair
+        );
         frame.edges.retain(|edge| {
             let use_item = crate::action::uses_item(edge.action as u32);
-            pressed |= use_item && edge.down != 0.;
+            pressed |= use_item
+                && edge.down != 0.
+                && (slot_uses_item || edge.action as u32 == crate::action::BOOST);
             !use_item
         });
         let mut pulling = false;
@@ -458,7 +502,7 @@ impl Field {
                     finish_ms: f.finish_ms,
                     active: eligible[0],
                     pressed,
-                    held: action.boost || action.swap,
+                    held: action.boost || (slot_uses_item && action.swap),
                     booster_ready: f.item_booster_ready,
                     cancel: frame.cancel,
                     parameters: self.parameters,

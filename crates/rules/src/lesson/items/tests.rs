@@ -70,6 +70,7 @@ fn shield_needs_its_own_hit_even_after_the_prompt() {
     assert_eq!(s.verdict(false, 9999, 10000, false), None);
     deadlines(&s, true, 10000);
     deadlines(&s, true, 8000);
+    deadlines(&s, true, 15000);
 }
 
 #[test]
@@ -155,4 +156,17 @@ fn team_contract_vectors_t1_t8() {
     let mut s = Script::new(Team);
     s.goal(Partner, 0);
     assert_eq!(s.verdict(false, 22001, 22000, false), Some(false));
+}
+
+#[test]
+fn initial_booster_requires_local_consumption() {
+    let mut s = Script::new(Booster);
+    s.item(Rival, Item::Booster, Outcome::Cast);
+    s.item(Local, Item::Booster, Outcome::Pickup(0));
+    s.item(Local, Item::Booster, Outcome::Miss);
+    s.item(Local, Item::Shield, Outcome::Cast);
+    assert_eq!(s.verdict(true, 10000, 10000, false), Some(false));
+    s.item(Local, Item::Booster, Outcome::Cast);
+    assert_eq!(s.verdict(false, 10000, 10000, false), None);
+    deadlines(&s, true, 10000);
 }

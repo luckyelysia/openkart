@@ -122,16 +122,18 @@ impl State {
         driver: &crate::RolloutFrame,
         limit: u32,
         left: bool,
+        exam: bool,
     ) -> Result<Option<Verdict>, &'static str> {
         let mut observation = LicenseObjectiveObservation::default();
         let objective = match &self.task {
             Task::Swap { cards, .. } => {
                 observation.slots_reordered = *cards < CARDS;
-                LicenseObjective::slot_reorder()
+                Some(LicenseObjective::slot_reorder())
             }
+            Task::Devil(script) if script.timed() => None,
             Task::Devil(script) => {
                 observation.devil_encountered = script.encountered();
-                LicenseObjective::devil_encounter()
+                Some(LicenseObjective::devil_encounter())
             }
         };
         let frame = CourseFrame {
@@ -139,6 +141,7 @@ impl State {
             // The classic stage samples its update clock even if the route
             // already recorded an earlier crossing in the same update.
             now_ms: match &self.task {
+                _ if exam => driver.elapsed_ms,
                 Task::Devil(script) if script.classic_clock() => driver.elapsed_ms,
                 _ => driver.finish_ms.unwrap_or(driver.elapsed_ms),
             } as u32,
@@ -146,7 +149,7 @@ impl State {
             checkpoint_complete: driver.finish_ms.is_some(),
             ..Default::default()
         };
-        match frame.decide(Some(&objective), observation)? {
+        match frame.decide(objective.as_ref(), observation)? {
             CourseDecision::Finish { passed, elapsed_ms } => {
                 Ok(Some(Verdict { passed, elapsed_ms }))
             }
@@ -166,6 +169,7 @@ pub(super) struct Field {
     bank: RaceItems,
     parameters: ItemParameters,
     limit: u32,
+    exam: bool,
     state: State,
 }
 
@@ -177,8 +181,10 @@ impl Field {
     ) -> Result<Self, String> {
         let mut client = Client::open_with_region(data, Region::Cn)?;
         let legacy = course.legacy_pack.is_some();
+        let exam = matches!(course.key, Id::Exam(_));
         if client.legacy_time_attack().map(|p| p.records) != course.legacy_pack
-            || (!legacy && !client.is_p3563())
+            || client.is_p872() != exam
+            || (!legacy && !exam && !client.is_p3563())
             || course.laps != 1
             || race.0.laps != 1
             || race.0.ids[0] != course.track
@@ -191,6 +197,13 @@ impl Field {
                     (10, None, &[Item::Devil])
                 }
                 _ if legacy => return Err("Unexpected classic school item course".into()),
+                (Id::Exam(0x16), "village_C107", Some(8000)) => {
+                    (8, Some(Item::TimeBomb), &[Item::TimeBomb, Item::Magnet])
+                }
+                (Id::Exam(0x21), "village_L03_02", Some(18000)) => (10, None, &[Item::Devil]),
+                (Id::Exam(0x41), "village_C114", Some(44000)) => {
+                    (0x41, None, &[Item::Devil, Item::Cloud])
+                }
                 (Id::School(8), "village_C107", Some(5400)) => {
                     (8, Some(Item::TimeBomb), &[Item::TimeBomb, Item::Magnet])
                 }
@@ -217,6 +230,9 @@ impl Field {
             .and_then(|p| p.lesson_surfaces())
             .ok_or("Missing school item route")?;
         let mut parameters = session.item_parameters?;
+        if exam {
+            parameters.capacity = 2;
+        }
         let kart = race
             .0
             .loadout
@@ -263,13 +279,20 @@ impl Field {
                 .defs
                 .get(Item::Devil.name())
                 .ok_or("Missing devil definition")?;
-            Task::Devil(devil::Script::load(step, surfaces, definition)?)
+            Task::Devil(if step == 0x41 {
+                devil::Script::l1(surfaces, definition)?
+            } else {
+                devil::Script::load(step, surfaces, definition)?
+            })
         };
         let mut grid = session
             .engine
             .into_static_grid(session.session, session.race, &[])
             .map_err(|e| e.to_string())?;
-        grid.configure_item_start(session.item_start)?;
+        // L1 keeps speed-mode charging and controls during scripted attacks.
+        if step != 0x41 {
+            grid.configure_item_start(session.item_start)?;
+        }
         bank.motion.install(&mut grid)?;
         let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
         grid.advance(std::iter::once(neutral.frame()))?;
@@ -283,6 +306,7 @@ impl Field {
             bank,
             iron,
             limit: course.limit_ms.ok_or("Missing school time")?,
+            exam,
             state: State::new(task.clone(), opening),
             task,
         })
@@ -303,6 +327,9 @@ impl Field {
 
     fn driver(&self) -> crate::RolloutFrame {
         let mut driver = self.grid.frames()[0];
+        if matches!(&self.task, Task::Devil(script) if script.timed()) {
+            return driver;
+        }
         driver.slot_count = self.parameters.capacity as u32;
         (driver.slots, driver.slot_disabled) = self.state.items.presentation().slots[0];
         if let Task::Swap {
@@ -333,9 +360,13 @@ impl Field {
         let use_item = pressed(crate::action::BOOST);
         let input = StepInput::from_edges(self.roster.race(), DRIVER, step, step, action, changes)?;
         let mut frame = input.frame().clone();
-        frame
-            .edges
-            .retain(|e| !crate::action::uses_item(e.action as u32));
+        let speed = matches!(&self.task, Task::Devil(script) if script.timed());
+        if !speed {
+            frame
+                .edges
+                .retain(|e| !crate::action::uses_item(e.action as u32));
+        }
+        let mut cloud_frame = None;
         let state = &mut self.state;
         self.grid.advance_with_item_routes(
             std::iter::once(&frame),
@@ -343,6 +374,11 @@ impl Field {
             |frames, eligible, offset, stunned, route| {
                 let f = &frames[0];
                 let now = f.time_ms as u32;
+                if f.section == 25
+                    && matches!(&state.task, Task::Devil(script) if script.cloud_pending())
+                {
+                    cloud_frame = Some(route.cloud_frame(0)?);
+                }
                 let active = eligible[0]
                     && !stunned[0]
                     && f.phase == 2
@@ -364,7 +400,7 @@ impl Field {
                     distance: f.continuous_distance,
                     finish_ms: f.finish_ms,
                     active,
-                    pressed: use_item && !magnet,
+                    pressed: !speed && use_item && !magnet,
                     booster_ready: f.item_booster_ready,
                     held: action.boost,
                     cancel: false,
@@ -412,9 +448,25 @@ impl Field {
                 if let Some(cast) = script.enter(gate, &driver) {
                     state.items.casts.push(cast);
                 }
+                if script.cloud_pending() && gate.pass.gate == 25 {
+                    let definition = self
+                        .bank
+                        .rules
+                        .defs
+                        .get(Item::Cloud.name())
+                        .ok_or("Missing challenge cloud")?;
+                    if let Some(cast) = script.cloud(
+                        gate,
+                        driver.time_ms as u32,
+                        cloud_frame.ok_or("Missing challenge cloud frame")?,
+                        definition,
+                    )? {
+                        state.items.casts.push(cast);
+                    }
+                }
             }
         }
-        let verdict = state.verdict(&driver, self.limit, left)?;
+        let verdict = state.verdict(&driver, self.limit, left, self.exam)?;
         Ok(Frame {
             driver: self.driver(),
             cues: Vec::new(),
@@ -660,7 +712,7 @@ mod tests {
                             ..f.driver
                         };
                         assert_eq!(
-                            field.state.verdict(&at_limit, field.limit, false)?,
+                            field.state.verdict(&at_limit, field.limit, false, false)?,
                             Some(Verdict {
                                 passed: true,
                                 elapsed_ms: field.limit
@@ -842,7 +894,12 @@ mod tests {
                             finish_ms: Some(driver.elapsed_ms),
                             ..driver
                         };
-                        assert!(!control.verdict(&goal, f.limit, false)?.unwrap().passed);
+                        assert!(
+                            !control
+                                .verdict(&goal, f.limit, false, false)?
+                                .unwrap()
+                                .passed
+                        );
                         let Task::Devil(mut duplicate) = f.state.task.clone() else {
                             unreachable!()
                         };
@@ -883,14 +940,19 @@ mod tests {
                                     ..driver
                                 };
                                 assert_eq!(
-                                    f.state.verdict(&sample, f.limit, false)?,
+                                    f.state.verdict(&sample, f.limit, false, false)?,
                                     Some(Verdict {
                                         passed: ms <= f.limit,
                                         elapsed_ms: ms
                                     })
                                 );
                             }
-                            assert!(!f.state.verdict(&driver, f.limit, true)?.unwrap().passed);
+                            assert!(
+                                !f.state
+                                    .verdict(&driver, f.limit, true, false)?
+                                    .unwrap()
+                                    .passed
+                            );
                         }
                         break;
                     }
@@ -929,6 +991,199 @@ mod tests {
             }
             assert!(blocked);
             assert!(s.verdict().unwrap().passed);
+        }
+        Ok(())
+    }
+
+    fn exam(id: u8, dir: &Path, kart: &str) -> Result<Session, String> {
+        let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+        Session::enter(data.as_ref(), dir, Id::Exam(id), kart, "dao")
+    }
+
+    fn exam_boundaries(
+        f: &Field,
+        driver: &crate::RolloutFrame,
+        earned: bool,
+    ) -> Result<(), String> {
+        let limit = f.limit;
+        for ms in [limit - 1, limit, limit + 1] {
+            let sample = crate::RolloutFrame {
+                elapsed_ms: ms.into(),
+                finish_ms: Some(ms.into()),
+                ..*driver
+            };
+            assert_eq!(
+                f.state.verdict(&sample, limit, false, true)?,
+                Some(Verdict {
+                    passed: earned && ms <= limit,
+                    elapsed_ms: ms
+                })
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CN exam pack"]
+    fn exam_swap_requires_an_available_pair() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = exam(0x16, dir.path(), "practiceR4")?;
+        for (spend, swap) in [(false, false), (true, true), (false, true)] {
+            s.retry()?;
+            assert_eq!(s.cards(), Some(5));
+            assert_eq!(&s.observe(DRIVER)?.slots[..2], &[13., 5.]);
+            assert_eq!(field(&s).state.previous, Action::default());
+            assert!(field(&s).state.items.casts.is_empty());
+            let valid = swap && !spend;
+            for tick in 1..800 {
+                let mut a = classic_steer(&mut s, tick, false)?;
+                a.swap = tick < 200 || (swap && (240..260).contains(&tick));
+                a.boost = spend && tick == 210;
+                let frame = s.advance(a, false, false)?;
+                assert!(frame.cues.is_empty());
+                assert_eq!(frame.driver.slot_count, 2);
+                assert_eq!(s.cards(), Some(if valid && tick >= 240 { 4 } else { 5 }));
+                if tick == 240 {
+                    let slots = &frame.driver.slots[..2];
+                    if spend {
+                        assert_eq!(slots, &[5., -1.]);
+                    } else if swap {
+                        assert_eq!(slots, &[5., 13.]);
+                    } else {
+                        assert_eq!(slots, &[13., 5.]);
+                    }
+                }
+                if let Some(v) = frame.verdict {
+                    eprintln!(
+                        "exam 16 spend={spend} swap={swap} G={:?} {v:?}",
+                        frame.driver.finish_ms
+                    );
+                    assert_eq!(v.passed, valid);
+                    if !spend {
+                        assert!(frame.driver.finish_ms.is_some());
+                    }
+                    exam_boundaries(field(&s), &frame.driver, valid)?;
+                    break;
+                }
+            }
+            assert_eq!(s.verdict().unwrap().passed, valid);
+            assert_eq!(s.progress().completion_ms(s.course()).is_some(), valid);
+        }
+        s.retry()?;
+        assert_eq!(s.cards(), Some(5));
+        assert_eq!(&s.observe(DRIVER)?.slots[..2], &[13., 5.]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CN exam pack"]
+    fn exam_reversal_drives() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        for (id, kart) in [(0x21, "practiceR4"), (0x41, "burst6")] {
+            let mut s = exam(id, dir.path(), kart)?;
+            let l1 = id == 0x41;
+            for compensate in [false, true] {
+                s.retry()?;
+                let f = field(&s);
+                assert_eq!(f.grid.revision().simulation, 1);
+                assert_eq!(f.state.previous, Action::default());
+                assert!(f.state.items.casts.is_empty());
+                assert!(
+                    matches!(&f.state.task,Task::Devil(d) if !d.encountered() && d.cloud_pending()==l1)
+                );
+                exam_boundaries(f, &f.driver(), l1)?;
+                let mut starts = Vec::new();
+                let mut hits = Vec::new();
+                let mut cloud = Vec::new();
+                for tick in 1..3100 {
+                    let o = s.observe(DRIVER)?;
+                    let reversed = field(&s)
+                        .state
+                        .items
+                        .casts
+                        .iter()
+                        .any(|c| c.item == Item::Devil && c.phase == "hit");
+                    let (speed, tolerance, offset) = if l1 {
+                        // Slow for the bends, then line up with the ramp.
+                        let offset = match o.section {
+                            16..=21 => -5.,
+                            22..=24 => -3.,
+                            25..=32 => -6.,
+                            _ => -1.,
+                        };
+                        (if o.section < 16 { 155. } else { 300. }, 2., offset)
+                    } else {
+                        (f32::INFINITY, 5., 0.)
+                    };
+                    let x = (o.ahead[2].unwrap_or_default()[0] + offset)
+                        * if compensate && reversed { -1. } else { 1. };
+                    let a = Action {
+                        forward: tick >= 186 && o.speed_kmh < speed,
+                        brake: o.speed_kmh > speed + 4.,
+                        left: x > tolerance,
+                        right: x < -tolerance,
+                        ..Default::default()
+                    };
+                    let frame = s.advance(a, false, false)?;
+                    let f = field(&s);
+                    let now = frame.driver.time_ms as u32;
+                    assert!(frame.cues.is_empty());
+                    for c in &f.state.items.casts {
+                        if c.item == Item::Devil && c.start == now {
+                            assert_eq!(c.phase, "pre");
+                            starts.push(c.start);
+                            check_classic_clock(f, &frame.driver)?;
+                        }
+                        if c.item == Item::Cloud {
+                            if c.start == now {
+                                assert_eq!(frame.driver.section, 25);
+                                let d = game::diff(c.from, frame.driver.position).sqrt();
+                                assert!((69. ..71.).contains(&d));
+                            }
+                            if cloud.last() != Some(&c.phase) {
+                                cloud.push(c.phase);
+                            }
+                        }
+                    }
+                    for e in &f.state.items.events {
+                        if e.item == Item::Devil {
+                            assert_eq!(e.outcome, game::Outcome::Hit);
+                            let c = f
+                                .state
+                                .items
+                                .casts
+                                .iter()
+                                .find(|c| c.item == Item::Devil)
+                                .unwrap();
+                            assert_eq!((c.impact, c.end), (c.start + 1000, c.start + 6000));
+                            hits.push(c.start);
+                        }
+                    }
+                    if let Some(v) = frame.verdict {
+                        eprintln!("exam {id:x} compensate={compensate} starts={starts:?} cloud={cloud:?} {v:?}");
+                        assert_eq!(v.passed, compensate);
+                        assert_eq!(frame.driver.finish_ms.is_some(), compensate);
+                        assert_eq!(hits, starts);
+                        assert_eq!(hits.len(), if l1 && compensate { 2 } else { 1 });
+                        if l1 && compensate {
+                            assert_eq!(cloud, ["hit", "set", "disappear"]);
+                        } else {
+                            assert!(cloud.is_empty());
+                        }
+                        if compensate {
+                            exam_boundaries(f, &frame.driver, true)?;
+                        }
+                        break;
+                    }
+                }
+                assert_eq!(s.verdict().unwrap().passed, compensate);
+                assert_eq!(s.progress().completion_ms(s.course()).is_some(), compensate);
+            }
+            s.retry()?;
+            assert!(field(&s).state.items.casts.is_empty());
+            assert!(
+                matches!(&field(&s).state.task,Task::Devil(d) if !d.encountered() && d.cloud_pending()==l1)
+            );
         }
         Ok(())
     }

@@ -22,9 +22,12 @@ fn catalogs() -> Result<(), String> {
     );
     assert_eq!(
         old.iter().filter(|c| c.kind != Kind::Unsupported).count(),
-        17
+        27
     );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
+    for id in [0x23, 0x33, 0x34, 0x42] {
+        assert_eq!(exam(id).kind, Kind::Unsupported);
+    }
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
     assert_eq!(exam(0x31).track, "village_L04_02");
     assert_eq!(exam(0x31).limit_ms, Some(27000));
@@ -652,4 +655,59 @@ fn legacy_writes_preserve_modern_school_and_exam_records() {
     course.key = Id::Exam(0x15);
     assert_eq!(progress.completion_ms(&course), Some(120000));
     assert_eq!(progress.license_grade(), Some(1));
+}
+
+#[test]
+#[ignore = "requires CN exam pack"]
+fn exam_admission_and_timeouts() -> Result<(), String> {
+    let path = data(true);
+    let dir = tempfile::tempdir().unwrap();
+    for c in list(&path)? {
+        let Id::Exam(id) = c.key else { unreachable!() };
+        let session = Session::enter(&path, dir.path(), c.key, "practiceR4", "dao");
+        if matches!(id, 0x23 | 0x33 | 0x34 | 0x42) {
+            assert_eq!(
+                session.err().as_deref(),
+                Some("Unsupported course objective")
+            );
+            continue;
+        }
+        let mut session = session.map_err(|e| format!("exam {id:02x} {e}"))?;
+        let (kind, limit) = match id {
+            1 => (Kind::Items(Exercise::Pickup), 10000),
+            2 => (Kind::Items(Exercise::Booster), 10000),
+            4 => (Kind::Targets, 30000),
+            0x11 => (Kind::Targets, 11000),
+            0x12 => (Kind::Items(Exercise::Shield), 15000),
+            0x14 => (Kind::Targets, 8000),
+            0x16 => (Kind::Swap, 8000),
+            0x17 => (Kind::Targets, 60000),
+            0x21 => (Kind::Devil, 18000),
+            0x41 => (Kind::Devil, 44000),
+            _ => continue,
+        };
+        assert_eq!((c.kind, c.limit_ms, c.laps), (kind, Some(limit), 1));
+        assert!(c.start_hint.is_none());
+        let initial = session.observe(DRIVER)?;
+        let idle = Action::default();
+        for _ in 0..limit / 16 + 300 {
+            let f = session.advance(idle, false, false)?;
+            assert!(f.driver.finish_ms.is_none());
+            if let Some(v) = f.verdict {
+                assert!(!v.passed && v.elapsed_ms > limit && v.elapsed_ms <= limit + 16);
+                eprintln!("exam {id:02x} idle {v:?}");
+                break;
+            }
+            assert!(f.driver.elapsed_ms <= f64::from(limit));
+        }
+        assert!(session.verdict().is_some());
+        assert!(session.advance(idle, false, false).is_err());
+        assert_eq!(session.progress().completion_ms(&c), None);
+        session.retry()?;
+        assert_eq!(session.verdict(), None);
+        let reset = session.observe(DRIVER)?;
+        assert_eq!(reset.position, initial.position);
+        assert_eq!(reset.slots, initial.slots);
+    }
+    Ok(())
 }
