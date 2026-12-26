@@ -7,8 +7,9 @@ mod advertisements;
 mod flag_course;
 pub use advertisements::theme_directories as advertisement_theme_directories;
 pub use advertisements::{
-    p2626_advertisement_directories, p3563_advertisement_directories, P2626_ADVERTISEMENT_COMMON,
-    P2626_ADVERTISEMENT_CONFIG, P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
+    legacy_advertisement_directories, p2626_advertisement_directories,
+    p3563_advertisement_directories, P2626_ADVERTISEMENT_COMMON, P2626_ADVERTISEMENT_CONFIG,
+    P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
 pub(crate) use flag_course::{
     read_graph as flag_course_from_asset, read_parsed as flag_course_from_track,

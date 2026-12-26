@@ -267,9 +267,12 @@ fn resolved_assembly(
             if let Some(plate) = presentation["fixedPlateModel"].as_str() {
                 super::textures::load_fixed_plate(client, plate)?;
             }
+            let shared =
+                client.shared_kart_folder(&rig.root, presentation["addModelFolder"].as_str())?;
             let effects = vehicle_effects(
                 &rig.model,
                 &rig.root,
+                shared.as_deref(),
                 &presentation,
                 grade,
                 single_rear_wheel,

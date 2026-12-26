@@ -616,9 +616,13 @@ impl TextureUploader<'_, '_> {
             presentation["partsBoosterEffect12"] = effect.into();
         }
         let model = ResourceAsset::from_graph(graph, kb.len()).map_err(msg)?;
+        let shared = self
+            .client
+            .shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
         let mut effects = vehicle_effects(
             &model,
             root,
+            shared.as_deref(),
             &presentation,
             grade,
             options.motorcycle,
@@ -635,7 +639,6 @@ impl TextureUploader<'_, '_> {
         {
             effects.boosters.clear();
         }
-        let shared = shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
         let (surfaces, boosters, clips) =
             self.race_vehicle_resources(&effects, shared.as_deref(), &mut BTreeSet::new(), true)?;
         let paint = |field, kind, name: &str| {

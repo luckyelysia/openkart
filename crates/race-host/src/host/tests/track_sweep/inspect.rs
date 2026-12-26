@@ -363,13 +363,9 @@ pub(super) fn scan(
                 let path = image.path(boot.modern_layout);
                 track.references.insert(path.into());
                 if let Some(file) = client.find_exact(path)? {
-                    if let Err(error) = image.validate_source(
-                        boot.modern_layout,
-                        file.source_kind,
-                        &file.source_name,
-                        &file.container,
-                        file.authoritative,
-                    ) {
+                    if let Err(error) =
+                        client.validate_environment_source(image, boot.modern_layout, &file)
+                    {
                         track.issue("environment", format!("{path}: {error}"));
                     }
                 }

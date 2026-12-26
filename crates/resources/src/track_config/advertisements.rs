@@ -31,6 +31,30 @@ fn ingame_group(config: &Value) -> Result<&Value> {
     ingame.ok_or_else(|| "Missing ingame advertisement group".into())
 }
 
+/// The classic CN packs keep the offline banner in the regional table,
+/// but its theme substitutions belong to the common table.
+pub fn legacy_advertisement_directories(
+    general: &Value,
+    common: &Value,
+    theme: &str,
+) -> Result<Vec<String>> {
+    if common["name"] != "pplCommon" {
+        return Err("Expected pplCommon advertisement configuration".into());
+    }
+    let mut enabled = None;
+    for entry in list(&ingame_group(general)?["children"]) {
+        if attr(entry, "folderName", true)? == Some("default")
+            && enabled.replace(boolean(entry, "enable")?).is_some()
+        {
+            return Err("Duplicate default advertisement row".into());
+        }
+    }
+    if enabled != Some(true) {
+        return Err("Missing enabled default advertisement row".into());
+    }
+    theme_directories(common, "default", theme)
+}
+
 /// Offline selection for the admitted P2626 CN archive. Its default assets
 /// use their own canonical prefix. The shipped world row can stand in for an
 /// omitted default row: their entire archived in-game asset trees are equal.
@@ -179,6 +203,41 @@ mod tests {
             ["zeta_/cn/ppl/ingame/default/forest"]
         );
         assert!(theme_directories(&config("true"), "../default", "forest").is_err());
+    }
+
+    #[test]
+    fn legacy_requires_one_enabled_default_and_uses_common_mapping() {
+        let common = node(
+            "pplCommon",
+            &[],
+            vec![node(
+                "altTheme",
+                &[],
+                vec![node(
+                    "theme",
+                    &[("orgTheme", "forest"), ("altTheme", "village")],
+                    vec![],
+                )],
+            )],
+        );
+        let resolve = |rows: &[(&str, &str)]| {
+            legacy_advertisement_directories(
+                &node("pplGeneral", &[], vec![group(rows)]),
+                &common,
+                "forest",
+            )
+        };
+        assert_eq!(
+            resolve(&[("speed", "true"), ("default", "true")]).unwrap(),
+            [
+                "zeta_/cn/ppl/ingame/default/forest",
+                "zeta_/cn/ppl/ingame/default/village",
+            ]
+        );
+        assert!(resolve(&[("speed", "true")]).is_err());
+        assert!(resolve(&[("default", "false")]).is_err());
+        assert!(resolve(&[("default", "true"), ("default", "true")]).is_err());
+        assert!(resolve(&[("default", "fales")]).is_err());
     }
 
     #[test]

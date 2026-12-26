@@ -281,11 +281,25 @@ impl ItemTable {
 
 pub(crate) const P2626_RACE_PART: &str = "DataPack1_00000.rho5";
 
-#[derive(Clone)]
-struct P2626RaceFiles {
-    toon: Vec<u8>,
-    common: Vec<u8>,
-}
+const P2626_RACE_MEMBERS: [(&str, &str); 4] = [
+    (
+        "etc_/toon.png",
+        "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c",
+    ),
+    (
+        P2626_ADVERTISEMENT_COMMON,
+        "3b563f3996a8fbf6acb90889a2c186c5cdd2932ad407e9be3340470c45708061",
+    ),
+    (
+        "etc_/lensFlare.png",
+        "29076a8371f8df1a806ef029e41c03d6d3efbbb085da79d7583b5796a1548e29",
+    ),
+    (
+        "etc_/rain.png",
+        "9c0fef2164253f733f2f5230dc53a5a4c659d014292ef0cb87b87808a29e5dbe",
+    ),
+];
+type P2626RaceFiles = HashMap<&'static str, Vec<u8>>;
 
 pub(crate) struct Client<'a> {
     directory: Cow<'a, Path>,
@@ -651,11 +665,11 @@ impl<'a> Client<'a> {
     /// Resolve HUD assets in both archive families using the selected locale.
     pub(crate) fn find_exact(&mut self, path: &str) -> Result<Option<ExactPackFile>, String> {
         let mut found = None;
-        let mut insert = |file| {
+        let insert = |found: &mut Option<ExactPackFile>, file| {
             if found.is_some() {
                 return Err(format!("{path}: multiple exact pack owners"));
             }
-            found = Some(file);
+            *found = Some(file);
             Ok(())
         };
         for mount in self.mounts()?.iter() {
@@ -668,13 +682,16 @@ impl<'a> Client<'a> {
                 .map_err(|error| format!("{path}: {error}"))?
             {
                 let source_name = mount.file_name.clone();
-                insert(ExactPackFile {
-                    bytes,
-                    source_kind: "rho",
-                    container: format!("rho:{}", source_name.to_ascii_lowercase()),
-                    source_name,
-                    authoritative: true,
-                })?;
+                insert(
+                    &mut found,
+                    ExactPackFile {
+                        bytes,
+                        source_kind: "rho",
+                        container: format!("rho:{}", source_name.to_ascii_lowercase()),
+                        source_name,
+                        authoritative: true,
+                    },
+                )?;
             }
         }
         if self.is_p2626() {
@@ -683,18 +700,22 @@ impl<'a> Client<'a> {
                 self.record_equipment_read(path);
                 return Ok(found);
             }
-            let member = self.p2626_race_member(path)?;
-            #[cfg(test)]
-            if member.is_some() {
-                self.record_equipment_read(path);
+            if mount_relative("kart_", path).is_some() {
+                self.ensure_p2626_karts()?;
+            } else {
+                let member = self.p2626_race_member(path)?;
+                #[cfg(test)]
+                if member.is_some() {
+                    self.record_equipment_read(path);
+                }
+                return Ok(member.map(|bytes| ExactPackFile {
+                    bytes,
+                    source_kind: "rho5",
+                    source_name: P2626_RACE_PART.into(),
+                    container: "rho5:datapack1".into(),
+                    authoritative: false,
+                }));
             }
-            return Ok(member.map(|bytes| ExactPackFile {
-                bytes,
-                source_kind: "rho5",
-                source_name: P2626_RACE_PART.into(),
-                container: "rho5:datapack1".into(),
-                authoritative: false,
-            }));
         }
         self.ensure_rho5()?;
         for container in self.rho5.iter_mut().flatten() {
@@ -703,13 +724,16 @@ impl<'a> Client<'a> {
                 let bytes = archive
                     .read(path)
                     .map_err(|error| format!("{path}: {error}"))?;
-                insert(ExactPackFile {
-                    bytes,
-                    source_kind: "rho5",
-                    source_name,
-                    container: format!("rho5:{}", container.name),
-                    authoritative: container.absence_authoritative,
-                })?;
+                insert(
+                    &mut found,
+                    ExactPackFile {
+                        bytes,
+                        source_kind: "rho5",
+                        source_name,
+                        container: format!("rho5:{}", container.name),
+                        authoritative: container.absence_authoritative,
+                    },
+                )?;
             }
         }
         #[cfg(test)]
@@ -717,6 +741,44 @@ impl<'a> Client<'a> {
             self.record_equipment_read(path);
         }
         Ok(found)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn validate_environment_source(
+        &self,
+        image: openkart_race_engine::race_environment::EnvironmentImage,
+        modern: bool,
+        file: &ExactPackFile,
+    ) -> Result<(), String> {
+        use openkart_race_engine::race_environment::EnvironmentImage;
+        if self.is_p2626() && matches!(image, EnvironmentImage::Rain | EnvironmentImage::Lens) {
+            let path = image.path(modern);
+            // Only the selected pack's digest-verified member can satisfy
+            // this layout. Other modern packs keep their own part checks.
+            if modern
+                && file.source_kind == "rho5"
+                && file.source_name == P2626_RACE_PART
+                && file.container == "rho5:datapack1"
+                && !file.authoritative
+                && self
+                    .p2626_race_files
+                    .as_ref()
+                    .and_then(|files| files.get(path))
+                    == Some(&file.bytes)
+            {
+                return Ok(());
+            }
+            return Err(format!("Unverified P2626 environment texture {path}"));
+        }
+        image
+            .validate_source(
+                modern,
+                file.source_kind,
+                &file.source_name,
+                &file.container,
+                file.authoritative,
+            )
+            .map_err(|err| err.to_string())
     }
 
     pub(crate) fn find_ui(
@@ -781,7 +843,12 @@ impl<'a> Client<'a> {
                 }
             }
         }
-        if out.is_empty() {
+        let supplemental_karts =
+            self.is_p2626() && (needle == "kart_" || needle.starts_with("kart_/"));
+        if supplemental_karts {
+            self.ensure_p2626_karts()?;
+        }
+        if out.is_empty() || supplemental_karts {
             self.ensure_rho5()?;
             if let Some(archives) = &self.rho5 {
                 for container in archives {
@@ -876,7 +943,11 @@ impl<'a> Client<'a> {
                 .iter()
                 .map(|file| format!("{root}/{name}/{file}"))
                 .collect::<Vec<_>>();
-            if let Some(asset) = self.find_first(&candidates)? {
+            let asset = match self.find_first(&candidates)? {
+                Some(asset) => Some(asset),
+                None => self.read_shared_kart(&format!("{root}/{name}"))?,
+            };
+            if let Some(asset) = asset {
                 if selected.is_some() {
                     return Err(format!(
                         "ambiguous P2626 kart {id:?}; choose kart/{id} or kart_/{id}"
@@ -1014,11 +1085,12 @@ impl<'a> Client<'a> {
     // Only these race assets may come from the unlisted part. In particular,
     // its item table must never override the declared mount.
     fn p2626_race_member(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
-        const TOON: &str = "etc_/toon.png";
-        let toon = path.eq_ignore_ascii_case(TOON);
-        if !toon && !path.eq_ignore_ascii_case(P2626_ADVERTISEMENT_COMMON) {
+        let Some(&(name, _)) = P2626_RACE_MEMBERS
+            .iter()
+            .find(|(name, _)| path.eq_ignore_ascii_case(name))
+        else {
             return Ok(None);
-        }
+        };
         if self.p2626_race_files.is_none() {
             let file = self.directory.join(P2626_RACE_PART);
             verify_pack_file(
@@ -1027,7 +1099,8 @@ impl<'a> Client<'a> {
             )
             .map_err(|e| format!("{path}: {e}"))?;
             let mut archive = Rho5Archive::open(&[file], Some("cn"))?;
-            let mut read = |member: &str, digest: &str| -> Result<Vec<u8>, String> {
+            let mut files = P2626RaceFiles::new();
+            for (member, digest) in P2626_RACE_MEMBERS {
                 let bytes = archive
                     .read(member)
                     .map_err(|e| format!("{P2626_RACE_PART}: {member}: {e}"))?;
@@ -1036,26 +1109,48 @@ impl<'a> Client<'a> {
                         "{P2626_RACE_PART}: unexpected member digest for {member}"
                     ));
                 }
-                Ok(bytes)
-            };
-            self.p2626_race_files = Some(P2626RaceFiles {
-                toon: read(
-                    TOON,
-                    "624d55a6b0982ee131d68e0cb393daf8296c27ab0dfb567d123acf2067778b6c",
-                )?,
-                common: read(
-                    P2626_ADVERTISEMENT_COMMON,
-                    "3b563f3996a8fbf6acb90889a2c186c5cdd2932ad407e9be3340470c45708061",
-                )?,
-            });
-        }
-        Ok(self.p2626_race_files.as_ref().map(|files| {
-            if toon {
-                files.toon.clone()
-            } else {
-                files.common.clone()
+                files.insert(member, bytes);
             }
-        }))
+            self.p2626_race_files = Some(files);
+        }
+        Ok(self
+            .p2626_race_files
+            .as_ref()
+            .and_then(|files| files.get(name))
+            .cloned())
+    }
+
+    // The mixed layout has two specific supplemental vehicle parts. Never
+    // infer ownership from a directory glob or the modern part count.
+    fn ensure_p2626_karts(&mut self) -> Result<(), String> {
+        if self.rho5.is_some() {
+            return Ok(());
+        }
+        let mut files = Vec::new();
+        for (name, hash) in [
+            (
+                "DataPack2_00000.rho5",
+                "ec52a9cd57e668e0b254ecc7718064af62957455d144c3ad9494d0d404b10033",
+            ),
+            (
+                "DataPack2_00001.rho5",
+                "032e765e4d14f0211bad352ea79087ffcdf9f23f9022059f985288b6e8674e57",
+            ),
+        ] {
+            let file = self.directory.join(name);
+            verify_pack_file(&file, hash)?;
+            files.push(file);
+        }
+        let archive = Rho5Archive::open(&files, Some("cn"))?;
+        if !archive.entries().all(|name| name.starts_with("kart_/")) {
+            return Err("Unexpected P2626 vehicle archive root".into());
+        }
+        self.rho5 = Some(vec![Rho5Container {
+            name: "datapack2".into(),
+            archive: Arc::new(std::sync::Mutex::new(archive)),
+            absence_authoritative: false,
+        }]);
+        Ok(())
     }
 
     fn find_in_rho5_with_provenance(
@@ -1063,7 +1158,10 @@ impl<'a> Client<'a> {
         path: &str,
     ) -> Result<Option<(Vec<u8>, bool)>, String> {
         if self.is_p2626() {
-            return Ok(self.p2626_race_member(path)?.map(|bytes| (bytes, false)));
+            if mount_relative("kart_", path).is_none() {
+                return Ok(self.p2626_race_member(path)?.map(|bytes| (bytes, false)));
+            }
+            self.ensure_p2626_karts()?;
         }
         let Some(archives) = self.rho5.as_mut() else {
             return Ok(None);
@@ -1107,7 +1205,6 @@ impl<'a> Client<'a> {
         // The ordinary P2626 entry uses the declared mounts. Its unlisted
         // parts must not acquire ownership from the P3563 part-count rule.
         if self.is_p2626() {
-            self.rho5 = Some(Vec::new());
             return Ok(());
         }
         let mut groups: BTreeMap<String, Vec<(u32, PathBuf)>> = BTreeMap::new();
@@ -1211,6 +1308,9 @@ impl<'a> Client<'a> {
         let mut ids = Vec::new();
         let mut seen = HashSet::new();
         let qualified = self.is_p2626() && kind == AssetKind::Kart;
+        if qualified {
+            self.ensure_p2626_karts()?;
+        }
         let matches = |id: &str| exact.is_none_or(|q| q.eq_ignore_ascii_case(id));
         let mut add = |root: &str, id: &str| {
             if !matches(id) {
@@ -1294,7 +1394,7 @@ impl<'a> Client<'a> {
                 ids.push("invisible".into());
             }
         }
-        if kind == AssetKind::Kart && !qualified && (exact.is_none() || ids.is_empty()) {
+        if kind == AssetKind::Kart && (qualified || exact.is_none() || ids.is_empty()) {
             let mut validated = HashMap::new();
             for table in crate::discovery::item_table_roots(self) {
                 for kart in table["children"].as_array().into_iter().flatten() {
@@ -1307,28 +1407,42 @@ impl<'a> Client<'a> {
                     else {
                         continue;
                     };
-                    if !matches(id) || seen.contains(&id.to_ascii_lowercase()) {
+                    if !matches(id) {
                         continue;
                     }
-                    let valid = self.with_shared_kart(id, |client, candidates| {
-                        // For one fixed pack/locale every shared folder has
-                        // the same ordered candidates. Cache only the actual
-                        // winning member, never the logical kart or its params.
-                        for path in candidates {
-                            if let Some(&valid) = validated.get(&path.to_ascii_lowercase()) {
-                                return Ok(Some((path.clone(), valid)));
-                            }
+                    let logical_ids = if qualified {
+                        kind.roots()
+                            .iter()
+                            .map(|root| format!("{root}/{id}"))
+                            .collect()
+                    } else {
+                        vec![id.to_owned()]
+                    };
+                    for logical in logical_ids {
+                        if seen.contains(&logical.to_ascii_lowercase()) {
+                            continue;
                         }
-                        let Some((path, model)) = client.find_first(candidates)? else {
-                            return Ok(None);
-                        };
-                        let valid = openkart_resources::parse_model(&model, "model").is_ok();
-                        validated.insert(path.to_ascii_lowercase(), valid);
-                        Ok(Some((path, valid)))
-                    });
-                    if matches!(valid, Ok(Some((_, true)))) && seen.insert(id.to_ascii_lowercase())
-                    {
-                        ids.push(id.to_owned());
+                        let valid = self.with_shared_kart(&logical, |client, candidates| {
+                            // For one fixed pack/locale every shared folder has
+                            // the same ordered candidates. Cache only the actual
+                            // winning member, never the logical kart or its params.
+                            for path in candidates {
+                                if let Some(&valid) = validated.get(&path.to_ascii_lowercase()) {
+                                    return Ok(Some((path.clone(), valid)));
+                                }
+                            }
+                            let Some((path, model)) = client.find_first(candidates)? else {
+                                return Ok(None);
+                            };
+                            let valid = openkart_resources::parse_model(&model, "model").is_ok();
+                            validated.insert(path.to_ascii_lowercase(), valid);
+                            Ok(Some((path, valid)))
+                        });
+                        if matches!(valid, Ok(Some((_, true))))
+                            && seen.insert(logical.to_ascii_lowercase())
+                        {
+                            ids.push(logical);
+                        }
                     }
                 }
             }
@@ -1354,10 +1468,39 @@ impl<'a> Client<'a> {
                 .flatten()
                 .find(|node| node["name"] == "BodyParam")
         };
-        shared_kart_folder(
+        self.shared_kart_folder(
             logical,
             body.and_then(|node| table_attr(node, "addModelFolder")),
         )
+    }
+
+    pub(crate) fn shared_kart_folder(
+        &mut self,
+        root: &str,
+        authored: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let Some(folder) = authored.map(str::trim).filter(|folder| !folder.is_empty()) else {
+            return Ok(None);
+        };
+        if !folder
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            return Err(format!("invalid addModelFolder {folder:?} for {root}"));
+        }
+        let (parent, _) = root.rsplit_once('/').ok_or("missing kart model root")?;
+        let shared = format!("{parent}/{folder}");
+        // A declared provider in the mixed layout can be an older kart.
+        // Resolve its model once per request and use that root for all layers.
+        if self.is_p2626() && parent == "kart_" {
+            let classic = format!("kart/{folder}");
+            if self.find(&format!("{shared}/model.1s"))?.is_none()
+                && self.find(&format!("{classic}/model.1s"))?.is_some()
+            {
+                return Ok(Some(classic));
+            }
+        }
+        Ok(Some(shared))
     }
 
     fn with_shared_kart<T>(
@@ -1366,7 +1509,11 @@ impl<'a> Client<'a> {
         mut resolve: impl FnMut(&mut Self, &[String]) -> Result<Option<(String, T)>, String>,
     ) -> Result<Option<(String, T)>, String> {
         for root in AssetKind::Kart.roots() {
-            let logical = format!("{root}/{id}");
+            let logical = match id.split_once('/') {
+                Some((namespace, _)) if namespace != *root => continue,
+                Some(_) => id.to_owned(),
+                None => format!("{root}/{id}"),
+            };
             let Some(shared) = self.shared_model_folder(&logical)? else {
                 continue;
             };
@@ -1452,23 +1599,6 @@ fn layout_of_root(mount_path: &str) -> Option<bool> {
     } else {
         None
     }
-}
-
-pub(crate) fn shared_kart_folder(
-    root: &str,
-    authored: Option<&str>,
-) -> Result<Option<String>, String> {
-    let Some(folder) = authored.map(str::trim).filter(|folder| !folder.is_empty()) else {
-        return Ok(None);
-    };
-    if !folder
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    {
-        return Err(format!("invalid addModelFolder {folder:?} for {root}"));
-    }
-    let (parent, _) = root.rsplit_once('/').ok_or("missing kart model root")?;
-    Ok(Some(format!("{parent}/{folder}")))
 }
 
 pub(crate) fn parse_pack_document(bytes: &[u8]) -> Option<serde_json::Value> {
@@ -2067,10 +2197,7 @@ mod tests {
         let mut client = Client::open_race(pack.0.clone(), Region::Cn).unwrap();
         let mounts = client.mounts().unwrap();
         client.rho5 = Some(Vec::new());
-        client.p2626_race_files = Some(P2626RaceFiles {
-            toon: vec![0],
-            common: vec![1],
-        });
+        client.p2626_race_files = Some(P2626RaceFiles::new());
         let mut selection = crate::RacePack {
             records: crate::Records::Disabled,
             directory: Some(pack.0.clone()),
@@ -2174,6 +2301,33 @@ mod tests {
         );
         assert_eq!(client.find("etc_/ppl.xml").unwrap().unwrap(), common.bytes);
         assert!(client.find("etc/ppl.xml").unwrap().is_none());
+        for path in ["etc_/rain.png", "etc_/lensFlare.png"] {
+            let file = client.find_exact(path).unwrap().unwrap();
+            assert_eq!(file.source_name, P2626_RACE_PART);
+            assert!(!file.authoritative);
+            assert_eq!(file.bytes, client.find(path).unwrap().unwrap());
+        }
+        #[cfg(feature = "desktop")]
+        for image in [
+            openkart_race_engine::race_environment::EnvironmentImage::Lens,
+            openkart_race_engine::race_environment::EnvironmentImage::Rain,
+        ] {
+            let mut file = client.find_exact(image.path(true)).unwrap().unwrap();
+            client
+                .validate_environment_source(image, true, &file)
+                .unwrap();
+            image.decode_for_layout(true, &file.bytes).unwrap();
+            file.bytes[0] ^= 1;
+            assert!(client
+                .validate_environment_source(image, true, &file)
+                .is_err());
+            file.bytes[0] ^= 1;
+            file.source_name = "DataPack1_00001.rho5".into();
+            assert!(client
+                .validate_environment_source(image, true, &file)
+                .is_err());
+        }
+        assert!(client.p2626_race_member("etc_/snow.png").unwrap().is_none());
         let toon = client.find_exact("etc_/toon.png").unwrap().unwrap();
         assert_eq!(toon.source_name, "DataPack1_00000.rho5");
         assert!(!toon.authoritative);
@@ -2194,6 +2348,48 @@ mod tests {
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_kart_parts_keep_declared_parameters_and_shared_owners() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
+        let mut client = Client::open(Path::new(&data))?;
+        assert!(client.is_p2626());
+        let ids = client.available_ids(AssetKind::Kart)?;
+        for (id, provider) in [
+            ("kart/burst13", "kart/burst12"),
+            ("kart_/duck3R", "kart/duck3"),
+            ("kart_/yubusV1", "kart_/cottonV1"),
+        ] {
+            assert!(ids.iter().any(|name| name == id), "{id}");
+            assert_eq!(client.shared_model_folder(id)?.as_deref(), Some(provider));
+            let (path, model) = client.read_kart(id)?;
+            assert_eq!(path, format!("{id}/model.1s"));
+            assert_eq!(model, client.read_kart(provider)?.1);
+        }
+        let declared = client.find_exact("kart_/cottonV1/param@cn.xml")?.unwrap();
+        assert_eq!(declared.source_kind, "rho");
+        assert_eq!(
+            client.find_parameter("kart_/cottonV1")?.unwrap().1,
+            declared.bytes
+        );
+        for (id, part) in [
+            ("kart_/slrProX", "DataPack2_00000.rho5"),
+            ("kart_/cottonV1", "DataPack2_00001.rho5"),
+        ] {
+            let file = client.find_exact(&format!("{id}/model.1s"))?.unwrap();
+            assert_eq!(file.source_name, part);
+            assert!(!file.authoritative);
+            assert_eq!(file.bytes, client.read_kart(id)?.1);
+            assert!(ids.iter().any(|name| name == id));
+        }
+        assert!(client
+            .shared_kart_folder("kart_/duck3R", Some("../duck3"))
+            .is_err());
+        client.omit_asset_suggestions();
+        assert!(client.read_kart("kart/duck3R").is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
     fn p2626_rejects_missing_or_wrong_advertisement_part() -> Result<(), String> {
         let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -2205,11 +2401,21 @@ mod tests {
             .p2626_race_member(P2626_ADVERTISEMENT_COMMON)
             .unwrap_err();
         assert!(missing.contains("etc_/ppl.xml") && missing.contains(P2626_RACE_PART));
-        fs::copy(index, dir.path().join(P2626_RACE_PART)).map_err(|e| e.to_string())?;
+        fs::copy(&index, dir.path().join(P2626_RACE_PART)).map_err(|e| e.to_string())?;
         let wrong = client
             .p2626_race_member(P2626_ADVERTISEMENT_COMMON)
             .unwrap_err();
         assert!(wrong.contains("unexpected archive digest"));
+        assert!(client
+            .ensure_p2626_karts()
+            .unwrap_err()
+            .contains("DataPack2_00000.rho5"));
+        fs::copy(&index, dir.path().join("DataPack2_00000.rho5")).map_err(|e| e.to_string())?;
+        assert!(client
+            .ensure_p2626_karts()
+            .unwrap_err()
+            .contains("unexpected archive digest"));
+        assert!(client.rho5.is_none());
         assert!(client.p2626_race_files.is_none());
         Ok(())
     }

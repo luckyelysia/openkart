@@ -10,7 +10,7 @@ mod reticle;
 pub(crate) mod studio;
 
 use crate::{
-    assets::{shared_kart_folder, Client},
+    assets::Client,
     host::{
         audio::{load_track_metadata, MUSIC_THEMES},
         bootstrap::BootstrappedRace,
@@ -370,7 +370,9 @@ impl TextureUploader<'_, '_> {
         let shared = if presentation.is_null() {
             uploader.client.shared_model_folder(kart_root)?
         } else {
-            shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?
+            uploader
+                .client
+                .shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?
         };
         let (mask, mut details, overlay) = uploader.kart_layers(kart_root, shared.as_deref())?;
         if let Some(decal_path) = decal_path {
@@ -871,6 +873,22 @@ mod tests {
         let directories =
             track_texture_directories(&mut client, "track_/abyss_R02", "abyss_R02", false)?;
         check_advertisements(&mut client, &directories, "tomb/village")
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P1141_DATA, P1243 and P1616"]
+    fn legacy_cn_race_textures_use_their_declared_banks() -> Result<(), String> {
+        for pack in ["P1141", "P1243", "P1616"] {
+            let data =
+                std::env::var(format!("OPENKART_TEST_{pack}_DATA")).map_err(|e| e.to_string())?;
+            let mut client = Client::open(Path::new(&data))?;
+            let directories = advertisement_directories(&mut client, "forest")?;
+            check_advertisements(&mut client, &directories, "default/village")?;
+            let plate =
+                load_fixed_plate(&mut client, "pc방번호판")?.ok_or("missing fixed plate")?;
+            assert_eq!(plate.1.len(), (plate.0[0] * plate.0[1] * 4) as usize);
+        }
+        Ok(())
     }
 
     #[test]
@@ -1773,18 +1791,20 @@ impl WorldScene {
         let linked_actor = linked_actor_assets
             .as_ref()
             .map(|a| a.binding(&linked_clip_refs));
+        let shared_kart = uploader.client.shared_kart_folder(
+            kart_root,
+            boot.vehicle_presentation["addModelFolder"].as_str(),
+        )?;
         let effects = vehicle_effects(
             &kart,
             kart_root,
+            shared_kart.as_deref(),
             &boot.vehicle_presentation,
             boot.driving_grade,
             boot.single_rear_wheel,
             boot.skid_mark.as_deref(),
         )?;
-        let shared_kart = shared_kart_folder(
-            kart_root,
-            boot.vehicle_presentation["addModelFolder"].as_str(),
-        )?;
+
         if diagnostics {
             eprintln!(
                 "capture vehicle equipment skid={:?} exhaust={:?} tail={:?} coating={:?}",
@@ -1887,16 +1907,20 @@ impl WorldScene {
             let options = v.driver_options(&display.options);
             let presentation = &display.presentation;
             let linked = uploader.linked_assets(display.linked.as_ref())?;
+            let shared = uploader
+                .client
+                .shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
             let animation = vehicle_effects(
                 &kart,
                 root,
+                shared.as_deref(),
                 presentation,
                 display.driving_grade,
                 display.single_rear_wheel,
                 None,
             )?
             .animation;
-            let shared = shared_kart_folder(root, presentation["addModelFolder"].as_str())?;
+
             let kart_clips = read_kart_clips(uploader.client, &animation.paths, shared.as_deref())?
                 .into_iter()
                 .map(|(_, c)| c)
@@ -2347,14 +2371,9 @@ impl WorldScene {
                 .client
                 .find_exact(path)?
                 .ok_or_else(|| format!("Missing race environment texture {path}"))?;
-            image
-                .validate_source(
-                    boot.modern_layout,
-                    file.source_kind,
-                    &file.source_name,
-                    &file.container,
-                    file.authoritative,
-                )
+            uploader
+                .client
+                .validate_environment_source(image, boot.modern_layout, &file)
                 .map_err(|err| format!("{path}: {err}"))?;
             let (layout, pixels) = image
                 .decode_for_layout(boot.modern_layout, &file.bytes)
@@ -3622,6 +3641,20 @@ pub(crate) fn track_texture_directories(
 }
 
 fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec<String>, String> {
+    if client.legacy_time_attack().is_some() {
+        let mut document = |path: &str| {
+            let file = client
+                .find_exact(path)?
+                .filter(|file| file.authoritative)
+                .ok_or_else(|| format!("Missing or unverified {path}"))?;
+            crate::assets::read_pack_document(&file.bytes)
+        };
+        let general = document("zeta_/cn/ppl/ppl.bml")?;
+        let common = document("etc/ppl.bml")?;
+        return openkart_resources::track_config::legacy_advertisement_directories(
+            &general, &common, theme,
+        );
+    }
     // Modern CN layouts can split campaign and theme bindings across two
     // documents. Use the pair only if both have verified ownership.
     if client.pack_region() == "cn" && client.modern_layout()? && !client.is_p2626() {
@@ -3728,6 +3761,7 @@ pub(super) fn read_kart_clips(
 pub(super) fn vehicle_effects(
     kart: &ResourceAsset,
     kart_root: &str,
+    shared: Option<&str>,
     presentation: &serde_json::Value,
     grade: u16,
     single_rear_wheel: bool,
@@ -3747,9 +3781,7 @@ pub(super) fn vehicle_effects(
     // A shared model may own the contact shadow as well as the body layers.
     // Keep the selected kart's texture first when it supplies an override.
     if let Some(shadow) = &mut plan.shadow {
-        if let Some(shared) =
-            shared_kart_folder(kart_root, presentation["addModelFolder"].as_str())?
-        {
+        if let Some(shared) = shared {
             shadow.texture.paths.push(format!("{shared}/shadow.png"));
         }
     }

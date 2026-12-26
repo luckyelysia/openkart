@@ -331,7 +331,14 @@ pub(crate) fn load_fixed_plate(
     client: &mut Client<'_>,
     model: &str,
 ) -> Result<Option<([u32; 2], Vec<u8>)>, String> {
-    let paths = ["stuff2_", "stuff2"].map(|root| format!("{root}/plate/texture/{model}.png"));
+    let roots: &[&str] = match client.legacy_time_attack().map(|pack| pack.era) {
+        Some(crate::Era::Classic | crate::Era::Peak) => &["stuff"],
+        _ => &["stuff2_", "stuff2"],
+    };
+    let paths = roots
+        .iter()
+        .map(|root| format!("{root}/plate/texture/{model}.png"))
+        .collect::<Vec<_>>();
     client
         .find_first(&paths)?
         .map(|(path, bytes)| decode_image(&path, &bytes))

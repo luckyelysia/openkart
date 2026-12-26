@@ -1,7 +1,7 @@
 use super::super::{inventory::children, parent};
 use super::{Inventory, Item, Rig, Vehicle};
 use crate::{
-    assets::{shared_kart_folder, table_attr, Client},
+    assets::{table_attr, Client},
     host::{
         audio::{vehicle_audio_snapshot, verify_vehicle_audio},
         bootstrap::{equipment_configuration, parse_xml_bytes, vehicle_tachometer},
@@ -286,7 +286,7 @@ pub(super) fn scan(
         }
     }
 
-    let shared = shared_kart_folder(&rig.root, visual["addModelFolder"].as_str())?;
+    let shared = client.shared_kart_folder(&rig.root, visual["addModelFolder"].as_str())?;
     let plate =
         visual["fixedPlateModel"]
             .as_str()
@@ -365,7 +365,15 @@ pub(super) fn scan(
     let (clips, motions, award) = &cache.rider_clips[&options.character_animation_type];
     options.award_motions.clone_from(award);
     let refs: Vec<_> = clips.iter().collect();
-    let plan = vehicle_effects(&rig.model, &rig.root, &visual, grade, rear, None)?;
+    let plan = vehicle_effects(
+        &rig.model,
+        &rig.root,
+        shared.as_deref(),
+        &visual,
+        grade,
+        rear,
+        None,
+    )?;
     let driving = DrivingFxPlan::from_model(&rig.model, &visual, grade, vec![], 0)?;
     let mut kart_clips = Vec::new();
     match read_kart_clips(client, &plan.animation.paths, shared.as_deref()) {
@@ -888,11 +896,12 @@ fn contact_shadow_follows_the_declared_shared_model() -> Result<(), String> {
         client.shared_model_folder(&rig.root)?.as_deref(),
         Some("kart_/duck3")
     );
-    let shadow = |v: &Value| {
-        let plan = vehicle_effects(&rig.model, &rig.root, v, 7, false, None)?;
+    let shadow = |client: &mut Client<'_>, v: &Value| {
+        let shared = client.shared_kart_folder(&rig.root, v["addModelFolder"].as_str())?;
+        let plan = vehicle_effects(&rig.model, &rig.root, shared.as_deref(), v, 7, false, None)?;
         Ok::<_, String>(plan.shadow.ok_or("missing contact shadow")?.texture)
     };
-    let texture = shadow(&visual)?;
+    let texture = shadow(&mut client, &visual)?;
     assert_eq!(
         texture.paths,
         ["kart_/duck3R/shadow.png", "kart_/duck3/shadow.png"]
@@ -903,9 +912,10 @@ fn contact_shadow_follows_the_declared_shared_model() -> Result<(), String> {
     );
 
     visual["addModelFolder"] = Value::Null;
-    assert!(read_vehicle_texture(&mut client, &shadow(&visual)?).is_err());
+    let absent = shadow(&mut client, &visual)?;
+    assert!(read_vehicle_texture(&mut client, &absent).is_err());
     visual["addModelFolder"] = Value::from("../duck3");
-    assert!(shadow(&visual).is_err());
+    assert!(shadow(&mut client, &visual).is_err());
     Ok(())
 }
 
