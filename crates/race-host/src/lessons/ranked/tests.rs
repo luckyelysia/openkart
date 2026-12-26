@@ -93,6 +93,22 @@ fn field(s: &Session) -> &Field {
 }
 
 #[test]
+fn p3563_ranked_dispatch_does_not_authorize_legacy_lesson_11() {
+    let row = serde_json::json!({
+        "attributes": [
+            {"name": "id", "value": "4"},
+            {"name": "track", "value": "village_L04_05"},
+            {"name": "time", "value": "20000"},
+            {"name": "wrongWayOff", "value": "TRUE"},
+            {"name": "showTimeUI", "value": "FALSE"},
+            {"name": "cubeItem", "value": "emp"}
+        ]
+    });
+    assert!(matches(15, &row));
+    assert!(!matches(11, &row));
+}
+
+#[test]
 fn exact_deadlines_and_failures() -> Result<(), String> {
     for limit in [20000, 47500, 40500] {
         let mut frame = RolloutFrame {
