@@ -504,3 +504,203 @@ fn super_shield_requests_its_own_boost_independent_of_shield_life() -> Result<()
     assert_eq!(game.casts.len(), 1);
     Ok(())
 }
+
+#[test]
+fn overlapping_devils_resolve_each_axis_and_resistance_independently() -> Result<(), String> {
+    use Item::*;
+    let mut rules = test_rules(Devil);
+    for (item, life) in [(Devil, 3000), (NewDevil, 5000)] {
+        rules.defs.insert(
+            item.name().into(),
+            Definition {
+                use_ms: 500,
+                affect_ms: life,
+                duration: BTreeMap::from([("pre", 1000), ("escape", 2000), ("special", 2000)]),
+                ..Default::default()
+            },
+        );
+    }
+    rules.karts[2] = 7;
+    for pair in [[Devil, NewDevil], [NewDevil, Devil]] {
+        for gap in [0, 1] {
+            for (kart, pet, special, phase, draws) in [
+                (100, Some(100), true, "escape", 1),
+                (0, Some(100), true, "escape", 2),
+                (0, Some(0), true, "special", 2),
+                (0, None, false, "hit", 1),
+                (0, Some(0), false, "hit", 2),
+            ] {
+                rules
+                    .bonuses
+                    .entry(7)
+                    .or_default()
+                    .chance
+                    .insert("devil".into(), kart);
+                rules.gear[2].pet_devil = pet;
+                let mut game = ItemState::new(3, 0, 73);
+                let mut cars = field();
+                for (i, car) in cars.iter_mut().enumerate() {
+                    car.team = Some(u8::from(i == 2));
+                }
+                game.cars[2].shield_until = 500;
+                game.cars[2].special_shield_until = if special { 500 } else { 0 };
+                for (i, item) in pair.into_iter().enumerate() {
+                    game.cars[i].slot = Some(item);
+                }
+                let mut expected = game.rng;
+                for now in [
+                    31, 32, 1030, 1031, 1032, 3030, 3031, 3032, 4030, 4031, 4032, 6030, 6031, 6032,
+                ] {
+                    cars[0].pressed = now == 31;
+                    cars[1].pressed = now == 31 + gap;
+                    let actions = game.tick(
+                        &rules,
+                        &cars,
+                        now,
+                        (now / TICK_MS).into(),
+                        0,
+                        fixed_destination,
+                    )?;
+                    if now == 32 {
+                        expected = game.rng;
+                        assert!(game.cars[..2].iter().all(|c| c.slot.is_none()));
+                    }
+                    if now < 1030 {
+                        continue;
+                    }
+                    let mut hits = Vec::new();
+                    for (i, item) in pair.into_iter().enumerate() {
+                        let at = 1031 + i as u32 * gap;
+                        if now == at {
+                            for _ in 0..draws {
+                                roll(&mut expected, 100);
+                            }
+                            if phase == "hit" {
+                                hits.push(item);
+                            }
+                        }
+                        let end = at
+                            + if phase == "hit" {
+                                rules.defs[item.name()].affect_ms
+                            } else {
+                                2000
+                            };
+                        let cast = game.casts.iter().find(|c| c.item == item && c.target == 2);
+                        assert_eq!(
+                            cast.map(|c| c.phase),
+                            if now < at {
+                                Some("pre")
+                            } else if now < end {
+                                Some(phase)
+                            } else {
+                                None
+                            }
+                        );
+                    }
+                    let actual: Vec<_> = actions
+                        .iter()
+                        .map(|a| {
+                            let Action::Impact(index) = a else {
+                                panic!("unexpected action")
+                            };
+                            let c = &game.casts[*index];
+                            assert!(
+                                phase_impact(c.item, c.phase)
+                                    == Impact::Reverse(c.item == NewDevil)
+                            );
+                            c.item
+                        })
+                        .collect();
+                    assert_eq!(actual, hits);
+                    assert_eq!(game.rng, expected, "{pair:?} {phase} at {now}");
+                    assert_eq!(game.cars[2].shield_until, 500);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn scan_and_invisibility_keep_separate_windows_and_team_visibility() -> Result<(), String> {
+    use Item::*;
+    let mut rules = test_rules(Scanning);
+    for (item, affect_ms) in [(Scanning, 8000), (TigerGhost, 7000)] {
+        rules.defs.insert(
+            item.name().into(),
+            Definition {
+                use_ms: 500,
+                affect_ms,
+                ..Default::default()
+            },
+        );
+    }
+    for (scanner, ghost) in [(0, 1), (1, 0)] {
+        let mut game = ItemState::new(3, 0, 73);
+        let mut cars = field();
+        cars[scanner].team = Some(1);
+        cars[2].team = Some(1);
+        cars[ghost].team = Some(2);
+        game.cars[scanner].slot = Some(Scanning);
+        game.cars[ghost].slot = Some(TigerGhost);
+        game.cars[ghost].reserve[0] = Some(Shield);
+        for now in [31, 530, 531, 532, 7530, 7531, 7532, 8030, 8031, 8032] {
+            cars[scanner].pressed = now == 31;
+            cars[ghost].pressed = now == 31;
+            game.tick(
+                &rules,
+                &cars,
+                now,
+                (now / TICK_MS).into(),
+                0,
+                fixed_destination,
+            )?;
+            let view = game.presentation();
+            for focus in [scanner, 2] {
+                assert_eq!(view.hidden(focus, ghost), (531..7531).contains(&now));
+                assert_eq!(
+                    view.scanned(focus).map(|s| s[ghost].clone()),
+                    (now < 8031).then(|| vec![slot_icon("shield")])
+                );
+            }
+            assert!(!view.hidden(ghost, ghost));
+            assert!(view.scanned(ghost).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unavailable_boosters_keep_both_slots_through_the_ready_edge() -> Result<(), String> {
+    assert_eq!(slot_icon("teamBooster"), 14.);
+    assert_eq!(Item::parse("teamBooster"), None);
+    for item in [Item::Booster, Item::AnimalBooster] {
+        let rules = test_rules(item);
+        let mut car = racer(0, 0.);
+        car.pressed = true;
+        car.booster_ready = false;
+        let mut game = ItemState::new(1, 0, 73);
+        game.cars[0].insert(item, 2, 32);
+        game.cars[0].insert(Item::Angel, 2, 33);
+        let before = game.cars[0];
+        let seed = game.rng;
+        for now in [31, 32, 33] {
+            assert!(game
+                .tick(
+                    &rules,
+                    std::slice::from_ref(&car),
+                    now,
+                    (now / TICK_MS).into(),
+                    0,
+                    fixed_destination
+                )?
+                .is_empty());
+            assert_eq!(game.cars[0].slot, before.slot);
+            assert_eq!(game.cars[0].reserve, before.reserve);
+            assert_eq!(game.cars[0].usable_at, before.usable_at);
+            assert_eq!(game.rng, seed);
+            assert!(game.events.is_empty());
+        }
+    }
+    Ok(())
+}

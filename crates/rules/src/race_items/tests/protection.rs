@@ -449,3 +449,87 @@ fn single_guards_follow_the_item_clock_even_when_the_step_clock_differs() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn simultaneous_flies_only_roll_for_the_unshielded_contact() -> Result<(), String> {
+    use Item::*;
+    for (guard, life, persistent) in [
+        (Shield, 2000, false),
+        (SuperShield, 3000, false),
+        (GoldShield, 2500, true),
+        (ProtectShield, 4000, true),
+        (Angel, 4000, true),
+    ] {
+        let mut rules = test_rules(WaterFly);
+        rules.defs.insert(
+            guard.name().into(),
+            Definition {
+                use_ms: if persistent { 500 } else { life },
+                affect_ms: if persistent { life } else { 0 },
+                duration: BTreeMap::from([("guard", 1000), ("disappear", 500)]),
+                ..Default::default()
+            },
+        );
+        rules.gear[0].pet_water_fly = Some(100);
+        for offset in [-1, 0, 1] {
+            let mut cars = field();
+            cars[2] = racer(2, 1.);
+            for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                car.team = Some(team);
+            }
+            let mut game = ItemState::new(3, 0, 73);
+            let at = (31 + life).checked_add_signed(offset).unwrap();
+            let launch = at - rules.defs[WaterFly.name()].use_ms;
+            game.cars[0].slot = Some(guard);
+            game.cars[1].slot = Some(WaterFly);
+            game.cars[2].slot = Some(WaterFly);
+            for now in [31, launch] {
+                cars[0].pressed = now == 31;
+                cars[1].pressed = now == launch;
+                cars[2].pressed = now == launch;
+                game.tick(
+                    &rules,
+                    &cars,
+                    now,
+                    (now / TICK_MS).into(),
+                    0,
+                    fixed_destination,
+                )?;
+            }
+            let mut expected = game.rng;
+            let draws = if offset >= 0 {
+                2
+            } else if persistent {
+                0
+            } else {
+                1
+            };
+            for _ in 0..draws {
+                roll(&mut expected, 100);
+            }
+            for car in &mut cars {
+                car.pressed = false;
+            }
+            game.tick(
+                &rules,
+                &cars,
+                at,
+                (at / TICK_MS).into(),
+                0,
+                fixed_destination,
+            )?;
+            assert_eq!(game.rng, expected, "{guard:?} at {at}");
+            assert_eq!(
+                game.events
+                    .iter()
+                    .filter(|e| e.item == WaterFly
+                        && e.target == 0
+                        && e.outcome == Outcome::Blocked)
+                    .count(),
+                2
+            );
+            assert_eq!(game.shields.len(), usize::from(offset < 0 && persistent));
+        }
+    }
+    Ok(())
+}

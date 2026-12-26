@@ -284,7 +284,7 @@ fn last_hit_controls_angel_even_if_its_lock_ends_first() {
 #[test]
 fn near_deadline_release_is_strict_and_does_not_end_a_new_lock() {
     let rules = rules();
-    for gap in [49, 50] {
+    for gap in [49, 50, 51] {
         let mut game = attacked(&rules, false, InfectedBomb);
         // Second attack expires just after the first bomb's normal end.
         game.cars[1].slot = Some(SlotLock);
@@ -565,4 +565,65 @@ fn padlock_launch_is_independent_of_opponent_count() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn mixed_lock_releases_use_absolute_distance_and_last_registration() {
+    for infection in [
+        InfectedWaterFly,
+        InfectedBomb,
+        TimeInfectedBomb,
+        PumpkinBomb,
+    ] {
+        for exception in [SlotLock, Talisman] {
+            for pair in [[infection, exception], [exception, infection]] {
+                for delta in [-51, -50, -49, 49, 50, 51] {
+                    let mut locks = SlotLocks::default();
+                    for item in pair {
+                        locks.enter(item, 31, 3000);
+                    }
+                    assert!(locks.blocks(Shield));
+                    assert_eq!(locks.blocks(Angel), pair[1] == infection);
+                    let now = 3031_u32.checked_add_signed(delta).unwrap();
+                    locks.release(pair[1], now);
+                    assert_eq!(locks.blocks(Shield), delta.abs() >= 50);
+                    assert_eq!(
+                        locks.blocks(Angel),
+                        delta.abs() >= 50 && pair[1] == infection
+                    );
+                    locks.expire_deferred(now.max(3031));
+                    assert_eq!(locks.active(), delta <= -50);
+                    locks.expire_deferred(now.max(3032));
+                    assert!(!locks.active());
+                    locks.release(pair[0], now.max(3032));
+                    assert!(locks.empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn talisman_timeout_unlocks_at_post_end_before_input() {
+    let rules = rules();
+    for grid in [false, true] {
+        let mut game = attacked(&rules, grid, Talisman);
+        game.cars[0].slot = Some(Shield);
+        game.cars[0].reserve[0] = Some(Angel);
+        for elapsed in [3999, 4000, 4001, 4499, 4500, 4501] {
+            tick(
+                &mut game,
+                &rules,
+                grid,
+                HIT + elapsed,
+                (elapsed <= 4500).then_some(0),
+            );
+            assert_eq!(game.cars[0].talisman.is_some(), elapsed < 4000);
+            assert_eq!(game.cars[0].slot_locks.active(), elapsed < 4500);
+            assert_eq!(
+                game.cars[0].slot,
+                Some(if elapsed < 4500 { Shield } else { Angel })
+            );
+        }
+    }
 }
