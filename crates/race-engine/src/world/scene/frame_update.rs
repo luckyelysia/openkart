@@ -192,7 +192,11 @@ impl ShadowPreparation<'_, '_> {
             };
             instance.draws[draw].count = if positions.is_some() { 6 } else { 0 };
             if let Some(positions) = positions {
-                write_shadow_positions(&mut instance.geometries[geometry].vertices, positions, lift);
+                write_shadow_positions(
+                    &mut instance.geometries[geometry].vertices,
+                    positions,
+                    lift,
+                );
             }
         }
         Ok(())
@@ -365,7 +369,7 @@ fn update_with_scratch(
         // scene shared with the physics sampler.
         let time = match (source.placement_started_at, model.instance.simulation_time) {
             (Some(PlacementStart::Simulation(_)), Some(t)) => f64::from(t),
-            _ => time,
+            _ => scenes.source_time(source.scene, time, model.instance.simulation_time)?,
         };
         let overlay = source.item_camera.is_some();
         let (mut parent, camera) = if let Some(panel) = &mut source.item_camera {

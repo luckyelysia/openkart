@@ -3,6 +3,30 @@
 use super::*;
 use bevy::ecs::system::{SystemParam, SystemState};
 
+/// A session-owned presentation template has its own scene handle and hence
+/// its own callback bank. Only the driver advances the original scene.
+#[derive(Component)]
+struct TrackView(Entity);
+
+fn create_track_view(world: &mut World, track: u32) -> Result<u32, RuntimeError> {
+    let authority = world
+        .resource::<core::SceneIndex>()
+        .entity(track)
+        .ok_or_else(|| error("Stale track"))?;
+    let view = core::scenes::clone_template(world, track).map_err(error)?;
+    let entity = world.resource::<core::SceneIndex>().entity(view).unwrap();
+    world.entity_mut(entity).insert(TrackView(authority));
+    Ok(view)
+}
+
+impl crate::BevyRenderer {
+    pub fn create_track_view(&mut self, session: u32, track: u32) -> Result<u32, RuntimeError> {
+        let mut world = self.main_world()?;
+        crate::simulation::validate(&world, session)?;
+        create_track_view(&mut world, track)
+    }
+}
+
 type Params = (
     Query<
         'static,
@@ -23,6 +47,7 @@ type Params = (
     Query<'static, 'static, &'static mut crate::actor_animation_owner::PetState>,
     Commands<'static, 'static>,
     Res<'static, crate::asset_core_scene::bank::Registry>,
+    Query<'static, 'static, &'static TrackView>,
 );
 #[derive(Resource)]
 struct Access(SystemState<Params>);
@@ -82,6 +107,7 @@ pub(super) fn set_inputs(
 pub(crate) struct Scenes<'a, 'w, 's> {
     rows: &'a mut Query<'w, 's, &'static mut core::SceneColumns>,
     snapshots: Option<BTreeMap<u32, core::SceneColumns>>,
+    track_views: &'a Query<'w, 's, &'static TrackView>,
     index: &'a core::SceneIndex,
     pub(crate) actors: &'a mut Query<'w, 's, &'static mut crate::actor_model::Actor>,
     pub(crate) pose: &'a mut crate::actor_model::PoseCollector,
@@ -103,6 +129,39 @@ impl Scenes<'_, '_, '_> {
     }
     fn entity(&self, scene: u32) -> Result<Entity, &'static str> {
         self.index.entity(scene).ok_or("Stale map source")
+    }
+    pub(super) fn source_time(
+        &mut self,
+        scene: u32,
+        time: f64,
+        simulation_time: Option<u32>,
+    ) -> Result<f64, &'static str> {
+        let display = self.entity(scene)?;
+        let Ok(&TrackView(authority)) = self.track_views.get(display) else {
+            return Ok(time);
+        };
+        // Secondary cameras project the accepted display sample, even if
+        // another simulation packet has arrived since the primary view.
+        if let Some(rows) = &self.snapshots {
+            return Ok(rows
+                .get(&scene)
+                .ok_or("Stale projected track")?
+                .frame_time());
+        }
+        let [mut target, origin] = self
+            .rows
+            .get_many_mut([display, authority])
+            .map_err(|_| "Stale track view")?;
+        target.copy_controller_states_from(&origin)?;
+        // The race display clock restarts at zero. The driver's packet clock
+        // can span retries. Carry only the display remainder across epochs.
+        Ok(match simulation_time {
+            Some(t) => {
+                let accepted = f64::from(t) - crate::race_lifecycle::INITIAL_EFFECTIVE_TIME_MS;
+                origin.frame_time() + (time - accepted)
+            }
+            None => time,
+        })
     }
     pub(crate) fn matrix(&self, scene: u32, node: u32) -> Option<[f64; 16]> {
         if let Some(rows) = &self.snapshots {
@@ -232,6 +291,7 @@ pub(crate) fn run<T, E: From<&'static str>>(
             mut pets,
             mut commands,
             registry,
+            track_views,
         ) = access.0.get_mut(world);
         let (identity, assets, mut instance, mut packet) =
             models.get_mut(entity).map_err(|_| E::from("Stale map"))?;
@@ -246,6 +306,7 @@ pub(crate) fn run<T, E: From<&'static str>>(
             &mut Scenes {
                 rows: &mut rows,
                 snapshots: None,
+                track_views: &track_views,
                 actors: &mut actors,
                 index: &index,
                 pose: &mut pose,
@@ -331,6 +392,7 @@ pub(crate) fn actor_state(
 /// access set instead of treating this numerical phase as an exclusive World.
 #[derive(SystemParam)]
 pub(crate) struct Preparation<'w, 's> {
+    track_views: Query<'w, 's, &'static TrackView>,
     world_id: bevy::ecs::world::WorldId,
     model_index: Res<'w, Handles>,
     models: Query<
@@ -391,6 +453,7 @@ impl Preparation<'_, '_> {
         let mut scenes = Scenes {
             rows: &mut self.rows,
             snapshots: None,
+            track_views: &self.track_views,
             index: &self.index,
             actors: &mut self.actors,
             pose: &mut self.pose,
@@ -871,6 +934,7 @@ impl Preparation<'_, '_> {
         let mut scenes = Scenes {
             rows: &mut self.rows,
             snapshots: Some(snapshots),
+            track_views: &self.track_views,
             actors: &mut self.actors,
             index: &self.index,
             pose: &mut self.pose,
@@ -900,6 +964,83 @@ impl Preparation<'_, '_> {
 #[cfg(test)]
 mod projection_tests {
     use super::*;
+
+    #[test]
+    fn track_views_resample_the_driver_phase_without_writing_back() {
+        let mut world = World::new();
+        world.init_resource::<simulation::Owner>();
+        let session = simulation::begin(&mut world).unwrap();
+        world.init_resource::<Handles>();
+        world.init_resource::<crate::views::Handles>();
+        world.init_resource::<crate::race_lifecycle::Sessions>();
+        world.init_resource::<crate::gpu_publication::Queue>();
+        let view = crate::views::create_view(&mut world).unwrap();
+        create(&mut world, view, session, false).unwrap();
+        let bytes = super::super::classic_camera_tests::bytes(false, true);
+        let asset = crate::asset_resources::ResourceAsset::new("track", &bytes).unwrap();
+        let manifest = crate::asset_core_scene::create(&mut world, session, &asset, &[]).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+        let track = manifest["scene"].as_u64().unwrap() as u32;
+        let display = create_track_view(&mut world, track).unwrap();
+        let mut parent = ident().to_vec();
+        parent.push(0.);
+        raw_source(
+            &mut world,
+            view,
+            &asset,
+            &parent,
+            &[-3., f64::from(display)],
+        )
+        .unwrap();
+        let sample = |world: &mut World, time| {
+            let mut packet = vec![3., 0., time, 1.];
+            packet.extend(ident());
+            crate::asset_core_scene::access(world, session, track, 8, &packet).unwrap();
+        };
+        let snapshot = |world: &mut World| {
+            [(12, 30), (6, 48), (16, 96)]
+                .into_iter()
+                .flat_map(|(kind, count)| {
+                    core::buffer_in_world(world, 4, kind, track, 0, count, None)
+                        .unwrap()
+                        .into_iter()
+                        .map(f64::to_bits)
+                })
+                .collect::<Vec<_>>()
+        };
+        sample(&mut world, 0.);
+        let prime = snapshot(&mut world);
+        frame(&mut world, view, 1.5, &camera(0.).words()).unwrap();
+        assert_eq!(snapshot(&mut world), prime);
+        sample(&mut world, 27.);
+        let accepted = snapshot(&mut world);
+        for x in [0., 9., -2.] {
+            command(&mut world, view, 0, 66, 0.).unwrap();
+            frame(&mut world, view, 82., &camera(x).words()).unwrap();
+            assert_eq!(snapshot(&mut world), accepted);
+            assert_eq!(
+                core::scenes::client_matrix(&world, display, 0).unwrap()[12],
+                42.
+            );
+        }
+        sample(&mut world, 82.);
+        assert_eq!(
+            core::scenes::client_matrix(&world, track, 0),
+            core::scenes::client_matrix(&world, display, 0)
+        );
+        // A retry resets effective race time, while input timestamps continue.
+        get_model_mut(&mut world, view)
+            .unwrap()
+            .instance
+            .simulation_time = Some(crate::race_lifecycle::INITIAL_EFFECTIVE_TIME_MS as u32 + 2);
+        frame(&mut world, view, 3., &camera(0.).words()).unwrap();
+        let mut time =
+            |scene| core::buffer_in_world(&mut world, 4, 16, scene, 0, 1, None).unwrap()[0];
+        assert_eq!((time(track), time(display)), (82., 83.));
+        simulation::end(&mut world, session).unwrap();
+        assert!(core::scenes::matrix(&world, display, 0).is_none());
+    }
+
     fn camera(x: f64) -> ViewCamera {
         let mut view = ident();
         view[12] = -x;

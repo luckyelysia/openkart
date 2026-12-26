@@ -964,7 +964,7 @@ impl Desktop {
         let _timing = crate::perf_timing::Span::start("bootstrap");
         let primary_slot = race.feed.as_ref().and_then(|s| s.slot).unwrap_or(0);
         let mut extra = race.desktop_slots()?;
-        let boot = race.bootstrap(
+        let mut boot = race.bootstrap(
             renderer,
             client,
             &visuals,
@@ -982,6 +982,14 @@ impl Desktop {
             &extra,
             boot.has_dynamic_track,
         )?;
+        // Keep the simulation handle for the driver. World loading also binds
+        // cameras, playback commands and later projections to its track handle.
+        let simulation_track = boot.track_scene;
+        if boot.has_dynamic_track && race.feed.is_none() {
+            boot.track_scene = renderer
+                .create_track_view(boot.session, simulation_track)
+                .map_err(|e| e.to_string())?;
+        }
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let ghost_playback = race.ghost_playback.clone();
@@ -1050,6 +1058,7 @@ impl Desktop {
         if self.race.as_ref().expect("race is loaded").refresh_best {
             self.assets = Some(visuals);
         }
+        boot.track_scene = simulation_track;
         Ok((boot, world, bank))
     }
 
@@ -1112,8 +1121,9 @@ impl Desktop {
                 return Err(error);
             }
         };
-        let laps = self.race.as_ref().expect("race is loaded").laps;
-        let track_id = self.race.as_ref().expect("race is loaded").ids[0].clone();
+        let race = self.race.as_ref().expect("race is loaded");
+        let laps = race.laps;
+        let track_id = race.ids[0].clone();
         let mut session = NativeSession::new(
             renderer,
             boot.session,
@@ -1122,7 +1132,7 @@ impl Desktop {
             boot.spawn_position,
             boot.track_scene,
             boot.track_scene_nodes,
-            false,
+            boot.has_dynamic_track && race.feed.is_none(),
             boot.road_sounds,
         );
         session.item_parameters = boot.item_parameters;
@@ -1861,6 +1871,9 @@ impl Desktop {
                 )?;
             }
         } else if !advance_clock
+            // A paused local grid must not submit a new course packet or
+            // accumulate wall time for a jump on resume.
+            || (session.step_track_scene && session.last.phase == 5)
             || (self.story_result_at.is_some()
                 && (!session.last.finished
                     || race
@@ -2928,6 +2941,125 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires desktop GPU, P3563 data and isolated ghost storage"]
+    fn repeated_split_screen_draws_preserve_dynamic_track_state() -> Result<(), String> {
+        use crate::{ControlBindings, RaceOptions, RacePack, Records, Region};
+        // Disposing the Bevy app prevents other GPU tests from reusing this process.
+        const CHILD: &str = "OPENKART_TEST_TRACK_VIEW";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return Ok(());
+        }
+        assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let (track, kart, character) = ("desert_I01", "dragonSaberX", "bazzi");
+        let (pack, _) = RacePack::discover_for_race(
+            &data,
+            Region::Cn,
+            Some([track, kart, character]),
+            &mut |_| {},
+        )?;
+        let mut race = Race::load_from_pack(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            character,
+            RaceOptions::new(1),
+            None,
+            None,
+            &mut |_| {},
+        )?;
+        race.add_local_driver(ControlBindings::numeric_keypad())?;
+        let client = race.scene_client()?;
+        let size = [480, 270];
+        let gpu =
+            pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+        let mut app = Desktop::new(
+            Some(race),
+            DesktopOptions::new(size[0], size[1]),
+            None,
+            None,
+        )?;
+        app.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        app.mount_candidate(gpu, client)?;
+        app.audio = None;
+        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        app.world.as_mut().unwrap().legacy()?.offscreen = true;
+        let draw = |app: &mut Desktop, millis| -> Result<(), String> {
+            let now = Instant::now();
+            app.pacing = FramePacing::new(now);
+            app.draw_candidate(|| now + Duration::from_millis(millis))?;
+            Ok(())
+        };
+        let snapshot = |app: &mut Desktop| {
+            let s = app.session.as_mut().unwrap();
+            let nodes = s.track_scene_nodes as u32;
+            [(16, 1), (12, nodes * 10), (6, nodes * 16)]
+                .into_iter()
+                .flat_map(|(kind, count)| {
+                    s.engine
+                        .simulation_read(s.session, 4, kind, s.track_scene, 0, count)
+                        .unwrap()
+                        .into_iter()
+                        .map(f64::to_bits)
+                })
+                .collect::<Vec<_>>()
+        };
+        draw(&mut app, 0)?;
+        let prime = snapshot(&mut app);
+        draw(&mut app, 1)?;
+        assert_eq!(app.clock.sim_ms(), 0.);
+        assert!(snapshot(&mut app) == prime);
+        draw(&mut app, 22)?;
+        let running = snapshot(&mut app);
+        assert_eq!(f64::from_bits(running[0]), 22.);
+        assert_eq!(app.clock.render_remainder_ms(), 1.);
+        draw(&mut app, 0)?;
+        assert!(snapshot(&mut app) == running);
+        for _ in 0..8 {
+            app.session
+                .as_mut()
+                .unwrap()
+                .advance(app.clock.step_fixed(400.), &[])?;
+        }
+        draw(&mut app, 0)?;
+        assert_eq!(app.session.as_ref().unwrap().last.phase, 2);
+        app.pause_input(PauseIntent::Toggle)?;
+        assert!(app.pause_menu_open());
+        let paused = snapshot(&mut app);
+        let before = app.clock.sim_ms();
+        draw(&mut app, 37)?;
+        assert_eq!(app.clock.sim_ms(), before);
+        assert!(snapshot(&mut app) == paused);
+        app.pause_input(PauseIntent::Resume)?;
+        draw(&mut app, 5)?;
+        assert_eq!(app.clock.sim_ms(), before + 6.);
+        app.restart_race()?;
+        let restarted = snapshot(&mut app);
+        assert_eq!(f64::from_bits(restarted[0]), 0.);
+        app.send_display(RaceDisplayEvent::RaceRestarted);
+        draw(&mut app, 0)?;
+        let primed = snapshot(&mut app);
+        assert_eq!(f64::from_bits(primed[0]), app.clock.sim_ms());
+        app.send_display(RaceDisplayEvent::SurfaceRetry);
+        draw(&mut app, 19)?;
+        assert!(snapshot(&mut app) == primed);
+        app.release_candidate();
+        Ok(())
+    }
 
     #[test]
     fn room_exit_skips_confirmation_only_for_waiting_spectators() {

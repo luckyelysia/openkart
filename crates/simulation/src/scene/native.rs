@@ -16,6 +16,20 @@ pub struct SceneInstance<'a> {
     pub(super) scene: &'a mut Scene,
 }
 impl SceneColumns {
+    pub fn frame_time(&self) -> f64 {
+        self.scene.io[io_word::TIME]
+    }
+
+    /// Seed a presentation clone from the last simulation sample. Camera,
+    /// traversal, visibility and derived matrices stay on their own instance.
+    pub fn copy_controller_states_from(&mut self, source: &Self) -> crate::app_runtime::Result<()> {
+        if self.scene.states.len() != source.scene.states.len() {
+            return Err("Scene controller shape mismatch");
+        }
+        self.scene.states.copy_from_slice(&source.scene.states);
+        Ok(())
+    }
+
     pub fn instance(&mut self) -> SceneInstance<'_> {
         SceneInstance {
             scene: &mut self.scene,
