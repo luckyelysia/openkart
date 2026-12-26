@@ -27,6 +27,7 @@ pub enum Kind {
     Swap,
     Devil,
     Targets,
+    Ranked,
     Unsupported,
 }
 
@@ -140,6 +141,7 @@ fn parse(
         }
         Id::School(id) if legacy_pack.is_some() => legacy_kind(id, row),
         Id::School(step) => match (step, number(row, "id")?) {
+            (15 | 22 | 26, _) if super::ranked::matches(step, row) => Kind::Ranked,
             (15 | 22 | 26, _) => Kind::Unsupported,
             (_, 21) if outrun::STEPS.contains(&step) => Kind::OutRun,
             _ if swap::matches(step, row) => Kind::Swap,

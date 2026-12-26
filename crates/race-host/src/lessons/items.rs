@@ -90,7 +90,11 @@ fn check_route<'a>(
     Ok(route)
 }
 
-fn attack_deadlines(start: u32, use_ms: u32, affect_ms: u32) -> Result<(u32, u32), &'static str> {
+pub(super) fn attack_deadlines(
+    start: u32,
+    use_ms: u32,
+    affect_ms: u32,
+) -> Result<(u32, u32), &'static str> {
     let impact = start
         .checked_add(use_ms)
         .ok_or("Item phase deadline overflow")?;

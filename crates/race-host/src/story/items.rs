@@ -172,6 +172,7 @@ fn mission_keys_are_exact_and_both_cloud_keys_award_zero() {
 pub(crate) struct StoryItems {
     pub bank: RaceItems,
     pub game: ItemState,
+    pub(crate) school: bool,
     initial_ai: Option<game::StoryAi>,
     cube_pool: Vec<game::Item>,
     pub attack: bool,
@@ -304,6 +305,7 @@ impl StoryItems {
     }
     pub(crate) fn new(bank: RaceItems) -> Self {
         Self {
+            school: false,
             initial_ai: None,
             cube_pool: Vec::new(),
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
@@ -778,7 +780,14 @@ impl StoryItems {
         eligible: bool,
         stats: &mut Stats,
     ) -> Result<(), String> {
-        let now = s.last.elapsed_ms as u32;
+        // A school partner can cross a scripted gate before GO. Keep
+        // the same absolute clock for the fleet, item effects and releases.
+        let school = self.school;
+        let now = if school {
+            s.last.time_ms
+        } else {
+            s.last.elapsed_ms
+        } as u32;
         let parameters = s.item_parameters?;
         self.bank.media.cues.clear();
         motion::update(s, &mut self.game.casts, now)?;
@@ -822,8 +831,10 @@ impl StoryItems {
                 slot: i as u8,
                 finish_ms: None,
                 active: now > 0 && (i != 0 || eligible),
-                team: None,
-                parameters: if i != 0 && self.initial_ai.is_some() {
+                team: (school && self.bank.media.teams).then_some(if i < 2 { 1 } else { 2 }),
+                parameters: if school && self.bank.media.teams && i > 1 {
+                    game::ItemParameters::SCHOOL_RIVAL
+                } else if i != 0 && (school || self.initial_ai.is_some()) {
                     npc_parameters(&others[i - 1])
                 } else {
                     parameters
@@ -839,7 +850,9 @@ impl StoryItems {
         // Target selection, launches and effects still belong to the solver.
         #[cfg(feature = "capture-fixtures")]
         for (i, car) in field.iter_mut().enumerate() {
-            car.team = self.fixture_teams.map(|mask| (mask >> i) & 1);
+            if !school {
+                car.team = self.fixture_teams.map(|mask| (mask >> i) & 1);
+            }
             if i > 0 && self.fixture_hold & (1 << i) != 0 {
                 car.held = true;
                 car.pressed = true;
@@ -935,6 +948,22 @@ impl StoryItems {
                 }
                 Action::Impact(index) => {
                     let c = &mut self.game.casts[index];
+                    if school && c.target > 1 && c.item == game::Item::Rocket && c.phase == "small"
+                    {
+                        let op = ScenarioRequest::item(
+                            c.target - 1,
+                            u32::from(c.item.slot_id()),
+                            now,
+                            c.end,
+                            false,
+                            c.id,
+                        );
+                        s.engine
+                            .story_fleet_command(id, op)
+                            .map_err(|e| e.to_string())?;
+                        stats.reduced_hits += 1;
+                        continue;
+                    }
                     self.bank
                         .motion
                         .0

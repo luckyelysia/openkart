@@ -1,6 +1,15 @@
 use super::*;
 
 impl ItemState {
+    /// Install an authored prize per cube, in placement order.
+    pub fn assign_fixed_prizes(&mut self, prizes: &[Item]) -> Result<(), &'static str> {
+        if prizes.len() != self.ready.len() {
+            return Err("Invalid fixed prize count");
+        }
+        self.story_prizes = prizes.to_vec();
+        Ok(())
+    }
+
     /// Some missions assign one base prize to each cube at stage setup.
     /// It belongs to the cube, regardless of pickup order, rank or cooldown.
     pub fn assign_story_prizes(&mut self, pool: &[Item]) {

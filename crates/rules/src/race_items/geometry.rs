@@ -46,8 +46,7 @@ pub(crate) fn mine_placements(
     }
     Ok(points)
 }
-#[cfg(test)]
-fn school_mine_placements(
+pub(crate) fn school_mine_placements(
     p: V,
     right: V,
     up: V,

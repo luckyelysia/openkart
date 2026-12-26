@@ -18,7 +18,7 @@ pub struct TrackPhase<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum RouteStep {
     Complete,
-    Transition { section: u32 },
+    Transition { section: u32, entering: bool },
 }
 pub struct Transition {
     pub section: u32,
@@ -802,6 +802,7 @@ impl TrackPhase<'_> {
         match self.step_status(job) {
             0 => Ok(RouteStep::Complete),
             n if n > 0 => Ok(RouteStep::Transition {
+                entering: n == 2,
                 section: self.state.io[route_io::TRANSITION_SECTION] as u32,
             }),
             _ => Err("AI route job step rejected"),

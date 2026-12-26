@@ -18,7 +18,7 @@ fn catalogs() -> Result<(), String> {
     assert_eq!((old.len(), new.len()), (31, 42));
     assert_eq!(
         new.iter().filter(|c| c.kind != Kind::Unsupported).count(),
-        39
+        42
     );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
@@ -76,13 +76,7 @@ fn school_admission() -> Result<(), String> {
     for step in 1..=42 {
         let session = Session::enter(&data, dir.path(), Id::School(step), "monster10", "dao");
         let kind = match step {
-            15 | 22 | 26 => {
-                assert_eq!(
-                    session.err().as_deref(),
-                    Some("Unsupported course objective")
-                );
-                continue;
-            }
+            15 | 22 | 26 => Kind::Ranked,
             1 => Kind::Driving,
             2 => Kind::Items(Exercise::Pickup),
             4 | 5 | 11 | 20 => Kind::Targets,

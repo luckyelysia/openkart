@@ -15,6 +15,13 @@ impl CoursePhase {
     }
 }
 
+/// Ordered stage launches in course coordinates, captured at the crossing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SchoolCast {
+    pub item: crate::race_items::Item,
+    pub position: [f64; 3],
+}
+
 #[derive(Clone, Copy)]
 pub enum PlacementKind {
     Ground,
@@ -65,14 +72,23 @@ impl ScenarioFleet {
         {
             return Ok(());
         }
-        let actors = params.actors.phase(&self.actors)?;
-        let mut w = world_with(&self.config, kernel);
+        let config = self.config.clone();
+        self.record_crossings(&mut params.actors, &mut world_with(&config, kernel), now)
+    }
+
+    pub(super) fn record_crossings(
+        &mut self,
+        access: &mut shared::storage::ActorParams<'_, '_, Actor>,
+        w: &mut Environment<'_, impl core::Kernel>,
+        now: u32,
+    ) -> Result<()> {
+        let actors = access.phase(&self.actors)?;
         let laps = self.config.total_laps as f64;
         if w.route_state(0)?[1] > laps && !self.finishes.iter().any(|(id, _)| id == "local") {
             self.finishes.push(("local".into(), now));
         }
         for (index, actor) in actors.iter().enumerate() {
-            if actor.shared.route_with(&mut w)?[1] > laps {
+            if actor.shared.route_with(w)?[1] > laps {
                 let id = format!("ai-{index}");
                 if !self.finishes.iter().any(|(other, _)| *other == id) {
                     self.finishes.push((id, now));

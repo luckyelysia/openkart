@@ -5,6 +5,7 @@ mod devil;
 mod items;
 pub mod outrun;
 mod progress;
+pub(crate) mod ranked;
 mod swap;
 mod targets;
 use crate::{
@@ -116,6 +117,7 @@ enum Simulation {
     Items(Box<items::Field>),
     Swap(Box<swap::Field>),
     Targets(Box<targets::Field>),
+    Ranked(Box<ranked::Field>),
 }
 
 pub struct Session {
@@ -201,6 +203,17 @@ impl Session {
                 .as_mut()
                 .ok_or("Missing lesson preparation")?
                 .lesson_hints = true;
+        }
+        if course.kind == Kind::Ranked {
+            let field = ranked::Field::load(race, data, &course)?;
+            return Ok(Self {
+                hints: Vec::new(),
+                attempt: Attempt::new(&course),
+                course,
+                simulation: Simulation::Ranked(Box::new(field)),
+                directory: directory.into(),
+                progress,
+            });
         }
         let simulation = match course.kind {
             Kind::Items(exercise) => Simulation::Items(Box::new(items::Field::load(
@@ -322,6 +335,7 @@ impl Session {
             Simulation::Items(field) => field.retry()?,
             Simulation::Swap(field) => field.retry()?,
             Simulation::Targets(field) => field.retry()?,
+            Simulation::Ranked(field) => field.retry()?,
         }
         self.attempt = Attempt::new(&self.course);
         Ok(())
@@ -357,6 +371,7 @@ impl Session {
             Simulation::Items(field) => &field.roster,
             Simulation::Swap(field) => &field.roster,
             Simulation::Targets(field) => &field.roster,
+            Simulation::Ranked(field) => &field.roster,
         }
     }
 
@@ -369,6 +384,7 @@ impl Session {
             Simulation::Items(field) => field.observe(participant),
             Simulation::Swap(field) => field.observe(participant),
             Simulation::Targets(field) => field.observe(participant),
+            Simulation::Ranked(field) => field.observe(participant),
         }
     }
 
@@ -392,6 +408,7 @@ impl Session {
             Simulation::Items(field) => field.advance(action, left_course)?,
             Simulation::Swap(field) => field.advance(action, left_course)?,
             Simulation::Targets(field) => field.advance(action, left_course)?,
+            Simulation::Ranked(field) => field.advance(action, left_course)?,
             Simulation::Solo { world, .. } => {
                 let step = u64::from(world.steps());
                 let mut edges = [InputEdge::default(); 8];

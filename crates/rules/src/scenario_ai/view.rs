@@ -25,6 +25,8 @@ pub struct ScenarioObservation {
     pub rotation: [V; 3],
     pub velocity: V,
     pub speed: f64,
+    #[serde(skip)]
+    pub grounded: bool,
     pub(super) state: ScenarioState,
     pub(super) boost_at: Option<u32>,
     pub(super) previous_position: V,
@@ -141,6 +143,10 @@ pub struct RouteObservation {
 }
 
 impl RouteObservation {
+    pub fn section(&self) -> u32 {
+        self.section as u32
+    }
+
     pub(crate) fn read(words: &[f64]) -> Self {
         Self {
             section: words[0],

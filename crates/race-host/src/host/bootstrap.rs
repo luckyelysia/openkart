@@ -1645,6 +1645,7 @@ fn race_kart_identity(
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
     pub(crate) lesson_hints: bool,
+    pub(crate) ranked_lesson: bool,
     pub(crate) reverse_practice: bool,
     // Solo replay binds the local pack and competition settings.
     pub(crate) input_resources: std::sync::OnceLock<[u8; 32]>,
@@ -2336,8 +2337,14 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let modern_layout = client.modern_layout()?;
     let local = TrainingPreparation::default();
     let cache = preparation.unwrap_or(&local);
-    let lesson_hint =
-        |surface: &str| cache.lesson_hints && crate::lessons::action_name(surface).is_some();
+    let ranked = cache.ranked_lesson;
+    let lesson_hint = |surface: &str| {
+        if ranked {
+            crate::lessons::ranked::scripted(surface)
+        } else {
+            cache.lesson_hints && crate::lessons::action_name(surface).is_some()
+        }
+    };
     let summary = prepared(&cache.summary, || {
         track_summary::run(
             track_graph,
@@ -2527,6 +2534,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let mut surface_map: HashMap<String, usize> = HashMap::new();
     surface_map.insert(String::new(), 0);
     let mut story_sections = Vec::new();
+    let mut school_events = Vec::new();
     let mut section_surfaces: Vec<String> = Vec::with_capacity(sections_json.len());
 
     let mut intern_surface = |tag: &str| -> usize {
@@ -2614,20 +2622,26 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             (Some("pirate_R02_sn05"), "checkPoint9") => "checkPoint8",
             _ => surface_tag,
         };
-        if story_track.is_some() {
+        if ranked || story_track.is_some() {
             story_sections.push(story_surface.to_owned());
         }
-        // These three steering events are consumed by the story session above
-        // the physics driver. Keep their section tags available to that owner.
-        let surface_id = if lesson_hint(surface_tag)
+        // Keep school gates in the route without invoking human steering
+        // handlers. The fleet receives the original tags after registration.
+        let driver_tag = if ranked && lesson_hint(surface_tag) {
+            surface_tag.strip_prefix("event:").unwrap_or(surface_tag)
+        } else if lesson_hint(surface_tag)
             || story_track
                 .is_some_and(|track| crate::story::errata::owns_devil_event(track, surface_tag))
         {
-            0
+            ""
         } else {
-            intern_surface(surface_tag)
+            surface_tag
         };
-        section_surfaces.push((if surface_id == 0 { "" } else { surface_tag }).to_owned());
+        let surface_id = intern_surface(driver_tag);
+        if ranked && driver_tag != surface_tag {
+            school_events.push((surface_id, surface_tag));
+        }
+        section_surfaces.push(driver_tag.to_owned());
         let rail_bit = usize::from(surface_tag.contains("rail"));
         let encoded_surface = (surface_id * 2 + rail_bit) as f64;
         section_words.extend_from_slice(&[
@@ -3318,7 +3332,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         &spec,
         story
             .and_then(|(_, items)| items)
-            .or_else(|| mode.is_item().then_some(ItemMode::Ordinary)),
+            .or_else(|| (ranked || mode.is_item()).then_some(ItemMode::Ordinary)),
         &mapped,
         driver_options.motorcycle,
         team_mode,
@@ -3343,7 +3357,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         &a,
         &flags,
         previous_best_ms.as_slice(),
-        skip_intro,
+        skip_intro && !ranked,
         restore_opposite,
         restrict_race_records,
     )?;
@@ -3731,8 +3745,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 p.animal_booster_time,
             )
         },
-        story_track: story_track.map(|_| {
+        story_track: (ranked || story_track.is_some()).then(|| {
             use openkart_rules::ai::V;
+            for (id, name) in school_events {
+                surfaces[id] = name.to_owned();
+            }
             crate::story::StoryTrack {
                 sections: story_sections,
                 sequences: sections_json
@@ -3744,7 +3761,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 moving_roads: moving_road_id.into_iter().collect(),
                 obstacles: configured_obstacles.map(|v| v.0).into_iter().collect(),
                 start: openkart_rules::scenario_ai::Start {
-                    position: V::read(&spawn_position),
+                    position: V::read(&if ranked {
+                        grid_position(0)
+                    } else {
+                        spawn_position
+                    }),
                     forward: V::read(&spawn_forward),
                     up: V::read(&spawn_up),
                 },

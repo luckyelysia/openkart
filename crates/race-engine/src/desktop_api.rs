@@ -351,6 +351,15 @@ impl HeadlessRaceHost {
         Ok(crate::physics_observation::driving_events(&mut self.world)?)
     }
 
+    /// Read the same boundary bit used by the grid before advancing again.
+    pub fn left_course(&mut self, session: u32) -> Result<bool, RuntimeError> {
+        crate::simulation::validate(&self.world, session)?;
+        Ok(crate::physics_observation::read(
+            &mut self.world,
+            |physics| Ok(physics.left_course()),
+        )?)
+    }
+
     /// Sample the local driver's default route branch in world coordinates.
     pub fn sample_ahead<const N: usize>(
         &mut self,

@@ -210,7 +210,9 @@ impl Actor {
         self.shared.state.force_stop |=
             stop || self.shared.route_with(w)?[1] > config.total_laps as f64;
         self.previous = self.shared.state.position.course();
-        if (now as f64) < base as f64 - self.source.start_tick as f64 {
+        let release = base as f64 - self.source.start_tick as f64;
+        // Unfreezing a school car stamps its motion clock at release.
+        if (now as f64) < release || (config.school_team() && now as f64 == release) {
             self.last = Some(now);
             return Ok(());
         }
@@ -413,8 +415,7 @@ impl Actor {
             }
             self.move_route(w, index, distance, dt, now)?;
         }
-        if !config.school_team() && route_tag(config, &self.shared, w)? == format!("boostAI{index}")
-        {
+        if route_tag(config, &self.shared, w)? == format!("boostAI{index}") {
             self.start_boost(now, 3000)
         }
         Ok(())
@@ -483,13 +484,17 @@ impl Actor {
         config: &Configuration,
         now: u32,
         w: &mut Environment<'_, impl core::Kernel>,
+        casts: &mut Vec<SchoolCast>,
     ) -> Result<()> {
         let current = self.shared.state.position.course();
         let job = w.route_begin(self.shared.actor, self.previous.values(), current.values())?;
         loop {
             let section = match w.route_step(job) {
                 Ok(core::route::RouteStep::Complete) => break,
-                Ok(core::route::RouteStep::Transition { section }) => section,
+                Ok(core::route::RouteStep::Transition {
+                    entering: false, ..
+                }) => continue,
+                Ok(core::route::RouteStep::Transition { section, .. }) => section,
                 Err(_) => {
                     let _ = w.route_cancel(job);
                     return Err("Scenario course rejected");
@@ -500,16 +505,71 @@ impl Actor {
                 let _ = w.route_cancel(job);
                 return Err("Scenario route surface binding missing");
             };
-            // The teammate's boost can start even during countdown.
-            if config.school_team()
-                && self.shared.actor == 1
-                && tag
-                    .strip_prefix("event:")
-                    .unwrap_or(tag)
-                    .starts_with("boostAI")
-            {
-                self.start_boost(now, 3000);
+            if !config.school_team() || self.shared.actor != 1 {
+                continue;
             }
+            // Bare boostAI tags belong to the indexed route driver above.
+            let Some(name) = tag.strip_prefix("event:") else {
+                continue;
+            };
+            if name.starts_with("boostAI") {
+                self.start_boost(now, 3000);
+            } else if let Err(error) = self.school_cast(w, name, current, casts) {
+                let _ = w.route_cancel(job);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    fn school_cast(
+        &self,
+        w: &mut Environment<'_, impl core::Kernel>,
+        tag: &str,
+        current: V,
+        casts: &mut Vec<SchoolCast>,
+    ) -> Result<()> {
+        use crate::race_items::{geometry, Item};
+        let position = current.values();
+        let mut road = |origin: [f64; 3], direction: [f64; 3]| {
+            let hit = w.item_road_ray(V::read(&origin).ai(), direction[1])?;
+            Ok(hit.map(|hit| std::array::from_fn(|i| f(origin[i] + direction[i] * hit.fraction))))
+        };
+        match tag {
+            "swaterbomb" => casts.push(SchoolCast {
+                item: Item::TimeBomb,
+                position,
+            }),
+            "ufo" => casts.push(SchoolCast {
+                item: Item::Ufo,
+                position,
+            }),
+            "trap1" => {
+                let matrix = &self.shared.state.matrix;
+                for [x, y, z] in geometry::school_mine_placements(
+                    position,
+                    axis(matrix, 0).course().values(),
+                    axis(matrix, 2).course().values(),
+                    road,
+                )?
+                .into_iter()
+                .flatten()
+                {
+                    casts.push(SchoolCast {
+                        item: Item::Mine,
+                        position: [x, z, -y],
+                    });
+                }
+            }
+            name if name.starts_with("trap") || name.starts_with("banana") => {
+                if let Some(position) = geometry::ground_item_point(position, &mut road)? {
+                    casts.push(SchoolCast {
+                        item: Item::Banana,
+                        position,
+                    });
+                }
+            }
+            _ => {}
         }
         Ok(())
     }

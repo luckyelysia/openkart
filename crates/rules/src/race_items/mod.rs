@@ -85,6 +85,8 @@ pub struct ItemParameters {
     pub animal_ms: u32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     story_ex: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reduce_rocket: bool,
 }
 impl ItemParameters {
     /// No inventory on the stage command path. Neither duration
@@ -94,6 +96,13 @@ impl ItemParameters {
         boost_ms: 3000,
         animal_ms: 0,
         story_ex: false,
+        reduce_rocket: false,
+    };
+
+    /// Team school opponents always take the short, speed-limited rocket hit.
+    pub const SCHOOL_RIVAL: Self = Self {
+        reduce_rocket: true,
+        ..Self::STORY_NPC
     };
 
     pub fn story_npc(ex: bool) -> Self {
@@ -126,6 +135,7 @@ impl ItemParameters {
             boost_ms: boost as u32,
             animal_ms: animal as u32,
             story_ex: false,
+            reduce_rocket: false,
         })
     }
 }

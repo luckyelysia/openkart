@@ -12,6 +12,15 @@ impl ItemState {
     ) {
         let j = c.target;
         let item = c.item;
+        if item == Item::Rocket && field[j].parameters.reduce_rocket {
+            // This is a route speed cap, without a balloon, hit animation
+            // or stun lock. Keep the cast alive through the small phase.
+            let d = &bank.defs[item.name()];
+            self.phase(c, "small", d.small_ms.unwrap_or(d.affect_ms));
+            self.emit(&field[c.owner], &field[j], item, Outcome::Hit, Some(c.id));
+            actions.push(Action::Impact(self.casts.len()));
+            return;
+        }
         let lockdown = item.lockdown();
         let balloon = field[j]
             .balloon

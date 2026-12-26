@@ -15,6 +15,31 @@ impl ScenarioFleet {
             ScenarioCommand::Observe => self
                 .observe_with(access, w)
                 .map(ScenarioResponse::Observations),
+            ScenarioCommand::SchoolTick {
+                time: now,
+                go,
+                racing,
+                interaction,
+            } => {
+                if !(self.config.school_team() || self.config.exam == "school-22") {
+                    return Err("Expected a ranked school fleet");
+                }
+                let casts = {
+                    let mut actors = access.phase(&self.actors)?;
+                    self.drive_all(&mut actors, w, now, go, false)?;
+                    let casts = self.update_courses(&mut actors, w, now)?;
+                    self.finish_step(&mut actors, w, now, go, racing, interaction)?;
+                    casts
+                };
+                if racing {
+                    self.record_crossings(access, w, now)?;
+                }
+                Ok(ScenarioResponse::School {
+                    actors: self.observe_with(access, w)?,
+                    casts,
+                    info: self.info_with(access, w)?,
+                })
+            }
             ScenarioCommand::StoryTick {
                 time: now,
                 racing,
@@ -91,7 +116,11 @@ impl ScenarioFleet {
                 let mut actors = access.phase(&self.actors)?;
                 let a = actors.get_mut(actor).ok_or("Foreign scenario actor")?;
                 let now = at.max(a.last.unwrap_or(0));
-                if let Some(source) = SpeedSource::from_item(item, event, area, a.source.ex) {
+                if self.config.exam == "school-26" && actor > 0 && item == 7 {
+                    a.cancel_boost();
+                    a.apply_speed_effect(SpeedSource::RouteLimit { item, event }, now, until);
+                } else if let Some(source) = SpeedSource::from_item(item, event, area, a.source.ex)
+                {
                     a.apply_speed_effect(source, now, until);
                 }
                 a.update_speed_effects(0., now);

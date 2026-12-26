@@ -8,7 +8,7 @@ mod course;
 use crate::ai::{self as shared, axis, basis, f, Driver as PathDriver, Environment, Path, V};
 pub use collision::*;
 use contact::Contact;
-pub use course::{CoursePhase, ItemPlacements, PlacementKind, TrapClaim};
+pub use course::{CoursePhase, ItemPlacements, PlacementKind, SchoolCast, TrapClaim};
 use openkart_simulation::app_runtime as core;
 use std::collections::BTreeSet;
 mod view;
@@ -145,6 +145,12 @@ pub struct Effect {
 
 enum ScenarioCommand {
     Observe,
+    SchoolTick {
+        time: u32,
+        go: u32,
+        racing: bool,
+        interaction: bool,
+    },
     StoryTick {
         time: u32,
         racing: bool,
@@ -196,6 +202,16 @@ enum ScenarioCommand {
 pub struct ScenarioRequest(ScenarioCommand);
 
 impl ScenarioRequest {
+    /// School time starts at the beginning of the full countdown.
+    pub fn school_tick(time: u32, go: u32, racing: bool, interaction: bool) -> Self {
+        Self(ScenarioCommand::SchoolTick {
+            time,
+            go,
+            racing,
+            interaction,
+        })
+    }
+
     pub fn story_tick(time: u32, racing: bool, interaction: bool) -> Self {
         Self(ScenarioCommand::StoryTick {
             time,
@@ -263,13 +279,18 @@ impl ScenarioRequest {
 pub enum ScenarioResponse {
     Empty,
     Observations(Vec<ScenarioObservation>),
+    School {
+        actors: Vec<ScenarioObservation>,
+        casts: Vec<SchoolCast>,
+        info: ScenarioInfo,
+    },
 }
 
 impl ScenarioResponse {
     pub fn into_observations(self) -> Result<Vec<ScenarioObservation>> {
         match self {
             Self::Observations(rows) => Ok(rows),
-            Self::Empty => Err("Expected scenario observations"),
+            Self::Empty | Self::School { .. } => Err("Expected scenario observations"),
         }
     }
 }
@@ -562,11 +583,12 @@ impl ScenarioFleet {
         actors: &mut [shared::storage::ActorBorrow<'_, Actor>],
         w: &mut Environment<'_, K>,
         now: u32,
-    ) -> Result<()> {
+    ) -> Result<Vec<SchoolCast>> {
+        let mut casts = Vec::new();
         for actor in actors.iter_mut() {
-            actor.course(&self.config, now, w)?;
+            actor.course(&self.config, now, w, &mut casts)?;
         }
-        Ok(())
+        Ok(casts)
     }
 
     fn finish_step<K: core::Kernel>(
@@ -664,6 +686,7 @@ impl ScenarioFleet {
                 ],
                 velocity: s.velocity,
                 speed: s.speed,
+                grounded: s.grounded,
                 state: ScenarioState {
                     extended: a.source.ex.then(|| shared::State {
                         position: a.path_position,
