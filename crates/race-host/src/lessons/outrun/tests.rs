@@ -97,6 +97,44 @@ fn finish_uses_the_race_clock_and_requires_a_crossing() -> Result<(), String> {
     })
 }
 
+#[test]
+fn route_retirement_is_consumed_on_the_next_update_even_at_the_same_time() -> Result<(), String> {
+    let mut run = OutRun {
+        p2626: true,
+        playback: synthetic_ksv("city", 1200, &[(0, 0, 0, 0), (12, 100, 0, 0)])?,
+        limit_ms: 1000,
+        laps: 2,
+    }
+    .start()?;
+    let approach = RolloutFrame {
+        lap: 2,
+        ..sample(11, None)
+    };
+    let crossing = RolloutFrame { lap: 3, ..approach };
+    run.advance(&approach, true)?;
+    assert_eq!(run.verdict(), None);
+    run.advance(&crossing, false)?;
+    assert_eq!(
+        run.verdict(),
+        Some(Verdict {
+            passed: false,
+            elapsed_ms: 11
+        })
+    );
+    run.retry()?;
+    run.advance(&approach, true)?;
+    run.retry()?;
+    run.advance(&crossing, true)?;
+    assert_eq!(
+        run.verdict(),
+        Some(Verdict {
+            passed: true,
+            elapsed_ms: 11
+        })
+    );
+    Ok(())
+}
+
 const SCHOOL: [(u8, &str, u32); 9] = [
     (21, "world_R01", 95300),
     (23, "factory_R03", 132280),

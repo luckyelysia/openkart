@@ -121,6 +121,7 @@ impl OutRun {
         Ok(Attempt {
             sampler: self.playback.sampler()?,
             route_laps: self.p2626.then_some(self.laps),
+            pending_retirement: false,
             limit_ms: self.limit_ms,
             verdict: None,
         })
@@ -155,6 +156,7 @@ fn deadline(playback: &GhostPlayback, track: &str, limit: u32) -> Result<u32, St
 pub struct Attempt {
     sampler: GhostSampler,
     route_laps: Option<u32>,
+    pending_retirement: bool,
     limit_ms: u32,
     verdict: Option<Verdict>,
 }
@@ -166,6 +168,7 @@ impl Attempt {
 
     pub fn retry(&mut self) -> Result<(), String> {
         self.sampler.reset()?;
+        self.pending_retirement = false;
         self.verdict = None;
         Ok(())
     }
@@ -183,14 +186,19 @@ impl Attempt {
                 driver.finish_ms.is_some(),
             ),
         };
-        // This stage checks retirement only for an unfinished driver.
-        let retired = retired && (self.route_laps.is_none() || !crossed);
+        // Route-based races observe withdrawal after judging the current
+        // crossing. A prior withdrawal still defeats a new crossing.
+        let withdrawal_failed = if self.route_laps.is_some() {
+            self.pending_retirement
+        } else {
+            retired
+        };
         let ghost = self.sampler.sample(elapsed)?;
         let frame = CourseFrame {
             now_ms: elapsed as u32,
             limit_ms: self.limit_ms.into(),
             left_course: driver.left_course,
-            checkpoint_failed: retired || (driver.phase >= 3 && !crossed),
+            checkpoint_failed: withdrawal_failed || (driver.phase >= 3 && !crossed),
             checkpoint_complete: crossed,
             ..Default::default()
         };
@@ -198,6 +206,8 @@ impl Attempt {
             frame.decide(None, Default::default())?
         {
             self.verdict = Some(Verdict { passed, elapsed_ms });
+        } else if self.route_laps.is_some() {
+            self.pending_retirement = retired;
         }
         Ok(ghost)
     }

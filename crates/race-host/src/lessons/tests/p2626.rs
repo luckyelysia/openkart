@@ -417,9 +417,10 @@ fn outrun_school() -> Result<(), String> {
             (limit, finish, 3, true, Some(true)),
             (limit + 1, finish, 3, false, Some(false)),
             (limit, early, 2, false, None),
+            (limit, early, 2, true, None),
             (limit + 1, early, 2, false, Some(false)),
+            (limit + 1, early, 2, true, Some(false)),
             (12, early, 4, false, Some(false)),
-            (11, early, 2, true, Some(false)),
         ] {
             let d = crate::RolloutFrame {
                 phase,
@@ -451,6 +452,73 @@ fn outrun_school() -> Result<(), String> {
                 (next.time_ms, next.position, next.lap)
             );
         }
+        let idle = Action::default();
+        let approach = crate::RolloutFrame {
+            phase: 2,
+            lap: early,
+            elapsed_ms: 11.,
+            ..Default::default()
+        };
+        for (lap, retry) in [(early, false), (finish, false), (finish, true)] {
+            assert_eq!(s.accept_driver(approach, idle, false, true)?.verdict, None);
+            assert_eq!(s.progress().completion_ms(s.course()), None);
+            if retry {
+                s.retry()?;
+            }
+            let next = crate::RolloutFrame {
+                lap,
+                elapsed_ms: 12.,
+                ..approach
+            };
+            assert_eq!(
+                s.accept_driver(next, idle, false, false)?.verdict,
+                Some(Verdict {
+                    passed: retry,
+                    elapsed_ms: 12,
+                }),
+                "step {step}, lap {lap}, retry {retry}"
+            );
+            assert_eq!(s.progress().completion_ms(s.course()), None);
+            s.retry()?;
+        }
+        for (lap, retired) in [
+            (early, false),
+            (early, true),
+            (finish, false),
+            (finish, true),
+        ] {
+            let boundary = crate::RolloutFrame {
+                left_course: true,
+                lap,
+                ..approach
+            };
+            assert_eq!(
+                s.accept_driver(boundary, idle, false, retired)?.verdict,
+                Some(Verdict {
+                    passed: false,
+                    elapsed_ms: 11,
+                })
+            );
+            s.retry()?;
+        }
+        for _ in 0..250 {
+            if s.advance(idle, false, false)?.driver.phase == 2 {
+                break;
+            }
+        }
+        let retired = s.advance(idle, false, true)?;
+        assert_eq!(retired.driver.phase, 2);
+        assert_eq!(retired.verdict, None);
+        let next = s.advance(idle, false, false)?;
+        assert_eq!(
+            next.verdict,
+            Some(Verdict {
+                passed: false,
+                elapsed_ms: next.driver.elapsed_ms as u32,
+            })
+        );
+        assert_eq!(s.progress().completion_ms(s.course()), None);
+        s.retry()?;
         for _ in 0..10000 {
             let f = s.advance(Action::default(), false, false)?;
             if let Some(v) = f.verdict {

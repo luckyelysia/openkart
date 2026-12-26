@@ -433,7 +433,9 @@ impl Session {
     }
 
     /// change_pressed is the item-change edge, distinct from the slot-swap button.
-    /// left_course reports a boundary violation or withdrawal by the caller.
+    /// For OutRun, left_course reports caller withdrawal. The grid reports
+    /// boundary violations separately on the committed driver frame.
+    /// Other lessons treat either signal as an immediate departure.
     pub fn advance(
         &mut self,
         action: Action,
