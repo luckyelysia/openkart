@@ -8,6 +8,8 @@ use std::{collections::BTreeMap, fs, io, path::Path};
 pub struct Progress {
     exams: BTreeMap<u8, u32>,
     school: BTreeMap<u8, u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    legacy: BTreeMap<String, BTreeMap<u8, u32>>,
     license_grade: Option<u8>,
 }
 
@@ -24,7 +26,7 @@ impl Progress {
         }
     }
 
-    // The sidecar may be opened without either pack mounted. Only the five
+    // The sidecar may be opened without any pack mounted. Only the five
     // active CN license exams grant grades. School steps never grant one.
     fn validate(&mut self) -> io::Result<()> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid lesson progress");
@@ -34,6 +36,13 @@ impl Progress {
             .any(|(&step, &ms)| !(1..=42).contains(&step) || ms == 0)
         {
             return Err(invalid());
+        }
+        for (pack, records) in &self.legacy {
+            if !matches!(pack.as_str(), "p1141-cn" | "p1243-cn" | "p1616-cn")
+                || records.iter().any(|(&id, &ms)| id > 18 || ms == 0)
+            {
+                return Err(invalid());
+            }
         }
         let mut grade = None;
         for (&id, &ms) in &self.exams {
@@ -60,7 +69,10 @@ impl Progress {
 
     pub fn completion_ms(&self, course: &Course) -> Option<u32> {
         match course.key {
-            Id::School(id) => self.school.get(&id),
+            Id::School(id) => match course.legacy_pack {
+                Some(pack) => self.legacy.get(pack)?.get(&id),
+                None => self.school.get(&id),
+            },
             Id::Exam(id) => self.exams.get(&id),
         }
         .copied()
@@ -83,7 +95,13 @@ impl Progress {
             return Ok(progress);
         }
         let (records, id) = match course.key {
-            Id::School(id) => (&mut progress.school, id),
+            Id::School(id) => {
+                let records = match course.legacy_pack {
+                    Some(pack) => progress.legacy.entry(pack.to_owned()).or_default(),
+                    None => &mut progress.school,
+                };
+                (records, id)
+            }
             Id::Exam(id) => {
                 progress.license_grade = progress.license_grade.max(course.grade);
                 (&mut progress.exams, id)

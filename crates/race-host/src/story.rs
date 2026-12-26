@@ -6,6 +6,7 @@ use crate::{
     NativeSession, RacePack, Region,
 };
 use openkart_race_hud::finish::FinishOutcome;
+mod admission;
 mod audit;
 pub(crate) mod devil;
 pub(crate) mod errata;
@@ -81,16 +82,16 @@ pub(crate) fn root(client: &Client<'_>) -> String {
     format!("zeta_/{}/scenario", client.region().to_ascii_lowercase())
 }
 
-// A step's menu metadata can omit difficulties. Resolve the same definition
-// as the race loader, without initializing a race or loading track assets.
-fn definition_kind(step: &Value) -> Option<&'static str> {
-    match attr(step, "type") {
-        Some("1" | "3" | "15") => None,
-        Some("31") => Some("knockout"),
-        Some("32") => Some("checkPoint"),
-        Some("34" | "35") => Some("aiKart"),
+// A step's menu metadata can omit difficulties. Read the selected definition.
+fn definition_kind(step: &Value) -> Result<Option<&'static str>, String> {
+    // A drive definition alone cannot distinguish StayZone from TimeAttack.
+    Ok(match required(step, "type")? {
+        "1" | "3" | "15" => None,
+        "31" => Some("knockout"),
+        "32" => Some("checkPoint"),
+        "34" | "35" => Some("aiKart"),
         _ => Some("drive"),
-    }
+    })
 }
 
 fn game_speed(doc: &Value) -> Option<&str> {
@@ -124,60 +125,25 @@ fn mission_mode(doc: &Value) -> Result<&Value, String> {
         .ok_or_else(|| "missing story mode".into())
 }
 
-fn menu_levels(doc: &Value, chapter: &str, step: &str) -> Result<Vec<Value>, String> {
-    rows(mission_mode(doc)?, "LevelContent")
-        .map(|row| {
-            let level = token(required(row, "level")?)?;
-            Ok(json!({"level":level,"launchSelector":format!("{chapter}:{step}:{level}")}))
-        })
-        .collect()
-}
-
+/// Chapter queries expose all difficulty decisions in `admissions`. Only
+/// admitted difficulties get a launch selector in the garage's `levels` list.
 pub fn list(dir: &Path, region: Region, chapter: Option<&str>) -> Result<Vec<Value>, String> {
+    if let Some(ch) = chapter {
+        token(ch)?;
+        let (mut pack, catalog) = RacePack::discover(dir, region, &mut |_| {})?;
+        return admission::Checks::default().chapter(&mut pack, &catalog, ch);
+    }
     let mut c = Client::open_with_region(dir, region)?;
     let base = root(&c);
-    let (path, kind, key) = match chapter {
-        Some(s) => (
-            format!("{base}/{}/scenarioSteps.bml", token(s)?),
-            "Step",
-            "id",
-        ),
-        None => (format!("{base}/scenario.bml"), "Chapter", "name"),
-    };
-    let doc = document(&mut c, &path)?;
-    rows(&doc, kind)
+    let doc = document(&mut c, &format!("{base}/scenario.bml"))?;
+    rows(&doc, "Chapter")
         .map(|r| {
-            let id = token(required(r, key)?)?;
-            let mut row = json!({
+            let id = token(required(r, "name")?)?;
+            Ok(json!({
                 "id": id, "title": attr(r,"title"), "goal": attr(r,"howToClear"),
-                "type":attr(r,"type"), "synopsis":attr(r,"synopsis"), "levels":[]
-            });
-            let Some(ch) = chapter else {
-                row["querySelector"] = format!("list:{id}").into();
-                return Ok(row);
-            };
-            row["querySelector"] = format!("list:{ch}:{id}").into();
-            let Some(source) = definition_kind(r) else {
-                row["status"] = "requires_multiplayer".into();
-                return Ok(row);
-            };
-            let levels = (|| {
-                let stage = token(required(r, "readyStage")?)?;
-                let definition = document(&mut c, &format!("{base}/{ch}/{stage}/{source}.bml"))?;
-                menu_levels(&definition, ch, id)
-            })();
-            match levels {
-                Ok(levels) if levels.is_empty() => row["status"] = "missing_level".into(),
-                Ok(levels) => {
-                    row["status"] = "defined".into();
-                    row["levels"] = levels.into();
-                }
-                Err(message) => {
-                    row["status"] = "definition_error".into();
-                    row["error"] = message.into();
-                }
-            }
-            Ok(row)
+                "type":attr(r,"type"), "synopsis":attr(r,"synopsis"), "levels":[],
+                "querySelector": format!("list:{id}")
+            }))
         })
         .collect()
 }
@@ -262,6 +228,7 @@ pub struct Mission {
     last_tick: Option<(u32, u32)>,
     pub report: Report,
     pub track: String,
+    track_issue: Option<(String, String)>,
     pub laps: u32,
     pub kart: Option<u16>,
     pub character: Option<u16>,
@@ -280,8 +247,8 @@ impl Mission {
         }
     }
 
-    /// Resolve the authored track without accepting a different course when
-    /// the pack only contains AI paths or minimap images for this mission.
+    /// Complete admission against the launch catalog, including the authored
+    /// course, fixed equipment, opponents and stage-specific track features.
     pub fn resolve_track(&self, catalog: &crate::Catalog) -> Result<String, String> {
         let (folder, stem) = self.track.split_once(':').unwrap_or((&self.track, "track"));
         if !catalog
@@ -294,7 +261,9 @@ impl Mission {
                 self.report.mission
             ));
         }
-        catalog.resolve(crate::AssetKind::Track, &self.track)
+        let track = catalog.resolve(crate::AssetKind::Track, &self.track)?;
+        self.check_assets(catalog)?;
+        Ok(track)
     }
     pub(crate) fn prepare(&mut self, graph: &openkart_resources::AssetGraph) -> Result<(), String> {
         if let Some(zone) = &mut self.zone {
@@ -658,7 +627,13 @@ impl RacePack {
         }
         Ok(())
     }
+    /// Load the scenario definition. Call [Mission::resolve_track] with the
+    /// selected catalog before assembling the player's loadout.
     pub fn story_mission(&mut self, id: &str) -> Result<Mission, String> {
+        self.load_story(id, &mut admission::Checks::default())
+    }
+
+    fn load_story(&mut self, id: &str, checks: &mut admission::Checks) -> Result<Mission, String> {
         let mut parts = id.split(':');
         let chapter = token(parts.next().unwrap_or_default())?;
         let step = token(parts.next().ok_or("use --story CHAPTER:STEP[:LEVEL]")?)?;
@@ -672,9 +647,7 @@ impl RacePack {
         let node = rows(&steps, "Step")
             .find(|r| attr(r, "id") == Some(step))
             .ok_or("story step missing")?;
-        let path = definition_kind(node).ok_or_else(|| {
-            format!("{chapter}:{step} requires multiplayer history and has no standalone race")
-        })?;
+        let path = definition_kind(node)?.ok_or_else(|| admission::multiplayer(chapter, step))?;
         let stage = token(required(node, "readyStage")?)?;
         let folder = format!("{base}/{stage}");
         let drive = document(c, &format!("{folder}/{path}.bml"))?;
@@ -749,6 +722,7 @@ impl RacePack {
         };
         let fleet = if kind == "AiKart" {
             let ex = attr(node, "type") == Some("35");
+            admission::fleet_size(rows(row, "AiKart").count())?;
             let mut drivers = rows(row, "AiKart")
                 .enumerate()
                 .map(|(i, r)| {
@@ -775,9 +749,6 @@ impl RacePack {
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            if drivers.is_empty() || drivers.len() > 7 {
-                return Err("invalid story fleet size".into());
-            }
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
             if ex && c.is_p3563() {
                 let mut cursor = None;
@@ -925,7 +896,7 @@ impl RacePack {
             .next()
             .and_then(|n| attr(n, "checkWrongway"))
             != Some("false");
-        Ok(Mission {
+        let mut mission = Mission {
             #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
@@ -950,11 +921,18 @@ impl RacePack {
             items,
             fleet,
             track: track_asset(&track),
+            track_issue: None,
             laps,
             kart: fixed("isFixedKart", "fixedKartId")?,
             character: fixed("isFixedChar", "fixedCharId")?,
             opponent,
-        })
+        };
+        // Check the authored geometry once, but report missing catalog assets first.
+        mission.track_issue = checks
+            .validate_track(c, &mission)
+            .err()
+            .map(|e| (mission.track.clone(), e));
+        Ok(mission)
     }
 }
 
@@ -1059,25 +1037,30 @@ mod tests {
     }
 
     #[test]
-    fn story_menu_reads_actual_level_ids_without_renumbering() {
-        let doc = json!({"children":[{"name":"BaseParam"},{"name":"Drive","children":[
-            {"name":"LevelContent","attributes":[{"name":"level","value":"2"}]},
-            {"name":"LevelContent","attributes":[{"name":"level","value":"5"}]}
-        ]}]});
-        let levels = menu_levels(&doc, "chapter_a", "7").unwrap();
-        assert_eq!(levels[0]["launchSelector"], "chapter_a:7:2");
-        assert_eq!(levels[1]["level"], "5");
+    fn story_definition_kinds() {
         for (kind, expected) in [
             ("1", None),
             ("15", None),
             ("31", Some("knockout")),
             ("35", Some("aiKart")),
+            ("37", Some("drive")),
         ] {
             assert_eq!(
                 definition_kind(&json!({"attributes":[{"name":"type","value":kind}]})),
-                expected
+                Ok(expected)
             );
         }
+    }
+
+    #[test]
+    fn missing_step_type_cannot_default_to_a_drive_mission() {
+        let step = json!({"name":"Step","attributes":[
+            {"name":"id","value":"1"}, {"name":"readyStage","value":"stage"}
+        ]});
+        assert_eq!(
+            definition_kind(&step),
+            Err("story field type missing".into())
+        );
     }
 
     #[test]

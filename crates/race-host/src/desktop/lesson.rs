@@ -156,4 +156,71 @@ mod tests {
         assert!(run.held.instant_boost);
         Ok(())
     }
+
+    #[test]
+    #[ignore = "requires three classic CN school packs"]
+    fn legacy_card_needs_a_fresh_press_and_an_in_time_finish() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        for version in [1141, 1243, 1616] {
+            let data = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+            let mut run = Run::new(Box::new(lessons::Session::enter(
+                data.as_ref(),
+                dir.path(),
+                lessons::Id::School(9),
+                "monster10",
+                "bazzi",
+            )?));
+            let mut ticks = 0;
+            let mut input = DesktopInput::new(Default::default());
+            // Holding X through countdown produces no new press in the race.
+            input.press(KeyCode::KeyX, false, 16.);
+            let drive_route = |input: &mut DesktopInput, start: f64| {
+                input.press(KeyCode::ArrowUp, false, start + 3008.);
+                input.press(KeyCode::ArrowRight, false, start + 5536.);
+                input.release(KeyCode::ArrowRight, start + 5632.);
+            };
+            drive_route(&mut input, 0.);
+            input.press(KeyCode::KeyX, true, 4200.);
+            let finish = run.drive(&mut input, 12000., &mut ticks)?.unwrap();
+            assert!(
+                finish.finish_ms.is_some(),
+                "{version}: {:?}",
+                run.session.verdict()
+            );
+            assert!(!run.session.verdict().unwrap().passed);
+            assert_eq!(run.session.inventory(), Some(("timeBomb", 1)));
+            input.release(KeyCode::KeyX, 12000.);
+            input.release(KeyCode::ArrowUp, 12000.);
+            run.retry(12000.)?;
+            assert!(run.change(16000.));
+            run.drive(&mut input, 24000., &mut ticks)?;
+            let timeout = run.session.verdict().unwrap();
+            assert!(!timeout.passed && timeout.elapsed_ms > 6000);
+            assert_eq!(run.session.inventory(), Some(("magnet", 0)));
+            assert!(run
+                .session
+                .progress()
+                .completion_ms(run.session.course())
+                .is_none());
+            run.retry(24000.)?;
+            assert_eq!(run.session.inventory(), Some(("timeBomb", 1)));
+            drive_route(&mut input, 24000.);
+            assert!(run.change(28000.));
+            run.drive(&mut input, 28000., &mut ticks)?;
+            assert_eq!(run.session.inventory(), Some(("magnet", 0)));
+            assert!(run.change(28016.));
+            let finish = run.drive(&mut input, 36000., &mut ticks)?.unwrap();
+            assert!(finish.finish_ms.is_some());
+            let result = run.session.verdict().unwrap();
+            assert!(result.passed && result.elapsed_ms <= 6000);
+            assert_eq!(run.session.inventory(), Some(("magnet", 0)));
+            let progress = lessons::Progress::read(dir.path()).unwrap();
+            assert_eq!(
+                progress.completion_ms(run.session.course()),
+                Some(result.elapsed_ms)
+            );
+            eprintln!("P{version} timeout={timeout:?} retry={result:?}");
+        }
+        Ok(())
+    }
 }
