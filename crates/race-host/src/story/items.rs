@@ -461,6 +461,34 @@ fn story_p3563_pack() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_story_npc_schedule_keeps_players_pool_separate() -> Result<(), String> {
+    let path = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
+    let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
+    // Both packs spell Shield as Shild here. Only the player pool normalizes it.
+    let items = pack.story_mission("chapter_nymph:17:0")?.items.unwrap();
+    assert!(items.bank.rules.draws.names().any(|name| name == "shield"));
+    let ai = items.game.story_ai.unwrap();
+    assert_eq!(
+        ai.items().collect::<Vec<_>>(),
+        [
+            game::Item::Ufo,
+            game::Item::WaterFly,
+            game::Item::Rocket,
+            game::Item::WaterBomb
+        ]
+    );
+    // Omitted isAiItemFree defaults to true, even for a shorter player list.
+    let free = pack.story_mission("mecha_3:9:0")?.items.unwrap();
+    assert_eq!(free.game.story_ai, Some(game::StoryAi::new(4, true, "")));
+    assert!(!free.bank.rules.draws.names().any(|name| name == "mine"));
+    // A disabled schedule still selects the zero-capacity NPC path.
+    let disabled = pack.story_mission("chapter3:5:0")?.items.unwrap();
+    assert_eq!(disabled.game.story_ai.unwrap().items().count(), 0);
+    Ok(())
+}
+
 impl StoryItems {
     pub fn attack_step<E: RaceEngine>(
         &mut self,

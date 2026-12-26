@@ -112,6 +112,333 @@ fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
     Ok(())
 }
 
+struct ItemLevelEvidence {
+    mission: String,
+    difficulty: String,
+    ai_level: u32,
+    free: bool,
+    items: String,
+}
+
+fn item_level_evidence(c: &mut Client<'_>) -> Result<Vec<ItemLevelEvidence>, String> {
+    let base = crate::story::root(c);
+    let chapters = document(c, &format!("{base}/scenario.bml"))?;
+    let mut levels = Vec::new();
+    for chapter in rows(&chapters, "Chapter") {
+        let ch = token(required(chapter, "name")?)?;
+        let steps = document(c, &format!("{base}/{ch}/scenarioSteps.bml"))?;
+        for step in rows(&steps, "Step").filter(|s| matches!(attr(s, "type"), Some("34" | "35"))) {
+            let stage = token(required(step, "readyStage")?)?;
+            let doc = document(c, &format!("{base}/{ch}/{stage}/aiKart.bml"))?;
+            let id = required(step, "id")?;
+            for mode in rows(&doc, "AiKart") {
+                for level in rows(mode, "LevelContent") {
+                    let get = |key: &str| attr(level, key).or_else(|| attr(mode, key));
+                    if get("gameType") != Some("item") {
+                        continue;
+                    }
+                    let difficulty = required(level, "level")?.to_owned();
+                    let mission = format!("{ch}:{id}:{difficulty}");
+                    let ai_level = get("aiItemLevel")
+                        .unwrap_or("0")
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid aiItemLevel for {mission}"))?;
+                    let free = get("isAiItemFree")
+                        .unwrap_or("true")
+                        .parse::<bool>()
+                        .map_err(|_| format!("invalid isAiItemFree for {mission}"))?;
+                    levels.push(ItemLevelEvidence {
+                        mission,
+                        difficulty,
+                        ai_level,
+                        free,
+                        items: get("item").unwrap_or_default().to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(levels)
+}
+
+fn natural_grid_pickup(
+    client: &mut Client<'_>,
+    kart: u16,
+    teams: bool,
+    target: Item,
+) -> Result<(ItemState, [Racer; 3], RaceItems), String> {
+    let mut cars = field();
+    cars[0].distance = 100.;
+    let bank = RaceItems::field_for_kart(
+        client,
+        "village_R01",
+        kart,
+        3,
+        &[cars[0].pos],
+        teams,
+        Purpose::Grid,
+    )?;
+    let mut found = None;
+    for seed in 0..10_000 {
+        let mut state = ItemState::new(3, bank.rules.cubes.len(), seed);
+        state.tick(&bank.rules, &cars, 0, 0, 0, fixed_destination)?;
+        if state.cars[0].slot == Some(target) {
+            found = Some(state);
+            break;
+        }
+    }
+    let state = found
+        .ok_or_else(|| format!("no natural {target:?} pickup for kart {kart}, teams={teams}"))?;
+    Ok((state, cars, bank))
+}
+
+/// Verify the story item catalog against the authored pack tables. P3563 has
+/// 91 item rows, no cloud in any player list, and 59 free-pool AI rows
+/// (levels 1-4: 41/14/1/3). Only the four level 3/4 rows select DarkCloud2;
+/// the rest of the free rows select Cloud2. The NPC casts come from the real
+/// StoryAi free-pool draw, not from an injected slot.
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_story_item_evidence_matches_catalog() -> Result<(), String> {
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let levels = item_level_evidence(&mut client)?;
+    assert_eq!(levels.len(), 91);
+    let missions: BTreeSet<_> = levels.iter().map(|row| row.mission.as_str()).collect();
+    assert_eq!(missions.len(), 91);
+    assert_eq!(levels.iter().filter(|row| row.ai_level == 0).count(), 11);
+    for row in &levels {
+        assert_eq!(row.difficulty, "0", "{}", row.mission);
+        for token in row.items.split(';').filter(|s| !s.is_empty()) {
+            let name = canonical(token);
+            assert!(
+                !Item::parse(&name).is_some_and(|item| item.cloud()),
+                "P3563 {} player list contains cloud {token}",
+                row.mission
+            );
+        }
+    }
+    let mut free_levels = [0usize; 5];
+    let mut free_count = 0;
+    let mut dark = BTreeSet::new();
+    for row in &levels {
+        if row.free && row.ai_level > 0 {
+            assert!(row.ai_level <= 4, "{}", row.mission);
+            free_levels[row.ai_level as usize] += 1;
+            free_count += 1;
+            if row.ai_level > 2 {
+                dark.insert(row.mission.clone());
+            }
+        }
+    }
+    assert_eq!(free_count, 59);
+    assert_eq!(free_levels, [0, 41, 14, 1, 3]);
+    assert_eq!(
+        dark,
+        BTreeSet::from([
+            "extra1:19:0".to_owned(),
+            "extra1:20:0".to_owned(),
+            "mecha_2:9:0".to_owned(),
+            "mecha_3:9:0".to_owned(),
+        ])
+    );
+    for row in levels.iter().filter(|row| dark.contains(&row.mission)) {
+        let expected_level = if row.mission == "extra1:19:0" { 3 } else { 4 };
+        assert_eq!(row.ai_level, expected_level, "{}", row.mission);
+        assert_eq!(row.difficulty, "0", "{}", row.mission);
+    }
+
+    let (mut pack, _) = RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
+    let mut cloud_casts = 0;
+    for row in &levels {
+        let mut items = pack
+            .story_mission(&row.mission)
+            .map_err(|e| format!("P3563 {}: {e}", row.mission))?
+            .items
+            .unwrap();
+        assert!(
+            !items
+                .bank
+                .pool()
+                .iter()
+                .any(|name| Item::parse(name).is_some_and(|item| item.cloud())),
+            "P3563 {} loaded player pool contains cloud",
+            row.mission
+        );
+        let ai = items.game.story_ai.unwrap();
+        let cloud = ai.items().find(|item| item.cloud());
+        if row.ai_level == 0 {
+            assert!(ai.items().next().is_none(), "{}", row.mission);
+            assert!(cloud.is_none(), "{}", row.mission);
+            continue;
+        }
+        if row.free {
+            let expected = if row.ai_level > 2 { DarkCloud2 } else { Cloud2 };
+            assert_eq!(cloud, Some(expected), "{}", row.mission);
+            let rules = &mut items.bank.rules;
+            rules.cubes.fill([1e6; 3]);
+            let cars: Vec<_> = (0..rules.karts.len())
+                .map(|i| racer(i as u8, 100. * i as f64))
+                .collect();
+            items.game.rng = 19;
+            for now in [8, 3016] {
+                items
+                    .game
+                    .tick(rules, &cars, now, u64::from(now / 16), 0, fixed_destination)?;
+            }
+            assert!(
+                items.game.events.iter().any(|event| event.owner != 0
+                    && event.item == expected
+                    && event.outcome == Outcome::Cast),
+                "{}",
+                row.mission
+            );
+            cloud_casts += 1;
+        } else {
+            assert!(cloud.is_none(), "restricted {} exposes cloud", row.mission);
+        }
+        items.reset();
+        assert_eq!(items.game.story_ai, Some(ai), "{}", row.mission);
+    }
+    assert_eq!(cloud_casts, 59);
+    Ok(())
+}
+
+/// Real P3563 cloud sources. Grid draws and kart conversions naturally supply
+/// Cloud2, DarkCloud and DarkCloud2. Cloud, RainbowCloud and RainbowCloud2
+/// have no natural P3563 pick, conversion, reward or AI source; they remain
+/// explicitly injection-only in the inventory binding test.
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_grid_cloud_sources_cover_natural_states() -> Result<(), String> {
+    use Item::*;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for table in ["indi2", "team2"] {
+        let draws = draw::read(&mut client, table)?;
+        let mut clouds = BTreeSet::new();
+        for (tier, pool) in draws.tiers.iter().enumerate() {
+            for name in pool {
+                if let Some(item) = Item::parse(name) {
+                    if item.cloud() {
+                        assert_eq!(item, Cloud2, "{table} tier {tier}");
+                        assert_eq!(tier, 0, "{table} {item:?}");
+                        clouds.insert(item.name());
+                    }
+                }
+            }
+        }
+        assert_eq!(clouds, BTreeSet::from(["cloud2"]), "{table}");
+        assert_eq!(
+            draws.tiers[0]
+                .iter()
+                .filter(|name| name.as_str() == "cloud2")
+                .count(),
+            20,
+            "{table}"
+        );
+    }
+    let gear = bank(&mut client)?;
+    assert_eq!(
+        gear.rules
+            .bonuses
+            .get(&972)
+            .map(|bonus| bonus.convert("cloud2", 99)),
+        Some("darkCloud".to_owned())
+    );
+    assert_eq!(
+        gear.rules
+            .bonuses
+            .get(&1263)
+            .map(|bonus| bonus.convert("cloud2", 99)),
+        Some("darkCloud".to_owned())
+    );
+    assert_eq!(
+        gear.rules
+            .bonuses
+            .get(&28)
+            .map(|bonus| bonus.convert("cloud2", 99)),
+        Some("darkCloud2".to_owned())
+    );
+    assert_eq!(
+        gear.rules
+            .bonuses
+            .get(&1465)
+            .map(|bonus| bonus.convert("cloud2", 99)),
+        Some("darkCloud2".to_owned())
+    );
+    let baseline_kart = gear
+        .rules
+        .bonuses
+        .iter()
+        .find_map(|(&id, bonus)| (bonus.convert("cloud2", 99) == "cloud2").then_some(id))
+        .ok_or("no kart keeps cloud2 unchanged")?;
+    for bonus in gear.rules.bonuses.values() {
+        for (source, (target, chance)) in &bonus.transforms {
+            assert!(
+                !matches!(target.as_str(), "cloud" | "rainbowCloud" | "rainbowCloud2"),
+                "unexpected natural output {target} from {source} with {chance}"
+            );
+        }
+        for (label, table) in [("fired", &bonus.fired), ("firing", &bonus.firing)] {
+            for (source, (target, _)) in table {
+                assert!(
+                    !matches!(target.as_str(), "cloud" | "rainbowCloud" | "rainbowCloud2"),
+                    "unexpected natural {label} output {target} from {source}"
+                );
+            }
+        }
+        assert!(bonus
+            .opening
+            .iter()
+            .all(|item| !matches!(item, Cloud | RainbowCloud | RainbowCloud2)));
+    }
+    for (kart, teams, expected) in [
+        (baseline_kart, false, Cloud2),
+        (baseline_kart, true, Cloud2),
+        (972, false, DarkCloud),
+        (1263, true, DarkCloud),
+        (28, false, DarkCloud2),
+        (1465, true, DarkCloud2),
+    ] {
+        let (mut state, cars, bank) = natural_grid_pickup(&mut client, kart, teams, expected)?;
+        assert_eq!(state.cars[0].slot, Some(expected), "{kart} {teams}");
+        let def = &bank.rules.defs[expected.name()];
+        assert_eq!(def.use_ms, 666, "{expected:?}");
+        assert_eq!(def.life("disappear"), 666, "{expected:?}");
+        assert_eq!(
+            def.life("set"),
+            if expected.cloud_profile().is_some() {
+                10_000
+            } else {
+                30_000
+            },
+            "{expected:?}"
+        );
+        let mut cars = cars;
+        cars[0].pressed = true;
+        state.tick(&bank.rules, &cars, 16, 1, 0, fixed_destination)?;
+        assert_eq!(state.cars[0].slot, None, "{expected:?}");
+        assert!(
+            state.events.iter().any(|event| event.owner == 0
+                && event.item == expected
+                && event.outcome == Outcome::Cast),
+            "{expected:?}"
+        );
+        cars[0].pressed = false;
+        state.tick(&bank.rules, &cars, 32, 2, 0, fixed_destination)?;
+        assert!(
+            !state
+                .events
+                .iter()
+                .any(|event| event.owner == 0 && event.item == expected),
+            "{expected:?}"
+        );
+    }
+    Ok(())
+}
+
 // Validate all three authored references, including optional equipment and
 // defense stages that a clean hit cannot reach. A successful launch alone
 // cannot prove that its impact or the opponent's attachment is wired.
@@ -253,6 +580,8 @@ fn all_item_stages() -> Result<(), String> {
                 .any(|c| c.item == Item::Ufo && c.target == 1));
             cars[0].pressed = false;
         }
+        // Injection-only state/model probe; natural P3563 cloud and rocket
+        // acquisition states are covered by the dedicated tests above.
         game.cars[1].slot = Some(item);
         if matches!(item, Item::Siren | Item::SirenShield) {
             cars[0] = racer(0, -2.);
@@ -3503,8 +3832,16 @@ impl game::ItemCourse for InventoryCourse {
     }
 }
 
-/// Exercise the inventory and authored variants independently of pool weights.
-/// In particular, the two generations of clouds have distinct contact effects.
+/// Injected inventory-only coverage: each ready slot is assigned directly,
+/// the course uses a fixed landing point, kart conversions are disabled and
+/// only two ticks are run. This checks one-press consumption and authored
+/// variant binding; it is not evidence of natural drop reachability.
+///
+/// Real P3563 cloud sources are checked separately by
+/// `p3563_story_item_evidence_matches_catalog` and
+/// `p3563_grid_cloud_sources_cover_natural_states`. Cloud, RainbowCloud and
+/// RainbowCloud2 have no natural P3563 source and remain marked as
+/// injection-only here.
 #[test]
 #[ignore = "requires OPENKART_P3563_DATA"]
 fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<(), String> {
@@ -3588,6 +3925,7 @@ fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<
                 } else {
                     ItemState::new(3, bank.rules.cubes.len(), 42)
                 };
+                // Injection only; natural drop tests live in the P3563 tests above.
                 state.cars[1].slot = Some(item);
                 let mut cars = field();
                 for car in &mut cars {
@@ -3629,6 +3967,260 @@ fn pack_inventory_consumes_one_press_and_binds_the_selected_variant() -> Result<
                     "{name}"
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut load = |purpose| -> Result<_, String> {
+            let mut bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1; 3],
+                &[[0.; 3]],
+                teams,
+                purpose,
+            )?;
+            bank.load_all_gear(&mut client)?;
+            Ok(bank)
+        };
+        let grid = load(Purpose::Grid)?;
+        let story = load(Purpose::Story)?;
+        assert!(grid.media.models.is_empty() && grid.media.sounds.is_empty());
+        assert!(!story.media.models.is_empty() && !story.media.sounds.is_empty());
+        let expected = rules_fingerprint(&grid.rules, &grid.motion)?;
+        let actual = rules_fingerprint(&story.rules, &story.motion)?;
+        assert!(expected == actual, "P3563 teams={teams}");
+        #[cfg(feature = "desktop")]
+        {
+            let display = load(Purpose::Display)?;
+            assert!(display.motion.0.is_empty());
+            assert!(!display.media.models.is_empty() && !display.media.sounds.is_empty());
+            assert!(expected == rules_fingerprint(&display.rules, &grid.motion)?);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_rocket_pair_never_grants_resistance() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut cars = [racer(0, 20.), racer(1, 0.)];
+        if teams {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+        }
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![85, 85],
+            &[cars[1].pos],
+            teams,
+            Purpose::Grid,
+        )?;
+        let rules = &mut bank.rules;
+        assert_eq!(rules.bonuses[&85].chance.get("useTwoRocket"), Some(&100));
+        assert!(!rules.bonuses[&85].chance.contains_key("rocket"));
+        let original = rules_fingerprint(rules, &bank.motion)?;
+        let chance = &mut rules.bonuses.get_mut(&85).unwrap().chance;
+        chance.insert("rocket".into(), 100);
+        assert_ne!(original, rules_fingerprint(rules, &bank.motion)?);
+        rules.bonuses.get_mut(&85).unwrap().chance.remove("rocket");
+
+        let mut found = None;
+        for seed in 0..100_000 {
+            let mut game = ItemState::new(2, bank.rules.cubes.len(), seed);
+            game.tick_on_course(
+                &bank.rules,
+                &cars,
+                0,
+                0,
+                0,
+                &mut game::test_fixtures::NoCourse,
+            )?;
+            if game.cars[1].slot == Some(Item::Rocket) {
+                found = Some(game);
+                break;
+            }
+        }
+        let mut game = found.ok_or_else(|| format!("no natural rocket pickup teams={teams}"))?;
+        // Ordinary rooms wait 500 ms after pickup before the front slot is usable.
+        for step in 1..=32u64 {
+            game.tick_on_course(
+                &bank.rules,
+                &cars,
+                (step * 16) as u32,
+                step,
+                0,
+                &mut game::test_fixtures::NoCourse,
+            )?;
+        }
+        cars[1].pressed = true;
+        game.tick_on_course(
+            &bank.rules,
+            &cars,
+            33 * 16,
+            33,
+            0,
+            &mut game::test_fixtures::NoCourse,
+        )?;
+        assert_eq!(game.casts.len(), 1, "P3563 teams={teams}");
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|event| event.outcome == Outcome::Miss)
+                .count(),
+            1,
+            "P3563 teams={teams}"
+        );
+        cars[1].pressed = false;
+        let mut hit = false;
+        for step in 34..=400u64 {
+            game.tick_on_course(
+                &bank.rules,
+                &cars,
+                (step * 16) as u32,
+                step,
+                0,
+                &mut game::test_fixtures::NoCourse,
+            )?;
+            if game.events.iter().any(|event| {
+                event.item == Item::Rocket && event.target == 0 && event.outcome == Outcome::Hit
+            }) {
+                hit = true;
+                break;
+            }
+        }
+        assert!(hit, "P3563 teams={teams}: {:?}", game.events);
+    }
+    Ok(())
+}
+
+fn p3563_check_emp_window(
+    state: &ItemState,
+    rules: &ItemRules,
+    cars: &[Racer],
+    owner: usize,
+    pressed_at: u32,
+    cleared: bool,
+) -> Result<(), String> {
+    let mut probe = state.clone();
+    for elapsed in [0, 499, 500, 1499, 1500] {
+        let now = pressed_at + elapsed;
+        if elapsed != 0 {
+            probe.tick(rules, cars, now, u64::from(now / 16), 0, fixed_destination)?;
+        }
+        let view = probe.presentation();
+        let stages: Vec<_> = view
+            .active
+            .iter()
+            .filter(|cast| cast.item == Item::Emp)
+            .map(|cast| {
+                (
+                    cast.phase.as_str(),
+                    cast.owner,
+                    cast.target,
+                    cast.at,
+                    cast.until,
+                )
+            })
+            .collect();
+        let mut expected = vec![];
+        if elapsed < 500 {
+            expected.push(("use", owner, owner, pressed_at, pressed_at + 500));
+        }
+        if cleared && elapsed < 1500 {
+            expected.push(("hit", owner, owner, pressed_at, pressed_at + 1500));
+        }
+        assert_eq!(stages, expected, "EMP at {now} ms");
+    }
+    Ok(())
+}
+
+/// P3563 branch of the cross-pack EMP/area-UFO state check. In P3563 areaUfo
+/// and emp are absent from ordinary draw tables, so this explicitly loads and
+/// assigns them to check state clocks and defenses. It is not a natural drop
+/// claim.
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_ordinary_and_area_emp() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![1; 3],
+            &[[1000.; 3]],
+            teams,
+            Purpose::Grid,
+        )?;
+        bank.load_items(
+            &mut client,
+            vec!["areaUfo".into(), "ufo".into(), "emp".into()],
+        )?;
+        for step in [1, 63, 95, 96] {
+            let mut cars = field();
+            if teams {
+                cars[0].team = Some(1);
+                cars[1].team = Some(1);
+                cars[2].team = Some(2);
+            }
+            let mut state = ItemState::new(3, 1, 42);
+            state.cars[0].slot = Some(Item::Ufo);
+            state.cars[1].slot = Some(Item::AreaUfo);
+            state.cars[2].slot = Some(Item::Emp);
+            for tick in 1..=129 {
+                cars[0].pressed = tick == 1;
+                cars[1].pressed = tick == 1;
+                cars[2].pressed = tick == step;
+                state.tick(
+                    &bank.rules,
+                    &cars,
+                    tick * 16,
+                    tick.into(),
+                    0,
+                    fixed_destination,
+                )?;
+                if tick < step {
+                    assert!(state
+                        .casts
+                        .iter()
+                        .any(|cast| cast.item == Item::Ufo && cast.hit == (tick >= 95)));
+                } else {
+                    assert!(!state.casts.iter().any(|cast| cast.item == Item::Ufo));
+                }
+                if tick == step {
+                    cars.iter_mut().for_each(|car| car.pressed = false);
+                    p3563_check_emp_window(&state, &bank.rules, &cars, 2, tick * 16, true)?;
+                }
+                if tick == 95 {
+                    assert_eq!(
+                        state
+                            .events
+                            .iter()
+                            .any(|event| event.item == Item::Ufo && event.outcome == Outcome::Hit),
+                        step == 96
+                    );
+                }
+            }
+            assert!(!state.casts.iter().any(|cast| cast.item == Item::Ufo));
+            assert!(state
+                .casts
+                .iter()
+                .any(|cast| cast.item == Item::AreaUfo && cast.target == 2 && cast.phase == "hit"));
+            assert!(state.casts.iter().any(|cast| cast.item == Item::AreaUfo
+                && cast.target == 0
+                && cast.phase == "area"));
         }
     }
     Ok(())

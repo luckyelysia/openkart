@@ -3,11 +3,143 @@
 import argparse
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Cross-pack tests are only part of a complete run with every original pack.
+# Each entry lists the test path, the versions that stay unrun in single-pack
+# mode, and the P3563-only test that preserves its P3563 branch.
+CROSS_PACK = [
+    (
+        "story::items::story_item_identity_does_not_require_an_engine_grade",
+        ("P872", "P1141", "P1243", "P1616"),
+        None,
+    ),
+    (
+        "story::items::stage_tests::story_npc_schedule_keeps_the_players_pool_separate_in_both_packs",
+        ("P872",),
+        "p3563_story_npc_schedule_keeps_players_pool_separate",
+    ),
+    (
+        "item_media::sweep::emp::concurrent_pickups_ignore_seat_order",
+        ("P1141", "P1616"),
+        None,
+    ),
+    (
+        "item_media::sweep::emp::emp_distinguishes_ordinary_and_area_drag",
+        ("P1243",),
+        "p3563_ordinary_and_area_emp",
+    ),
+    (
+        "item_media::sweep::magnet_rewards_can_strike_during_launch::p2626",
+        ("P2626",),
+        None,
+    ),
+    (
+        "item_media::sweep::area_ufo_uses_the_rank_pool_and_the_recipients_bonus",
+        ("P872", "P1141", "P1243", "P1616", "P2626"),
+        None,
+    ),
+    (
+        "item_media::sweep::optional_media_preserves_definitions_and_hit_motion",
+        ("P872",),
+        "p3563_optional_media_preserves_definitions_and_hit_motion",
+    ),
+    (
+        "item_media::sweep::rocket_pair_never_grants_resistance_in_either_pack",
+        ("P872",),
+        "p3563_rocket_pair_never_grants_resistance",
+    ),
+    (
+        "item_media::sweep::story_npc_schedule_loads_all_item_missions",
+        ("P872",),
+        "p3563_story_item_evidence_matches_catalog",
+    ),
+]
+
+REQUIRED_P3563 = [
+    "item_media::sweep::all_item_stages",
+    "item_media::sweep::p3563_story_item_evidence_matches_catalog",
+    "item_media::sweep::p3563_grid_cloud_sources_cover_natural_states",
+    "item_media::sweep::p3563_optional_media_preserves_definitions_and_hit_motion",
+    "item_media::sweep::p3563_rocket_pair_never_grants_resistance",
+    "item_media::sweep::p3563_ordinary_and_area_emp",
+    "item_media::sweep::pack_inventory_consumes_one_press_and_binds_the_selected_variant",
+    "story::items::p3563_story_npc_schedule_keeps_players_pool_separate",
+    "story::items::stage_tests::p3563_stage_items",
+    "story::items::story_p3563_pack",
+    "world_session::m1_world::grid_item_motion_escape_and_rewind",
+    "world_session::m1_world::shared_grid_equipment_uses_the_selected_rider_for_every_slot",
+]
+
+REQUIRED_CROSS_PACK = [
+    item[0] for item in CROSS_PACK
+]
+
+REQUIRED_FULL_EXTRA = [
+    "world::scene::classic_camera_tests::item_scene_sweep::item_scene_sweep",
+    "world::scene::view_prepare::tests::desktop_item_playback_uses_the_simulation_epoch_and_leaves_world_sources_alone",
+]
+
+SUMMARY = re.compile(
+    r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;",
+    re.M,
+)
+TEST_LINE = re.compile(r"^test (\S+) \.\.\. (.*)$")
+
+
+def preflight_pack(version, path, source):
+    resolved = Path(path).resolve()
+    if not resolved.is_dir() or not (resolved / "aaa.pk").is_file():
+        raise SystemExit(
+            f"error: {source} must point to a Data directory containing aaa.pk; "
+            f"missing: {resolved / 'aaa.pk'}"
+        )
+    return resolved
+
+
+def parse_test_output(text):
+    cases = {}
+    pending = None
+    for raw in text.splitlines():
+        line = raw.rstrip("\r")
+        match = TEST_LINE.match(line)
+        if match:
+            name, rest = match.groups()
+            if rest in ("ok", "FAILED", "ignored"):
+                cases[name] = rest
+                pending = None
+            else:
+                pending = name
+            continue
+        if pending is not None:
+            if line.strip() in ("ok", "FAILED", "ignored"):
+                cases[pending] = line.strip()
+                pending = None
+            elif line.startswith("test "):
+                pending = None
+    summaries = SUMMARY.findall(text)
+    if not summaries:
+        raise RuntimeError("cargo test produced no test result summary")
+    passed = sum(int(match[1]) for match in summaries)
+    failed = sum(int(match[2]) for match in summaries)
+    ignored = sum(int(match[3]) for match in summaries)
+    actual = (
+        sum(status == "ok" for status in cases.values()),
+        sum(status == "FAILED" for status in cases.values()),
+        sum(status == "ignored" for status in cases.values()),
+    )
+    if (passed, failed, ignored) != actual:
+        raise RuntimeError(
+            "test result summary does not match named tests: "
+            f"summary={(passed, failed, ignored)} names={actual}"
+        )
+    return cases, passed, failed, ignored
 
 
 def main():
@@ -18,7 +150,7 @@ def main():
     parser.add_argument(
         "--full",
         action="store_true",
-        help="also run the model archive, network and race replay checks",
+        help="run all six packs plus the model archive, network and race replay checks",
     )
     parser.add_argument(
         "--drive",
@@ -29,41 +161,115 @@ def main():
     data = args.data.resolve(strict=True)
     if not (data / "aaa.pk").is_file():
         parser.error("expected a Data directory containing aaa.pk")
+    env = dict(
+        os.environ,
+        OPENKART_P3563_DATA=str(data),
+        OPENKART_TEST_P3563_DATA=str(data),
+    )
+    if args.full:
+        for version in (872, 1141, 1243, 1616, 2626):
+            key = f"OPENKART_TEST_P{version}_DATA"
+            if not env.get(key):
+                raise SystemExit(
+                    f"error: --full requires {key} pointing at the P{version} "
+                    "Data directory containing aaa.pk"
+                )
+            env[key] = str(preflight_pack(version, env[key], key))
+    else:
+        # Single-pack mode must not leak old pack locations into the run.
+        for version in (872, 1141, 1243, 1616, 2626):
+            env.pop(f"OPENKART_TEST_P{version}_DATA", None)
+            env.pop(f"OPENKART_P{version}_DATA", None)
+
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target) as temp:
+    with tempfile.TemporaryDirectory(prefix="openkart-item-mode-", dir="/tmp") as temp:
         report = Path(temp) / "item-report.json"
-        env = dict(
-            os.environ,
-            OPENKART_P3563_DATA=str(data),
-            OPENKART_TEST_P3563_DATA=str(data),
+        env.update(
             OPENKART_GHOST_DIR=temp,
             OPENKART_ITEM_REPORT=str(report),
         )
 
-        def run(package, *filters):
-            subprocess.run(
-                [
-                    "cargo",
-                    "test",
-                    "--locked",
-                    "-p",
-                    package,
-                    "--features",
-                    "openkart-race-host/desktop"
-                    if package == "openkart-direct"
-                    else "desktop",
-                    "--lib",
-                    "--",
-                    *filters,
-                    "--include-ignored",
-                    *([] if package == "openkart-direct" else ["--nocapture"]),
-                    "--test-threads=1",
-                ],
+        failures = []
+        all_cases = {}
+        totals = [0, 0, 0]
+
+        def run(package, *filters, skips=()):
+            command = [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                package,
+                "--features",
+                "openkart-race-host/desktop"
+                if package == "openkart-direct"
+                else "desktop",
+                "--lib",
+                "--",
+                *filters,
+            ]
+            for skip in skips:
+                command.extend(["--skip", skip])
+            command.extend(["--include-ignored"])
+            if package != "openkart-direct":
+                command.append("--nocapture")
+            command.append("--test-threads=1")
+            print("+", " ".join(command), flush=True)
+            process = subprocess.Popen(
+                command,
                 cwd=ROOT,
                 env=env,
-                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
             )
+            lines = []
+            assert process.stdout is not None
+            for line in process.stdout:
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                lines.append(line)
+            code = process.wait()
+            text = "".join(lines)
+            cases, passed, failed, ignored = parse_test_output(text)
+            all_cases.update(cases)
+            totals[0] += passed
+            totals[1] += failed
+            totals[2] += ignored
+            ran = passed + failed + ignored
+            print(
+                f"{package}: {passed} passed, {failed} failed, "
+                f"{ignored} ignored, {ran} ran (cargo exit {code})",
+                flush=True,
+            )
+            if ran == 0:
+                raise RuntimeError(
+                    f"{package}: selected filters ran zero tests: {filters}"
+                )
+            if ignored:
+                raise RuntimeError(
+                    f"{package}: {ignored} selected test(s) stayed ignored"
+                )
+            if code != 0 or failed:
+                failures.append(
+                    (
+                        package,
+                        [name for name, status in cases.items() if status == "FAILED"],
+                    )
+                )
+
+        if not args.full:
+            print(
+                "P3563 single-pack scope; unrun cross-pack cases and versions:",
+                flush=True,
+            )
+            for name, versions, covered in CROSS_PACK:
+                detail = f"requires {', '.join(versions)}"
+                if covered:
+                    detail += f"; P3563 branch covered by {covered}"
+                print(f"  skipped {name} ({detail})", flush=True)
 
         run(
             "openkart-race-host",
@@ -75,6 +281,7 @@ def main():
             "host::world::reticle::",
             "hud::ui::scanner::",
             *(["m4c_"] if args.full else []),
+            skips=() if args.full else tuple(item[0] for item in CROSS_PACK),
         )
         if args.full:
             run("openkart-race-engine", "item_scene_sweep", "desktop_item_playback")
@@ -86,9 +293,23 @@ def main():
                 "m7_m6_faults",
                 "native_client_and_automatic_driver_agree",
             )
+        required = list(REQUIRED_P3563)
+        if args.full:
+            required.extend(REQUIRED_CROSS_PACK)
+            required.extend(REQUIRED_FULL_EXTRA)
+        missing_names = [name for name in required if name not in all_cases]
+        if missing_names:
+            raise RuntimeError(
+                "required tests did not run or were skipped: "
+                + ", ".join(missing_names)
+            )
 
-        result = json.loads(report.read_text())
-        if args.drive:
+        result = None
+        if report.is_file():
+            result = json.loads(report.read_text())
+        elif not failures:
+            raise RuntimeError(f"missing item report {report}")
+        if result is not None and args.drive:
             race = subprocess.run(
                 [
                     "cargo",
@@ -142,12 +363,24 @@ def main():
             print(
                 f"{len(rows) - len(missing)}/{len(rows)} story item races loaded and driven"
             )
-        output = target / report.name
-        report.replace(output)
-        print(
-            f"{result['levels']} mission configurations, {len(result['items'])} items, "
-            f"{result['authoredModelColumns']} model references. Report saved to {output}"
+        if result is not None:
+            output = target / report.name
+            (target / report.name).write_bytes(report.read_bytes())
+            print(
+                f"{result['levels']} mission configurations, {len(result['items'])} items, "
+                f"{result['authoredModelColumns']} model references. Report saved to {output}"
+            )
+        summary = (
+            f"{totals[0]}/{totals[0] + totals[1]} tests passed; "
+            f"{totals[1]} failed, {totals[2]} ignored"
         )
+        print(summary)
+        if failures:
+            details = "; ".join(
+                f"{package}: {', '.join(names) if names else 'see output'}"
+                for package, names in failures
+            )
+            raise SystemExit(f"error: failing test runs: {details} ({summary})")
 
 
 if __name__ == "__main__":
