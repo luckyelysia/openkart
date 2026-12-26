@@ -7,6 +7,7 @@ mod area_effects;
 mod automatic;
 mod defense;
 mod inventory;
+mod lightning;
 mod projectiles;
 mod protection;
 mod rockets;

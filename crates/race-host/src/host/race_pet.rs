@@ -407,6 +407,24 @@ fn flying_hit_only_switches_the_affected_rider() {
         "at":100,"until":1600,"from":[0,0,0]
     }))
     .unwrap();
+    for item in [
+        Mine,
+        DuckMine,
+        EggMine,
+        GoldEggMine,
+        SpringMine,
+        CogWheelMine,
+        WaterMine,
+    ] {
+        row.item = item;
+        for phase in [
+            "use", "set", "explode", "eat", "eatBonus", "guard", "special", "escape", "hit",
+        ] {
+            row.phase = phase.into();
+            assert_eq!(flying_hit(&row, 0), phase == "hit", "{item:?} {phase}");
+            assert!(!flying_hit(&row, 1));
+        }
+    }
     for (item, phase, want) in [
         (Rocket, "use", false),
         (Rocket, "hit", true),

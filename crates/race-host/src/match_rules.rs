@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 
 /// Map mine rearming and landing recovery deadlines.
 pub const PHYSICS_REVISION: u16 = 5;
-pub const CONTACT_REVISION: u16 = 2;
+/// Revision 3 clears the nonclassic drift tail even on separating overlaps.
+pub const CONTACT_REVISION: u16 = 3;
 /// Ranked automatic attacks, held locks and immediate team effects.
 pub const ITEM_REVISION: u16 = 44;
 /// Revision 2 separates team item victories from the speed points table.
