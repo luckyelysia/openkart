@@ -227,6 +227,7 @@ impl StoryFleet {
 pub(crate) struct NpcAppearance {
     pub uniform: Option<std::num::NonZeroU16>,
     pub mini: bool,
+    pub balloon: Option<std::num::NonZeroU16>,
 }
 
 #[cfg(feature = "desktop")]
@@ -243,6 +244,7 @@ fn npc_appearances(
     rows(level, "AiKart")
         .map(|seat| NpcAppearance {
             mini,
+            balloon: attr(seat, "balloonId").and_then(|s| s.parse().ok()),
             uniform: attr(seat, "uniformId").and_then(|s| s.parse().ok()),
         })
         .collect()
@@ -1153,8 +1155,8 @@ mod tests {
         ]});
         let level = json!({"children":[
             {"name":"AiKart","attributes":[{"name":"uniformId","value":"12"}]},
-            {"name":"AiKart","attributes":[{"name":"uniformId","value":"0"}]},
-            {"name":"AiKart"},
+            {"name":"AiKart","attributes":[{"name":"uniformId","value":"0"},{"name":"balloonId","value":"0"}]},
+            {"name":"AiKart","attributes":[{"name":"balloonId","value":"31"}]},
             {"name":"Other","attributes":[{"name":"uniformId","value":"42"}]},
             {"name":"AiKart","attributes":[{"name":"uniformId","value":"12"}]}
         ]});
@@ -1165,6 +1167,13 @@ mod tests {
                 .map(|a| a.uniform.map(u16::from))
                 .collect::<Vec<_>>(),
             [Some(12), None, None, Some(12)]
+        );
+        assert_eq!(
+            selected
+                .iter()
+                .map(|a| a.balloon.map(u16::from))
+                .collect::<Vec<_>>(),
+            [None, None, Some(31), None]
         );
         assert!(selected.iter().all(|a| a.mini));
         assert!(

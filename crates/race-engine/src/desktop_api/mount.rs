@@ -1,8 +1,8 @@
 pub struct GridOpponent<'a> {
-    pub animation: (
+    pub animation: Option<(
         &'a crate::race_vehicle::KartAnimationPlan,
         &'a [resources::ResourceAsset],
-    ),
+    )>,
     pub linked: Option<DriverLinkedCharacter<'a>>,
     pub kart: &'a resources::ResourceAsset,
     pub character: &'a resources::ResourceAsset,
@@ -625,6 +625,7 @@ impl BevyRenderer {
             decorations,
             None,
             &[],
+            &[],
         )
         .map(|(actor, nodes, root, _)| (actor, nodes, root))
     }
@@ -651,6 +652,7 @@ impl BevyRenderer {
         decorations: &[DriverDecoration],
         rivals: Option<(usize, &DriverActorOptions, &[DriverDecoration])>,
         custom: &[GridOpponent<'_>],
+        story: &[GridOpponent<'_>],
     ) -> Result<
         (
             u32,
@@ -662,6 +664,14 @@ impl BevyRenderer {
     > {
         if custom.len() > 7 || rivals.is_some_and(|(count, _, _)| count > 7 || !custom.is_empty()) {
             return Err(RuntimeError::message("Too many equipped race opponents"));
+        }
+        // Scripted actors have their own presentation budget, independent of live peers.
+        if !story.is_empty()
+            && (rivals.is_some()
+                || !custom.is_empty()
+                || story.len() >= crate::actor_model::MAX_VIEW_ACTORS)
+        {
+            return Err(RuntimeError::message("Invalid scripted driver grid"));
         }
         let driver = self.prepare_driver(
             view,
@@ -718,7 +728,7 @@ impl BevyRenderer {
                 opponents.push((peer, ground));
             }
         }
-        for row in custom {
+        for row in custom.iter().chain(story) {
             let clips = row.clips.iter().collect::<Vec<_>>();
             let peer = self.prepare_driver(
                 view,
@@ -728,7 +738,7 @@ impl BevyRenderer {
                 row.motions,
                 row.textures,
                 row.options,
-                Some(row.animation),
+                row.animation,
                 row.pets.as_ref(),
                 row.flying.as_ref(),
                 row.linked.as_ref(),

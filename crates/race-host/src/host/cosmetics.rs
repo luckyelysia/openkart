@@ -440,6 +440,33 @@ fn balloon_localized_motion() {
 
 use crate::item_tables::Rider;
 
+/// A story balloon is a scene decoration only. Never equip the item on a rider.
+#[cfg(feature = "desktop")]
+pub(super) fn story_balloon(
+    client: &mut Client<'_>,
+    id: std::num::NonZeroU16,
+) -> Result<RiderDecoration, String> {
+    let catalog = equipment_catalog(client)?;
+    let item = catalog.select(EquipmentSlot::Balloon, &EquipmentItem::Id(id.get()), 0., "")?;
+    let name = item
+        .internal
+        .as_deref()
+        .filter(|s| decoration_name(s))
+        .ok_or("missing story balloon name")?;
+    let mut path = None;
+    for root in ["stuff2_", "stuff"] {
+        let candidate = format!("{root}/balloon/{name}/balloon.1s");
+        if client.find_exact(&candidate)?.is_some() && path.replace(candidate).is_some() {
+            return Err(format!("ambiguous story balloon {id}"));
+        }
+    }
+    Ok(RiderDecoration {
+        slot: openkart_race_engine::DriverDecorationSlot::Balloon,
+        paths: vec![path.ok_or_else(|| format!("missing story balloon {id}"))?],
+        balloon_motion: Some(balloon_parameters(|k| item.row.attr(k))?),
+    })
+}
+
 #[cfg(feature = "desktop")]
 pub(crate) fn resolve_decorations(
     client: &mut Client<'_>,

@@ -191,7 +191,7 @@ impl RoomActor {
     ) -> openkart_race_engine::GridOpponent<'a> {
         let [body, suit, face] = self.appearance.textures;
         openkart_race_engine::GridOpponent {
-            animation: (&self.animation, &self.kart_clips),
+            animation: Some((&self.animation, &self.kart_clips)),
             linked: self.linked.as_ref().map(|a| a.binding(clips)),
             kart: &self.kart,
             character: &self.character,
@@ -1996,50 +1996,57 @@ impl WorldScene {
             .iter()
             .map(|p| p.linked.iter().flat_map(|a| a.clips.iter()).collect())
             .collect();
-        let (driver_actor, nodes, driving_root, equipped_peers) = uploader
-            .renderer
-            .map_equipped_race_grid(
-                view,
-                &kart,
-                &character,
-                &clip_refs,
-                &motions,
-                [toon, kart_tex, suit_tex, face_tex],
-                &player_options,
-                Some((&effects.animation, &kart_clips)),
-                pet.as_ref()
-                    .map(super::race_pet::OrdinaryPetAssets::models)
-                    .as_ref(),
-                flying
-                    .as_ref()
-                    .map(super::race_pet::FlyingPetAssets::models)
-                    .as_ref(),
-                linked_actor.as_ref(),
-                &decorations,
-                peer_equipment,
-                &custom
-                    .iter()
-                    .zip(&peer_clips)
-                    .map(|(p, c)| p.binding(toon, c))
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(msg)?;
+        let mount_grid =
+            |uploader: &mut TextureUploader<'_, '_>,
+             scripted: &[openkart_race_engine::GridOpponent<'_>]| {
+                let mounted = uploader
+                    .renderer
+                    .map_equipped_race_grid(
+                        view,
+                        &kart,
+                        &character,
+                        &clip_refs,
+                        &motions,
+                        [toon, kart_tex, suit_tex, face_tex],
+                        &player_options,
+                        Some((&effects.animation, &kart_clips)),
+                        pet.as_ref()
+                            .map(super::race_pet::OrdinaryPetAssets::models)
+                            .as_ref(),
+                        flying
+                            .as_ref()
+                            .map(super::race_pet::FlyingPetAssets::models)
+                            .as_ref(),
+                        linked_actor.as_ref(),
+                        &decorations,
+                        peer_equipment,
+                        &custom
+                            .iter()
+                            .zip(&peer_clips)
+                            .map(|(p, c)| p.binding(toon, c))
+                            .collect::<Vec<_>>(),
+                        scripted,
+                    )
+                    .map_err(msg)?;
 
-        uploader
-            .renderer
-            .start_race_decorations(view, false)
-            .map_err(msg)?;
-        uploader
-            .renderer
-            .map_race_event_bank(track_event_bank, driving_root)
-            .map_err(msg)?;
+                uploader
+                    .renderer
+                    .start_race_decorations(view, false)
+                    .map_err(msg)?;
+                uploader
+                    .renderer
+                    .map_race_event_bank(track_event_bank, mounted.2)
+                    .map_err(msg)?;
 
+                Ok::<_, String>(mounted)
+            };
         let driver_name = &driver_names[primary_slot];
         let mut actor_names = Vec::new();
         let mut actor_colors = Vec::new();
         let mut world_ghost = Vec::new();
         let mut item_rivals = Vec::new();
-        let mut driving_mounts = vec![(driver_actor, driving_root)];
+        let mut driving_mounts;
+        let (driver_actor, nodes, driving_root, equipped_peers);
         if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
@@ -2071,12 +2078,11 @@ impl WorldScene {
                 }
             }
 
-            let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
-                                player: &Value,
-                                recorded: Option<&super::ghost::RecordMetadata>,
-                                story_uniform: Option<u16>,
-                                npc: crate::story::NpcAppearance,
-                                opaque: bool| {
+            let load_driver = |uploader: &mut TextureUploader<'_, '_>,
+                               player: &Value,
+                               recorded: Option<&super::ghost::RecordMetadata>,
+                               story_uniform: Option<u16>,
+                               npc: crate::story::NpcAppearance| {
                 let equipment = &player["equipment"];
                 let recorded = recorded.filter(|_| story_uniform.is_none());
                 let item = |field: &str| {
@@ -2197,6 +2203,63 @@ impl WorldScene {
                         driver_options,
                         &Value::Null,
                     )?;
+                    Ok::<_, String>((ghost_kart, ghost_character, actor, kart_paint))
+                })();
+                (appearance, kart_paint.map(|paint| paint.rank))
+            };
+            // Prepare decorated story vehicles before the first actor seals raw sources.
+            let decorated = story.filter(|m| m.npc_appearances.iter().any(|a| a.balloon.is_some()));
+            let mut models = Vec::new();
+            if let Some(mission) = decorated {
+                for (player, &npc) in mission.actors.iter().zip(&mission.npc_appearances) {
+                    let (driver, color) = load_driver(&mut uploader, player, None, None, npc);
+                    let driver = driver?;
+                    let balloon = npc
+                        .balloon
+                        .map(|id| super::cosmetics::story_balloon(uploader.client, id))
+                        .transpose()?;
+                    let decorations =
+                        uploader.driver_decorations(balloon.iter(), driver.3, &mut missing)?;
+                    models.push((driver, decorations));
+                    actor_colors.push(color);
+                }
+            }
+            let scripted = models
+                .iter()
+                .map(|((vehicle, rider, actor, _), decorations)| {
+                    let [body, suit, face] = actor.textures;
+                    openkart_race_engine::GridOpponent {
+                        animation: None,
+                        linked: None,
+                        kart: vehicle.as_ref().unwrap_or(&kart),
+                        character: rider.as_ref().unwrap_or(&character),
+                        clips: &actor.clips,
+                        motions: &actor.motions,
+                        textures: [toon, body, suit, face],
+                        options: &actor.options,
+                        pets: None,
+                        flying: None,
+                        decorations,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut grid;
+            (driver_actor, nodes, driving_root, grid) = mount_grid(&mut uploader, &scripted)?;
+            let scripted_actors = if decorated.is_some() {
+                std::mem::take(&mut grid)
+            } else {
+                Vec::new()
+            };
+            equipped_peers = grid;
+            driving_mounts = vec![(driver_actor, driving_root)];
+            let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
+                                player: &Value,
+                                recorded: Option<&super::ghost::RecordMetadata>,
+                                story_uniform: Option<u16>,
+                                npc: crate::story::NpcAppearance,
+                                opaque: bool| {
+                let (driver, color) = load_driver(uploader, player, recorded, story_uniform, npc);
+                let appearance = driver.and_then(|(ghost_kart, ghost_character, actor, _)| {
                     let refs: Vec<_> = actor.clips.iter().collect();
                     let [body, suit, face] = actor.textures;
                     let renderer = &mut *uploader.renderer;
@@ -2216,8 +2279,8 @@ impl WorldScene {
                         &actor.options,
                     )
                     .map_err(msg)
-                })();
-                (appearance, kart_paint.map(|paint| paint.rank))
+                });
+                (appearance, color)
             };
             let mut bindings = Vec::new();
             let mut drivers = Vec::with_capacity(live_count);
@@ -2251,29 +2314,37 @@ impl WorldScene {
             }
             if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
                 for (i, player) in items.actors.iter().enumerate() {
-                    let npc = items.npc_appearances.get(i).copied().unwrap_or_default();
-                    let (actor, color) = mount_driver(&mut uploader, player, None, None, npc, true);
-                    // A missing or incompatible optional outfit must not reject a race.
-                    let actor = match (actor, npc.uniform) {
-                        (Err(error), Some(id)) => {
-                            eprintln!("Story rider {} uniform {id} unavailable: {error}", i + 1);
-                            mount_driver(
-                                &mut uploader,
-                                player,
-                                None,
-                                None,
-                                crate::story::NpcAppearance {
-                                    uniform: None,
-                                    ..npc
-                                },
-                                true,
-                            )
-                            .0
-                        }
-                        (actor, _) => actor,
+                    let actor = if let Some(scripted) = scripted_actors.get(i) {
+                        scripted.actor
+                    } else {
+                        let npc = items.npc_appearances.get(i).copied().unwrap_or_default();
+                        let (actor, color) =
+                            mount_driver(&mut uploader, player, None, None, npc, true);
+                        // A missing or incompatible optional outfit must not reject a race.
+                        let actor = match (actor, npc.uniform) {
+                            (Err(error), Some(id)) => {
+                                eprintln!(
+                                    "Story rider {} uniform {id} unavailable: {error}",
+                                    i + 1
+                                );
+                                mount_driver(
+                                    &mut uploader,
+                                    player,
+                                    None,
+                                    None,
+                                    crate::story::NpcAppearance {
+                                        uniform: None,
+                                        ..npc
+                                    },
+                                    true,
+                                )
+                                .0
+                            }
+                            (actor, _) => actor,
+                        };
+                        actor_colors.push(color);
+                        actor?
                     };
-                    actor_colors.push(color);
-                    let actor = actor?;
                     bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
                     item_rivals.push(ItemRival {
                         slot: i + 1,
@@ -2334,6 +2405,9 @@ impl WorldScene {
                 .renderer
                 .map_race_participants(view, boot.race, &drivers, &bindings)
                 .map_err(msg)?;
+        } else {
+            (driver_actor, nodes, driving_root, equipped_peers) = mount_grid(&mut uploader, &[])?;
+            driving_mounts = vec![(driver_actor, driving_root)];
         }
 
         uploader.client.release_item_tables();
