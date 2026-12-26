@@ -20,6 +20,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "../lessons/outrun.rs"]
+pub mod outrun;
+
 pub const GHOST_DIR_ENV: &str = "OPENKART_GHOST_DIR";
 pub const BEST_GHOST_FILE: &str = "best.ksv";
 pub const GHOST_DIRECTORY: &str = ".openkart";

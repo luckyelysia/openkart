@@ -1,8 +1,39 @@
 //! Project the lesson grid's committed driver into the race window.
 //! The desktop scene owns rendering only. Never advance a second driver.
 use super::*;
-use crate::{lessons, session::Action, TICK_MS};
+use crate::{host::ghost::outrun, lessons, session::Action, TICK_MS};
 use openkart_rules::lesson::LessonAction;
+
+// Mount the lesson's recording in the normal scene. ReplayProgress already
+// samples the projected driver's elapsed time and resets with the scene.
+fn bind_outrun(race: &mut Race, course: &lessons::Course) -> Result<(), String> {
+    let lessons::Id::School(step) = course.key else {
+        return Ok(());
+    };
+    if !outrun::STEPS.contains(&step) {
+        return Ok(());
+    }
+    let speed = race.speed;
+    let pack = &mut race.legacy_mut()?.pack;
+    let mut client = pack.take_client()?;
+    let opponent = outrun::OutRun::from_client(&mut client, step, speed);
+    pack.prepared = Some(client);
+    let opponent = opponent?;
+    if opponent.playback().track() != course.track || race.ids[0] != course.track {
+        return Err("OutRun scene track mismatch".into());
+    }
+    if opponent.laps != course.laps
+        || race.laps != course.laps
+        || Some(opponent.limit_ms) != course.limit_ms
+    {
+        return Err("OutRun scene lap count or time limit mismatch".into());
+    }
+    race.recording_allowed = false;
+    race.refresh_best = false;
+    race.ghost = crate::host::ghost::status_for_playback("outrun".into(), opponent.playback());
+    race.ghost_playback = Some(opponent.into_playback());
+    Ok(())
+}
 
 impl Desktop {
     // Keep the lesson grid authoritative. The race only supplies the scene.
@@ -12,6 +43,7 @@ impl Desktop {
         session: Box<lessons::Session>,
         options: DesktopOptions,
     ) -> Result<Self, String> {
+        bind_outrun(&mut race, session.course())?;
         if let crate::RaceSource::Legacy(pack) = &mut race.source {
             pack.preparation
                 .get_or_insert_with(Default::default)
@@ -129,6 +161,40 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn outrun_scene_keeps_the_school_recording_on_retry() -> Result<(), String> {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let mut course = lessons::list(&data)?
+            .into_iter()
+            .find(|c| c.key == lessons::Id::School(21))
+            .unwrap();
+        let spec = outrun::OutRun::load(&data, 21, crate::SpeedGrade::Standard)?;
+        course.limit_ms = Some(spec.limit_ms);
+        course.laps = spec.laps;
+        let mut prepared = crate::PreparedRace::load(
+            &data,
+            &course.track,
+            "monster10",
+            "dao",
+            crate::RaceOptions::new(course.laps),
+            crate::Region::Cn,
+        )?;
+        let race = &mut prepared.0;
+        race.refresh_best = true;
+        race.recording_allowed = true;
+        bind_outrun(race, &course)?;
+        assert!(!race.recording_allowed);
+        assert!(!race.refresh_best_for_retry());
+        assert_eq!(
+            race.ghost_playback.as_ref().unwrap().info(),
+            spec.playback().info()
+        );
+        course.track = "factory_R03".into();
+        assert!(bind_outrun(race, &course).unwrap_err().contains("track"));
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires local CN school pack"]
