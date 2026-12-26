@@ -78,6 +78,10 @@ fn load(
             m.track = "village_R01".into();
         }
     }
+    assemble(pack, catalog, m)
+}
+
+fn assemble(mut pack: RacePack, catalog: &Catalog, mut m: Mission) -> Result<Race, String> {
     assert_eq!(m.resolve_track(catalog)?, m.track);
     let mut equipment = RaceEquipmentSelection {
         kart_item_id: m.kart,
@@ -936,4 +940,341 @@ fn story_p3563_button_retries() -> Result<(), String> {
         pack = l.pack;
     }
     Ok(())
+}
+
+#[cfg(feature = "desktop")]
+mod nine_seat {
+    use super::*;
+    use crate::{action, session::Action, InputEdge};
+    use openkart_rules::race_items::{Item, Outcome, StoryAi};
+
+    fn load_stage(id: &str) -> Result<Race, String> {
+        let root = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+        let rejection = admission::fleet_size(8).unwrap_err();
+        assert_eq!(pack.story_mission(id).err(), Some(rejection.clone()));
+        let mut checks = admission::Checks {
+            nine_seat_pilot: true,
+            ..Default::default()
+        };
+        for other in ["chapter_item:30:0", "chapter_item:24"] {
+            assert_eq!(
+                pack.load_story(other, &mut checks).err(),
+                Some(rejection.clone())
+            );
+        }
+        assert_eq!(
+            pack.load_story("chapter_item:22:1", &mut checks)
+                .err()
+                .as_deref(),
+            Some("story level missing")
+        );
+        let m = pack.load_story(id, &mut checks)?;
+        assert_eq!(pack.story_mission(id).err(), Some(rejection));
+        let (track, laps, kart, level, karts, characters) = match id {
+            "chapter_item:24:0" => (
+                "world_I02",
+                3,
+                931,
+                1,
+                [932, 932, 932, 931, 854, 872, 891, 963],
+                [60, 61, 62, 188, 189, 190, 191, 204],
+            ),
+            "chapter_item:22:0" => (
+                "camelot_I03_old",
+                5,
+                1220,
+                3,
+                [1220, 1219, 1220, 1220, 1220, 1220, 1220, 1220],
+                [314, 315, 316, 317, 318, 319, 319, 319],
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            (m.track.as_str(), m.laps, m.kart, m.character),
+            (track, laps, Some(kart), Some(84))
+        );
+        assert_eq!(m.report.mission, id);
+        assert_eq!(m.report.kind, "AiKart");
+        assert_eq!(m.report.opponents, 8);
+        assert!(m.nine_seat_hud && !m.hide_minimap);
+        assert_eq!(m.actors.len(), 8);
+        assert_eq!(m.hud_drivers.len(), 8);
+        assert_eq!(checks.track_checks[track]["cubes"], 42);
+        let drivers = &m.fleet.as_ref().unwrap().drivers;
+        assert_eq!(drivers.len(), 8);
+        let c = pack.prepared.as_mut().unwrap();
+        let paints = crate::discovery::PaintTable::load(c);
+        for (i, (k, d)) in karts.into_iter().zip(characters).enumerate() {
+            let actor = &m.actors[i]["equipment"];
+            assert_eq!(actor["kart"], k);
+            assert_eq!(actor["character"], d);
+            let driver = &drivers[i];
+            assert_eq!(driver.start_slot, Some(i + 1));
+            assert!(!driver.ex);
+            for (_, bytes) in [
+                c.read_kart(
+                    paints
+                        .actor_name(AssetKind::Kart, k)
+                        .ok_or("missing kart")?,
+                )?,
+                c.read_character(
+                    paints
+                        .actor_name(AssetKind::Character, d)
+                        .ok_or("missing character")?,
+                )?,
+            ] {
+                openkart_resources::parse_model(&bytes, "model").map_err(|e| e.to_string())?;
+            }
+        }
+        let race = assemble(pack, &catalog, m)?;
+        assert!(!race.recording_allowed);
+        assert_eq!(race.loadout.rider.character, Some(84));
+        assert!(
+            race.legacy()?
+                .visuals
+                .as_ref()
+                .unwrap()
+                .disable_character_root
+        );
+        let items = race.story.as_ref().unwrap().items.as_ref().unwrap();
+        assert_eq!(items.bank.rules.cubes.len(), 42);
+
+        assert_eq!(
+            items.game.story_ai,
+            Some(StoryAi::with_basic_cloud(level, true, ""))
+        );
+        Ok(race)
+    }
+
+    fn observe(s: &mut HeadlessSession) -> Result<Vec<ScenarioObservation>, String> {
+        let field = s
+            .engine
+            .story_fleet_command(s.story_fleet.unwrap(), ScenarioRequest::observe())
+            .map_err(|e| e.to_string())?
+            .into_observations()?;
+        assert_eq!(field.len(), 8);
+        for (i, o) in field.iter().enumerate() {
+            assert_eq!(o.route_actor, i as u32 + 1);
+        }
+        Ok(field)
+    }
+
+    type Sample = ([(u32, f64, u64); 8], u64);
+    fn sample(m: &Mission, tick: u32, field: &[ScenarioObservation]) -> Result<Sample, String> {
+        let progress = std::array::from_fn(|i| {
+            let route = &field[i].route;
+            (route.section(), route.lap, route.distance.to_bits())
+        });
+        Ok((progress, m.items.as_ref().unwrap().game.checksum(tick)?))
+    }
+
+    // Use ordinary edges throughout. Look one steering sample ahead and counter
+    // inverted steering while the player is affected. No writes to race state.
+    fn drive_to_verdict(
+        m: &mut Mission,
+        s: &mut HeadlessSession,
+        ahead: f64,
+        dead_zone: f64,
+    ) -> Result<Vec<(Vec<InputEdge>, Sample)>, String> {
+        let mut pilot = pilot::Pilot::default();
+        let mut held = Action::default();
+        let mut previous = 0.;
+        let mut next_item = 0;
+        let mut prefix = Vec::new();
+        let mut counts = [0; 3];
+        let sections = s.story_track.as_ref().unwrap().sections.len() as u32;
+        let mut gates = [sections - 1; 9];
+        let mut edges = Vec::with_capacity(10);
+        for tick in 0..15_000 {
+            let now = s.last.elapsed_ms as u32;
+            edges.clear();
+            let buttons = if now == 0 {
+                Action {
+                    forward: tick >= 160 && tick % 2 == 0,
+                    ..Default::default()
+                }
+            } else {
+                let points = s
+                    .engine
+                    .sample_ahead(s.session, [ahead, ahead * 2.])
+                    .map_err(|e| e.to_string())?;
+                let mut keys = pilot.buttons(&s.last, points, 300.)?;
+                let [x, _, z] = s.last.position;
+                let [a, _, b] = points[0].ok_or("missing lookahead")?;
+                let dot = |v: [f64; 3]| (a - x) * v[0] + (b - z) * v[2];
+                let angle = dot(s.last.right).atan2(dot(s.last.forward));
+                let mut steer = angle + (angle - previous);
+                previous = angle;
+                if m.items
+                    .as_ref()
+                    .unwrap()
+                    .game
+                    .casts
+                    .iter()
+                    .any(|c| c.target == 0 && c.hit && c.item == Item::Devil && now < c.end)
+                {
+                    steer = -steer;
+                }
+                if !keys.brake || s.last.speed_kmh > 35. {
+                    keys = Action {
+                        forward: s.last.speed_kmh < 300.,
+                        left: steer > dead_zone,
+                        right: steer < -dead_zone,
+                        drift: steer.abs() > 0.27 && s.last.speed_kmh > 120.,
+                        instant_boost: s.last.small_boost_ready == Some(true)
+                            && !held.instant_boost,
+                        ..Default::default()
+                    };
+                }
+                keys
+            };
+            edges.extend_from_slice(buttons.edges(held, &mut [InputEdge::default(); 8]));
+            held = buttons;
+            if now > 0 && now >= next_item {
+                edges.extend([true, false].map(|down| InputEdge {
+                    action: action::BOOST,
+                    down,
+                }));
+                next_item = now + 400;
+            }
+            s.advance(f64::from(tick * TICK_MS), &edges)?;
+            let done = m.update(s)? || s.last.finished;
+            let field = inspect(m, s, &mut counts)?;
+            // Both authored routes are single loops with consecutive sections.
+            let local = (s.last.route_lap as u32, s.last.section);
+            let others = field
+                .iter()
+                .map(|o| (o.route.lap as u32, o.route.section()));
+            for (i, (lap, section)) in std::iter::once(local).chain(others).enumerate() {
+                let gate = lap * sections + section;
+                assert!(
+                    (gates[i]..=gates[i] + 1).contains(&gate),
+                    "slot {i} tick {tick}"
+                );
+                gates[i] = gate;
+            }
+            if tick <= 600 {
+                prefix.push((edges.clone(), sample(m, tick, &field)?));
+            }
+            if done {
+                assert!(counts.iter().all(|&n| n > 0), "{counts:?}");
+                assert_eq!(s.last.route_lap, m.laps as i32);
+                assert!(field.iter().all(|o| o.route.lap >= f64::from(m.laps)));
+                assert_eq!(field[7].route.lap, f64::from(m.laps + 1));
+                assert_eq!(m.rider_results, [(8, FinishOutcome::BeatTarget)]);
+                let mut rows = vec![(0, 0., s.last.continuous_distance)];
+                rows.extend(field.iter().map(|o| (o.route_actor, 0., o.route.distance)));
+                let places = openkart_race_hud::rank::rank_rows(&rows);
+                assert_eq!(places[0].0, 8);
+                eprintln!(
+                    "{} step {tick}, standings {places:?}, slot 8 casts/hits/boxes {counts:?}",
+                    m.report.mission
+                );
+                return Ok(prefix);
+            }
+        }
+        Err(format!("no verdict for {}", m.report.mission))
+    }
+
+    fn inspect(
+        m: &Mission,
+        s: &mut HeadlessSession,
+        counts: &mut [usize; 3],
+    ) -> Result<Vec<ScenarioObservation>, String> {
+        let field = observe(s)?;
+        let game = &m.items.as_ref().unwrap().game;
+        assert_eq!(game.cars.len(), 9);
+        assert_eq!(game.capacity[8], 0);
+        assert_eq!(game.cars[8].names().next(), None);
+        for (driver, o) in m.hud_drivers.iter().zip(&field) {
+            assert_eq!(driver.distance, o.route.distance);
+            assert_eq!(
+                driver.marker.unwrap().position,
+                o.position.course().values()
+            );
+        }
+        for e in &game.events {
+            counts[0] += usize::from(e.owner == 8 && e.outcome == Outcome::Cast);
+            counts[1] += usize::from(e.target == 8 && e.outcome == Outcome::Hit);
+        }
+        for e in game
+            .history
+            .events
+            .iter()
+            .filter(|e| e.owner == 8 && e.phase == "eaten" && e.time == game.now)
+        {
+            assert_eq!(e.item, None);
+            counts[2] += 1;
+        }
+        Ok(field)
+    }
+
+    fn restart(m: &mut Mission, s: &mut HeadlessSession, initial: &Value) -> Result<(), String> {
+        let old = s.story_fleet.unwrap();
+        let generation = s.last.revision.generation;
+        m.restart()?;
+        s.restart(0.)?;
+        assert_eq!(s.last.revision.generation, generation + 1);
+        assert!(s.story_fleet.is_none() && s.story_routes.is_empty());
+        assert!(s
+            .engine
+            .story_fleet_command(old, ScenarioRequest::observe())
+            .is_err());
+        assert!(m
+            .hud_drivers
+            .iter()
+            .all(|d| d.marker.is_none() && d.distance == 0.));
+        assert!(m.rider_results.is_empty());
+        assert_eq!(serde_json::to_value(&m.report).unwrap(), *initial);
+        Ok(())
+    }
+
+    fn pilot(id: &str, ahead: f64, dead_zone: f64) -> Result<(), String> {
+        let mut race = load_stage(id)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let track = s.story_track.as_ref().unwrap();
+        assert!(track
+            .sections
+            .iter()
+            .all(|tag| !tag.to_lowercase().contains("warp")));
+        let m = race.story.as_mut().unwrap();
+        let initial = serde_json::to_value(&m.report).unwrap();
+        let prefix = drive_to_verdict(m, &mut s, ahead, dead_zone)?;
+        assert_eq!(prefix.len(), 601);
+        assert_eq!(m.report.reason, Some("opponentFinished"));
+        assert_eq!(m.report.passed, Some(false));
+
+        // Replay the recorded edges after the verdict and again from a live race.
+        for retry in 0..2 {
+            restart(m, &mut s, &initial)?;
+            for (tick, (edges, want)) in prefix.iter().enumerate() {
+                let tick = tick as u32;
+                s.advance(f64::from(tick * TICK_MS), edges)?;
+                assert!(!m.update(&mut s)?);
+                let got = sample(m, tick, &observe(&mut s)?)?;
+                assert_eq!(got, *want, "{id} retry {retry} step {tick}");
+            }
+        }
+        restart(m, &mut s, &initial)?;
+        drive_attempt(m, &mut s, false)?;
+        assert_eq!(m.report.reason, Some("opponentFinished"));
+        assert_eq!(m.report.passed, Some(false));
+        assert!(observe(&mut s)?
+            .iter()
+            .any(|o| o.route.lap > f64::from(m.laps)));
+        s.try_end()
+    }
+
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn story_p2626_nine_seat_24() -> Result<(), String> {
+        pilot("chapter_item:24:0", 45., 0.03)
+    }
+
+    #[test]
+    #[ignore = "requires the P2626 CN client pack"]
+    fn story_p2626_nine_seat_22() -> Result<(), String> {
+        pilot("chapter_item:22:0", 38., 0.04)
+    }
 }

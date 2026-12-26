@@ -394,3 +394,48 @@ fn story_cloud_crossings_follow_the_cast_variant() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn nine_seat_cast_weights_follow_rank_gap_and_level() -> Result<(), String> {
+    use game::test_fixtures::{fixed_destination, racer, test_rules};
+    let mut rules = test_rules(Booster);
+    rules.karts.resize(9, 0);
+    rules.gear.resize(9, Default::default());
+    // Player leads, slot 1 trails by eight places, slot 8 is adjacent.
+    // Cumulative weights are 0, 1, 3, 6, 10, 15, 21, 21 + 7 * level.
+    let field: [_; 9] = std::array::from_fn(|i| racer(i as u8, if i == 0 { 9. } else { i as f64 }));
+    // For each level the actor rolls are zero, 20, 21 and the final ticket.
+    // The zero seeds also roll zero if the last-place weight is clamped to 1.
+    for (level, seeds) in [
+        (1, [21, 23, 212, 30]),
+        (3, [2438, 23, 178, 39]),
+        (4, [469, 271, 269, 478]),
+    ] {
+        for (seed, slot) in seeds.into_iter().zip([2, 7, 8, 8]) {
+            let mut state = ItemState::new(9, 0, seed);
+            state.story_ai = Some(game::StoryAi::with_basic_cloud(level, false, "Booster"));
+            for now in [8, 3008, 3016] {
+                state.tick(
+                    &rules,
+                    &field,
+                    now,
+                    u64::from(now / 16),
+                    0,
+                    fixed_destination,
+                )?;
+                if now <= 3008 {
+                    assert!(state.events.is_empty());
+                }
+            }
+            let [event] = state.events.as_slice() else {
+                panic!("expected a single cast at level {level}, seed {seed}")
+            };
+            assert_eq!(
+                (event.owner, event.item, event.outcome),
+                (slot, Booster, Outcome::Cast),
+                "level {level}, seed {seed}"
+            );
+        }
+    }
+    Ok(())
+}

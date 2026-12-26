@@ -69,6 +69,8 @@ impl Mission {
 
 #[derive(Default)]
 pub(super) struct Checks {
+    #[cfg(all(test, feature = "desktop"))]
+    pub nine_seat_pilot: bool,
     pub tracks: BTreeMap<String, bool>,
     pub track_checks: BTreeMap<String, Value>,
     pub models: BTreeMap<String, Value>,
