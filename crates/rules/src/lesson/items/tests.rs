@@ -133,21 +133,12 @@ fn team_contract_vectors_t1_t8() {
     assert!(s.partner_first);
     assert_eq!(s.verdict(false, 22000, 22000, false), Some(true));
 
-    // T6: each of two distinct rival identities independently sets F.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Opponent {
-        First,
-        Second,
-    }
-    for opponent in [Opponent::First, Opponent::Second] {
-        let mut s = Script::new(Team);
-        let rider = match opponent {
-            Opponent::First | Opponent::Second => Rival,
-        };
-        s.goal(rider, 0);
-        assert!(s.rival_finished, "{opponent:?}");
-        assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
-    }
+    // T6: the generic rival goal contract sets F and fails; this model does
+    // not distinguish the two opponent identities present in a four-car race.
+    let mut s = Script::new(Team);
+    s.goal(Rival, 0);
+    assert!(s.rival_finished);
+    assert_eq!(s.verdict(false, 22000, 22000, false), Some(false));
 
     // T7: local G without W fails.
     let s = Script::new(Team);
