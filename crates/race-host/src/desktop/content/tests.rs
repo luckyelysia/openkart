@@ -1174,8 +1174,17 @@ fn mixed_spectator_rejoin_preserves_team_receipt() -> Result<(), String> {
         for _ in 0..copies {
             let projected = sub.poll(&mut input, None)?.unwrap();
             assert_eq!(projected.step, control.steps());
+            let entries = control.manifest().roster.entries();
+            assert_eq!(projected.frames.len(), entries.len());
+            for (frame, entry) in projected.frames.iter().zip(entries) {
+                assert_eq!(frame.grid_vehicle_id, Some(entry.vehicle.0));
+            }
             if ranks.is_none() {
-                assert_eq!(projected.frames, control.frames());
+                let mut frames = projected.frames.clone();
+                for frame in &mut frames {
+                    frame.grid_vehicle_id = None;
+                }
+                assert_eq!(frames, control.frames());
             }
             assert_eq!(projected.receipt, ranks);
             assert_eq!(sub.status.scores, control.team_scores()?);
