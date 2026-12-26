@@ -250,6 +250,11 @@ impl PhysicsRead<'_> {
         self.io[step_word::OFF_COURSE_CONTACT] != 0. || self.numbers[kart_word::POSITION_Y] < -5.
     }
 
+    /// Cumulative accepted nitro uses for this race.
+    pub fn result_booster_count(&self) -> u32 {
+        self.numbers[RuntimeField::ResultBoosterCount.word()] as u32
+    }
+
     /// Drift state and the race's cumulative, debounced crash counter.
     /// Neither field requires acknowledging pending audio or motion effects.
     pub fn driving_events(&self) -> (bool, u32) {

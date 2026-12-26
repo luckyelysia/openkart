@@ -16,6 +16,10 @@ fn catalogs() -> Result<(), String> {
     let old = list(&data(true))?;
     let new = list(&data(false))?;
     assert_eq!((old.len(), new.len()), (31, 42));
+    assert_eq!(
+        new.iter().filter(|c| c.kind != Kind::Unsupported).count(),
+        20
+    );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
     assert_eq!(exam(0x45).track, "northeu_R01");
@@ -45,11 +49,104 @@ fn catalogs() -> Result<(), String> {
             assert!(Progress::read(dir.path()).is_err());
         }
     }
+    assert_eq!(school(6).track, "village_L03_03_short");
+    assert_eq!(school(6).kind, Kind::SpeedBoosterUse);
+    assert_eq!(school(6).limit_ms, Some(25000));
     assert_eq!(school(19).kind, Kind::ChangeItem);
     assert_eq!(school(19).limit_ms, Some(4500));
     assert_ne!(school(9).kind, Kind::ChangeItem);
     assert_eq!(school(21).limit_ms, None);
     assert_eq!(school(35).limit_ms, Some(113380));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 CN school pack"]
+fn speed_booster_on_short_course() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(&data(false), dir.path(), Id::School(6), "paragonV1", "dao")?;
+    // Press an empty slot during the race. Even a timely crossing cannot pass.
+    let forward = Action {
+        forward: true,
+        ..Default::default()
+    };
+    for _ in 0..250 {
+        if s.advance(forward, false, false)?.driver.phase == 2 {
+            break;
+        }
+    }
+    let press = Action {
+        boost: true,
+        ..forward
+    };
+    let empty = s.advance(press, false, false)?.driver;
+    assert_eq!(empty.phase, 2);
+    assert_eq!(empty.result_booster_count, 0);
+    assert_eq!(empty.slots[0], -1.);
+    let crossing = crate::RolloutFrame {
+        phase: 3,
+        finish_ms: Some(25000.),
+        ..empty
+    };
+    assert!(
+        !s.accept_driver(crossing, press, false, false)?
+            .verdict
+            .unwrap()
+            .passed
+    );
+
+    // Delaying the boost until section 27 misses the landing. Retry from the
+    // same countdown and spend it earlier to clear the jump and the finish.
+    for (boost_section, pass) in [(27, false), (25, true)] {
+        assert!(!dir.path().join("lessons-v1.json").exists());
+        s.retry()?;
+        assert!(s.verdict().is_none());
+        let mut spent = false;
+        let mut drifted = false;
+        for tick in 0..1800 {
+            let o = s.world.observe(DRIVER)?;
+            // Aim 80 m ahead, ignoring samples that wrap back to the start.
+            let lateral = |i: usize| {
+                o.ahead[i]
+                    .filter(|p| p[0].abs() < 110. && p[2].abs() < 110.)
+                    .map_or(0., |p| p[0])
+            };
+            let near = lateral(2);
+            let x = near + 0.6 * (lateral(3) - near);
+            let action = Action {
+                forward: tick >= 186,
+                left: x > 6.,
+                right: x < -6.,
+                drift: o.speed_kmh > 100. && x.abs() > 6. && tick % 50 >= 12,
+                boost: !spent && o.section >= boost_section && tick % 8 == 0,
+                ..Default::default()
+            };
+            let frame = s.advance(action, false, false)?;
+            let d = frame.driver;
+            drifted |= d.drifting;
+            if !spent && d.result_booster_count > 0 {
+                assert!(drifted && action.boost);
+                assert_eq!(&o.slots[..2], &[6., 6.]);
+                assert_eq!(&d.slots[..2], &[6., -1.]);
+                assert!(frame.verdict.is_none());
+                spent = true;
+            }
+            assert_eq!(d.result_booster_count, u32::from(spent));
+            if let Some(result) = frame.verdict {
+                assert!(spent);
+                assert_eq!(d.left_course, !pass);
+                assert_eq!(d.finish_ms.is_some(), pass);
+                assert_eq!(result.passed, pass);
+                assert!(result.elapsed_ms <= 25000);
+                assert_eq!(
+                    s.progress().completion_ms(s.course()),
+                    pass.then_some(result.elapsed_ms)
+                );
+                break;
+            }
+        }
+        assert!(s.verdict().is_some());
+    }
     Ok(())
 }
 
@@ -209,7 +306,7 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
     assert_eq!(progress.completion_ms(&course), None);
     let mut a = Attempt::new(&course);
     let idle = || LessonObservation::from_driver(false, false, false, 0., 0.);
-    a.update(&course, 1000, true, idle())?;
+    a.update(&course, &sample(1000, true), idle())?;
     let result = a.result.unwrap();
     assert!(result.passed);
     Progress::complete(path, &course, result.elapsed_ms).unwrap();
@@ -221,6 +318,50 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
     std::fs::write(&file, b"{").unwrap();
     assert!(Progress::complete(path, &course, 900).is_err());
     assert_eq!(std::fs::read(file).unwrap(), b"{");
+    Ok(())
+}
+
+fn sample(ms: u32, finish: bool) -> crate::RolloutFrame {
+    crate::RolloutFrame {
+        elapsed_ms: f64::from(ms),
+        finish_ms: finish.then_some(f64::from(ms)),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn speed_booster_requires_consumption_and_a_timely_finish() -> Result<(), String> {
+    let course = Course {
+        legacy_pack: None,
+        speed: None,
+        key: Id::School(6),
+        title: String::new(),
+        track: "village_L03_03_short".into(),
+        limit_ms: Some(25000),
+        laps: 1,
+        kind: Kind::SpeedBoosterUse,
+        grade: None,
+        start_hint: None,
+        pass_message: None,
+    };
+    for (count, ms, finish, left_course, expected) in [
+        (1, 25000, true, false, Some(true)),
+        (1, 25001, true, false, Some(false)),
+        (0, 25000, true, false, Some(false)),
+        (1, 25000, false, false, None),
+        (1, 25001, false, false, Some(false)),
+        (1, 25000, true, true, Some(false)),
+    ] {
+        let mut attempt = Attempt::new(&course);
+        let mut frame = sample(ms, finish);
+        frame.result_booster_count = count;
+        attempt.update(
+            &course,
+            &frame,
+            LessonObservation::from_driver(left_course, true, false, 0., 0.),
+        )?;
+        assert_eq!(attempt.result.map(|r| r.passed), expected);
+    }
     Ok(())
 }
 
@@ -249,8 +390,7 @@ fn change_requires_both_receipt_and_finish_before_timeout() -> Result<(), String
         a.changed = changed;
         a.update(
             &course,
-            ms,
-            finish,
+            &sample(ms, finish),
             LessonObservation::from_driver(false, false, false, 0., 0.),
         )?;
         assert_eq!(a.result.map(|r| r.passed), expected);
@@ -344,6 +484,13 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
         let data = legacy_data(version);
         let courses = list(&data)?;
         assert_eq!(courses.len(), 19);
+        assert_eq!(
+            courses
+                .iter()
+                .filter(|c| c.kind != Kind::Unsupported)
+                .count(),
+            11
+        );
         for step in 0..19 {
             let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
             assert!(!course.title.is_empty());
@@ -388,8 +535,7 @@ fn legacy_catalogs_and_progress() -> Result<(), String> {
             attempt.changed = true;
             attempt.update(
                 &change,
-                elapsed,
-                true,
+                &sample(elapsed, true),
                 LessonObservation::from_driver(false, false, false, 0., 0.),
             )?;
             assert_eq!(attempt.result.unwrap().passed, passed);

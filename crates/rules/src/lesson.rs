@@ -60,6 +60,13 @@ pub struct LicenseObjectiveObservation<'a> {
 }
 
 impl LicenseObjective {
+    pub fn speed_booster_use() -> Self {
+        Self {
+            criterion: LicenseObjectiveCriterion::SpeedBoosterUse,
+            finish_early: false,
+        }
+    }
+
     pub fn item_change() -> Self {
         Self {
             criterion: LicenseObjectiveCriterion::ItemChange,

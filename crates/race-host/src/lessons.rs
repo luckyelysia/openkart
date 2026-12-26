@@ -50,24 +50,28 @@ impl Attempt {
     fn update(
         &mut self,
         course: &Course,
-        elapsed: u32,
-        finished: bool,
+        sample: &crate::RolloutFrame,
         driver: LessonObservation,
     ) -> Result<Vec<LessonAction>, String> {
         let frame = CourseFrame {
             left_course: driver.left_course,
             has_lesson: self.driving.is_some(),
-            now_ms: elapsed,
+            now_ms: sample.finish_ms.unwrap_or(sample.elapsed_ms) as u32,
             limit_ms: course.limit_ms.unwrap_or_default().into(),
-            checkpoint_complete: finished,
+            checkpoint_complete: sample.finish_ms.is_some(),
             ..Default::default()
         };
-        let objective = (course.kind == Kind::ChangeItem).then(LicenseObjective::item_change);
+        let objective = match course.kind {
+            Kind::ChangeItem => Some(LicenseObjective::item_change()),
+            Kind::SpeedBoosterUse => Some(LicenseObjective::speed_booster_use()),
+            _ => None,
+        };
         let mut cues = Vec::new();
         match frame.decide(
             objective.as_ref(),
             LicenseObjectiveObservation {
                 item_changed: self.changed,
+                speed_booster_used: sample.result_booster_count > 0,
                 ..Default::default()
             },
         )? {
@@ -317,12 +321,7 @@ impl Session {
                 speed,
                 f64::from(action.left as u8) - f64::from(action.right as u8),
             );
-            cues = self.attempt.update(
-                &self.course,
-                driver.finish_ms.unwrap_or(driver.elapsed_ms) as u32,
-                driver.finish_ms.is_some(),
-                obs,
-            )?;
+            cues = self.attempt.update(&self.course, &driver, obs)?;
             if self.course.kind != Kind::Driving {
                 let hint = self
                     .hints

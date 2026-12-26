@@ -14,6 +14,7 @@ pub enum Id {
 pub enum Kind {
     Driving,
     Timed,
+    SpeedBoosterUse,
     ChangeItem,
     Unsupported,
 }
@@ -91,6 +92,10 @@ fn parse(
         Id::School(id) if legacy_pack.is_some() => legacy_kind(id, row),
         Id::School(step) => match (step, number(row, "id")?) {
             (1, 0) => Kind::Driving,
+            // Only the ordinary short route is verified. Special finishes remain UNKNOWN.
+            (6, 22) if track == "village_L03_03_short" && limit_ms == Some(25000) => {
+                Kind::SpeedBoosterUse
+            }
             (_, 20) => Kind::Timed,
             (19, 9)
                 if attr(row, "itemSlotCnt") == Some("1")
