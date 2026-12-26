@@ -1,6 +1,22 @@
 //! Verdict for a course frame. The caller owns the lesson, clock and finish effects.
-use super::{LicenseObjective, LicenseObjectiveObservation};
+use super::{LicenseObjective, LicenseObjectiveCriterion, LicenseObjectiveObservation};
 use crate::wire::tick;
+
+impl LicenseObjective {
+    pub fn slot_reorder() -> Self {
+        Self {
+            criterion: LicenseObjectiveCriterion::SlotReorder,
+            finish_early: false,
+        }
+    }
+
+    pub fn devil_encounter() -> Self {
+        Self {
+            criterion: LicenseObjectiveCriterion::DevilEncounter,
+            finish_early: false,
+        }
+    }
+}
 
 /// Early decisions use launch time. Ordinary finishes also include the replay lead.
 pub fn elapsed_origin(start_ms: u32, offset_ms: i32) -> u32 {

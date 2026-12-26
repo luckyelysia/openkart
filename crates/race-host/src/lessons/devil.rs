@@ -1,0 +1,308 @@
+//! Ordered local gate encounters. The objective is independent of immunity.
+use crate::assets::table_attr as attr;
+use openkart_rules::race_items::{Cast, Definition, Item};
+use serde_json::Value;
+
+pub(super) fn matches(step: u8, row: &Value) -> bool {
+    let get = |field| attr(row, field);
+    get("id") == Some("5")
+        && get("lap").unwrap_or("1") == "1"
+        && get("wrongWayOff") == Some("TRUE")
+        && get("itemslot1").is_none()
+        && get("itemslot2").is_none()
+        && get("cubeItem").is_none()
+        && get("nonLimitItem").is_none()
+        && get("speed").is_none()
+        && matches!(
+            (
+                step,
+                get("track"),
+                get("time"),
+                get("itemSlotCnt"),
+                get("itemslot0")
+            ),
+            (14, Some("village_L03_02"), Some("12000"), None, None)
+                | (
+                    25,
+                    Some("village_C114"),
+                    Some("39500"),
+                    Some("1"),
+                    Some("booster")
+                )
+        )
+}
+
+pub(super) fn tag(surface: &str) -> Option<&'static str> {
+    match surface {
+        "event:devil" => Some("devil"),
+        "event:devil0" => Some("devil0"),
+        "event:devil1" => Some("devil1"),
+        "event:devil2" => Some("devil2"),
+        _ => None,
+    }
+}
+
+const SINGLE: &[(u32, &str)] = &[(2, "devil")];
+const SERIES: &[(u32, &str)] = &[(6, "devil0"), (10, "devil1"), (16, "devil2")];
+
+// Gate order and completion are independent of the pack's effect clock.
+#[derive(Clone)]
+struct Encounters {
+    gates: &'static [(u32, &'static str)],
+    next: usize,
+}
+
+impl Encounters {
+    fn accept(&mut self, gate: &crate::GateEvent) -> bool {
+        // The single-seat grid binds the local participant to slot zero.
+        if gate.slot != 0 || self.gates.get(self.next).map(|g| g.0) != Some(gate.pass.gate) {
+            return false;
+        }
+        self.next += 1;
+        true
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Script {
+    encounters: Encounters,
+    delay: u32,
+}
+
+impl Script {
+    pub(super) fn load<'a>(
+        step: u8,
+        surfaces: impl Iterator<Item = &'a str>,
+        definition: &Definition,
+    ) -> Result<Self, &'static str> {
+        let (length, gates) = match step {
+            14 => (13, SINGLE),
+            25 => (34, SERIES),
+            _ => return Err("Unknown devil lesson"),
+        };
+        let mut count = 0;
+        let mut events = gates.iter();
+        for (index, surface) in surfaces.enumerate() {
+            count += 1;
+            if surface.is_empty() || (step == 25 && index == 25 && surface == "cloud70") {
+                continue;
+            }
+            if events.next() != Some(&(index as u32, tag(surface).ok_or("Unknown devil surface")?))
+            {
+                return Err("Unexpected devil gate");
+            }
+        }
+        if count != length || events.next().is_some() {
+            return Err("Incomplete devil route");
+        }
+        let delay = definition.life("pre");
+        if (delay, definition.affect_ms) != (1000, 3000) {
+            return Err("Unexpected devil timing");
+        }
+        Ok(Self {
+            encounters: Encounters { gates, next: 0 },
+            delay,
+        })
+    }
+
+    pub(super) fn encountered(&self) -> bool {
+        self.encounters.next != 0
+    }
+
+    pub(super) fn enter(
+        &mut self,
+        gate: &crate::GateEvent,
+        driver: &crate::RolloutFrame,
+    ) -> Option<Cast> {
+        if !self.encounters.accept(gate) {
+            return None;
+        }
+        let start = driver.time_ms as u32;
+        // The recipient's pre-effect starts immediately, in parallel with Use.
+        // The ordinary item resolver owns resistance, reversal and expiry.
+        Some(Cast {
+            id: gate.id | (1 << 31),
+            item: Item::Devil,
+            owner: 0,
+            target: 0,
+            from: driver.position,
+            start,
+            impact: start,
+            end: start + self.delay,
+            phase: "pre",
+            launched: true,
+            hit: true,
+            warned: false,
+            contacts: 0,
+            siren_guarded: 0,
+            flight: None,
+            impact_anchor: None,
+            headband_pending: false,
+            owner_trigger_at: None,
+            mine_up: None,
+            mine_launch: None,
+            banana_pose: None,
+            cloud: None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::{document, rows, Client};
+    use crate::lessons::{list, Id, Kind, PathBuf, Region, Session};
+    use openkart_simulation::race_driver::GatePass;
+
+    fn gate(slot: u8, index: u32) -> crate::GateEvent {
+        crate::GateEvent {
+            id: index.into(),
+            step: 0,
+            slot,
+            rank: None,
+            pass: GatePass {
+                gate: index,
+                lap: 0,
+                fraction: 0.,
+                t0: 0.,
+                t1: 0.,
+                finish: false,
+            },
+        }
+    }
+
+    fn definition() -> Definition {
+        Definition {
+            affect_ms: 3000,
+            duration: [("pre", 1000)].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_next_local_event_is_accepted() {
+        let mut route = [""; 34];
+        route[6] = "event:devil0";
+        route[10] = "event:devil1";
+        route[16] = "event:devil2";
+        route[25] = "cloud70";
+        let mut script = Script::load(25, route.into_iter(), &definition()).unwrap();
+        let driver = crate::RolloutFrame {
+            time_ms: 100.,
+            ..Default::default()
+        };
+        for (slot, index, accepted) in [
+            (1, 6, false),
+            (0, 10, false),
+            (0, 16, false),
+            (0, 6, true),
+            (0, 6, false),
+            (0, 16, false),
+            (0, 10, true),
+            (0, 10, false),
+            (0, 16, true),
+            (0, 16, false),
+        ] {
+            let cast = script.enter(&gate(slot, index), &driver);
+            assert_eq!(cast.is_some(), accepted);
+            if let Some(cast) = cast {
+                assert!(script.encountered());
+                assert_eq!((cast.start, cast.end, cast.phase), (100, 1100, "pre"));
+            }
+        }
+        for bad in [
+            "event:devil00",
+            "event:devil",
+            "event:devil3",
+            "event:devil1",
+            "devil0",
+            "",
+        ] {
+            route[6] = bad;
+            assert!(Script::load(25, route.into_iter(), &definition()).is_err());
+        }
+    }
+
+    #[test]
+    fn single_gate_has_no_suffix_and_never_rearms() {
+        let mut route = [""; 13];
+        route[2] = "event:devil";
+        let mut script = Script::load(14, route.into_iter(), &definition()).unwrap();
+        let driver = crate::RolloutFrame::default();
+        for (slot, index, accepted) in [(1, 2, false), (0, 1, false), (0, 2, true), (0, 2, false)] {
+            assert_eq!(
+                script.enter(&gate(slot, index), &driver).is_some(),
+                accepted
+            );
+        }
+        assert!(script.encountered());
+        let longer = Definition {
+            affect_ms: 5000,
+            ..definition()
+        };
+        assert!(Script::load(14, route.into_iter(), &longer).is_err());
+        assert!(Script::load(10, route.into_iter(), &longer).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires three classic CN school packs"]
+    fn classic_devil_timing_does_not_authorize_the_modern_resolver() -> Result<(), String> {
+        for version in [1141, 1243, 1616] {
+            let data =
+                PathBuf::from(std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap());
+            let course = list(&data)?
+                .into_iter()
+                .find(|c| c.key == Id::School(10))
+                .unwrap();
+            assert_eq!(course.kind, Kind::Unsupported);
+            assert_eq!(course.track, "village_L03_02");
+            assert_eq!(course.limit_ms, Some(15000));
+            let mut client = Client::open_with_region(&data, Region::Cn)?;
+            let graph = openkart_resources::parse_track(&client.read_track(&course.track)?.bytes)?;
+            let route = openkart_resources::track_summary::run(
+                &graph,
+                "runtimeSummary",
+                None,
+                false,
+                true,
+            )?;
+            let sections = route["route"]["sections"].as_array().unwrap();
+            assert_eq!(sections.len(), 13);
+            let markers: Vec<_> = sections
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let surface = s["surface"].as_str()?;
+                    (!surface.is_empty()).then_some((i as u32, tag(surface).unwrap_or("unknown")))
+                })
+                .collect();
+            assert_eq!(markers, SINGLE);
+            let mut encounters = Encounters {
+                gates: SINGLE,
+                next: 0,
+            };
+            assert!(!encounters.accept(&gate(1, 2)));
+            assert!(!encounters.accept(&gate(0, 1)));
+            assert_eq!(encounters.next, 0);
+            assert!(encounters.accept(&gate(0, 2)));
+            assert!(!encounters.accept(&gate(0, 2)));
+            assert_eq!(encounters.next, 1);
+            let doc = document(&mut client, "item/devil/item.bml")?;
+            for (name, life) in [("Preaffect", "1000"), ("Affect", "5000")] {
+                let values: Vec<_> = rows(&doc, "state")
+                    .filter(|r| attr(r, "name") == Some(name))
+                    .map(|r| attr(r, "life"))
+                    .collect();
+                assert_eq!(values, [Some(life); 3], "P{version} {name}");
+            }
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(
+                Session::enter(&data, dir.path(), course.key, "solid5", "bazzi")
+                    .err()
+                    .as_deref(),
+                Some("Unsupported course objective")
+            );
+        }
+        Ok(())
+    }
+}

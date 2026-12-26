@@ -264,10 +264,7 @@ fn departure_then_lesson_then_early_win_precede_ordinary_failures() {
 
 #[test]
 fn school_slot_change_requires_confirmed_reorder_and_timely_finish() {
-    let objective = LicenseObjective {
-        criterion: SlotReorder,
-        finish_early: false,
-    };
+    let objective = LicenseObjective::slot_reorder();
     for (slots_reordered, now_ms, progress, passed) in [
         (false, 6400, 2., Some(false)),
         (true, 6400, 1., None),
@@ -282,6 +279,7 @@ fn school_slot_change_requires_confirmed_reorder_and_timely_finish() {
         };
         let input = Input {
             slots_reordered,
+            item_changed: true,
             magnet_used: true,
             ..Default::default()
         };
@@ -290,6 +288,41 @@ fn school_slot_change_requires_confirmed_reorder_and_timely_finish() {
             elapsed_ms: now_ms - 1000,
         });
         assert_eq!(frame.decide(Some(&objective), input), Ok(expected));
+    }
+}
+
+#[test]
+fn devil_encounter_is_latched_at_entry_but_checked_only_at_the_finish() {
+    let objective = LicenseObjective::devil_encounter();
+    for limit in [12000, 39500, 15000] {
+        for (encountered, finish, late, left_course, passed) in [
+            (true, false, false, false, None),
+            (false, true, false, false, Some(false)),
+            (true, true, false, false, Some(true)),
+            (true, true, true, false, Some(false)),
+            (true, false, true, false, Some(false)),
+            (true, true, false, true, Some(false)),
+        ] {
+            let elapsed_ms = limit + u32::from(late);
+            let frame = CourseFrame {
+                now_ms: 1000 + elapsed_ms,
+                limit_ms: f64::from(limit),
+                left_course,
+                checkpoint_complete: finish,
+                progress: 0.,
+                ..crossing()
+            };
+            let input = Input {
+                devil_encountered: encountered,
+                speed_booster_used: true,
+                slots_reordered: true,
+                ..Default::default()
+            };
+            assert_eq!(
+                frame.decide(Some(&objective), input),
+                Ok(passed.map_or(Continue, |passed| Finish { passed, elapsed_ms }))
+            );
+        }
     }
 }
 
