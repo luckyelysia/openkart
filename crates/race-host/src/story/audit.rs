@@ -164,7 +164,9 @@ mod tests {
     #[ignore = "requires the P2626 CN client pack"]
     fn story_p2626_item_resources() -> Result<(), String> {
         let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
-        let (mut pack, catalog) = RacePack::discover(Path::new(&data), Region::Cn, &mut |_| {})?;
+        let roots = absolute_data_roots(Path::new(&data))?;
+        let absolute_data = Path::new(roots.first().ok_or("missing absolute data root")?);
+        let (mut pack, catalog) = RacePack::discover(absolute_data, Region::Cn, &mut |_| {})?;
         let c = pack.prepared.as_mut().ok_or("missing pack")?;
         assert!(c.is_p2626());
         let base = format!("{}/chapter_item", root(c));
@@ -175,7 +177,6 @@ mod tests {
         let mut missing_routes = 0;
         let mut variants = 0;
         let mut resource_output = String::new();
-        let roots = absolute_data_roots(Path::new(&data))?;
         for step in rows(&steps, "Step") {
             let number = required(step, "id")?
                 .parse::<u16>()
@@ -261,10 +262,15 @@ mod tests {
                 "items": redact_result(&item_media, &roots),
             })
             .to_string();
-            assert!(
-                !resource.contains(&data),
-                "RESOURCE leaked data root for {key}: {resource}"
-            );
+            let decoded: Value = serde_json::from_str(&resource).map_err(|e| e.to_string())?;
+            let decoded = decoded.to_string().replace('\\', "/");
+            for root in &roots {
+                let root = root.trim_end_matches('/');
+                assert!(
+                    !decoded.contains(root),
+                    "RESOURCE leaked absolute root {root} for {key}: {decoded}"
+                );
+            }
             resource_output.push_str("RESOURCE ");
             resource_output.push_str(&resource);
             resource_output.push('\n');
@@ -303,10 +309,7 @@ mod tests {
         }
         assert_eq!(keys.len(), 30);
         assert_eq!(resource_output.lines().count(), 30);
-        assert!(
-            !resource_output.contains(&data),
-            "RESOURCE output leaked the P2626 data root"
-        );
+        assert_eq!(resource_output.matches(".1s").count(), 436);
         assert_eq!((missing_karts, missing_routes, variants), (16, 4, 4));
         let wrong = c.read_track("forest_I07:track_nonexistent").err();
         assert_eq!(
