@@ -1967,10 +1967,13 @@ impl ItemState {
         };
         self.phase_at(c, phase, at, life);
     }
-    fn phase_at(&mut self, c: &mut Cast, phase: &'static str, at: u32, life: u32) {
+    fn phase_at(&mut self, c: &mut Cast, phase: &'static str, at: u32, life: u32) -> bool {
+        let Some(end) = at.checked_add(life) else {
+            return false;
+        };
         c.phase = phase;
         c.impact = at;
-        c.end = at + life;
+        c.end = end;
         if life > 0 {
             // Two bombs can reach Set on the same tick at different locations.
             let item = c.item;
@@ -1980,6 +1983,7 @@ impl ItemState {
                 self.history.events.last_mut().unwrap().anchor = Some(c.from);
             }
         }
+        true
     }
     fn contact(
         &mut self,

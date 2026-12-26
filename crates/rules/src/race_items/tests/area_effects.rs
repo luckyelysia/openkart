@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn unrepresentable_phase_deadline_does_not_publish_state() {
+    let mut state = ItemState::new(3, 0, 42);
+    let mut cast = Cast {
+        id: 1,
+        warned: false,
+        headband_pending: false,
+        launched: true,
+        impact_anchor: None,
+        contacts: 0,
+        siren_guarded: 0,
+        phase: "old",
+        flight: None,
+        owner: 0,
+        item: Item::Thunderbolt,
+        start: 0,
+        from: [0.0; 3],
+        owner_trigger_at: None,
+        mine_up: None,
+        mine_launch: None,
+        banana_pose: None,
+        cloud: None,
+        target: 1,
+        impact: 7,
+        end: 99,
+        hit: false,
+    };
+    let previous_events = state.history.events.len();
+
+    state.phase_at(&mut cast, "pre", 1504, u32::MAX);
+
+    assert_eq!((cast.phase, cast.impact, cast.end), ("old", 7, 99));
+    assert_eq!(state.history.events.len(), previous_events);
+}
+
+#[test]
 fn area_ufo_radius_matches_classic_vectors() {
     #[derive(serde::Deserialize)]
     struct UfoRadiusVector {
