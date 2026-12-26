@@ -95,6 +95,68 @@ mod slot_timing {
         Ok(())
     }
 
+    #[test]
+    fn ordinary_full_slots_consume_the_box_without_drawing() -> Result<(), String> {
+        for capacity in 1..=3 {
+            let (rules, mut cars, mut game) = setup();
+            cars[1].parameters.capacity = capacity;
+            for item in [Item::Shield, Item::Booster, Item::Mine]
+                .into_iter()
+                .take(capacity)
+            {
+                assert!(game.cars[1].insert(item, capacity, 0));
+            }
+            let before = game.cars[1];
+            let seed = game.rng;
+            tick(true, &mut game, &rules, &cars, 0)?;
+            assert_eq!(game.cars[1], before);
+            assert_eq!(game.rng, seed);
+            assert_eq!(game.ready, [steps(rules.cube_ms)]);
+            assert!(game.events.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn shared_cola_icon_keeps_the_converted_item_through_consumption() -> Result<(), String> {
+        for item in [Item::CokeRocket, Item::CokeRocketWorldCup] {
+            let (mut rules, mut cars, mut game) = setup();
+            rules
+                .bonuses
+                .entry(rules.karts[1])
+                .or_default()
+                .transforms
+                .insert("rocket".into(), (item.name().into(), 100));
+            tick(true, &mut game, &rules, &cars, 0)?;
+            let seed = game.rng;
+            for now in [499, 500, 501] {
+                let mut attempt = game.clone();
+                tick(true, &mut attempt, &rules, &cars, now)?;
+                let view = attempt.presentation();
+                assert_eq!(view.slots[1].0[0], if now > 500 { 30. } else { -1. });
+                assert_eq!(view.pickups[1], (now <= 500).then_some(30));
+                assert_eq!(attempt.cars[1].slot, Some(item));
+                cars[1].pressed = true;
+                cars[1].held = true;
+                tick(true, &mut attempt, &rules, &cars, now)?;
+                cars[1].pressed = false;
+                cars[1].held = false;
+                assert_eq!(attempt.cars[1].slot, (now < 500).then_some(item));
+                assert_eq!(attempt.presentation().aim(1), None);
+                assert!(attempt.casts.is_empty());
+                assert_eq!(attempt.rng, seed);
+                if now >= 500 {
+                    assert_eq!(attempt.events.len(), 1);
+                    assert_eq!(
+                        (attempt.events[0].item, attempt.events[0].outcome),
+                        (item, Outcome::Miss)
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn press_at_box(full: bool) -> Result<(), String> {
         for grid in [false, true] {
             let (mut rules, mut cars, mut game) = setup();

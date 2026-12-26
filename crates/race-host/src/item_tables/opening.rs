@@ -241,3 +241,28 @@ mod tests {
         Ok(())
     }
 }
+
+#[test]
+fn every_opening_kart_draws_once_even_after_emptying_the_slot() {
+    use openkart_rules::race_items::{test_fixtures::test_rules, ItemState};
+    let mut count = 0;
+    for id in (0..=u16::MAX).filter(|&id| !pool(id).is_empty()) {
+        count += 1;
+        let mut rules = test_rules(Item::Booster);
+        rules.karts = vec![id];
+        rules.bonuses.entry(id).or_default().opening = pool(id).to_vec();
+        let mut state = ItemState::new(1, 0, 42);
+        state.grant_opening_items(&rules);
+        assert_eq!(state.rng, 1_083_814_273, "kart {id}");
+        let index = ((1_083_814_273_u64 * pool(id).len() as u64) >> 32) as usize;
+        assert_eq!(
+            state.cars[0].slot.take(),
+            Some(pool(id)[index]),
+            "kart {id}"
+        );
+        state.grant_opening_items(&rules);
+        assert_eq!(state.cars[0].names().count(), 0, "kart {id}");
+        assert_eq!(state.rng, 1_083_814_273, "kart {id}");
+    }
+    assert_eq!(count, 47);
+}

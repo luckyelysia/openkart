@@ -49,3 +49,31 @@ fn rank_groups() {
         assert_eq!(rank_tier(false, gap), expected);
     }
 }
+
+#[test]
+fn draw_uses_active_leader_and_slot_tiebreak_before_distance_bands() {
+    use super::test_fixtures::racer;
+    let draws = Draws {
+        tiers: ["top", "high", "mid", "low"].map(|s| vec![s.into(); 100]),
+    };
+    for (gap, expected) in [
+        (0., "high"),
+        (99., "high"),
+        (100., "high"),
+        (101., "high"),
+        (299., "high"),
+        (300., "mid"),
+        (301., "mid"),
+        (499., "mid"),
+        (500., "low"),
+        (501., "low"),
+    ] {
+        let mut field = [racer(1, 0.), racer(0, gap), racer(2, 2000.)];
+        field[2].active = false;
+        for (car, name) in [(&field[0], expected), (&field[1], "top")] {
+            let mut seed = 42;
+            assert_eq!(draws.choose(&mut seed, &field, car), (name, 8), "gap {gap}");
+            assert_eq!(seed, 378_494_188);
+        }
+    }
+}

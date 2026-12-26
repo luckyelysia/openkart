@@ -75,9 +75,97 @@ fn ordinary_rank_tables_keep_sparse_and_explicit_leader_contracts_separate() {
         assert!(parse(&doc, "old", true).is_err());
     }
     doc["children"][0]["attributes"][1]["value"] = json!("100");
+    let mut overweight = doc.clone();
+    overweight["children"]
+        .as_array_mut()
+        .unwrap()
+        .push(row("booster", "highrank", "1"));
+    assert!(parse(&overweight, "old", true).is_err());
     doc["children"][0]["attributes"]
         .as_array_mut()
         .unwrap()
         .push(json!({"name":"toprank","value":"0"}));
     assert!(parse(&doc, "old", true).is_err());
+}
+
+#[test]
+fn explicit_ranks_preserve_weight_order_and_zero_cells() {
+    let row = |name: &str, weights: [u8; 4]| {
+        let mut attributes = vec![json!({"name":"name","value":name})];
+        for (key, n) in ["toprank", "highrank", "midrank", "lowrank"]
+            .into_iter()
+            .zip(weights)
+        {
+            attributes.push(json!({"name":key,"value":n.to_string()}));
+        }
+        json!({"name":"item","attributes":attributes})
+    };
+    let doc = json!({"children":[row("banana",[100,99,1,0]),row("shield",[0,1,99,100])]});
+    let draws = parse(&doc, "new", false).unwrap();
+    for (tier, split) in draws.tiers.iter().zip([100, 99, 1, 0]) {
+        assert_eq!(tier.len(), 100);
+        assert!(tier[..split].iter().all(|name| name == "banana"));
+        assert!(tier[split..].iter().all(|name| name == "shield"));
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn ordinary_pack_rank_weights() -> Result<(), String> {
+    let dir = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut client = Client::open_with_region(&dir, crate::Region::Cn)?;
+    for teams in [false, true] {
+        let (_, draws) = field_pool(&mut client, teams)?;
+        for tier in &draws.tiers {
+            assert_eq!(tier.len(), 100);
+        }
+        let weights = |name: &str| {
+            draws
+                .tiers
+                .each_ref()
+                .map(|tier| tier.iter().filter(|s| *s == name).count())
+        };
+        assert_eq!(
+            weights("shield"),
+            if teams {
+                [35, 20, 0, 0]
+            } else {
+                [40, 25, 0, 0]
+            }
+        );
+        assert_eq!(
+            weights("booster"),
+            if teams {
+                [0, 0, 20, 60]
+            } else {
+                [0, 0, 24, 51]
+            }
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA"]
+fn ordinary_legacy_pack_uses_high_rank_for_the_leader() -> Result<(), String> {
+    let dir = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P872_DATA").unwrap());
+    let mut client = Client::open_with_region(&dir, crate::Region::Cn)?;
+    for teams in [false, true] {
+        let (_, draws) = field_pool(&mut client, teams)?;
+        assert_eq!(draws.tiers[0], draws.tiers[1]);
+        assert!(draws.tiers.iter().all(|tier| tier.len() == 100));
+        let weights = draws
+            .tiers
+            .each_ref()
+            .map(|tier| tier.iter().filter(|s| *s == "booster").count());
+        assert_eq!(
+            weights,
+            if teams {
+                [0, 0, 16, 23]
+            } else {
+                [0, 0, 17, 31]
+            }
+        );
+    }
+    Ok(())
 }
