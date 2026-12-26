@@ -759,6 +759,22 @@ impl<'a> Client<'a> {
         Ok(self.find_with_provenance(path)?.map(|(bytes, _)| bytes))
     }
 
+    pub(crate) fn track_config_bytes(&mut self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        let Some(file) = self.find_exact(path)? else {
+            return Ok(None);
+        };
+        // Normal exact lookup stops at a declared owner on this layout. A
+        // second copy in the supplemental directory makes weather ambiguous.
+        if self.is_p2626() && file.source_kind == "rho" && path.starts_with("track_/") {
+            let tracks = self.p2626_tracks()?;
+            let archive = tracks.archive.lock().map_err(|_| "Archive reader failed")?;
+            if archive.contains(path) {
+                return Err(format!("{path}: multiple exact pack owners"));
+            }
+        }
+        Ok(Some(file.bytes))
+    }
+
     /// Resolve HUD assets in both archive families using the selected locale.
     pub(crate) fn find_exact(&mut self, path: &str) -> Result<Option<ExactPackFile>, String> {
         let mut found = None;

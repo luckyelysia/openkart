@@ -892,6 +892,125 @@ mod tests {
     }
 
     #[test]
+    fn mixed_track_weather_search_is_ordered_and_keeps_camera_ownership() {
+        let mut paths = Vec::new();
+        assert!(race_track_config("track_/course", true, |path| {
+            paths.push(path.to_owned());
+            Ok(None)
+        })
+        .unwrap()
+        .is_none());
+        assert_eq!(
+            paths,
+            [
+                "track_/course/track.bml",
+                "track/course/track.bml",
+                "track_/course/track.eml",
+                "track/course/track.eml",
+                "track_/course/track.kml",
+                "track/course/track.kml",
+                "track_/course/track.xml",
+                "track/course/track.xml",
+            ]
+        );
+        let xml = |text: &str| {
+            format!("\u{feff}<?xml version='1.0' encoding='UTF-16'?>{text}")
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        for (i, candidate) in paths.iter().enumerate() {
+            let config = race_track_config("track_/course", true, |path| {
+                Ok((path == candidate).then(|| xml("<trackInfo/>")))
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(config.document["name"], "trackInfo");
+            assert_eq!(config.camera_source, matches!(i, 0 | 6));
+        }
+        for other in [&paths[1], &paths[4], &paths[6]] {
+            let result = race_track_config("track_/course", true, |path| {
+                Ok((path == paths[0] || path == other).then(|| xml("<trackInfo/>")))
+            });
+            assert!(result.err().unwrap().contains("ambiguous"));
+        }
+        let broken = race_track_config("track_/course", true, |path| {
+            Ok((path == paths[6]).then(|| xml("<trackInfo>")))
+        });
+        assert!(broken.err().unwrap().contains(&paths[6]));
+        let io = race_track_config("track_/course", true, |path| {
+            if path == paths[3] {
+                return Err("read failed".into());
+            }
+            Ok((path == paths[0]).then(|| xml("<trackInfo/>")))
+        });
+        assert_eq!(io.err().as_deref(), Some("read failed"));
+
+        let mut ordinary = Vec::new();
+        race_track_config("track_/course", false, |path| {
+            ordinary.push(path.to_owned());
+            Ok(None)
+        })
+        .unwrap();
+        assert_eq!(ordinary, [paths[0].clone(), paths[6].clone()]);
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_weather_respects_the_model_and_config_owners() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let mut client = Client::open_with_region(Path::new(&data), crate::Region::Cn)?;
+        assert!(client.is_p2626());
+        for (id, has_config, rain, lightning) in [
+            ("olympos_S03", false, None, false),
+            ("olympos_I01", true, Some((true, true)), true),
+            ("god_I02", true, Some((true, false)), true),
+            ("god_I03", false, None, true),
+            ("camelot_S03", true, Some((false, false)), false),
+            ("village_R01", false, Some((false, false)), false),
+            ("village_I13:track_rvs", false, None, false),
+        ] {
+            let asset = client.read_track(id)?;
+            let config = race_track_config(parent(&asset.path)?, client.is_p2626(), |path| {
+                client.track_config_bytes(path)
+            })?;
+            assert_eq!(asset.absence_authoritative, id == "village_R01");
+            assert_eq!(config.is_some(), has_config, "{id}");
+            let track = ResourceAsset::new("track", &asset.bytes).map_err(msg)?;
+            let display: Value =
+                serde_json::from_str(&track.track_data("display", -1, false, false).map_err(msg)?)
+                    .map_err(|e| e.to_string())?;
+            assert_eq!(
+                display["lightningEffect"]["name"] == "LightningEffect",
+                lightning,
+                "{id}"
+            );
+            let plan = RaceEnvironmentPlan::from_track(
+                &track,
+                asset.path.rsplit('/').next().unwrap(),
+                config.as_ref().map(|c| &c.document),
+                asset.absence_authoritative,
+                &[],
+            );
+            if let Some(expected) = rain {
+                let plan = plan?;
+                assert_eq!((plan.rain, plan.rain_on_start), expected, "{id}");
+                assert_eq!(plan.rain_volume, lightning.then_some(1.0), "{id}");
+                assert_eq!(
+                    plan.lightning_uv_rect,
+                    lightning.then_some([0., 0., 64., 64.]),
+                    "{id}"
+                );
+            } else {
+                assert!(plan
+                    .unwrap_err()
+                    .contains("authoritative track config absence"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires OPENKART_TEST_P2626_DATA"]
     fn p2626_story_tracks_resolve_offline_advertisements() -> Result<(), String> {
         let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
@@ -2431,21 +2550,17 @@ impl WorldScene {
             )
             .map_err(msg)?;
 
-        let mut config = None;
-        for extension in ["bml", "xml"] {
-            let path = format!("{track_root}/track.{extension}");
-            if let Some(file) = uploader.client.find_exact(&path)? {
-                if config.is_some() {
-                    return Err(format!("{track_root}: authored track config is ambiguous"));
-                }
-                config = Some(super::bootstrap::parse_xml_bytes(&path, &file.bytes)?);
-            }
-        }
+        let config = race_track_config(track_root, uploader.client.is_p2626(), |path| {
+            uploader.client.track_config_bytes(path)
+        })?;
         let model = visuals.track.path.rsplit('/').next().unwrap();
         let cameras = RaceCameraPlan::from_track(
             &boot.track_variant,
             model,
-            config.as_ref(),
+            config
+                .as_ref()
+                .filter(|c| c.camera_source)
+                .map(|c| &c.document),
             &boot.section_surfaces,
         )
         .map_err(msg)?;
@@ -2474,7 +2589,7 @@ impl WorldScene {
         let environment = RaceEnvironmentPlan::from_track(
             &boot.track_variant,
             model,
-            config.as_ref(),
+            config.as_ref().map(|c| &c.document),
             visuals.track.absence_authoritative,
             &boot.section_surfaces,
         )?;
@@ -3922,6 +4037,52 @@ pub(super) fn read_vehicle_texture(
         .decode(&bytes)
         .map_err(|err| format!("{path}: {err}"))?;
     Ok((path, layout, rgba))
+}
+
+struct RaceTrackConfig {
+    document: Value,
+    camera_source: bool,
+}
+
+// Weather on the mixed CN layout uses a composite course folder. Keep the
+// camera bound to the same two files beside the actual model as before.
+fn race_track_config(
+    track_root: &str,
+    p2626: bool,
+    mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Option<RaceTrackConfig>, String> {
+    let mut config = None;
+    let mut probe = |root: &str, extension: &str| -> Result<(), String> {
+        let path = format!("{root}/track.{extension}");
+        if let Some(bytes) = read(&path)? {
+            if config.is_some() {
+                return Err(format!("{track_root}: authored track config is ambiguous"));
+            }
+            config = Some(RaceTrackConfig {
+                document: super::bootstrap::parse_xml_bytes(&path, &bytes)?,
+                camera_source: root == track_root && matches!(extension, "bml" | "xml"),
+            });
+        }
+        Ok(())
+    };
+    if p2626 {
+        let (root, id) = track_root.split_once('/').ok_or("invalid track root")?;
+        if !matches!(root, "track_" | "track") {
+            return Err(format!("unexpected track root {track_root}"));
+        }
+        let id = crate::assets::token(id)?;
+        let roots = [format!("track_/{id}"), format!("track/{id}")];
+        for extension in ["bml", "eml", "kml", "xml"] {
+            for root in &roots {
+                probe(root, extension)?;
+            }
+        }
+    } else {
+        for extension in ["bml", "xml"] {
+            probe(track_root, extension)?;
+        }
+    }
+    Ok(config)
 }
 
 fn parent(path: &str) -> Result<&str, String> {
