@@ -72,11 +72,7 @@ impl ItemState {
             {
                 return true;
             }
-            if self
-                .shields
-                .iter()
-                .any(|s| s.owner == c.target && s.item == Item::Angel && s.until > self.step)
-            {
+            if self.angel_active(c.target) {
                 return false;
             }
             self.signal_at(c.item, "pre", c.owner, c.target, c.start, Some(c.id));

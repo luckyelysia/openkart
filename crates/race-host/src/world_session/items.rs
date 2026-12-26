@@ -200,7 +200,11 @@ impl WorldSession {
             layout: layout_digest(bank.rules.cubes.iter().copied()),
             digest,
         };
-        self.items = Some(ItemState::new(n, bank.rules.cubes.len(), rules.seed));
+        self.items = Some(ItemState::for_grid(
+            self.roster().entries().iter().map(|entry| entry.vehicle.0),
+            bank.rules.cubes.len(),
+            rules.seed,
+        ));
         self.item_field = Some(Box::new(Field {
             seed: rules.seed,
             bank: bank.rules,

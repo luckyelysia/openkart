@@ -21,7 +21,8 @@ pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize
     use openkart_rules::race_items::Item::*;
     row.target == focus
         && match row.item {
-            WaterBomb | PrisonBomb => row.phase == "hit",
+            WaterBomb | PrisonBomb | WaterMine => row.phase == "hit",
+            item if item.placed_mine() => row.phase == "hit",
             item if item.lockdown() || matches!(item, Rocket | GuideRocket | RandomRocket) => {
                 matches!(row.phase.as_str(), "hit" | "small")
             }
@@ -422,6 +423,14 @@ fn flying_hit_only_switches_the_affected_rider() {
         (WaterBomb, "set", false),
         (WaterBomb, "hit", true),
         (WaterBomb, "escape", false),
+        (Mine, "set", false),
+        (Mine, "guard", false),
+        (Mine, "eat", false),
+        (Mine, "eatBonus", false),
+        (WaterMine, "explode", false),
+        (WaterMine, "hit", true),
+        (WaterMine, "escape", false),
+        (WaterMine, "guard", false),
         (Shield, "hit", false),
     ] {
         row.item = item;
@@ -437,6 +446,46 @@ fn flying_hit_only_switches_the_affected_rider() {
         row.owner = 1;
         row.target = 0;
     }
+}
+
+#[test]
+fn mine_hits_switch_only_the_receivers_flying_pet_until_recovery() -> Result<(), String> {
+    use openkart_rules::race_items::{
+        test_fixtures::{field, fixed_destination, racer, test_rules},
+        Item::*,
+        ItemState,
+    };
+    for item in [
+        Mine,
+        DuckMine,
+        EggMine,
+        GoldEggMine,
+        SpringMine,
+        CogWheelMine,
+    ] {
+        let rules = test_rules(item);
+        let mut state = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        state.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        for (now, hit) in [(1504, true), (2992, true), (3008, false)] {
+            state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+            let view = state.presentation();
+            assert_eq!(
+                view.active
+                    .iter()
+                    .any(|r| r.item == item && r.phase == "hit" && r.target == 0),
+                hit,
+                "{item:?} {now}"
+            );
+            let switched = [0, 1, 2].map(|slot| view.active.iter().any(|r| flying_hit(r, slot)));
+            assert_eq!(switched, [hit, false, false], "{item:?} {now}");
+        }
+    }
+    Ok(())
 }
 
 #[test]

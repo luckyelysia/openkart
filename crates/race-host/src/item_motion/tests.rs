@@ -192,6 +192,62 @@ fn pack_hit_recovery_rows() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_fly_hit_recovery_uses_the_attack_or_attached_bomb() -> Result<(), String> {
+    use crate::item_media::RaceItems;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let mut bank = RaceItems::field(
+        &mut client,
+        "village_R01",
+        "dragonSaberX",
+        1,
+        &[[1e5; 3]],
+        false,
+    )?;
+    let cases = [
+        (Item::SnowWaterFly, 0, WaterEscape::Fly),
+        (Item::InfectedWaterFly, 2000, WaterEscape::Fly),
+        (Item::WaterbombFly, 0, WaterEscape::Coke),
+    ];
+    bank.load_items(
+        &mut client,
+        cases
+            .iter()
+            .map(|(item, ..)| item.name().to_owned())
+            .collect(),
+    )?;
+    for (item, life, escape) in cases {
+        let ItemReaction::Hit {
+            recovery,
+            escape: rule,
+            ..
+        } = bank.motion.command(item, "hit", 0, 1000)
+        else {
+            panic!("missing hit for {item:?}");
+        };
+        assert_eq!(rule, Some(escape));
+        assert_eq!(
+            recovery,
+            Some((
+                life,
+                RecoveryGrades {
+                    early: None,
+                    mid: None,
+                    late: Some(2)
+                }
+            )),
+            "{item:?}"
+        );
+        assert!(matches!(
+            bank.motion.command(item, "escape", 0, 1000),
+            ItemReaction::Hit { recovery: None, .. }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn water_requires_vehicle_recovery_and_a_full_hit() {
     let bank = Reactions {
         after_boost_ms: Some(0),

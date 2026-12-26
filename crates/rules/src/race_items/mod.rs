@@ -284,7 +284,7 @@ fn shield_blocks(until: u64, now: u64) -> bool {
 pub fn should_warn(cast: &Cast, now: u32) -> bool {
     // The standard fly and rocket clips are about one second long. Compare
     // an interval so a skipped display frame cannot lose or duplicate the cue.
-    // Lightning has a separately timed Warning state after Use.
+    // Lightning starts a separate Warning on each target alongside Use.
     cast.item != Item::Thunderbolt
         && !cast.warned
         && !cast.hit
@@ -424,7 +424,8 @@ impl Item {
     fn skips_defense_rolls(self) -> bool {
         matches!(self, Self::BigBanana | Self::Oil)
     }
-    fn placed_mine(self) -> bool {
+    /// The six ground mines that share contact and eating rules. Water mines explode separately.
+    pub fn placed_mine(self) -> bool {
         matches!(
             self,
             Self::Mine
@@ -628,6 +629,8 @@ pub struct ItemState {
     // Keep registration order across the cast queue drain and checkpoint restore.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     shields: Vec<Protection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    vehicle_ids: Vec<u64>,
     pub cars: Vec<Inventory>,
     pub ready: Vec<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -807,7 +810,7 @@ fn target(item: Item, i: usize, field: &[Racer], state: &mut ItemState) -> Optio
         }
         return Some(options[roll(&mut state.rng, options.len() as u32) as usize].0);
     }
-    if item.fly() || item == Item::Thunderbolt {
+    if item.fly() {
         return others
             .filter(|(_, p)| p.distance > car.distance)
             .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance).then(a.slot.cmp(&b.slot)))
@@ -845,6 +848,12 @@ fn aim_at(car: &Racer, field: &[Racer], state: &ItemState) -> Aim {
 }
 
 impl ItemState {
+    fn angel_active(&self, recipient: usize) -> bool {
+        self.shields
+            .iter()
+            .any(|s| s.owner == recipient && s.item == Item::Angel && s.until > self.step)
+    }
+
     fn consume_shield(&mut self, owner: usize) {
         // Only called after a consumable protection won the contact.
         let removed = self
@@ -875,6 +884,37 @@ impl ItemState {
             ..Default::default()
         }
     }
+    /// Grid vehicle IDs are stable across checkpoint restores and independent of seats.
+    pub fn for_grid(ids: impl IntoIterator<Item = u64>, boxes: usize, seed: u32) -> Self {
+        let vehicle_ids: Vec<_> = ids.into_iter().collect();
+        let n = vehicle_ids.len();
+        Self {
+            vehicle_ids,
+            ..Self::new(n, boxes, seed)
+        }
+    }
+
+    fn lightning_targets(&self, field: &[Racer], owner: usize) -> Vec<usize> {
+        // A hidden opponent still occupies its place in the standings.
+        // Only grid races supply vehicle IDs to break equal progress.
+        let rank = |a: usize, b: usize| {
+            let (left, right) = (field[a].distance, field[b].distance);
+            if left == right {
+                self.vehicle_ids.get(b).cmp(&self.vehicle_ids.get(a))
+            } else {
+                right.total_cmp(&left)
+            }
+        };
+        let mut targets: Vec<_> = field
+            .iter()
+            .enumerate()
+            .filter(|(i, p)| field[owner].opponent(p) && rank(*i, owner).is_lt())
+            .map(|(i, _)| i)
+            .collect();
+        targets.sort_by(|&a, &b| rank(a, b));
+        targets
+    }
+
     /// Some missions assign one base prize to each cube at stage setup.
     /// It belongs to the cube, regardless of pickup order, rank or cooldown.
     pub fn assign_story_prizes(&mut self, pool: &[Item]) {
@@ -1174,13 +1214,21 @@ impl ItemState {
                 self.cars[i].aim = aim;
                 continue;
             }
-            let Some(j) = direct
-                .map(|l| l.target)
-                .or_else(|| target(item, i, field, self))
-            else {
-                // Automatic rockets and the area UFO spend the slot even when target selection
-                // fails. There is no projectile or firing bonus on this path.
-                if matches!(item, Item::GuideRocket | Item::RandomRocket | Item::AreaUfo) {
+            let mut lightning = Vec::new();
+            let selected = if item == Item::Thunderbolt {
+                lightning = self.lightning_targets(field, i);
+                lightning.first().copied()
+            } else {
+                direct
+                    .map(|l| l.target)
+                    .or_else(|| target(item, i, field, self))
+            };
+            let Some(j) = selected else {
+                // Empty automatic launches spend the front slot without a projectile.
+                if matches!(
+                    item,
+                    Item::GuideRocket | Item::RandomRocket | Item::AreaUfo | Item::Thunderbolt
+                ) {
                     self.cars[i].pop();
                     self.emit(car, car, item, Outcome::Miss, None);
                     continue;
@@ -1285,12 +1333,7 @@ impl ItemState {
                     .filter(|(_, p)| p.active && !car.opponent(p))
                     .map(|(k, _)| k)
                     .collect(),
-                Item::Thunderbolt => field
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| car.opponent(p) && p.distance > car.distance)
-                    .map(|(k, _)| k)
-                    .collect(),
+                Item::Thunderbolt => lightning,
                 _ => vec![j; sites.as_ref().map_or(1 + usize::from(double), Vec::len)],
             };
             for (shot, k) in targets.into_iter().enumerate() {
@@ -1373,8 +1416,8 @@ impl ItemState {
                     siren_guarded: 0,
                     impact_anchor: None,
                 };
-                if item.persistent() {
-                    // The caster's Use runs alongside each recipient's protection.
+                if item.persistent() || item == Item::Thunderbolt {
+                    // The caster's Use runs alongside protection or each lightning warning.
                     // Keep a single launch even when an ally precedes the caster.
                     cast.launched = true;
                     cast.impact = start;
@@ -1546,6 +1589,12 @@ impl ItemState {
             if item == Item::SirenShield {
                 self.phase(c, "siren", d.life("siren"));
             } else if item == Item::Thunderbolt {
+                // Only the team dispatch checks Angel before Warning. Later
+                // defenses are still resolved independently at impact.
+                if !field[j].active || (field[i].team.is_some() && self.angel_active(j)) {
+                    c.end = now;
+                    return;
+                }
                 self.phase(c, "warn", d.life("warn"));
             } else if item == Item::Snowman {
                 // Shrink is a direct effect. Keep target eligibility, but do
@@ -1605,7 +1654,8 @@ impl ItemState {
             self.advance_talisman(c, d, actions);
         }
         if c.phase == "warn" && now >= c.end {
-            self.phase(c, "pre", d.life("pre"));
+            // The warning may expire between two fixed steps.
+            self.phase_at(c, "pre", c.end, d.life("pre"));
         }
         if c.phase == "pre" && now >= c.end {
             self.resolve_hit(bank, field, c, actions, "hit");
@@ -1823,13 +1873,7 @@ impl ItemState {
         true
     }
 
-    fn lockdown_special(
-        &mut self,
-        field: &[Racer],
-        c: &mut Cast,
-        d: &Definition,
-        emp: bool,
-    ) {
+    fn lockdown_special(&mut self, field: &[Racer], c: &mut Cast, d: &Definition, emp: bool) {
         let phase = if emp { "empSpecial" } else { "rocketSpecial" };
         self.emit(
             &field[c.owner],
@@ -1841,13 +1885,7 @@ impl ItemState {
         self.phase(c, phase, d.life(phase));
     }
 
-    fn pet_guard(
-        &mut self,
-        field: &[Racer],
-        c: &mut Cast,
-        bank: &ItemRules,
-        guard: Item,
-    ) {
+    fn pet_guard(&mut self, field: &[Racer], c: &mut Cast, bank: &ItemRules, guard: Item) {
         self.emit(
             &field[c.owner],
             &field[c.target],

@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 /// Revision 4 selects the room mode before loading, with shared gauge and catch-up.
 pub const PHYSICS_REVISION: u16 = 4;
 pub const CONTACT_REVISION: u16 = 2;
-/// Same-step team protection is independent of starting order.
-pub const ITEM_REVISION: u16 = 42;
+/// Ranked lightning dispatch and landing boosts for additional water hits.
+pub const ITEM_REVISION: u16 = 43;
 /// Revision 2 separates team item victories from the speed points table.
 pub const TEAM_REVISION: u16 = 2;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];

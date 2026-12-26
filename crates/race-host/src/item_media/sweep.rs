@@ -3177,3 +3177,41 @@ fn optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn lightning_use_and_warnings_start_together_in_race_order() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing fixture")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let bank = bank(&mut client)?;
+    let mut game = ItemState::new(3, bank.rules.cubes.len(), 42);
+    let mut cars = field();
+    game.cars[1].slot = Some(Item::Thunderbolt);
+    for step in 1..=195 {
+        let now = step * 16;
+        cars[1].pressed = step == 1;
+        game.tick(&bank.rules, &cars, now, step.into(), 0, fixed_destination)?;
+        let view = game.presentation();
+        let stages = view
+            .active
+            .iter()
+            .filter(|c| c.item == Item::Thunderbolt)
+            .map(|c| (c.phase.as_str(), c.target, c.at, c.until))
+            .collect::<Vec<_>>();
+        let mut expected = vec![];
+        if now < 516 {
+            expected.push(("use", 1, 16, 516));
+        }
+        for target in [2, 0] {
+            if now < 1016 {
+                expected.push(("warn", target, 16, 1016));
+            } else if now < 1616 {
+                expected.push(("pre", target, 1016, 1616));
+            } else if now < 3116 {
+                expected.push(("hit", target, 1616, 3116));
+            }
+        }
+        assert_eq!(stages, expected, "t={now}");
+    }
+    Ok(())
+}

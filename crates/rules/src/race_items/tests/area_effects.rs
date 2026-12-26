@@ -618,3 +618,194 @@ fn area_ufo_compares_classic_refresh_and_expiry() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn thunderbolt_includes_hidden_opponents_in_race_order() -> Result<(), String> {
+    for grid in [false, true] {
+        for (distance, team, active, expected) in [
+            (-10., Some(2), true, vec![0]),
+            (22., Some(2), true, vec![2, 0]),
+            (22., Some(1), true, vec![0]),
+            (22., Some(2), false, vec![0]),
+        ] {
+            let mut rules = test_rules(Item::Thunderbolt);
+            rules.defs.extend(test_rules(Item::TigerGhost).defs);
+            let ghost = rules.defs.get_mut("tigerGhost").unwrap();
+            ghost.use_ms = 16;
+            ghost.affect_ms = 5000;
+            rules
+                .defs
+                .get_mut("thunderbolt")
+                .unwrap()
+                .duration
+                .extend([("warn", 160), ("pre", 160)]);
+            let mut cars = field();
+            cars[2] = racer(2, distance);
+            cars[2].active = active;
+            if grid {
+                cars[0].team = Some(2);
+                cars[1].team = Some(1);
+                cars[2].team = team;
+            } else if team == Some(1) {
+                continue;
+            }
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[0].slot = Some(Item::TigerGhost);
+            game.cars[1].slot = Some(Item::Thunderbolt);
+            let mut hits = vec![];
+            for step in 0..=120 {
+                cars[0].pressed = step == 0;
+                cars[1].pressed = step == 2;
+                let now = step as u32 * 16;
+                if grid {
+                    game.tick_on_course(&rules, &cars, now, step, 0, &mut NoCourse)?;
+                } else {
+                    game.tick(&rules, &cars, now, step, 0, fixed_destination)?;
+                }
+                let targets = |outcome| {
+                    game.events
+                        .iter()
+                        .filter(|e| e.item == Item::Thunderbolt && e.outcome == outcome)
+                        .map(|e| e.target)
+                        .collect::<Vec<_>>()
+                };
+                if step == 2 {
+                    assert!(game.presentation().hidden(1, 0));
+                    assert_eq!(targets(Outcome::Cast), expected);
+                    assert_eq!(game.cars[1].slot, None);
+                }
+                hits.extend(targets(Outcome::Hit));
+            }
+            assert_eq!(hits, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn thunderbolt_without_an_opponent_ahead_spends_only_the_front_slot() -> Result<(), String> {
+    let rules = test_rules(Item::Thunderbolt);
+    for reserve in [false, true] {
+        let mut cars = field();
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[2].slot = Some(Item::Thunderbolt);
+        if reserve {
+            assert!(game.cars[2].insert(Item::Shield, 2, 500));
+        }
+        cars[2].pressed = true;
+        game.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+        assert!(game.casts.is_empty());
+        assert_eq!(game.cars[2].count(), usize::from(reserve));
+        assert_eq!(game.cars[2].slot, reserve.then_some(Item::Shield));
+        assert_eq!(game.cars[2].front_ready(499), !reserve);
+        assert!(game.cars[2].front_ready(500));
+        assert_eq!(game.events.len(), 1);
+        assert_eq!(game.events[0].outcome, Outcome::Miss);
+    }
+    Ok(())
+}
+
+#[test]
+fn team_lightning_checks_angel_at_dispatch_and_again_at_impact() -> Result<(), String> {
+    for (angel_step, angel_ms, warned, hit) in [
+        (0, 16, true, true),
+        (0, 32, false, false),
+        (1, 32, false, false),
+        (2, 16, true, true),
+        (2, 128, true, false),
+    ] {
+        let mut rules = test_rules(Item::Thunderbolt);
+        rules.defs.extend(test_rules(Item::Angel).defs);
+        rules.defs.get_mut("angel").unwrap().affect_ms = angel_ms;
+        let lightning = rules.defs.get_mut("thunderbolt").unwrap();
+        lightning.use_ms = 32;
+        lightning.duration.extend([("warn", 16), ("pre", 16)]);
+        let mut cars = field();
+        cars[0].team = Some(2);
+        cars[1].team = Some(1);
+        cars[2].team = Some(1);
+        let mut game = ItemState::new(3, 0, 42);
+        game.cars[1].slot = Some(Item::Thunderbolt);
+        game.cars[0].slot = Some(Item::Angel);
+        for step in 0..=3 {
+            cars[0].pressed = step == angel_step;
+            cars[1].pressed = step == 1;
+            game.tick_on_course(&rules, &cars, step as u32 * 16, step, 0, &mut NoCourse)?;
+            let event = |outcome| {
+                game.events
+                    .iter()
+                    .any(|e| e.item == Item::Thunderbolt && e.outcome == outcome && e.target == 0)
+            };
+            match step {
+                1 => {
+                    assert!(event(Outcome::Cast));
+                    assert_eq!(
+                        game.casts
+                            .iter()
+                            .any(|c| c.item == Item::Thunderbolt && c.phase == "warn"),
+                        warned
+                    );
+                }
+                3 => {
+                    assert_eq!(event(Outcome::Hit), hit);
+                    assert_eq!(event(Outcome::Blocked), warned && !hit);
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn thunderbolt_orders_tied_grid_progress_by_vehicle_id() -> Result<(), String> {
+    let rules = test_rules(Item::Thunderbolt);
+    let mut cars = field();
+    // Signed zero still means equal progress.
+    for (car, distance) in cars.iter_mut().zip([-0., 0., 0.]) {
+        car.distance = distance;
+    }
+    cars[1].pressed = true;
+    for (ids, expected) in [([40, 30, 20], vec![0]), ([30, 20, 40], vec![2, 0])] {
+        let mut game = ItemState::for_grid(ids, 0, 42);
+        game.cars[1].slot = Some(Item::Thunderbolt);
+        game.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+        assert_eq!(
+            game.events
+                .iter()
+                .filter(|e| e.outcome == Outcome::Cast)
+                .map(|e| e.target)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lightning_checks_a_late_shield_after_crossing_both_warning_deadlines() -> Result<(), String> {
+    let mut rules = test_rules(Item::Thunderbolt);
+    rules.defs.extend(test_rules(Item::Shield).defs);
+    let d = rules.defs.get_mut("thunderbolt").unwrap();
+    d.use_ms = 500;
+    d.duration
+        .extend([("warn", 1000), ("pre", 600), ("special", 1000)]);
+    let mut game = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    game.cars[1].slot = Some(Item::Thunderbolt);
+    game.cars[0].slot = Some(Item::Shield);
+    cars[1].pressed = true;
+    game.tick_on_course(&rules, &cars, 16, 1, 0, &mut NoCourse)?;
+    cars[1].pressed = false;
+    cars[0].pressed = true;
+    game.tick_on_course(&rules, &cars, 1616, 101, 0, &mut NoCourse)?;
+    let phases = game
+        .casts
+        .iter()
+        .filter(|c| c.item == Item::Thunderbolt)
+        .map(|c| (c.target, c.phase, c.impact, c.end))
+        .collect::<Vec<_>>();
+    assert_eq!(phases, [(2, "hit", 1616, 3116), (0, "special", 1616, 2616)]);
+    assert_eq!(game.cars[0].shield_until, 0);
+    Ok(())
+}

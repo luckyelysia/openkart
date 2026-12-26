@@ -57,7 +57,7 @@ impl RecoveryProfile {
         [7, 17, 32, 33, 45].contains(&item)
             || (later_recovery && item == 29)
             || (self == Self::RecoveryV2Extended && item == 27)
-            || (self == Self::RecoveryV3More && [13, 27, 34].contains(&item))
+            || (self == Self::RecoveryV3More && matches!(item, 13 | 27 | 34 | 118 | 119 | 121))
     }
 
     fn extended(self) -> bool {
@@ -91,8 +91,8 @@ pub fn hit_recovery_profile(
 }
 
 /// A shared hit command can reach vehicles of different driving generations.
-/// Only the special bombs have a separate late-generation gate. Their recovery
-/// may be implicit (no independent duration row).
+/// Special bombs may have implicit recovery. Fly variants require the actual
+/// hit profile, including the attached bomb rather than its carrier.
 pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, RecoveryGrades)> {
     use RecoveryProfile::*;
     let threshold = |profiles: &[RecoveryProfile]| {
@@ -102,9 +102,15 @@ pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, Recove
             .map(|i| i as u8)
     };
     let late = threshold(&[RecoveryV3, RecoveryV3Extended, RecoveryV3More])?;
-    if matches!(item, 13 | 27 | 34) {
+    let life = match item {
+        13 | 27 | 34 => authored_ms.unwrap_or(0),
+        _ => authored_ms?,
+    };
+    if late == 2 {
+        // The More gate is specific to late vehicles. Earlier generations
+        // have independent permissions for some bombs, but not these flies.
         Some((
-            authored_ms.unwrap_or(0),
+            life,
             RecoveryGrades {
                 early: threshold(&[RecoveryV1, RecoveryV1Extended]),
                 mid: threshold(&[RecoveryV2, RecoveryV2Extended]),
@@ -112,7 +118,7 @@ pub fn landing_boost(item: u32, authored_ms: Option<u32>) -> Option<(u32, Recove
             },
         ))
     } else {
-        Some((authored_ms?, RecoveryGrades::uniform(late)))
+        Some((life, RecoveryGrades::uniform(late)))
     }
 }
 
@@ -137,6 +143,34 @@ fn landing_boost_preserves_duration_and_vehicle_gates() {
         assert_eq!(landing_boost(id, None), Some((0, grades)));
         assert_eq!(landing_boost(id, Some(900)), Some((900, grades)));
     }
+}
+
+#[test]
+fn fly_variants_require_the_late_more_grade_on_the_actual_hit() {
+    use super::Item;
+    let grades = RecoveryGrades {
+        early: None,
+        mid: None,
+        late: Some(2),
+    };
+    for item in [
+        Item::SnowWaterFly,
+        Item::InfectedWaterFly,
+        Item::WaterbombFly,
+    ] {
+        for life in [0, 2000] {
+            assert_eq!(
+                landing_boost(item.hit_id(), Some(life)),
+                Some((life, grades)),
+                "{item:?}"
+            );
+        }
+        assert_eq!(landing_boost(item.hit_id(), None), None);
+    }
+    assert_eq!(
+        landing_boost(Item::WaterbombFly.slot_id().into(), Some(0)),
+        None
+    );
 }
 
 #[test]
