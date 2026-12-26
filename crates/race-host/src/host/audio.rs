@@ -518,6 +518,7 @@ impl AudioEngine {
                 if let Some(path) = resolve_optional_siren_path(
                     super::map_items::sound(client, "siren", "siren"),
                     &mut self.missing_optional,
+                    |message| eprintln!("{message}"),
                 ) {
                     if let Some(clip) = load_clip(client, &path, &mut self.missing_optional) {
                         output.bank.clips.insert(ClipKind::NearbySiren, clip);
@@ -1078,11 +1079,14 @@ fn load_clip(
 fn resolve_optional_siren_path(
     path: Result<String, String>,
     issues: &mut Vec<String>,
+    mut diagnose: impl FnMut(&str),
 ) -> Option<String> {
     match path {
         Ok(path) => Some(path),
         Err(error) => {
-            issues.push(format!("siren: {error}"));
+            let message = format!("optional audio asset unavailable: siren: {error}");
+            issues.push(message.clone());
+            diagnose(&message);
             None
         }
     }
@@ -2254,9 +2258,17 @@ mod tests {
     #[test]
     fn missing_optional_siren_lookup_is_reported_without_failing_audio_load() {
         let mut issues = Vec::new();
-        let path = resolve_optional_siren_path(Err("cue unavailable".into()), &mut issues);
+        let mut diagnostics = Vec::new();
+        let path =
+            resolve_optional_siren_path(Err("cue unavailable".into()), &mut issues, |message| {
+                diagnostics.push(message.to_owned())
+            });
         assert_eq!(path, None);
-        assert_eq!(issues, ["siren: cue unavailable"]);
+        assert_eq!(
+            issues,
+            ["optional audio asset unavailable: siren: cue unavailable"]
+        );
+        assert_eq!(diagnostics, issues);
     }
     use crate::host::session::FrameObservation;
     use serde_json::json;
@@ -3178,6 +3190,10 @@ mod tests {
         assert!(state.sirens[1].is_none());
         assert_eq!(state.sirens[0].as_ref().unwrap().0.volume(), 0.25);
         assert_eq!(pan.load(Ordering::Relaxed), 0.5_f32.to_bits());
+        frame.sirens = [None, Some((0.75, -0.5))];
+        state.update(&frame, &mixer, &bank);
+        assert!(state.sirens[0].is_none());
+        assert_eq!(state.sirens[1].as_ref().unwrap().0.volume(), 0.75);
         state.stop();
         assert!(state.sirens.iter().all(Option::is_none));
     }

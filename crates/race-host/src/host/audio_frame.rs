@@ -304,7 +304,7 @@ mod tests {
         positions[1][0] = 3.;
         frame.read_sirens(&view, &positions);
         let (gain, _) = frame.sirens[0].unwrap();
-        assert!(gain < 1. && gain > 0.9);
+        assert!((gain - (1. - 0.8 / 23.)).abs() < 1e-6);
         positions[1][0] = 25.;
         frame.read_sirens(&view, &positions);
         let (gain, pan) = frame.sirens[0].unwrap();
