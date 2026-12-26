@@ -1,0 +1,84 @@
+use super::*;
+
+impl ItemState {
+    /// Some missions assign one base prize to each cube at stage setup.
+    /// It belongs to the cube, regardless of pickup order, rank or cooldown.
+    pub fn assign_story_prizes(&mut self, pool: &[Item]) {
+        self.story_prizes.clear();
+        if !pool.is_empty() {
+            for _ in &self.ready {
+                let index = story_ai::story_roll(&mut self.rng, pool.len() as u32);
+                self.story_prizes.push(pool[index as usize]);
+            }
+        }
+    }
+
+    /// The first countdown number grants one item per eligible driver.
+    /// Keep the latch in checkpoint state, including after a slot is used.
+    pub fn grant_opening_items(&mut self, rules: &ItemRules) {
+        if self.opening_given {
+            return;
+        }
+        for (car, kart) in self.cars.iter_mut().zip(&rules.karts) {
+            let Some(bonus) = rules.bonuses.get(kart) else {
+                continue;
+            };
+            if !bonus.opening.is_empty() && car.count() == 0 {
+                let index = roll(&mut self.rng, bonus.opening.len() as u32);
+                car.insert(bonus.opening[index as usize], 1, 0);
+                self.opening_given = true;
+            }
+        }
+    }
+
+    pub(super) fn resolve_pickups(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+        step: u64,
+        pickup_usable_at: u32,
+        contacted: &mut [bool; 8],
+        new_front: &mut [bool; 8],
+    ) -> Result<(), &'static str> {
+        for (j, b) in bank.cubes.iter().enumerate() {
+            if self.ready[j] > step {
+                continue;
+            }
+            let winner = field
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| !contacted[*i] && p.active)
+                .map(|(i, p)| (i, diff(p.pos, *b)))
+                .filter(|(_, d)| *d <= bank.radius.powi(2))
+                .min_by(|(i, a), (k, b)| a.total_cmp(b).then(field[*i].slot.cmp(&field[*k].slot)));
+            if let Some((i, _)) = winner {
+                // Contact consumes the box even when the winner cannot store
+                // a prize. Only actual grants draw randomness and emit Pickup.
+                let car = &field[i];
+                let capacity = car.parameters.capacity;
+                let prize = if let Some(index) = self.cars[i].next_slot(capacity) {
+                    let (name, chance) = match self.story_prizes.get(j) {
+                        Some(prize) => (prize.name(), roll(&mut self.rng, 100)),
+                        None => bank.draws.choose(&mut self.rng, field, car),
+                    };
+                    let selected = bank
+                        .bonuses
+                        .get(&bank.karts[i])
+                        .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
+                    let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
+                    self.cars[i].insert(item, capacity, pickup_usable_at);
+                    new_front[i] = index == 0;
+                    self.emit(car, car, item, Outcome::Pickup(j as u32), None);
+                    Some(item)
+                } else {
+                    None
+                };
+                contacted[i] = true;
+                self.ready[j] = step + steps(bank.cube_ms);
+                self.signal_at(prize, "eaten", i, i, now, None);
+            }
+        }
+        Ok(())
+    }
+}
