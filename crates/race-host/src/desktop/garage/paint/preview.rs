@@ -1,11 +1,13 @@
 use super::*;
 use crate::{
+    discovery::PaintTable,
     host::{
         cosmetics,
         world::studio::{Display, Scene},
     },
     EquipmentSlot, RaceEquipmentSelection,
 };
+use openkart_resources::equipment::catalog::EquipmentCatalog;
 
 impl Menu {
     pub fn set_preview(
@@ -24,7 +26,7 @@ impl Menu {
 
 #[derive(Default)]
 pub(super) struct Preview {
-    assets: Option<(Client<'static>, Catalog)>,
+    assets: Option<(Client<'static>, Vec<String>)>,
     last: Option<(String, stage::Rider, [u32; 2])>,
     #[cfg(test)]
     pub rendered: Parts,
@@ -38,35 +40,46 @@ impl Preview {
         let stage = &menu.pages[0].stage;
         let kart = menu.selection().0;
         if self.assets.is_none() {
-            let (mut pack, catalog) =
-                RacePack::discover(&stage.source.0, stage.source.1, &mut |_| {})?;
-            self.assets = Some((pack.take_client()?, catalog));
+            // Menu already owns the validated kart and track choices. Only the
+            // rider list and paint table are needed here, not localized names.
+            let mut client = Client::open_race(stage.source.0.clone(), stage.source.1)?;
+            let mut riders = client.available_ids(AssetKind::Character)?;
+            riders.sort_by_cached_key(|id| id.to_ascii_lowercase());
+            client.finish_discovery();
+            self.assets = Some((client, riders));
         }
-        let (client, catalog) = self.assets.as_mut().unwrap();
+        let (client, riders) = self.assets.as_mut().unwrap();
+        let default_rider;
         let rider = match &stage.rider {
-            Some(rider) => rider.clone(),
-            None => stage::Rider {
-                id: catalog
-                    .entries(AssetKind::Character)
-                    .first()
-                    .ok_or("No riders")?
-                    .id
-                    .clone(),
-                equipment: Default::default(),
-                color: None,
-            },
+            Some(rider) => rider,
+            None => {
+                default_rider = stage::Rider {
+                    id: riders.first().ok_or("No riders")?.clone(),
+                    equipment: Default::default(),
+                    color: None,
+                };
+                &default_rider
+            }
         };
-        let key = (kart.to_owned(), rider.clone(), gpu.surface_size());
-        if self.last.as_ref() == Some(&key) {
+        let size = gpu.surface_size();
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|(k, r, s)| k == kart && r == rider && *s == size)
+        {
             return Ok(());
         }
         self.last = None;
         self.image = None;
+        if !riders.contains(&rider.id) {
+            return Err("unknown asset".into());
+        }
+        let paints = PaintTable::load(client);
         let rider_paint = rider
             .color
             .map(|id| {
-                catalog
-                    .palette_color(id)
+                paints
+                    .by_color_id(id)
                     .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))
             })
             .transpose()?;
@@ -79,11 +92,13 @@ impl Preview {
                 self.rider_paint = rider_paint;
                 self.rendered = [color, uniform_id, plate_id, decal_id];
             }
-            Scene::garage_with_rider_paint(
+            let paint = color
+                .map(|id| paints.by_color_id(id.into()).ok_or("unknown color"))
+                .transpose()?;
+            Scene::garage_actor(
                 gpu,
                 session,
                 client,
-                catalog,
                 Display {
                     kart: kart.into(),
                     character: rider.id.clone(),
@@ -92,7 +107,12 @@ impl Preview {
                     plate_id,
                     decal_id,
                 },
-                rider_paint,
+                [
+                    paint.or_else(|| paints.paint(AssetKind::Kart, kart)),
+                    rider_paint
+                        .or(paint)
+                        .or_else(|| paints.paint(AssetKind::Character, &rider.id)),
+                ],
             )
         })
         .and_then(|scene| {
@@ -105,13 +125,25 @@ impl Preview {
             scene.dispose(gpu);
             image
         });
-        client.release_archives();
+        // Drop per-model archive handles but keep the shared pack index and
+        // item tables for the next selection. They live only with this preview.
+        client.finish_discovery();
         gpu.simulation_end(session).map_err(|e| e.to_string())?;
         let ([w, h], pixels) = result?;
-        self.last = Some(key);
+        self.last = Some((kart.to_owned(), rider.clone(), size));
         self.image = Some(stage::Sprite(w, h, pixels));
         Ok(())
     }
+}
+
+fn numeric_catalog(client: &mut Client<'_>) -> Result<Arc<EquipmentCatalog>, String> {
+    Ok(Arc::new(EquipmentCatalog::from_shared(
+        client
+            .race_equipment_table(false)?
+            .ok_or("pack has no ItemTable for equipment")?,
+        client.race_equipment_table(true)?.unwrap_or_default(),
+        Default::default(),
+    )))
 }
 
 type Parts = [Option<u16>; 4];
@@ -132,7 +164,16 @@ fn parts(client: &mut Client<'_>, kart: &str, rider: &str, e: &RaceEquipmentSele
         .ok()
         .and_then(|a| a.grade)
         .unwrap_or(0.);
-    let catalog = cosmetics::equipment_catalog(client).ok();
+    // Numeric selectors only need the authored rows. Keep title lookup
+    // available for named equipment, including edits after a numeric load.
+    let catalog = if slots
+        .iter()
+        .any(|(_, s)| matches!(s, Some(crate::EquipmentItem::Name(_))))
+    {
+        cosmetics::equipment_catalog(client).ok()
+    } else {
+        numeric_catalog(client).ok()
+    };
     slots.map(|(slot, selector)| {
         let (grade, id) = if slot == Uniform {
             (0., rider)

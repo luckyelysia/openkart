@@ -186,3 +186,91 @@ fn independent_rider_color_invalidates_preview() -> Result<(), String> {
     assert!(before == preview.image.as_ref().unwrap().2);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires a local Data pack and graphics adapter"]
+fn preview_first_frame() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_GARAGE_DATA").unwrap());
+    let (mut pack, catalog) = RacePack::discover(&dir, crate::Region::Auto, &mut |_| {})?;
+    let mut menu = Menu::new(&mut pack, &catalog, None, Some("village_I01"))?;
+    menu.set_preview(
+        "bazzi".into(),
+        crate::RaceEquipmentSelection {
+            color_id: Some(crate::EquipmentItem::Id(1)),
+            ..Default::default()
+        },
+        Some(2),
+    );
+    let mut gpu = pollster::block_on(BevyRenderer::offscreen([1120, 720], true))
+        .map_err(|e| e.to_string())?;
+    let mut preview = preview::Preview::default();
+    let start = Instant::now();
+    preview.update(&mut gpu, &menu)?;
+    eprintln!("elapsed_us {}", start.elapsed().as_micros());
+    let image = preview.image.as_ref().ok_or("missing image")?;
+    assert_eq!([image.0, image.1], [1120, 720]);
+    assert!(image.2.chunks_exact(4).any(|p| p[3] != 0));
+    assert_eq!(preview.rendered[0], Some(1));
+    assert_eq!(preview.rider_paint, catalog.palette_color(2));
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    image.2.hash(&mut hasher);
+    eprintln!("hash {}", hasher.finish());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a local Data pack and graphics adapter"]
+fn preview_switches_release_scene_resources() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_GARAGE_DATA").unwrap());
+    let (mut pack, catalog) = RacePack::discover(&dir, crate::Region::Auto, &mut |_| {})?;
+    let mut menu = Menu::new(&mut pack, &catalog, None, Some("village_I01"))?;
+    let equipment = crate::RaceEquipmentSelection {
+        color_id: Some(crate::EquipmentItem::Id(1)),
+        ..Default::default()
+    };
+    let mut gpu = pollster::block_on(BevyRenderer::offscreen([1120, 720], true))
+        .map_err(|e| e.to_string())?;
+    let mut preview = preview::Preview::default();
+    let idle = gpu.simulation_stats(0).unwrap();
+    let mut images: Vec<Vec<u8>> = Vec::new();
+    for i in 0..=64 {
+        if i > 0 {
+            menu.browse(if i % 2 == 1 { 1 } else { -1 });
+        }
+        let color = (i % 4 >= 2).then_some(2);
+        menu.set_preview("bazzi".into(), equipment.clone(), color);
+        preview.update(&mut gpu, &menu)?;
+        assert_eq!(preview.rendered[0], Some(1));
+        assert_eq!(
+            preview.rider_paint,
+            color.and_then(|id| catalog.palette_color(id))
+        );
+        let pixels = &preview.image.as_ref().unwrap().2;
+        if i < 4 {
+            assert!(pixels.chunks_exact(4).any(|p| p[3] != 0));
+            assert!(images.iter().all(|previous| previous != pixels));
+            images.push(pixels.clone());
+        } else {
+            assert!(&images[i % 4] == pixels);
+        }
+        let sim = gpu.simulation_stats(0).unwrap();
+        assert_eq!(sim[13], 0);
+        assert_eq!(&sim[2..12], &idle[2..12]);
+        assert_eq!(&sim[14..], &idle[14..]);
+        let stats: serde_json::Value =
+            serde_json::from_str(&gpu.scene_resource_stats().unwrap()).unwrap();
+        assert_eq!(stats["residentViews"], 0);
+        assert_eq!(stats["sceneCapacity"], serde_json::json!([]));
+        assert_eq!(stats["assets"]["liveGeometries"], 0);
+        assert_eq!(stats["assets"]["standardMeshes"]["live"], 0);
+        assert_eq!(stats["deviceAssets"]["standardImages"]["liveLeases"], 0);
+        assert_eq!(stats["attachments"]["targets"], 0);
+    }
+    let generation = gpu.simulation_stats(0).unwrap()[12];
+    for _ in 0..360 {
+        preview.update(&mut gpu, &menu)?;
+    }
+    assert_eq!(gpu.simulation_stats(0).unwrap()[12], generation);
+    Ok(())
+}

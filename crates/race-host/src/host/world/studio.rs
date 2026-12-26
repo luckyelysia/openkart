@@ -410,34 +410,41 @@ impl Scene {
         catalog: &Catalog,
         display: Display,
     ) -> Result<Self, String> {
-        Self::garage_with_rider_paint(gpu, session, client, catalog, display, None)
+        for (kind, id) in [
+            (AssetKind::Kart, &display.kart),
+            (AssetKind::Character, &display.character),
+        ] {
+            if !catalog.entries(kind).iter().any(|r| &r.id == id) {
+                return Err("unknown asset".into());
+            }
+        }
+        let paint = display
+            .color
+            .map(|id| catalog.palette_color(id).ok_or("unknown color"))
+            .transpose()?;
+        let paints = [
+            paint.or_else(|| catalog.actor_paint(AssetKind::Kart, &display.kart)),
+            paint.or_else(|| catalog.actor_paint(AssetKind::Character, &display.character)),
+        ];
+        Self::garage_actor(gpu, session, client, display, paints)
     }
 
-    pub(crate) fn garage_with_rider_paint(
+    pub(crate) fn garage_actor(
         gpu: &mut BevyRenderer,
         session: u32,
         client: &mut Client<'_>,
-        catalog: &Catalog,
         display: Display,
-        rider_paint: Option<ActorPaint>,
+        [kart_paint, rider_paint]: [Option<ActorPaint>; 2],
     ) -> Result<Self, String> {
         use crate::{host::cosmetics, EquipmentItem, RaceEquipmentSelection};
         let Display {
             kart,
             character,
-            color,
             plate_id,
             decal_id,
             uniform_id,
+            ..
         } = display;
-        for (kind, id) in [(AssetKind::Kart, &kart), (AssetKind::Character, &character)] {
-            if !catalog.entries(kind).iter().any(|r| &r.id == id) {
-                return Err("unknown asset".into());
-            }
-        }
-        let paint = color
-            .map(|id| catalog.palette_color(id).ok_or("unknown color"))
-            .transpose()?;
         let (kp, kb) = client.read_kart(&kart)?;
         let (cp, mut cb) = client.read_character(&character)?;
         let costume = uniform_id
@@ -481,10 +488,8 @@ impl Scene {
             let appearance = u.driver_appearance(
                 parent(&kp)?,
                 parent(&cp)?,
-                paint.or_else(|| catalog.actor_paint(AssetKind::Kart, &kart)),
-                rider_paint
-                    .or(paint)
-                    .or_else(|| catalog.actor_paint(AssetKind::Character, &character)),
+                kart_paint,
+                rider_paint,
                 cosmetics.plate_path.as_deref(),
                 cosmetics.decal_path.as_deref(),
                 costume.as_ref(),
