@@ -126,7 +126,7 @@ fn mission_mode(doc: &Value) -> Result<&Value, String> {
 }
 
 /// Chapter queries expose all difficulty decisions in `admissions`. Only
-/// admitted difficulties get a launch selector in the garage's `levels` list.
+/// admitted difficulties get a launch selector in the `levels` list.
 pub fn list(dir: &Path, region: Region, chapter: Option<&str>) -> Result<Vec<Value>, String> {
     if let Some(ch) = chapter {
         token(ch)?;

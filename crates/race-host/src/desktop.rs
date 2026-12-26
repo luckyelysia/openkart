@@ -40,11 +40,11 @@ use winit::{
 
 mod channels;
 pub(crate) mod content;
-pub mod garage;
 pub(crate) mod hud;
 mod lesson;
 use content::Scene;
 mod sound;
+mod sprite;
 use sound::Sound;
 #[cfg(test)]
 mod local_pause;
@@ -241,7 +241,6 @@ struct Desktop {
     assets: Option<super::VisualAssets>,
     session: Option<NativeSession<BevyRenderer>>,
     entry_renderer: Option<BevyRenderer>,
-    return_to_garage: bool,
     lesson: Option<lesson::Run>,
     world: Option<Scene>,
     client: Option<Client<'static>>,
@@ -475,7 +474,6 @@ impl Desktop {
             assets,
             session: None,
             entry_renderer: None,
-            return_to_garage: false,
             lesson: None,
             world: None,
             client: None,
@@ -773,17 +771,13 @@ impl Desktop {
                 .create_window(attributes)
                 .map_err(|err| err.to_string())?,
         );
-        self.attach_window(window);
-        Ok(())
-    }
-
-    fn attach_window(&mut self, window: Arc<Window>) {
         self.scale_factor = sanitized_scale_factor(window.scale_factor());
         let PhysicalSize { width, height } = window.inner_size();
         self.physical_size = clamp_physical_size(width, height);
         self.window = Some(window.clone());
         self.update_surface_availability();
         window.request_redraw();
+        Ok(())
     }
 
     fn hosted(&mut self, fps: u32) -> Result<Summary, String> {
@@ -1647,12 +1641,10 @@ impl Desktop {
                 }
             }));
             self.release_candidate();
-        }
-        if !self.return_to_garage {
             self.entry_renderer.take();
             self.window.take();
-            event_loop.exit();
         }
+        event_loop.exit();
     }
 
     fn viewport_metrics(&self) -> ViewportMetrics {

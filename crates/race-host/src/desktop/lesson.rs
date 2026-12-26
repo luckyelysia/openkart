@@ -1,8 +1,27 @@
-//! Project the lesson grid's committed driver into the garage window.
+//! Project the lesson grid's committed driver into the race window.
 //! The desktop scene owns rendering only. Never advance a second driver.
 use super::*;
 use crate::{lessons, session::Action, TICK_MS};
 use openkart_rules::lesson::LessonAction;
+
+impl Desktop {
+    // Keep the lesson grid authoritative. The race only supplies the scene.
+    #[cfg_attr(not(test), expect(dead_code, reason = "no standalone lesson launcher"))]
+    fn for_lesson(
+        mut race: Race,
+        session: Box<lessons::Session>,
+        options: DesktopOptions,
+    ) -> Result<Self, String> {
+        if let crate::RaceSource::Legacy(pack) = &mut race.source {
+            pack.preparation
+                .get_or_insert_with(Default::default)
+                .lesson_hints = true;
+        }
+        let mut app = Self::new(Some(race), options, None, None)?;
+        app.lesson = Some(Run::new(session));
+        Ok(app)
+    }
+}
 
 pub(super) struct Run {
     session: Box<lessons::Session>,
@@ -13,7 +32,7 @@ pub(super) struct Run {
 }
 
 impl Run {
-    pub(super) fn new(session: Box<lessons::Session>) -> Self {
+    fn new(session: Box<lessons::Session>) -> Self {
         Self {
             session,
             held: Action::default(),
@@ -49,7 +68,7 @@ impl Run {
         self.session.verdict().is_some()
     }
 
-    pub(super) fn summary(&self) -> String {
+    fn summary(&self) -> String {
         let Some(result) = self.session.verdict() else {
             return String::new();
         };
@@ -65,7 +84,7 @@ impl Run {
         let course = self.session.course();
         let mut title = format!("{} · {}", course.title, course.track);
         if self.finished() {
-            return format!("{} · Enter: retry · Esc: garage", self.summary());
+            return format!("{} · Enter: retry · Esc: exit", self.summary());
         }
         if let Some(limit) = course.limit_ms {
             title.push_str(&format!(" · {:.2} s", f64::from(limit) / 1000.));
@@ -110,6 +129,40 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires local CN school pack"]
+    fn lesson_owns_inputs_without_a_window() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let session = lessons::Session::enter(
+            &data,
+            dir.path(),
+            lessons::Id::School(19),
+            "monster10",
+            "dao",
+        )?;
+        let course = session.course();
+        let (pack, _) = crate::RacePack::discover(&data, crate::Region::Cn, &mut |_| {})?;
+        let race = Race::load_from_pack(
+            pack.with_records(crate::Records::Disabled),
+            &course.track,
+            "monster10",
+            "dao",
+            crate::RaceOptions::new(course.laps),
+            None,
+            None,
+            &mut |_| {},
+        )?;
+        let mut app = Desktop::for_lesson(race, Box::new(session), DesktopOptions::new(800, 600))?;
+        assert!(app.window.is_none());
+        let run = app.lesson.as_mut().unwrap();
+        assert!(run.change(4064.));
+        run.drive(&mut app.input, 4064., &mut app.ticks)?;
+        assert_eq!(run.session.inventory(), Some(("magnet", 0)));
+        Ok(())
+    }
+
     fn enter(id: lessons::Id, dir: &std::path::Path) -> Result<Run, String> {
         let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         Ok(Run::new(Box::new(lessons::Session::enter(

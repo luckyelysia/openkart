@@ -426,10 +426,10 @@ impl Scene {
             paint.or_else(|| catalog.actor_paint(AssetKind::Kart, &display.kart)),
             paint.or_else(|| catalog.actor_paint(AssetKind::Character, &display.character)),
         ];
-        Self::garage_actor(gpu, session, client, display, paints)
+        Self::display_actor(gpu, session, client, display, paints)
     }
 
-    pub(crate) fn garage_actor(
+    fn display_actor(
         gpu: &mut BevyRenderer,
         session: u32,
         client: &mut Client<'_>,

@@ -84,7 +84,7 @@ pub(crate) fn line(font: &FontVec, text: &str, px: f32) -> ([u32; 2], Vec<u8>) {
     ([width, height], rgba)
 }
 
-pub(super) fn fitted_title(
+fn fitted_title(
     font: &FontVec,
     text: &str,
     preferred_px: f32,
@@ -185,10 +185,10 @@ pub(super) fn draw(
     )
 }
 
-pub(super) const SAMPLER: [u32; 4] = [1001, 1001, 1006, 1006];
+const SAMPLER: [u32; 4] = [1001, 1001, 1006, 1006];
 
 /// Submit a transient native UI frame and release all uploads, including on failure.
-pub(super) fn paint(
+fn paint(
     renderer: &mut BevyRenderer,
     [width, height]: [u32; 2],
     backdrop: Option<u32>,

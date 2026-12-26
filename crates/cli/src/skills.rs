@@ -23,7 +23,6 @@ const REFERENCES: &[(&str, &str)] = &[
     reference!("profile"),
     reference!("replay"),
     reference!("multiplayer"),
-    reference!("garage"),
     reference!("advanced"),
     reference!("troubleshooting"),
 ];
@@ -49,7 +48,6 @@ fn command_index() -> io::Result<String> {
             "profile" | "config" => "profile",
             "tune" => "tuning",
             "replay" => "replay",
-            "garage" => "garage",
             "schema" | "session" | "render" | "race" | "skills" => "advanced",
             _ => return Err(io::Error::other(format!("missing skill topic for {path}"))),
         };
