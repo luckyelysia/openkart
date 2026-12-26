@@ -87,6 +87,53 @@ impl PreparedKart {
     }
 }
 
+/// Orbit the spectator lens onto the kart side of an intervening course face.
+/// Only the published transform changes. Keep the watched rider at the same
+/// screen coordinates and distance, without feeding corrections into follow.
+fn clear_observer_sightline(
+    world: &mut World,
+    target: &crate::RolloutFrame,
+    frame: &mut [f64; 53],
+) {
+    use bevy::math::{DMat4, DQuat, DVec3};
+
+    // Aim above the road contact patch, along the kart's up axis on banked turns.
+    let pivot = DVec3::from_array(target.position) + DVec3::from_array(target.up) * 0.8;
+    let camera = DMat4::from_cols_array(frame[32..48].try_into().unwrap());
+    let arm = camera.w_axis.truncate() - pivot;
+    let Some((fraction, normal)) =
+        core::camera_obstruction(world, pivot.to_array(), arm.to_array())
+    else {
+        return;
+    };
+    let Some(normal) = DVec3::from_array(normal).try_normalize() else {
+        return;
+    };
+    // Clamp the normal component at the face. Recover the missing length
+    // along the face so the camera never zooms into a kart beside a wall.
+    let across = arm.project_onto_normalized(normal);
+    // A head-on wall has no sideways component. Swing up the wall instead.
+    let tangent = (arm - across).try_normalize().unwrap_or_else(|| {
+        camera
+            .y_axis
+            .truncate()
+            .reject_from_normalized(normal)
+            .normalize()
+    });
+    let limit = across * fraction;
+    let corrected = limit
+        + tangent
+            * (arm.length_squared() - limit.length_squared())
+                .max(0.)
+                .sqrt();
+    let turn = DQuat::from_rotation_arc(arm.normalize(), corrected.normalize());
+    let mut pose = DMat4::from_quat(turn) * camera;
+    pose.w_axis = (pivot + corrected).extend(1.);
+    let pose = pose.to_cols_array();
+    frame[32..48].copy_from_slice(&pose);
+    frame[16..32].copy_from_slice(&core::matrix_inverse(pose));
+}
+
 /// Prepare kart presentation with a world/animation clock and the accepted
 /// effective simulation clock used by reset visibility and item placements.
 fn prepare_kart(
@@ -306,7 +353,7 @@ fn prepare_kart(
                     if native.is_some() {
                         follow.height_following = shared;
                     }
-                    let frame = follow
+                    let mut frame = follow
                         .frame_with_fairy(
                             time,
                             &camera,
@@ -320,6 +367,18 @@ fn prepare_kart(
                         world
                             .resource_mut::<crate::actor_camera::ProcessHeights>()
                             .0[group] = height_following;
+                    }
+                    if let Some((view_state, target)) = &observer {
+                        if !view_state.fixed_camera && !view_state.settled && packet[4] == 0. {
+                            clear_observer_sightline(world, target, &mut frame);
+                            // Fixed and paused views refit the last published pose.
+                            get_model_mut(world, view)
+                                .unwrap()
+                                .instance
+                                .follow
+                                .camera
+                                .copy_from_slice(&frame);
+                        }
                     }
                     frame
                 }
@@ -1020,8 +1079,28 @@ mod tests {
         };
         assert!(project(&mut world, view, &[frame, peer], 200, watch(2, false)).is_err());
         project(&mut world, view, &[frame, peer], 200, watch(1, false)).unwrap();
+        let clear = native_prepare(&mut world, view, 3000, &viewport).unwrap();
+        assert_ne!(&a[..53], &clear[..53]);
+
+        // Put a guardrail across the watched kart's sightline. Re-selecting
+        // the kart at the same tick must invalidate the old camera sample.
+        let z = (peer.position[2] + clear[46]) * 0.5;
+        let wall = [0., 0., z, 22., 0., z, 11., 32., z, 0., 0., 1.];
+        core::batch_in_world(&mut world, &[1], &[1., 1.]).unwrap();
+        core::buffer_in_world(&mut world, 0, 0, 0, 0, wall.len(), Some(&wall)).unwrap();
+        core::batch_in_world(&mut world, &[43], &[]).unwrap();
+        project(&mut world, view, &[frame, peer], 200, watch(0, false)).unwrap();
+        project(&mut world, view, &[frame, peer], 200, watch(1, false)).unwrap();
         let followed = native_prepare(&mut world, view, 3000, &viewport).unwrap();
-        assert_ne!(&a[..53], &followed[..53]);
+        assert!((followed[46] - z).abs() < 1e-5);
+        assert_ne!(&clear[44..47], &followed[44..47]);
+        assert_eq!(&clear[..16], &followed[..16]);
+        let rider_in_view = |p: &[f64]| {
+            use bevy::math::{DMat4, DVec3};
+            DMat4::from_cols_array(p[16..32].try_into().unwrap())
+                .transform_point3(DVec3::from_array(peer.position) + DVec3::Y * 0.8)
+        };
+        assert!(rider_in_view(&clear).distance(rider_in_view(&followed)) < 1e-5);
         let mut moved = peer;
         moved.position[0] += 15.;
         project(&mut world, view, &[frame, moved], 201, watch(1, true)).unwrap();
@@ -1039,6 +1118,8 @@ mod tests {
         assert_eq!(drafts(&world), [(false, true), (true, false)]);
         let b = native_prepare(&mut world, view, 3016, &viewport).unwrap();
         assert_ne!(&a[..53], &b[..53]);
+        // A driver's lens stays unchanged across the same wall.
+        assert_eq!(&b[44..47], &clear[44..47]);
         assert_eq!(
             &actor(&world, view, 1).unwrap().input[24..27],
             &frame.position
