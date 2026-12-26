@@ -1,4 +1,9 @@
-use crate::assets::{document, rows, table_attr as attr, Client};
+use super::{devil, swap, targets};
+use crate::{
+    assets::{document, rows, table_attr as attr, Client},
+    host::ghost::outrun::{self, OutRun},
+    SpeedGrade,
+};
 use openkart_rules::lesson::items::Exercise;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
@@ -18,6 +23,10 @@ pub enum Kind {
     SpeedBoosterUse,
     ChangeItem,
     Items(Exercise),
+    OutRun,
+    Swap,
+    Devil,
+    Targets,
     Unsupported,
 }
 
@@ -131,16 +140,23 @@ fn parse(
         }
         Id::School(id) if legacy_pack.is_some() => legacy_kind(id, row),
         Id::School(step) => match (step, number(row, "id")?) {
+            (15 | 22 | 26, _) => Kind::Unsupported,
+            (_, 21) if outrun::STEPS.contains(&step) => Kind::OutRun,
+            _ if swap::matches(step, row) => Kind::Swap,
+            _ if devil::matches(step, row) => Kind::Devil,
+            _ if targets::select(step, row).is_some() => Kind::Targets,
             (1, 0) => Kind::Driving,
             (2, 1) => item_kind(row, 1, false),
             (9, 7) => item_kind(row, 7, false),
             (13, 6) => item_kind(row, 6, false),
-            (2 | 9 | 13, _) => Kind::Unsupported,
             // Only the ordinary short route is verified. Special finishes remain UNKNOWN.
             (6, 22) if track == "village_L03_03_short" && limit_ms == Some(25000) => {
                 Kind::SpeedBoosterUse
             }
-            (_, 20) => Kind::Timed,
+            // A mismatched script must never fall back to a timed finish.
+            (3 | 7 | 10 | 12 | 16..=18 | 24 | 27 | 28 | 30 | 31 | 33 | 35 | 37 | 39 | 41, 20) => {
+                Kind::Timed
+            }
             (19, 9)
                 if attr(row, "itemSlotCnt") == Some("1")
                     && attr(row, "itemslot0") == Some("timeBomb")
@@ -194,6 +210,14 @@ fn parse(
 
 /// Only the matching native catalog is eligible, even if legacy files coexist.
 pub fn list(data: &Path) -> Result<Vec<Course>, String> {
+    Ok(load(data, None)?.0)
+}
+
+// Resolve recordings once, and only for the requested lesson on entry.
+pub(super) fn load(
+    data: &Path,
+    selected: Option<Id>,
+) -> Result<(Vec<Course>, Option<OutRun>), String> {
     let mut client = Client::open_with_region(data, crate::Region::Auto)?;
     let legacy_pack = client.legacy_time_attack().map(|pack| pack.records);
     let (rules, locale, school) = if client.is_p872() {
@@ -249,6 +273,7 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
         rows(&locale, tag).collect()
     };
     let mut courses = Vec::new();
+    let mut opponent = None;
     for item in localized {
         let value = attr(item, field).ok_or("Missing course reference")?;
         let rule = index
@@ -263,6 +288,18 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
             )
         };
         let mut course = parse(key, rule, item, legacy_pack)?;
+        if course.kind == Kind::OutRun {
+            if selected.is_some_and(|id| id != key) {
+                continue;
+            }
+            let run = OutRun::from_rule(&mut client, rule, SpeedGrade::Standard)?;
+            course.laps = run.laps;
+            course.limit_ms = Some(run.limit_ms);
+            course.speed = Some(SpeedGrade::Standard);
+            if selected.is_some() {
+                opponent = Some(run);
+            }
+        }
         if let Id::Exam(id) = key {
             if course.pass_message.is_none() {
                 let k = format!(
@@ -287,5 +324,5 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
     if courses.is_empty() || school && !index.is_empty() {
         return Err("Incomplete lesson catalog".into());
     }
-    Ok(courses)
+    Ok((courses, opponent))
 }

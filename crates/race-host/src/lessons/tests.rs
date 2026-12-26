@@ -18,7 +18,7 @@ fn catalogs() -> Result<(), String> {
     assert_eq!((old.len(), new.len()), (31, 42));
     assert_eq!(
         new.iter().filter(|c| c.kind != Kind::Unsupported).count(),
-        23
+        39
     );
     let exam = |id| old.iter().find(|c| c.key == Id::Exam(id)).unwrap();
     let school = |id| new.iter().find(|c| c.key == Id::School(id)).unwrap();
@@ -63,8 +63,55 @@ fn catalogs() -> Result<(), String> {
         assert_eq!(school(step).track, track);
         assert_eq!(school(step).limit_ms, Some(ms));
     }
-    assert_eq!(school(21).limit_ms, None);
+    assert_eq!(school(21).limit_ms, Some(95300));
     assert_eq!(school(35).limit_ms, Some(113380));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 CN school pack"]
+fn school_admission() -> Result<(), String> {
+    let data = data(false);
+    let dir = tempfile::tempdir().unwrap();
+    for step in 1..=42 {
+        let session = Session::enter(&data, dir.path(), Id::School(step), "monster10", "dao");
+        let kind = match step {
+            15 | 22 | 26 => {
+                assert_eq!(
+                    session.err().as_deref(),
+                    Some("Unsupported course objective")
+                );
+                continue;
+            }
+            1 => Kind::Driving,
+            2 => Kind::Items(Exercise::Pickup),
+            4 | 5 | 11 | 20 => Kind::Targets,
+            6 => Kind::SpeedBoosterUse,
+            8 => Kind::Swap,
+            9 => Kind::Items(Exercise::Shield),
+            13 => Kind::Items(Exercise::Escape),
+            14 | 25 => Kind::Devil,
+            19 => Kind::ChangeItem,
+            21 | 23 | 29 | 32 | 34 | 36 | 38 | 40 | 42 => Kind::OutRun,
+            _ => Kind::Timed,
+        };
+        let mut s = session.map_err(|e| format!("school {step}: {e}"))?;
+        assert_eq!(s.course().kind, kind);
+        assert_eq!(s.cards(), (step == 8).then_some(5));
+        assert_eq!(s.inventory().is_some(), step == 19);
+        let initial = s.observe(DRIVER)?.position;
+        assert!(
+            !s.advance(Action::default(), false, true)?
+                .verdict
+                .unwrap()
+                .passed
+        );
+        assert!(s.advance(Action::default(), false, false).is_err());
+        s.retry()?;
+        assert_eq!(s.verdict(), None);
+        assert_eq!(s.observe(DRIVER)?.position, initial);
+    }
+    assert!(!dir.path().join("lessons-v1.json").exists());
     Ok(())
 }
 

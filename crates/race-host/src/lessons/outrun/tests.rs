@@ -110,6 +110,78 @@ const SCHOOL: [(u8, &str, u32); 9] = [
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn session_rewinds_both_clocks_and_rejects_unfinished_drivers() -> Result<(), String> {
+    use crate::lessons::{Action, Id, Kind, Progress, Session, Simulation, DRIVER};
+    let dir = tempfile::tempdir().unwrap();
+    for (step, track, limit) in SCHOOL {
+        let mut s = Session::enter(&data(), dir.path(), Id::School(step), "monster10", "dao")?;
+        assert_eq!(s.course().kind, Kind::OutRun);
+        assert_eq!(s.course().track, track);
+        assert_eq!(s.course().speed, Some(SpeedGrade::Standard));
+        assert_eq!(s.course().limit_ms, Some(limit));
+        assert_eq!(s.course().laps, if step == 21 { 1 } else { 2 });
+        let shadow_time = |s: &Session| {
+            let Simulation::Solo {
+                opponent: Some(run),
+                ..
+            } = &s.simulation
+            else {
+                panic!("missing opponent")
+            };
+            run.sampler.last_time_ms()
+        };
+        let idle = Action::default();
+        for _ in 0..300 {
+            let driver = s.advance(idle, false, false)?.driver;
+            assert_eq!(shadow_time(&s), Some(7000. + driver.elapsed_ms));
+        }
+        assert!(s.observe(DRIVER)?.elapsed_ms > 1000.);
+        let terminal = RolloutFrame {
+            phase: 4,
+            ..sample(2000, None)
+        };
+        assert!(
+            !s.accept_driver(terminal, idle, false, false)?
+                .verdict
+                .unwrap()
+                .passed
+        );
+        assert!(s.advance(idle, false, false).is_err());
+        assert_eq!(
+            Progress::read(dir.path())
+                .unwrap()
+                .completion_ms(s.course()),
+            None
+        );
+        s.retry()?;
+        assert_eq!(s.verdict(), None);
+        assert_eq!(shadow_time(&s), None);
+        assert_eq!(s.observe(DRIVER)?.elapsed_ms, 0.);
+        assert!(s.advance(idle, false, false)?.verdict.is_none());
+        assert_eq!(shadow_time(&s), Some(7000.));
+        // Withdrawal takes precedence even on a timely crossing.
+        let crossing = sample(limit + 1, Some(limit));
+        assert!(
+            !s.accept_driver(crossing, idle, false, true)?
+                .verdict
+                .unwrap()
+                .passed
+        );
+        assert_eq!(s.progress().completion_ms(s.course()), None);
+        s.retry()?;
+        s.accept_driver(crossing, idle, false, false)?;
+        assert_eq!(
+            Progress::read(dir.path())
+                .unwrap()
+                .completion_ms(s.course()),
+            Some(limit)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn nine_level_seven_replays() -> Result<(), String> {
     let pack = data();
     let mut client = Client::open_with_region(&pack, Region::Auto)?;

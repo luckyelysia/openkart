@@ -171,8 +171,6 @@ mod tests {
             .find(|c| c.key == lessons::Id::School(21))
             .unwrap();
         let spec = outrun::OutRun::load(&data, 21, crate::SpeedGrade::Standard)?;
-        course.limit_ms = Some(spec.limit_ms);
-        course.laps = spec.laps;
         let mut prepared = crate::PreparedRace::load(
             &data,
             &course.track,
@@ -238,6 +236,33 @@ mod tests {
             "monster10",
             "dao",
         )?)))
+    }
+
+    #[test]
+    #[ignore = "requires local CN school pack"]
+    fn physical_z_does_not_spend_a_swap_or_replacement_card() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        for step in [8, 19] {
+            let mut run = enter(lessons::Id::School(step), dir.path())?;
+            let mut input = DesktopInput::new(Default::default());
+            let mut ticks = 0;
+            input.press(KeyCode::KeyZ, false, 4000.);
+            let frame = run.drive(&mut input, 4016., &mut ticks)?.unwrap();
+            assert_eq!(frame.phase, 2);
+            assert!(!run.held.swap);
+            if step == 8 {
+                assert_eq!(run.session.cards(), Some(5));
+                assert_eq!(frame.slots, [13., 5., -1.]);
+                assert!(!run.change(4032.));
+                input.press(KeyCode::KeyS, false, 4048.);
+                let frame = run.drive(&mut input, 4064., &mut ticks)?.unwrap();
+                assert_eq!(run.session.cards(), Some(4));
+                assert_eq!(frame.slots, [5., 13., -1.]);
+            } else {
+                assert_eq!(run.session.inventory(), Some(("timeBomb", 1)));
+            }
+        }
+        Ok(())
     }
 
     #[test]

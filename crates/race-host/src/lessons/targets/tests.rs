@@ -9,41 +9,44 @@ fn pack(version: u16) -> PathBuf {
         .into()
 }
 
-fn open(step: u8) -> Result<Field, String> {
-    let data = pack(3563);
-    let course = list(&data)?
-        .into_iter()
-        .find(|c| c.key == Id::School(step))
-        .unwrap();
+fn open(step: u8, directory: &Path) -> Result<Session, String> {
     let kart = if matches!(step, 5 | 20) {
         "dragon_redV1"
     } else {
         "paragonV1"
     };
-    let mut race = PreparedRace::load(
-        &data,
-        &course.track,
-        kart,
-        "dao",
-        RaceOptions::new(1),
-        Region::Cn,
-    )?;
-    race.0
-        .legacy_mut()?
-        .preparation
-        .as_mut()
-        .unwrap()
-        .lesson_hints = true;
-    Field::load(&mut race, &course)
+    let s = Session::enter(&pack(3563), directory, Id::School(step), kart, "dao")?;
+    assert_eq!(s.course().kind, Kind::Targets);
+    assert!(s.hints.is_empty());
+    assert_eq!(s.roster().entries().len(), 1);
+    Ok(s)
 }
 
-fn reset(f: &mut Field) -> Result<(), String> {
-    f.retry()?;
+fn field(s: &Session) -> &Field {
+    let Simulation::Targets(f) = &s.simulation else {
+        panic!("missing targets")
+    };
+    f
+}
+
+fn check_save(s: &Session, expected: Option<u32>) {
+    assert_eq!(s.progress().completion_ms(s.course()), expected);
+    assert_eq!(
+        Progress::read(&s.directory)
+            .unwrap()
+            .completion_ms(s.course()),
+        expected
+    );
+}
+
+fn reset(s: &mut Session) -> Result<(), String> {
+    s.retry()?;
+    assert_eq!(s.verdict(), None);
+    let f = field(s);
     assert_eq!(f.items, inventory(f.drill, &f.bank));
     assert_eq!(f.script, Script::new(f.drill));
     assert_eq!(f.previous, Action::default());
     assert_eq!(f.grid.revision().simulation, 1);
-    assert_eq!(f.roster.entries().len(), 1);
     assert!(f.grid.finishers().is_empty());
     Ok(())
 }
@@ -51,14 +54,15 @@ fn reset(f: &mut Field) -> Result<(), String> {
 #[test]
 #[ignore = "requires P3563 CN school pack"]
 fn missile_misses_then_hits_without_crossing() -> Result<(), String> {
-    let mut f = open(4)?;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open(4, dir.path())?;
     for aim in [false, true] {
-        reset(&mut f)?;
+        reset(&mut s)?;
         let mut prompts = 0;
         let mut settled = false;
         let mut receipts = Vec::new();
         for tick in 1..2200 {
-            let frame = f.advance(
+            let frame = s.advance(
                 Action {
                     forward: aim && tick >= 186,
                     right: aim && (201..250).contains(&tick),
@@ -66,7 +70,9 @@ fn missile_misses_then_hits_without_crossing() -> Result<(), String> {
                     ..Default::default()
                 },
                 false,
+                false,
             )?;
+            let f = field(&s);
             assert_eq!(f.items.cars[0].slot, Some(Item::Rocket));
             assert!(frame.driver.finish_ms.is_none());
             for cue in frame.cues {
@@ -81,7 +87,7 @@ fn missile_misses_then_hits_without_crossing() -> Result<(), String> {
             }
             if let Some(v) = frame.verdict {
                 assert_eq!(v.passed, aim);
-                assert_eq!(v.elapsed_ms <= 30000, aim);
+                assert_eq!(v.elapsed_ms, if aim { 2008 } else { 30008 });
                 settled = true;
                 eprintln!("missile aim={aim} {v:?}");
                 break;
@@ -94,7 +100,8 @@ fn missile_misses_then_hits_without_crossing() -> Result<(), String> {
         } else {
             assert_eq!(receipts, [Outcome::Miss]);
         }
-        assert_eq!(f.script.removed(0), aim);
+        assert_eq!(field(&s).script.removed(0), aim);
+        check_save(&s, aim.then_some(2008));
     }
     Ok(())
 }
@@ -103,24 +110,25 @@ fn missile_misses_then_hits_without_crossing() -> Result<(), String> {
 #[ignore = "requires P3563 CN school pack"]
 fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
     for step in [5, 11] {
-        let mut f = open(step)?;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = open(step, dir.path())?;
         let magnet = step == 5;
         if !magnet {
-            let water = &f.bank.rules.defs["waterBomb"];
+            let water = &field(&s).bank.rules.defs["waterBomb"];
             assert_eq!(
                 (water.use_ms, water.life("set"), water.radius),
                 (1000, 1000, 10.)
             );
         }
         for success in [false, true] {
-            reset(&mut f)?;
+            reset(&mut s)?;
             let mut cast = None;
             let mut hit = false;
             let mut end = None;
             for tick in 1..800 {
-                let o = f.observe(DRIVER)?;
+                let o = s.observe(DRIVER)?;
                 let x = o.ahead[1].or(o.ahead[0]).unwrap_or_default()[0];
-                let frame = f.advance(
+                let frame = s.advance(
                     Action {
                         forward: tick >= 186,
                         left: x > 2.,
@@ -133,7 +141,9 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
                         ..Default::default()
                     },
                     false,
+                    false,
                 )?;
+                let f = field(&s);
                 for e in &f.items.events {
                     assert!(frame.verdict.is_none());
                     match e.outcome {
@@ -172,6 +182,7 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
             assert_eq!(hit, success);
             assert_eq!(cast.is_some(), !magnet || success);
             assert_eq!(end.map(|v| v.passed), Some(success));
+            check_save(&s, end.filter(|v| v.passed).map(|v| v.elapsed_ms));
         }
     }
     Ok(())
@@ -179,8 +190,11 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
 
 // Follow the route between pickups, then point at the next authored dummy
 // until the reticle locks. No item, pose, timer or gate injections.
-fn steer(f: &mut Field, tick: u32, pickups: usize) -> Result<Action, String> {
-    let o = f.observe(DRIVER)?;
+fn steer(s: &mut Session, tick: u32, pickups: usize) -> Result<Action, String> {
+    let o = s.observe(DRIVER)?;
+    let Simulation::Targets(f) = &mut s.simulation else {
+        unreachable!()
+    };
     let lookahead = match tick {
         0..340 => 25.,
         340..570 => 66.,
@@ -217,11 +231,25 @@ fn steer(f: &mut Field, tick: u32, pickups: usize) -> Result<Action, String> {
 #[test]
 #[ignore = "requires P3563 CN school pack"]
 fn series_replays_one_early_release_with_the_same_goal() -> Result<(), String> {
-    let mut f = open(20)?;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open(20, dir.path())?;
+    let data = pack(3563);
+    let mut client = Client::open_with_region(&data, Region::Cn)?;
+    let graph = parse_track(&client.read_track(&s.course().track)?.bytes)?;
+    let cube = graph
+        .root_course()
+        .unwrap()
+        .placement_ids()
+        .filter_map(|id| graph.object(id))
+        .filter(|row| row["kind"] == "ToItemCube")
+        .nth(field(&s).layout.magnet_cube.unwrap())
+        .unwrap();
+    assert_eq!(cube["name"], "ic05");
+    assert_eq!(cube["instanceOrdinal"], 5);
     let mut controls = Vec::new();
     let mut goal = None;
     for miss in [false, true] {
-        reset(&mut f)?;
+        reset(&mut s)?;
         let mut pickups = Vec::new();
         let mut hits = Vec::new();
         let mut misses = 0;
@@ -230,16 +258,17 @@ fn series_replays_one_early_release_with_the_same_goal() -> Result<(), String> {
         for tick in 1..1700 {
             let action = if miss {
                 let mut a: Action = controls[tick - 1];
-                if pickups.len() == 3 && (f.previous.boost || misses > 0) {
+                if pickups.len() == 3 && (field(&s).previous.boost || misses > 0) {
                     a.boost = false;
                 }
                 a
             } else {
-                let a = steer(&mut f, tick as u32, pickups.len())?;
+                let a = steer(&mut s, tick as u32, pickups.len())?;
                 controls.push(a);
                 a
             };
-            let frame = f.advance(action, false)?;
+            let frame = s.advance(action, false, false)?;
+            let f = field(&s);
             for e in &f.items.events {
                 match e.outcome {
                     Outcome::Pickup(index) => pickups.push((index, e.item)),
@@ -286,6 +315,7 @@ fn series_replays_one_early_release_with_the_same_goal() -> Result<(), String> {
             assert!(end.is_some());
             goal = end;
         }
+        check_save(&s, goal);
     }
     Ok(())
 }

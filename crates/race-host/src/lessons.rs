@@ -1,8 +1,12 @@
 //! Local lessons. The caller supplies a private directory per rider.
 //! The grid owns simulation, lap crossings and time. No room mode is registered.
 mod catalog;
+mod devil;
 mod items;
+pub mod outrun;
 mod progress;
+mod swap;
+mod targets;
 use crate::{
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
     session::Action,
@@ -64,10 +68,10 @@ impl Attempt {
             ..Default::default()
         };
         let objective = match course.kind {
-            Kind::Items(_) => return Err("Missing item lesson events".into()),
+            Kind::Driving | Kind::Timed => None,
             Kind::ChangeItem => Some(LicenseObjective::item_change()),
             Kind::SpeedBoosterUse => Some(LicenseObjective::speed_booster_use()),
-            _ => None,
+            _ => return Err("Missing lesson simulation".into()),
         };
         let mut cues = Vec::new();
         match frame.decide(
@@ -107,8 +111,11 @@ enum Simulation {
     Solo {
         world: Box<WorldSession>,
         initial: Box<RaceCheckpoint>,
+        opponent: Option<Box<outrun::Attempt>>,
     },
     Items(Box<items::Field>),
+    Swap(Box<swap::Field>),
+    Targets(Box<targets::Field>),
 }
 
 pub struct Session {
@@ -140,7 +147,7 @@ fn item_tag(surface: &str) -> Option<&'static str> {
         "event:waterfly" => Some("waterfly"),
         "event:swaterbomb" => Some("swaterbomb"),
         "event:ufo" => Some("ufo"),
-        _ => None,
+        _ => devil::tag(surface),
     }
 }
 
@@ -164,7 +171,8 @@ impl Session {
         kart: &str,
         character: &str,
     ) -> Result<Self, String> {
-        let course = list(data)?
+        let (courses, opponent) = catalog::load(data, Some(key))?;
+        let course = courses
             .into_iter()
             .find(|c| c.key == key)
             .ok_or("Unknown course for this pack")?;
@@ -194,46 +202,59 @@ impl Session {
                 .ok_or("Missing lesson preparation")?
                 .lesson_hints = true;
         }
-        let simulation = if let Kind::Items(exercise) = course.kind {
-            Simulation::Items(Box::new(items::Field::load(
+        let simulation = match course.kind {
+            Kind::Items(exercise) => Simulation::Items(Box::new(items::Field::load(
                 &mut race, data, &course, exercise,
-            )?))
-        } else {
-            let roster = Roster::new(
-                RaceId(1),
-                vec![Entry {
-                    participant: DRIVER,
-                    vehicle: VehicleId(1),
-                    slot: 0,
-                }],
-            )?;
-            let mut world = race.world_session(
-                roster,
-                Policy {
-                    ahead: 0,
-                    hold_steps: 1,
-                },
-                None,
-            )?;
-            // The grid can only snapshot committed poses. Establish a neutral
-            // countdown frame before accepting the first lesson input.
-            world.advance(&[StepInput::from_edges(
-                world.roster().race(),
-                DRIVER,
-                0,
-                0,
-                Action::default(),
-                &[],
-            )?])?;
-            let initial = world.checkpoint()?;
-            Simulation::Solo {
-                world: Box::new(world),
-                initial: Box::new(initial),
+            )?)),
+            Kind::Swap | Kind::Devil => {
+                Simulation::Swap(Box::new(swap::Field::load(&mut race, data, &course)?))
+            }
+            Kind::Targets => {
+                Simulation::Targets(Box::new(targets::Field::load(&mut race, &course)?))
+            }
+            _ => {
+                let roster = Roster::new(
+                    RaceId(1),
+                    vec![Entry {
+                        participant: DRIVER,
+                        vehicle: VehicleId(1),
+                        slot: 0,
+                    }],
+                )?;
+                let mut world = race.world_session(
+                    roster,
+                    Policy {
+                        ahead: 0,
+                        hold_steps: 1,
+                    },
+                    None,
+                )?;
+                // The grid can only snapshot committed poses. Establish a neutral
+                // countdown frame before accepting the first lesson input.
+                world.advance(&[StepInput::from_edges(
+                    world.roster().race(),
+                    DRIVER,
+                    0,
+                    0,
+                    Action::default(),
+                    &[],
+                )?])?;
+                let initial = world.checkpoint()?;
+                Simulation::Solo {
+                    world: Box::new(world),
+                    initial: Box::new(initial),
+                    opponent: opponent.map(|run| run.start().map(Box::new)).transpose()?,
+                }
             }
         };
-        let hints = if matches!(course.kind, Kind::Items(ex) if ex != Exercise::Pickup) {
-            Vec::new()
-        } else {
+        let hints = if matches!(
+            course.kind,
+            Kind::Driving
+                | Kind::Timed
+                | Kind::SpeedBoosterUse
+                | Kind::ChangeItem
+                | Kind::Items(Exercise::Pickup)
+        ) {
             race.0
                 .legacy()?
                 .preparation
@@ -248,6 +269,8 @@ impl Session {
                     }
                 })
                 .collect::<Result<_, _>>()?
+        } else {
+            Vec::new()
         };
         Ok(Self {
             hints,
@@ -268,6 +291,13 @@ impl Session {
     pub fn verdict(&self) -> Option<Verdict> {
         self.attempt.result
     }
+    /// Remaining slot swaps. Replacement cards belong to the change lesson.
+    pub fn cards(&self) -> Option<u8> {
+        match &self.simulation {
+            Simulation::Swap(field) => field.cards(),
+            _ => None,
+        }
+    }
     /// Single active slot and remaining replacement cards for the change lesson.
     pub fn inventory(&self) -> Option<(&'static str, u8)> {
         (self.course.kind == Kind::ChangeItem).then_some(if self.attempt.changed {
@@ -279,8 +309,19 @@ impl Session {
 
     pub fn retry(&mut self) -> Result<(), String> {
         match &mut self.simulation {
-            Simulation::Solo { world, initial } => world.restore(initial)?,
+            Simulation::Solo {
+                world,
+                initial,
+                opponent,
+            } => {
+                world.restore(initial)?;
+                if let Some(run) = opponent {
+                    run.retry()?;
+                }
+            }
             Simulation::Items(field) => field.retry()?,
+            Simulation::Swap(field) => field.retry()?,
+            Simulation::Targets(field) => field.retry()?,
         }
         self.attempt = Attempt::new(&self.course);
         Ok(())
@@ -314,6 +355,8 @@ impl Session {
         match &self.simulation {
             Simulation::Solo { world, .. } => world.roster(),
             Simulation::Items(field) => &field.roster,
+            Simulation::Swap(field) => &field.roster,
+            Simulation::Targets(field) => &field.roster,
         }
     }
 
@@ -324,11 +367,13 @@ impl Session {
         match &mut self.simulation {
             Simulation::Solo { world, .. } => world.observe(participant),
             Simulation::Items(field) => field.observe(participant),
+            Simulation::Swap(field) => field.observe(participant),
+            Simulation::Targets(field) => field.observe(participant),
         }
     }
 
     /// change_pressed is the item-change edge, distinct from the slot-swap button.
-    /// left_course may additionally report a boundary violation from the caller.
+    /// left_course reports a boundary violation or withdrawal by the caller.
     pub fn advance(
         &mut self,
         action: Action,
@@ -343,30 +388,31 @@ impl Session {
         } else {
             action
         };
-        let world = match &mut self.simulation {
-            Simulation::Items(field) => {
-                let mut frame = field.advance(action, left_course)?;
-                self.attempt.result = frame.verdict;
-                if frame.driver.phase >= 2 && !self.hints.is_empty() {
-                    self.route_hint(&frame.driver, &mut frame.cues);
-                }
-                self.save()?;
-                return Ok(frame);
+        let mut frame = match &mut self.simulation {
+            Simulation::Items(field) => field.advance(action, left_course)?,
+            Simulation::Swap(field) => field.advance(action, left_course)?,
+            Simulation::Targets(field) => field.advance(action, left_course)?,
+            Simulation::Solo { world, .. } => {
+                let step = u64::from(world.steps());
+                let mut edges = [InputEdge::default(); 8];
+                let input = StepInput::from_edges(
+                    world.roster().race(),
+                    DRIVER,
+                    step,
+                    step,
+                    action,
+                    action.edges(self.attempt.previous, &mut edges),
+                )?;
+                let driver = world.advance(&[input])?[0];
+                return self.accept_driver(driver, action, change_pressed, left_course);
             }
-            Simulation::Solo { world, .. } => world,
         };
-        let step = u64::from(world.steps());
-        let mut edges = [InputEdge::default(); 8];
-        let input = StepInput::from_edges(
-            world.roster().race(),
-            DRIVER,
-            step,
-            step,
-            action,
-            action.edges(self.attempt.previous, &mut edges),
-        )?;
-        let driver = world.advance(&[input])?[0];
-        self.accept_driver(driver, action, change_pressed, left_course)
+        self.attempt.result = frame.verdict;
+        if frame.driver.phase >= 2 && !self.hints.is_empty() {
+            self.route_hint(&frame.driver, &mut frame.cues);
+        }
+        self.save()?;
+        Ok(frame)
     }
 
     fn route_hint(&mut self, driver: &crate::RolloutFrame, cues: &mut Vec<LessonAction>) {
@@ -396,10 +442,17 @@ impl Session {
         left_course: bool,
     ) -> Result<Frame, String> {
         // Resolve the boundary before scoring this same step or persisting a finish.
-        let left_course = driver.left_course || left_course;
         self.attempt.previous = action;
         let mut cues = Vec::new();
-        if driver.phase >= 2 || left_course {
+        if let Simulation::Solo {
+            opponent: Some(run),
+            ..
+        } = &mut self.simulation
+        {
+            // The replay judge also checks the grid's own boundary and terminal phase.
+            run.advance(&driver, left_course)?;
+            self.attempt.result = run.verdict();
+        } else if driver.phase >= 2 || driver.left_course || left_course {
             if driver.phase == 2 && change_pressed && self.course.kind == Kind::ChangeItem {
                 self.attempt.changed = true;
             }
@@ -410,7 +463,7 @@ impl Session {
                 .map(|(v, f)| v * f)
                 .sum();
             let obs = LessonObservation::from_driver(
-                left_course,
+                driver.left_course || left_course,
                 action.forward,
                 action.brake,
                 speed,
@@ -420,8 +473,8 @@ impl Session {
             if self.course.kind != Kind::Driving {
                 self.route_hint(&driver, &mut cues);
             }
-            self.save()?;
         }
+        self.save()?;
         Ok(Frame {
             driver,
             cues,

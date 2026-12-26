@@ -413,7 +413,7 @@ mod tests {
     use super::*;
     use crate::assets::{document, rows};
 
-    fn load(step: u8) -> Result<Field, String> {
+    fn load(step: u8, dir: &Path, kart: &str) -> Result<Session, String> {
         let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
         let mut client = Client::open_with_region(&data, Region::Cn)?;
         let doc = document(&mut client, "etc_/riderSchool/riderSchool@cn.xml")?;
@@ -423,22 +423,14 @@ mod tests {
             .unwrap();
         assert_eq!(matches(step, row), step == 8);
         assert_eq!(devil::matches(step, row), step != 8);
-        let course = list(&data)?
-            .into_iter()
-            .find(|c| c.key == Id::School(step))
-            .unwrap();
-        let mut race = PreparedRace::load(
-            &data,
-            &course.track,
-            "paragonV1",
-            "dao",
-            RaceOptions::new(1),
-            Region::Cn,
-        )?;
-        if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
-            pack.preparation.as_mut().unwrap().lesson_hints = true;
-        }
-        Field::load(&mut race, &data, &course)
+        Session::enter(&data, dir, Id::School(step), kart, "dao")
+    }
+
+    fn field(s: &Session) -> &Field {
+        let Simulation::Swap(f) = &s.simulation else {
+            panic!("missing school item field")
+        };
+        f
     }
 
     #[test]
@@ -468,38 +460,41 @@ mod tests {
     #[test]
     #[ignore = "requires P3563 CN school pack"]
     fn cards_stop_at_zero_and_retry_reopens_the_slots() -> Result<(), String> {
-        let mut field = load(8)?;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = load(8, dir.path(), "paragonV1")?;
         for tick in 1..240 {
             let press = tick >= 220 && tick % 2 == 0;
-            let f = field.advance(
+            let f = s.advance(
                 Action {
                     swap: press,
                     ..Default::default()
                 },
                 false,
+                false,
             )?;
             let used = ((tick as u8).saturating_sub(219)).div_ceil(2).min(5);
-            assert_eq!(field.cards(), Some(5 - used));
+            assert_eq!(s.cards(), Some(5 - used));
             assert_eq!(f.driver.slots[0], if used % 2 == 0 { 13. } else { 5. });
             assert_eq!(f.verdict, None);
         }
-        field.retry()?;
-        assert_eq!(field.cards(), Some(5));
-        assert_eq!(field.driver().slots, [13., 5., -1.]);
+        s.retry()?;
+        assert_eq!(s.cards(), Some(5));
+        assert_eq!(field(&s).driver().slots, [13., 5., -1.]);
         Ok(())
     }
 
     #[test]
     #[ignore = "requires P3563 CN school pack"]
     fn held_swap_requires_a_fresh_racing_edge_and_a_goal() -> Result<(), String> {
-        let mut field = load(8)?;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = load(8, dir.path(), "paragonV1")?;
         for (press, pull) in [(false, false), (true, false), (true, true)] {
-            field.retry()?;
-            assert_eq!(field.cards(), Some(5));
-            assert_eq!(field.observe(DRIVER)?.slots, [13., 5., -1.]);
+            s.retry()?;
+            assert_eq!(s.cards(), Some(5));
+            assert_eq!(s.observe(DRIVER)?.slots, [13., 5., -1.]);
             let mut result = None;
             for tick in 1..560 {
-                let x = field.observe(DRIVER)?.ahead[2].unwrap_or_default()[0];
+                let x = s.observe(DRIVER)?.ahead[2].unwrap_or_default()[0];
                 let action = Action {
                     forward: tick >= 186,
                     left: x > 3.,
@@ -508,9 +503,11 @@ mod tests {
                     boost: pull && tick == 230,
                     ..Default::default()
                 };
-                let f = field.advance(action, false)?;
+                // A replacement-card press is never a slot reorder.
+                let f = s.advance(action, tick == 215, false)?;
+                assert_eq!(s.inventory(), None);
                 let swapped = press && tick >= 220;
-                assert_eq!(field.cards(), Some(if swapped { 4 } else { 5 }));
+                assert_eq!(s.cards(), Some(if swapped { 4 } else { 5 }));
                 assert_eq!(
                     f.driver.slots,
                     if pull && tick >= 230 {
@@ -534,6 +531,13 @@ mod tests {
                 }
             }
             assert_eq!(result, Some(press && pull));
+            assert_eq!(
+                Progress::read(dir.path())
+                    .unwrap()
+                    .completion_ms(s.course())
+                    .is_some(),
+                press && pull
+            );
         }
         Ok(())
     }
@@ -541,27 +545,28 @@ mod tests {
     #[test]
     #[ignore = "requires P3563 CN school pack"]
     fn retry_during_reversal_replays_the_original_approach() -> Result<(), String> {
-        let mut field = load(14)?;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = load(14, dir.path(), "paragonV1")?;
         let mut approach = Vec::new();
         for tick in 1..800 {
-            let x = field.observe(DRIVER)?.ahead[2].unwrap_or_default()[0];
+            let x = s.observe(DRIVER)?.ahead[2].unwrap_or_default()[0];
             let action = Action {
                 forward: tick >= 186,
                 left: x > 5.,
                 right: x < -5.,
                 ..Default::default()
             };
-            let f = field.advance(action, false)?;
+            let f = s.advance(action, false, false)?;
             approach.push((action, f.driver.position, f.driver.forward));
-            if field.state.items.casts.iter().any(|c| c.phase == "hit") {
-                field.retry()?;
-                assert!(field.state.items.casts.is_empty());
-                assert!(matches!(&field.state.task, Task::Devil(s) if !s.encountered()));
+            if field(&s).state.items.casts.iter().any(|c| c.phase == "hit") {
+                s.retry()?;
+                assert!(field(&s).state.items.casts.is_empty());
+                assert!(matches!(&field(&s).state.task, Task::Devil(s) if !s.encountered()));
                 for (input, position, forward) in approach {
-                    let driver = field.advance(input, false)?.driver;
+                    let driver = s.advance(input, false, false)?.driver;
                     assert_eq!((driver.position, driver.forward), (position, forward));
                 }
-                assert!(field.state.items.casts.iter().any(|c| c.phase == "hit"));
+                assert!(field(&s).state.items.casts.iter().any(|c| c.phase == "hit"));
                 return Ok(());
             }
         }
@@ -571,37 +576,53 @@ mod tests {
     #[test]
     #[ignore = "requires P3563 CN school pack"]
     fn drive_devil_routes() -> Result<(), String> {
-        for step in [14, 25] {
-            let mut field = load(step)?;
+        for (step, kart, pass) in [
+            (14, "paragonV1", true),
+            (25, "paragonV1", false),
+            (25, "skunaV1", true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = load(step, dir.path(), kart)?;
             let opening = if step == 25 { 6. } else { -1. };
-            assert_eq!(field.observe(DRIVER)?.slots[0], opening);
+            assert_eq!(s.observe(DRIVER)?.slots[0], opening);
             let mut spent = false;
             let mut starts = Vec::new();
             let mut hits = Vec::new();
             let mut result = None;
             for tick in 1..2800 {
-                let o = field.observe(DRIVER)?;
+                let o = s.observe(DRIVER)?;
                 let near = o.ahead[2].unwrap_or_default()[0];
                 let x = if step == 25 {
                     near + (o.ahead[3].unwrap_or_default()[0] - near) * 5. / 50.
                 } else {
                     near
                 };
-                let inverted = field.state.items.casts.iter().any(|c| c.phase == "hit");
-                let steer = if inverted { -x } else { x };
-                let tolerance = if step == 25 { 0.06 * 55. } else { 5. };
-                // A conservative run on the series reaches all three markers
-                // but misses the deadline. The single-gate run finishes in time.
-                let slow = step == 25 && o.section < 19;
+                let inverted = field(&s).state.items.casts.iter().any(|c| c.phase == "hit");
+                // Take the bends at reduced speed, then steer around the
+                // obstacles on the long straight before the uphill finish.
+                let (speed, tolerance, offset) = match (step, pass, o.section) {
+                    (14, _, _) => (f32::INFINITY, 5., 0.),
+                    (25, false, 0..=18) => (160., 3.3, 0.),
+                    (25, false, _) => (f32::INFINITY, 3.3, 0.),
+                    (_, _, 0..=4) => (184., 1.8, 0.),
+                    (_, _, 5..=12) => (156., 1.8, 0.),
+                    (_, _, 13..=15) => (178., 1.8, 0.),
+                    (_, _, 16..=21) => (f32::INFINITY, 1.5, -4.),
+                    (_, _, 22..=24) => (f32::INFINITY, 1.5, -2.),
+                    (_, _, 25..=31) => (f32::INFINITY, 1.5, -6.),
+                    _ => (f32::INFINITY, 1.5, 0.),
+                };
+                let steer = if inverted { -(x + offset) } else { x + offset };
                 let action = Action {
-                    forward: tick >= 186 && (!slow || o.speed_kmh < 160.),
-                    brake: slow && o.speed_kmh > 164.,
+                    forward: tick >= 186 && o.speed_kmh < speed,
+                    brake: o.speed_kmh > speed + 4.,
                     boost: !spent && step == 25 && o.section >= 21 && tick > 400 && tick % 8 == 0,
                     left: steer > tolerance,
                     right: steer < -tolerance,
                     ..Default::default()
                 };
-                let f = field.advance(action, false)?;
+                let f = s.advance(action, false, false)?;
+                let field = field(&s);
                 let now = f.driver.time_ms as u32;
                 if step == 25 && !spent && f.driver.slots[0] < 0. {
                     assert!(action.boost);
@@ -656,8 +677,12 @@ mod tests {
                     assert_eq!(stage.map(|c| c.phase), expected);
                 }
                 if let Some(v) = f.verdict {
-                    assert_eq!(f.driver.finish_ms.is_some(), step == 14);
-                    assert_eq!(v.elapsed_ms <= field.limit, step == 14);
+                    assert_eq!(f.driver.finish_ms.is_some(), pass);
+                    assert_eq!(v.elapsed_ms <= field.limit, pass);
+                    eprintln!(
+                        "step={step} kart={kart} finish={:?} {v:?}",
+                        f.driver.finish_ms
+                    );
                     result = Some(v.passed);
                     break;
                 }
@@ -665,11 +690,19 @@ mod tests {
             assert_eq!(starts.len(), if step == 14 { 1 } else { 3 });
             assert_eq!(hits, starts);
             assert_eq!(spent, step == 25);
-            assert_eq!(result, Some(step == 14));
-            field.retry()?;
-            assert!(field.state.items.casts.is_empty());
-            assert!(matches!(&field.state.task, Task::Devil(s) if !s.encountered()));
-            assert_eq!(field.observe(DRIVER)?.slots[0], opening);
+            assert_eq!(result, Some(pass));
+            assert_eq!(s.verdict().map(|v| v.passed), result);
+            assert_eq!(
+                Progress::read(dir.path())
+                    .unwrap()
+                    .completion_ms(s.course())
+                    .is_some(),
+                pass
+            );
+            s.retry()?;
+            assert!(field(&s).state.items.casts.is_empty());
+            assert!(matches!(&field(&s).state.task, Task::Devil(s) if !s.encountered()));
+            assert_eq!(s.observe(DRIVER)?.slots[0], opening);
         }
         Ok(())
     }
