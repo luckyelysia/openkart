@@ -251,8 +251,18 @@ fn story_cubes_keep_their_own_prize_across_ranks_and_respawns() -> Result<(), St
     items
         .game
         .tick(&items.bank.rules, &cars, 16, 1, 0, fixed_destination)?;
-    assert!(items.game.ready[3] > items.game.step);
-    assert!(items.game.ready[8] > items.game.step);
+    assert_eq!(
+        items
+            .game
+            .events
+            .iter()
+            .map(|event| event.outcome)
+            .collect::<Vec<_>>(),
+        [Outcome::Pickup(3), Outcome::Pickup(8)]
+    );
+    let refreshed_until = items.game.step + game::steps(items.bank.rules.cube_ms);
+    assert_eq!(items.game.ready[3], refreshed_until);
+    assert_eq!(items.game.ready[8], refreshed_until);
     items.reset();
     assert_eq!(items.game.ready, vec![0; items.bank.rules.cubes.len()]);
     assert_eq!(items.game.step, 0);
