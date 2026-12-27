@@ -333,6 +333,54 @@ mod generation_tests {
         assert!(super::orbit_fov(8.).is_err());
     }
     #[test]
+    fn viewport_far_requires_a_course_default_only_for_zero() {
+        let mut camera = super::Camera::default();
+        assert_eq!(
+            camera.viewport_far(0.),
+            Err("Native course camera far clip not bound")
+        );
+        assert_eq!(camera.viewport_far(250.), Ok(250.));
+        camera.default_far = Some(900.);
+        assert_eq!(camera.viewport_far(0.), Ok(900.));
+        assert_eq!(camera.viewport_far(250.), Ok(250.));
+        assert_eq!(camera.viewport_far(0.), Ok(900.));
+    }
+    #[test]
+    fn reset_restarts_orbit_and_preserves_observer_and_course_bindings() {
+        let spot = [[4., 8., 12.], [1., 2., 3.]];
+        let mut camera = super::Camera {
+            observer_spot: Some(spot),
+            default_far: Some(900.),
+            ..Default::default()
+        };
+        let mut world = World::new();
+        let mut kart = [0.; 349];
+        kart[9] = 1.;
+        kart[14] = -1.;
+        kart[16] = 1.;
+        let far = camera.viewport_far(0.).unwrap();
+        let first = camera
+            .frame(&mut world, 2, 1200, &kart, 1., 4. / 3., far, false)
+            .unwrap();
+        assert_eq!(camera.epoch, Some(1200));
+        assert_eq!(camera.orbit_anchor, 1200);
+        assert!(camera.orbit_phase);
+        assert_eq!(camera.previous, first);
+
+        camera.reset();
+        assert_eq!(camera.epoch, None);
+        assert_eq!(camera.orbit_anchor, 0);
+        assert!(!camera.orbit_phase);
+        assert!(camera.previous.is_empty());
+        assert_eq!(camera.observer_spot, Some(spot));
+        assert_eq!(camera.viewport_far(0.), Ok(far));
+        let restarted = camera
+            .frame(&mut world, 2, 3500, &kart, 1., 4. / 3., far, false)
+            .unwrap();
+        assert_eq!(restarted, first);
+        assert_eq!(camera.epoch, Some(3500));
+    }
+    #[test]
     fn paused_ready_and_orbit_resize_only_the_published_projection() {
         let mut input = [0.; 36];
         input[3] = 1.;

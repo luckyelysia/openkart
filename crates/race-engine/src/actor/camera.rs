@@ -1169,6 +1169,65 @@ mod generation_tests {
         assert!(camera.frame(11000, &a, "").is_err());
     }
     #[test]
+    fn practice_rewind_restores_only_the_captured_generation_height_latch() {
+        for profile in 0..4 {
+            let mut heights = ProcessHeights::default();
+            let mut camera = Follow::default();
+            let mut active = input(profile, 4. / 3.);
+            camera.frame(1000, &active, "").unwrap();
+            let group = usize::from(profile != 0);
+            assert_eq!(camera.practice_height_latch(), (group, false));
+
+            active[18] = 1.;
+            active[24] = 3.;
+            let frame = camera.frame(1100, &active, "").unwrap();
+            assert_eq!(camera.practice_height_latch(), (group, true));
+            let stats = camera.stats();
+            assert_eq!(stats["profile"], profile);
+            assert_eq!(stats["state"], 3);
+            assert_eq!(stats["projectionX"], frame[0]);
+            assert_eq!(stats["horizontalFov"], camera.snapshot[12]);
+            let saved = camera.capture_practice_state();
+
+            let other = input(if profile == 0 { 3 } else { 0 }, 4. / 3.);
+            camera.height_following = heights.0[1 - group];
+            camera.frame(1200, &other, "").unwrap();
+            let current = camera.capture_practice_state();
+            let current_stats = camera.stats();
+            assert_ne!(current_stats, stats);
+            let truncated = &saved[..saved.len() - 1];
+            assert!(camera.restore_practice_state(truncated).is_err());
+            assert_eq!(camera.capture_practice_state(), current);
+            assert_eq!(camera.stats(), current_stats);
+            assert_eq!(camera.practice_height_latch(), (1 - group, false));
+
+            camera.restore_practice_state(&saved).unwrap();
+            assert_eq!(camera.stats(), stats);
+            let (slot, following) = camera.practice_height_latch();
+            heights.0[slot] = following;
+            assert_eq!(heights.0, [profile == 0, profile != 0]);
+
+            // A fresh viewport reads the restored slot, shared by all later profiles.
+            for next in 0..4 {
+                let mut view = input(next, 4. / 3.);
+                view[18] = 1.;
+                let mut follow = Follow {
+                    height_following: heights.0[usize::from(view[35] != 0.)],
+                    ..Default::default()
+                };
+                follow.frame(1300, &view, "").unwrap();
+                let initial_height = follow.snapshot[1];
+                view[1] = 100.;
+                follow.frame(1310, &view, "").unwrap();
+                let rise = follow.snapshot[1] - initial_height;
+                // In 10 ms an unlatched camera covers only 10% of the jump.
+                let same_group = (profile == 0) == (next == 0);
+                let expected = if same_group { 100. } else { 10. };
+                assert!((rise - expected).abs() < 0.1, "{profile} -> {next}: {rise}");
+            }
+        }
+    }
+    #[test]
     fn practice_state_restores_the_smoothed_driving_lens_after_rewind_reset() {
         for profile in 0..4 {
             let mut active = input(profile, 4. / 3.);
