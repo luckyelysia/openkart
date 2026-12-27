@@ -109,7 +109,19 @@ pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Reque
     let (prepare, requests) = mpsc::channel(16);
     tokio::spawn(async move {
         let permits = Arc::new(Semaphore::new(16));
-        while let Some(incoming) = ep.accept().await {
+        // Either receiver can outlive the other. Only drop our endpoint handle.
+        let closed = async {
+            tx.closed().await;
+            prepare.closed().await;
+        };
+        tokio::pin!(closed);
+        loop {
+            let incoming = tokio::select! {
+                biased;
+                _ = &mut closed => break,
+                incoming = ep.accept() => incoming,
+            };
+            let Some(incoming) = incoming else { break };
             let Ok(permit) = permits.clone().try_acquire_owned() else {
                 incoming.refuse();
                 continue;
@@ -501,6 +513,98 @@ fn rotation_and_limits() {
         [1, 100, 500].map(|ms| lead(Duration::from_millis(ms))),
         [4, 9, 20]
     );
+}
+
+#[tokio::test]
+async fn as05_idle_listener_releases_port_after_last_receiver_drops() -> Outcome<()> {
+    let (ep, _) = server("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    let incoming = listen(ep, RaceId(1));
+    tokio::task::yield_now().await;
+    drop(incoming);
+
+    // Quinn's endpoint driver can release the socket on a later runtime turn.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match std::net::UdpSocket::bind(addr) {
+                Ok(_) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn as05_listener_exit_keeps_external_endpoint_usable() -> Outcome<()> {
+    let (ep, der) = server("127.0.0.1:0".parse()?)?;
+    drop(listen(ep.clone(), RaceId(1)));
+    tokio::task::yield_now().await;
+
+    let addr = ep.local_addr()?;
+    let pin = fingerprint(&der);
+    let accept = async {
+        let incoming = ep.accept().await.ok_or("shared endpoint closed")?;
+        Ok::<_, Error>(incoming.await?)
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(accept, open(addr, &der, &pin))
+    })
+    .await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn as05_hello_only_listener_accepts_driver() -> Outcome<()> {
+    let (ep, der) = server("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    let manifest = crate::agreement_tests::manifest();
+    let race = manifest.roster.race();
+    let mut incoming = listen(ep, race);
+    let hello = Hello {
+        predict_grid: false,
+        render_grid: false,
+        seat: 1,
+        token: [1; 32],
+        loaded: Agreement::from(&manifest),
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (_peer, conn) = open(addr, &der, &fingerprint(&der)).await?;
+        let (mut send, _recv) = conn.open_bi().await?;
+        write(&mut send, &encode(race, &hello)?).await?;
+        let (received, _pending) = incoming.recv().await.ok_or("hello listener stopped")?;
+        assert_eq!(received.seat, hello.seat);
+        Ok(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn as05_preparing_only_listener_accepts_request() -> Outcome<()> {
+    let (ep, der) = server("127.0.0.1:0".parse()?)?;
+    let addr = ep.local_addr()?;
+    let race = RaceId(1);
+    let (incoming, mut requests) = listen_room(ep, race);
+    drop(incoming);
+    let request = Preparing {
+        reloading: 1,
+        token: [1; 32],
+    };
+    let pin = fingerprint(&der);
+    let respond = async {
+        let (received, pending) = requests.recv().await.expect("preparation listener stopped");
+        assert_eq!(received.reloading, 1);
+        pending.preparation(true);
+    };
+    let (_, available) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(respond, preparing(addr, &der, &pin, race, request))
+    })
+    .await?;
+    assert!(available?);
+    Ok(())
 }
 
 #[cfg(test)]
