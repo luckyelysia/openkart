@@ -325,6 +325,21 @@ pub struct Mission {
     fleet: Option<StoryFleet>,
     pub(crate) items: Option<items::StoryItems>,
 }
+
+/// Return the driving stop for this step and the latched mission verdict.
+/// Judge the crossing even on a finished frame. A redraw retains the verdict
+/// without emitting a second early stop.
+pub(super) fn post_step<E: RaceEngine>(
+    mission: Option<&mut Mission>,
+    session: &mut NativeSession<E>,
+) -> Result<(bool, Option<bool>), String> {
+    let Some(mission) = mission else {
+        return Ok((session.last.finished, None));
+    };
+    let finished = mission.update(session)? || session.last.finished;
+    Ok((finished, mission.report.passed))
+}
+
 impl Mission {
     /// Pin the initial route choices before the fixture creates its fleet.
     #[cfg(all(feature = "desktop", feature = "capture-fixtures"))]

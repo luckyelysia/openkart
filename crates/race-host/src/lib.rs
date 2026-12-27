@@ -2009,10 +2009,7 @@ impl Race {
                 });
             }
             session.advance(sim_ms, &edges)?;
-            let story_end = match self.story.as_mut() {
-                Some(m) => m.update(&mut session)?,
-                None => false,
-            };
+            let (finished, _) = story::post_step(self.story.as_mut(), &mut session)?;
             if let Some(observer) = &mut observer {
                 observer.advance(
                     &mut session,
@@ -2023,7 +2020,7 @@ impl Race {
             }
             completed_ticks = step + 1;
             sim_ms += f64::from(TICK_MS);
-            if story_end || session.last.finished {
+            if finished {
                 if let Some(observer) = &mut observer {
                     observer.settle(session::Settlement::new(&self, &session.last, true));
                 }

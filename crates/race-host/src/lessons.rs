@@ -260,16 +260,17 @@ impl Session {
             Progress::read(directory).map_err(|e| e.to_string())?
         };
         let mut race = course.prepare(data, kart, character)?;
+        let start = |course: Course, simulation, hints| Self {
+            hints,
+            attempt: Attempt::new(&course),
+            course,
+            simulation,
+            directory: directory.into(),
+            progress,
+        };
         if course.kind == Kind::Ranked {
-            let field = ranked::Field::load(race, data, &course)?;
-            return Ok(Self {
-                hints: Vec::new(),
-                attempt: Attempt::new(&course),
-                course,
-                simulation: Simulation::Ranked(Box::new(field)),
-                directory: directory.into(),
-                progress,
-            });
+            let ranked = Simulation::Ranked(Box::new(ranked::Field::load(race, data, &course)?));
+            return Ok(start(course, ranked, Vec::new()));
         }
         let simulation = match course.kind {
             Kind::Swap
@@ -352,14 +353,7 @@ impl Session {
         } else {
             Vec::new()
         };
-        Ok(Self {
-            hints,
-            attempt: Attempt::new(&course),
-            course,
-            simulation,
-            directory: directory.into(),
-            progress,
-        })
+        Ok(start(course, simulation, hints))
     }
 
     pub fn course(&self) -> &Course {
@@ -492,7 +486,7 @@ impl Session {
         } else {
             action
         };
-        let mut frame = match &mut self.simulation {
+        let frame = match &mut self.simulation {
             Simulation::Items(field) => field.advance(action, left_course)?,
             Simulation::SchoolItems(field) => field.advance(action, change_pressed, left_course)?,
             Simulation::Swap(field) => field.advance(action, left_course)?,
@@ -514,11 +508,8 @@ impl Session {
             }
         };
         self.attempt.result = frame.verdict;
-        if frame.driver.phase >= 2 && !self.hints.is_empty() {
-            self.route_hint(&frame.driver, &mut frame.cues);
-        }
-        self.save()?;
-        Ok(frame)
+        let route_hint = frame.driver.phase >= 2 && !self.hints.is_empty();
+        self.commit_frame(frame.driver, frame.cues, route_hint)
     }
 
     fn route_hint(&mut self, driver: &crate::RolloutFrame, cues: &mut Vec<LessonAction>) {
@@ -563,7 +554,6 @@ impl Session {
     ) -> Result<Frame, String> {
         // Resolve the boundary before scoring this same step or persisting a finish.
         self.attempt.previous = action;
-        let mut cues = Vec::new();
         if let Simulation::Solo {
             opponent: Some(run),
             ..
@@ -589,10 +579,20 @@ impl Session {
                 speed,
                 f64::from(action.left as u8) - f64::from(action.right as u8),
             );
-            cues = self.attempt.update(&self.course, &driver, obs)?;
-            if self.course.kind != Kind::Driving {
-                self.route_hint(&driver, &mut cues);
-            }
+            let cues = self.attempt.update(&self.course, &driver, obs)?;
+            return self.commit_frame(driver, cues, self.course.kind != Kind::Driving);
+        }
+        self.commit_frame(driver, Vec::new(), false)
+    }
+
+    fn commit_frame(
+        &mut self,
+        driver: crate::RolloutFrame,
+        mut cues: Vec<LessonAction>,
+        route_hint: bool,
+    ) -> Result<Frame, String> {
+        if route_hint {
+            self.route_hint(&driver, &mut cues);
         }
         self.save()?;
         Ok(Frame {

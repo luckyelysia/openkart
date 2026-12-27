@@ -1857,16 +1857,13 @@ impl Desktop {
         } else if capture {
             // Scripted GPU tests have a separate opt-in build and entry point.
             #[cfg(feature = "capture-fixtures")]
-            if advance_clock
-                && self.race.as_ref().is_some_and(|race| race.fixture)
-                && self.ticks == 0
-            {
+            if advance_clock && race.fixture && self.ticks == 0 {
                 self.ticks = fixture::advance(
                     session,
                     &mut self.clock,
                     world.legacy()?,
                     self.client.as_mut().unwrap(),
-                    self.race.as_mut().unwrap(),
+                    race,
                     metrics,
                     || {
                         let Some(window) = self.window.clone() else {
@@ -2009,23 +2006,22 @@ impl Desktop {
             }
         }
 
-        if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
-            m.update(session)?;
-            if m.report.passed.is_some() && self.story_result_at.is_none() {
-                if m.report.passed == Some(false) {
-                    session
-                        .engine
-                        .begin_story_failure(session.session, session.race)
-                        .map_err(|e| e.to_string())?;
-                }
-                self.story_result_at = Some(Instant::now());
+        let (finished, passed) = crate::story::post_step(race.story.as_mut(), session)?;
+        let story_failed = passed == Some(false);
+        if passed.is_some() && self.story_result_at.is_none() {
+            if story_failed {
+                session
+                    .engine
+                    .begin_story_failure(session.session, session.race)
+                    .map_err(|e| e.to_string())?;
             }
+            self.story_result_at = Some(Instant::now());
         }
         if session.last.reset_kart_action {
             self.audio_reset_pending = true;
             session.last.reset_kart_action = false;
         }
-        if let Some(m) = self.race.as_mut().and_then(|r| r.story.as_mut()) {
+        if let Some(m) = &mut race.story {
             // Feedback expires independently of the frozen verdict time.
             let presentation_ms = match (m.report.finish_ms, self.story_result_at) {
                 (Some(finish), Some(at)) => finish.saturating_add(at.elapsed().as_millis() as u32),
@@ -2039,7 +2035,7 @@ impl Desktop {
                 &session.last,
             )?;
         }
-        if let Some(race) = &mut self.race {
+        {
             let mut field = race
                 .feed
                 .as_mut()
@@ -2072,21 +2068,15 @@ impl Desktop {
             }
         }
         let mut finished_obs = session.last.clone();
-        let story_failed = self
-            .race
-            .as_ref()
-            .and_then(|race| race.story.as_ref())
-            .is_some_and(|m| m.report.passed == Some(false));
         if story_failed {
             finished_obs.finished = true;
         }
         // Record the driver's own result at the original finish event.
         // Only the producer of the field can close the whole race.
-        let race = self.race.as_mut().expect("loaded race");
         let personal_result = if following {
             race.ranks.is_some()
         } else {
-            finished_obs.finished || self.story_result_at.is_some()
+            finished || self.story_result_at.is_some()
         };
         if personal_result && !self.personal_settled {
             live::settle(
@@ -2123,7 +2113,7 @@ impl Desktop {
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())
         };
-        if let Some(feed) = self.race.as_ref().and_then(|race| race.feed.as_ref()) {
+        if let Some(feed) = &race.feed {
             world.room().notice = if self.room_error.is_some() {
                 Some(RoomNotice::Disconnected)
             } else if self.confirm_leave {
@@ -2142,12 +2132,9 @@ impl Desktop {
                 client.as_deref_mut(),
                 &obs,
                 render_remainder_ms,
-                self.race.as_ref().expect("race is loaded").laps,
+                race.laps,
                 metrics,
-                (
-                    self.race.as_ref().expect("race is loaded").new_record,
-                    self.race.as_ref().expect("race is loaded").current_best_ms,
-                ),
+                (race.new_record, race.current_best_ms),
             )
         };
         let draw_res = match &mut self.preview {
@@ -2207,7 +2194,6 @@ impl Desktop {
                 audio.pause();
             }
         } else if self.audio.as_ref().is_some_and(Sound::has_output) {
-            let race = self.race.as_ref().expect("race is loaded");
             let mut frame = if let Some(feed) = &race.feed {
                 let room = world.room();
                 let mut frame = if let Some(seat) = feed.slot {
@@ -2266,11 +2252,7 @@ impl Desktop {
             session.last.map_audio_cues.clear();
         }
         let acquired = session.engine.take_presented_acquisition();
-        let watching = self
-            .race
-            .as_ref()
-            .and_then(|race| race.feed.as_ref())
-            .is_some_and(|feed| feed.slot.is_none());
+        let watching = race.feed.as_ref().is_some_and(|feed| feed.slot.is_none());
         let continuous = advance_clock
             && self.window.is_some()
             && !capture
@@ -2302,7 +2284,7 @@ impl Desktop {
         );
         let complete = update.plan.action == RaceDisplayAction::Exit;
         #[cfg(feature = "capture-fixtures")]
-        if capture && self.race.as_ref().is_some_and(|race| race.fixture) && self.ticks == 0 {
+        if capture && race.fixture && self.ticks == 0 {
             self.apply_display(update);
             return Ok(None);
         }

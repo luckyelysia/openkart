@@ -641,8 +641,11 @@ fn simultaneous_story_finish_uses_the_local_crossing_only_on_the_verdict_tick() 
                 session.last.lap = m.laps + 1;
                 session.last.finished = true;
             }
-            m.update(&mut session)?;
-            if m.report.passed.is_some() {
+            let (finished, passed) = post_step(Some(m), &mut session)?;
+            assert_eq!(finished, passed.is_some());
+            if finished {
+                assert_eq!(passed, Some(retry));
+                assert_eq!(post_step(Some(m), &mut session)?, (retry, passed));
                 if retry {
                     assert_eq!(Some(tick), crossing);
                     assert_eq!(m.report.reason, Some("finishLine"));
@@ -665,8 +668,7 @@ fn simultaneous_story_finish_uses_the_local_crossing_only_on_the_verdict_tick() 
                         .all(|(_, result)| *result == FinishOutcome::BeatTarget));
                     session.last.revision.simulation += 1;
                     session.last.finished = true;
-                    m.update(&mut session)?;
-                    assert_eq!(m.report.passed, Some(false));
+                    assert_eq!(post_step(Some(m), &mut session)?, (true, Some(false)));
                 }
                 break;
             }
