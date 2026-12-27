@@ -548,6 +548,81 @@ impl FrameObservation {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn mixed_feed_preserves_vehicle_ids_and_rejects_older_steps() -> Result<(), String> {
+        use crate::world_session::content::{mixed_fixture, mixed_grid};
+        use crate::{authority::Manifest, session::live::DrivingInput, PreparedRace};
+
+        struct Samples(Manifest, std::vec::IntoIter<FieldUpdate>);
+        impl RaceFeed for Samples {
+            fn item_teams(&self) -> bool {
+                true
+            }
+            fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+                None
+            }
+            fn manifest(&self) -> Option<&Manifest> {
+                Some(&self.0)
+            }
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn drive(&mut self, _: Action) -> Result<(), String> {
+                unreachable!()
+            }
+            fn reset(&mut self) -> Result<(), String> {
+                unreachable!()
+            }
+            fn poll(&mut self) -> Result<Option<FieldUpdate>, String> {
+                Ok(self.1.next())
+            }
+        }
+
+        let (_dir, path) = mixed_fixture();
+        let grid = mixed_grid(&path)?;
+        let driver = |kart| PreparedRace::load_static_driver(&path, "ring", kart, "pilot", true);
+        for (seat, kart, peer) in [(Some(1), "sprint", "box"), (None, "box", "sprint")] {
+            let focus = seat.unwrap_or(0);
+            let update = FieldUpdate {
+                step: grid.steps(),
+                frames: grid.frames().to_vec(),
+                receipt: None,
+                status: FieldStatus {
+                    team: Some(focus as u8 + 1),
+                    ..Default::default()
+                },
+            };
+            let mut stale = update.clone();
+            stale.step -= 1;
+            let samples = vec![update.clone(), stale, update].into_iter();
+            let mut race = driver(kart)?.0;
+            race.follow_field_with_peers(
+                2,
+                seat,
+                Samples(grid.manifest().clone(), samples),
+                std::iter::once(driver(peer)),
+            )?;
+            let sub = race.feed.as_mut().unwrap();
+            let mut input = DrivingInput::new(Default::default());
+            sub.start()?;
+            for attempt in 0..3 {
+                let result = sub.poll(&mut input, None);
+                if attempt == 1 {
+                    assert_eq!(result.err().unwrap(), "Invalid roster or stale race update");
+                    continue;
+                }
+                let frames = result?.unwrap().frames;
+                for (frame, index) in frames.iter().zip([focus, 1 - focus]) {
+                    let entry = grid.manifest().roster.entries()[index];
+                    assert_eq!(frame.grid_vehicle_id, Some(entry.vehicle.0));
+                    assert_eq!(frame.position, grid.frames()[index].position);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn waiting_countdown_only_appears_after_nine_seconds_and_uses_the_host_budget() {
         let left = Duration::from_millis(2_001);
