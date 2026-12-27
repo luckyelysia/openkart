@@ -118,8 +118,7 @@ impl InputQueue {
         let mut batch = Vec::with_capacity(self.rows.len());
         self.step = step.checked_add(1).ok_or("Step counter exhausted")?;
         for (row, entry) in self.rows.iter_mut().zip(self.roster.entries()) {
-            if row.future.front().is_some_and(|input| input.step == step) {
-                let input = row.future.pop_front().unwrap();
+            if let Some(input) = row.future.pop_front_if(|input| input.step == step) {
                 row.missing = 0;
                 row.held = input.held;
                 batch.push(input);

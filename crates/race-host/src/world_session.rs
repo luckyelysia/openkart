@@ -62,11 +62,10 @@ impl crate::Race {
     }
 }
 
+type RosterStart = (crate::HeadlessSession, Vec<(u8, [f64; 3])>);
+
 impl PreparedRace {
-    fn start_roster(
-        &mut self,
-        roster: &Roster,
-    ) -> Result<(crate::HeadlessSession, Vec<(u8, [f64; 3])>), String> {
+    fn start_roster(&mut self, roster: &Roster) -> Result<RosterStart, String> {
         let entries = roster.entries();
         let mut extra: Vec<_> = entries[1..]
             .iter()

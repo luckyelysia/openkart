@@ -229,15 +229,13 @@ impl Observation {
 
     pub fn row(&self) -> [f32; WIDTH] {
         let mut row = [0.; WIDTH];
-        for (dst, src) in row[..15].chunks_exact_mut(3).zip([
+        row[..15].as_chunks_mut::<3>().0.copy_from_slice(&[
             self.position,
             self.velocity,
             self.forward,
             self.right,
             self.up,
-        ]) {
-            dst.copy_from_slice(&src);
-        }
+        ]);
         row[15..32].copy_from_slice(&[
             self.speed_kmh,
             self.lap as f32,
@@ -257,9 +255,9 @@ impl Observation {
             self.elapsed_ms,
             self.reset_kart.into(),
         ]);
-        for (dst, point) in row[32..].chunks_exact_mut(4).zip(self.ahead) {
+        for (dst, point) in row[32..].as_chunks_mut::<4>().0.iter_mut().zip(self.ahead) {
             if let Some([x, y, z]) = point {
-                dst.copy_from_slice(&[x, y, z, 1.]);
+                *dst = [x, y, z, 1.];
             }
         }
         row
@@ -398,11 +396,19 @@ mod tests {
     fn body_coordinates_translate_then_project() {
         let frame = RolloutFrame {
             position: [1., 2., 3.],
+            velocity: [4., 5., 6.],
             right: [0., 0., -1.],
             forward: [1., 0., 0.],
             up: [0., 1., 0.],
             ..Default::default()
         };
         assert_eq!(body_coordinates(&frame, [5., 8., 10.]), [-7., 6., 4.]);
+        let points = [Some([5., 8., 10.]), None, None, Some(frame.position)];
+        let row = Observation::project(&frame, points).row();
+        assert_eq!(&row[..6], &[1., 2., 3., 4., 5., 6.]);
+        assert_eq!(&row[6..15], &[1., 0., 0., 0., 0., -1., 0., 1., 0.]);
+        assert_eq!(&row[32..36], &[-7., 6., 4., 1.]);
+        assert_eq!(&row[36..44], &[0.; 8]);
+        assert_eq!(&row[44..], &[0., 0., 0., 1.]);
     }
 }

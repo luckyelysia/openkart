@@ -23,7 +23,8 @@ pub(super) fn control_has_action(reply: &[f64], action: f64) -> bool {
     let Some(actions) = reply.get(46..46usize.saturating_add(count.saturating_mul(5))) else {
         return false;
     };
-    actions.chunks_exact(5).any(|row| row[0] == action)
+    let (rows, _) = actions.as_chunks::<5>();
+    rows.iter().any(|row| row[0] == action)
 }
 
 pub(super) fn decode_race_reply(reply: &[f64]) -> Result<FrameObservation, String> {
@@ -64,7 +65,7 @@ pub(super) fn decode_race_reply_with_feedback(
     let mut wrong_way_since = previous.wrong_way_since.filter(|_| same_race);
     let mut finish_outcome = previous.finish_outcome.filter(|_| same_race);
     let mut reset_kart_action = false;
-    for action in reply[46..base].chunks_exact(5) {
+    for action in reply[46..base].as_chunks::<5>().0 {
         use openkart_race_hud::finish::FinishOutcome;
         match action[0] {
             10. => {
@@ -93,7 +94,8 @@ pub(super) fn decode_race_reply_with_feedback(
         .get(74usize.saturating_add(p[71] as usize)..)
         .and_then(|tail| tail.get(..(p[72] as usize).saturating_mul(6)))
         .ok_or("truncated projected frame effects")?;
-    for effect in effects.chunks_exact(6).filter(|effect| effect[0] == 11.) {
+    let (effect_rows, _) = effects.as_chunks::<6>();
+    for effect in effect_rows.iter().filter(|effect| effect[0] == 11.) {
         wrong_way_since = (effect[2] == 1.).then_some(effect[1]);
     }
     let mut map_audio_cues = Vec::new();
@@ -102,7 +104,7 @@ pub(super) fn decode_race_reply_with_feedback(
     let map_events = p
         .get(map_offset..map_offset.saturating_add(map_words))
         .ok_or("truncated projected map effects")?;
-    for event in map_events.chunks_exact(6) {
+    for event in map_events.as_chunks::<6>().0 {
         match event[0] {
             6. => map_audio_cues.push((event[2] as u32, event[3] as u32)),
             7. if event[3] == 1. => map_audio_cues.push((event[2] as u32, 0)),
@@ -186,7 +188,9 @@ pub(in crate::host) fn results_from_actions(
     actions: &[f64],
 ) -> Option<openkart_race_hud::orchestrator::RaceResults> {
     actions
-        .chunks_exact(5)
+        .as_chunks::<5>()
+        .0
+        .iter()
         .find(|action| action[0] == 13.)
         .map(|action| openkart_race_hud::orchestrator::RaceResults {
             finish_ms: action[1],

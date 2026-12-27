@@ -407,8 +407,10 @@ impl<E: RaceEngine> NativeSession<E> {
         step_track_scene: bool,
         road_sounds: Vec<Option<String>>,
     ) -> Self {
-        let mut last = FrameObservation::default();
-        last.position = spawn_position;
+        let last = FrameObservation {
+            position: spawn_position,
+            ..Default::default()
+        };
         Self {
             engine,
             item_start: Default::default(),
