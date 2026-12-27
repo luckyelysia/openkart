@@ -127,11 +127,7 @@ impl RacePack {
                         ex,
                         speed: n("speed")?,
                         accel: n("accel")?,
-                        start_tick: if attr(r, "startTick").unwrap_or("").is_empty() {
-                            0
-                        } else {
-                            n("startTick")? as i32
-                        },
+                        start_tick: story_start_tick(attr(r, "startTick"))?,
                         start_slot: Some(i + 1),
                         team: 0,
                         mass: 100.,
@@ -333,6 +329,17 @@ impl RacePack {
     }
 }
 
+fn story_start_tick(raw: Option<&str>) -> Result<i32, String> {
+    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+        return Ok(0);
+    };
+    raw.parse::<f64>()
+        .ok()
+        .filter(|tick| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(tick))
+        .map(|tick| tick as i32)
+        .ok_or_else(|| "invalid opponent startTick".into())
+}
+
 fn story_start_offset(kind: &str, raw: Option<&str>) -> Result<i32, String> {
     // Shadow starts both cars together, even when the level supplies startOffset.
     if kind == "Shadow" {
@@ -468,6 +475,39 @@ pub(super) fn mission_limit(raw: Option<&str>) -> Result<Option<u32>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as06_start_tick_preserves_defaults_bounds_and_truncation() {
+        for (raw, expected) in [
+            (None, 0),
+            (Some(""), 0),
+            (Some("-3000"), -3000),
+            (Some("-12.75"), -12),
+            (Some("12.75"), 12),
+            (Some("-2147483648"), i32::MIN),
+            (Some("2147483647"), i32::MAX),
+        ] {
+            assert_eq!(story_start_tick(raw), Ok(expected), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn as06_start_tick_rejects_invalid_and_nonfinite_values() {
+        for raw in ["bad", "NaN", "inf", "-inf"] {
+            assert_eq!(
+                story_start_tick(Some(raw)),
+                Err("invalid opponent startTick".into()),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn as06_start_tick_rejects_overflow_before_truncation() {
+        for raw in ["2147483648", "-2147483649", "2147483647.5", "-2147483648.5"] {
+            assert!(story_start_tick(Some(raw)).is_err(), "{raw}");
+        }
+    }
 
     #[test]
     fn story_channels_do_not_alias_license_grades() {
