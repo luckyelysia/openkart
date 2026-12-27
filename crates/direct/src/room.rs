@@ -144,11 +144,17 @@ impl Invite {
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp)?;
-        f.write_all(&serde_json::to_vec(self)?)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(tmp, path)?;
-        Ok(())
+        let written = (|| -> Outcome<()> {
+            f.write_all(&serde_json::to_vec(self)?)?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
     }
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -1674,6 +1680,7 @@ fn follow(
                         return Err("inconsistent final snapshot".into());
                     }
                     r.validated_ranks(roster)?;
+                    r.validate_details(roster.entries().len())?;
                     result = Some(r)
                 }
                 Reliable::Receipt(r) if result.as_ref() == Some(&r) => {

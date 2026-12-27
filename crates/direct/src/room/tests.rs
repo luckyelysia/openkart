@@ -62,19 +62,34 @@ fn room_admission_requires_extended_snapshots_for_drivers_and_spectators() -> Ou
     Ok(())
 }
 
-#[test]
-fn room_follow_rejects_legacy_snapshots_and_unexpected_messages() -> Outcome<()> {
-    let m = room_manifest(&Rules::default(), 2)?;
+fn headless_links(
+    rt: &tokio::runtime::Runtime,
+    m: &Manifest,
+    seat: u8,
+) -> Outcome<(Link, quinn::Endpoint, Link)> {
     let race = m.roster.race();
-    let rt = runtime()?;
-    let _guard = rt.enter();
     let (ep, cert) = transport::server("127.0.0.1:0".parse()?)?;
     let addr = ep.local_addr()?;
     let pin = transport::fingerprint(&cert);
     let mut incoming = transport::listen(ep, race);
-    let legacy = NetworkSnapshot {
+    let mut ticket = Ticket::new(seat)?;
+    let hello = headless_hello(m, seat, &ticket);
+    let server = async {
+        let (h, pending) = incoming.recv().await.unwrap();
+        let token = ticket.admit(&h, false, true, m).unwrap();
+        pending.start(race, Some(token))
+    };
+    let (host, client) = rt.block_on(tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(server, transport::connect(addr, &cert, &pin, race, hello))
+    }))?;
+    let (ep, client, _) = client?;
+    Ok((host, ep, client))
+}
+
+fn headless_snapshot(world: Option<World>) -> NetworkSnapshot {
+    NetworkSnapshot {
         frames: vec![],
-        world: None,
+        world,
         ahead: None,
         owner: 0,
         end: 1,
@@ -83,7 +98,16 @@ fn room_follow_rejects_legacy_snapshots_and_unexpected_messages() -> Outcome<()>
         state: State::from(&RolloutFrame::default()),
         held: 0,
         history: vec![],
-    };
+    }
+}
+
+#[test]
+fn room_follow_rejects_legacy_snapshots_and_unexpected_messages() -> Outcome<()> {
+    let m = room_manifest(&Rules::default(), 2)?;
+    let race = m.roster.race();
+    let rt = runtime()?;
+    let _guard = rt.enter();
+    let legacy = headless_snapshot(None);
     for (seat, message, expected) in [
         (0, None, "server does not support ordered race frames"),
         (2, None, "server does not support ordered race frames"),
@@ -94,17 +118,7 @@ fn room_follow_rejects_legacy_snapshots_and_unexpected_messages() -> Outcome<()>
         ),
         (2, Some(Reliable::Saved), "unexpected authority message"),
     ] {
-        let mut ticket = Ticket::new(seat)?;
-        let hello = headless_hello(&m, seat, &ticket);
-        let server = async {
-            let (h, pending) = incoming.recv().await.unwrap();
-            let token = ticket.admit(&h, false, true, &m).unwrap();
-            pending.start(race, Some(token))
-        };
-        let (host, client) = rt.block_on(tokio::time::timeout(Duration::from_secs(5), async {
-            tokio::join!(server, transport::connect(addr, &cert, &pin, race, hello))
-        }))?;
-        let (_ep, client, _) = client?;
+        let (host, _ep, client) = headless_links(&rt, &m, seat)?;
         assert!(host.send(Reliable::Start { first: 1, go: 10 }));
         if let Some(message) = message {
             assert!(host.send(message));
@@ -126,6 +140,107 @@ fn room_follow_rejects_legacy_snapshots_and_unexpected_messages() -> Outcome<()>
         assert_eq!(error.to_string(), expected);
     }
     Ok(())
+}
+
+#[test]
+fn as04_failed_invite_save_removes_only_its_own_temporary_file() -> Outcome<()> {
+    let dir = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    let target = dir.join("1.json");
+    let stale = dir.join("1.old.tmp");
+    std::fs::create_dir(&dir)?;
+    std::fs::create_dir(&target)?;
+    std::fs::write(&stale, b"interrupted")?;
+    let invite = Invite {
+        race: 1,
+        count: 2,
+        seat: 1,
+        cert: vec![],
+        token: transport::random()?,
+        nicknames: vec![],
+        reconnect: true,
+    };
+    let error = invite.save(&target).unwrap_err();
+    assert!(error.is::<std::io::Error>());
+    assert!(target.is_dir());
+    assert_eq!(std::fs::read(stale)?, b"interrupted");
+    let entries = std::fs::read_dir(&dir)?.count();
+    std::fs::remove_dir_all(dir)?;
+    assert_eq!(entries, 2);
+    Ok(())
+}
+
+fn check_headless_receipt(details: usize, perfect: Option<bool>, valid: bool) -> Outcome<()> {
+    let m = room_manifest(&Rules::default(), 2)?;
+    let rt = runtime()?;
+    let _guard = rt.enter();
+    let (mut host, _ep, client) = headless_links(&rt, &m, 0)?;
+    let snapshot = headless_snapshot(Some(World {
+        ranked: vec![],
+        teams: None,
+        team_nitro_pools: None,
+        scores: vec![],
+        items: None,
+        contacts: vec![],
+    }));
+    let result = Finish {
+        steps: snapshot.end,
+        ranked: vec![],
+        dnf: vec![1, 2],
+        teams: vec![],
+        winning_team: None,
+        perfect,
+        details_by_seat: vec![Default::default(); details],
+    };
+    assert!(host.send(Reliable::Start { first: 1, go: 1 }));
+    assert!(host.send(Reliable::Baseline(Box::new(snapshot))));
+    assert!(host.send(Reliable::Result(result.clone())));
+    assert!(host.send(Reliable::Receipt(result.clone())));
+    // Close the host on acknowledgement, or drain to disconnect on rejection.
+    let reply = rt.spawn(async move {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match host.try_poll() {
+                    Ok(None) => tokio::time::sleep(Duration::from_millis(2)).await,
+                    Ok(Some(message)) => return Some(message),
+                    Err(_) => return None,
+                }
+            }
+        })
+        .await
+    });
+    let lobby = Lobby {
+        count: 2,
+        published: None,
+    };
+    let outcome = follow(&rt, client, &m.roster, 0, None, lobby);
+    let reply = rt.block_on(reply)??;
+    if valid {
+        outcome?;
+        assert_eq!(reply, Some(Reliable::Receipt(result)));
+    } else {
+        assert_eq!(reply, None);
+        assert_eq!(
+            outcome.unwrap_err().to_string(),
+            "Invalid room result details"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn as04_headless_rejects_partial_details_without_ack() -> Outcome<()> {
+    check_headless_receipt(1, None, false)
+}
+
+#[test]
+fn as04_headless_rejects_perfect_without_winner_without_ack() -> Outcome<()> {
+    check_headless_receipt(2, Some(true), false)
+}
+
+#[test]
+fn as04_headless_acknowledges_empty_and_complete_details() -> Outcome<()> {
+    check_headless_receipt(0, None, true)?;
+    check_headless_receipt(2, None, true)
 }
 
 #[test]
