@@ -322,7 +322,7 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
                 })
                 .collect(),
         )?;
-        let grid = prepared.authority(
+        let mut grid = prepared.authority(
             roster,
             Policy {
                 ahead: 2,
@@ -336,6 +336,10 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
             },
         )?;
         let mut manifest = grid.manifest().clone();
+        grid.begin_loading(0)?;
+        for entry in manifest.roster.entries() {
+            grid.loaded(0, RaceId(id), entry.participant, &manifest)?;
+        }
         manifest.rules.items = Some(crate::match_rules::ItemRules {
             revision: crate::match_rules::ITEM_REVISION,
             seed: 42,
@@ -345,6 +349,10 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
         let updates = batches
             .iter()
             .map(|&(step, last)| {
+                // Before the first commit the grid holds zero-axis placeholder frames.
+                for tick in grid.steps() + 1..=step {
+                    grid.advance(RaceId(id), u64::from(tick), &[])?;
+                }
                 let mut view = ItemState::new(2, 0, 42).presentation();
                 view.now = (step - 1) * 16;
                 view.driver_actions = (1..=last)
@@ -372,7 +380,7 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
                         anchor: None,
                     })
                     .collect();
-                FieldUpdate {
+                Ok(FieldUpdate {
                     step,
                     frames: grid.frames().to_vec(),
                     receipt: None,
@@ -380,9 +388,9 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
                         item_view: Some(view),
                         ..Default::default()
                     },
-                }
+                })
             })
-            .collect::<Vec<_>>()
+            .collect::<Result<Vec<_>, String>>()?
             .into_iter();
         let mut race = Race::load_content(&path, "ring", "box", "pilot", None)?;
         race.loadout.kart_item_id = Some(1);
