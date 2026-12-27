@@ -93,6 +93,19 @@ pub struct FlyingPetMotion {
     revision: Option<[u32; 2]>,
 }
 
+pub(super) fn checked_flying_pet_follow(
+    mut position: [f32; 3],
+    mut velocity: [f32; 3],
+    target: [f32; 3],
+    delta_ms: u32,
+) -> crate::Result<([f32; 3], [f32; 3])> {
+    follow_flying_pet(&mut position, &mut velocity, target, delta_ms);
+    if !position.into_iter().chain(velocity).all(f32::is_finite) {
+        return Err("flying-pet pose overflow".into());
+    }
+    Ok((position, velocity))
+}
+
 impl FlyingPetMotion {
     pub fn reset(&mut self) {
         self.time_ms = None;
@@ -146,43 +159,30 @@ impl FlyingPetMotion {
         {
             return Err("invalid flying-pet motion state".into());
         }
-        match self.time_ms {
-            None => {
-                self.position = target;
-                self.velocity = [0.; 3];
-            }
-            Some(previous) if !paused && time_ms < previous => {
-                self.position = target;
-                self.velocity = [0.; 3];
-            }
+        let (position, velocity) = match self.time_ms {
+            None => (target, [0.; 3]),
+            Some(previous) if !paused && time_ms < previous => (target, [0.; 3]),
             Some(previous) if !paused && previous < time_ms => {
-                follow_flying_pet(
-                    &mut self.position,
-                    &mut self.velocity,
-                    target,
-                    time_ms - previous,
-                );
+                checked_flying_pet_follow(self.position, self.velocity, target, time_ms - previous)?
             }
-            _ => {}
-        }
-        if !paused || self.time_ms.is_none() {
-            self.time_ms = Some(time_ms);
-        }
-        let [px, py, pz] = self.position.map(f64::from);
+            _ => (self.position, self.velocity),
+        };
+        let [px, py, pz] = position.map(f64::from);
         let [u, v, w] = [px - x, py - y, pz - z];
         let local = [
             ((e * i - f * h) * u + (g * f - d * i) * v + (d * h - g * e) * w) / det,
             ((h * c - i * b) * u + (i * a - g * c) * v + (g * b - h * a) * w) / det,
             ((b * f - e * c) * u + (d * c - a * f) * v + (a * e - d * b) * w) / det,
         ];
-        if !local.into_iter().all(f64::is_finite) || !self.velocity.into_iter().all(f32::is_finite)
-        {
+        if !local.into_iter().all(f64::is_finite) {
             return Err("flying-pet pose overflow".into());
         }
-        Ok(FlyingPetPose {
-            position: self.position,
-            local,
-        })
+        self.position = position;
+        self.velocity = velocity;
+        if !paused || self.time_ms.is_none() {
+            self.time_ms = Some(time_ms);
+        }
+        Ok(FlyingPetPose { position, local })
     }
 }
 
@@ -272,6 +272,45 @@ mod tests {
                 RacePetCommand::Land { generation: 3 },
             ]
         );
+    }
+
+    #[test]
+    fn flying_pet_overflow_preserves_motion_and_next_frame() {
+        let mut anchor = [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let mut motion = FlyingPetMotion::default();
+        motion.accept_revision(2, 3).unwrap();
+        motion.step(anchor, 100, false).unwrap();
+        let mut control = motion.clone();
+        let assert_same = |a: &FlyingPetMotion, b: &FlyingPetMotion| {
+            assert_eq!(a.position, b.position);
+            assert_eq!(a.velocity, b.velocity);
+            assert_eq!(a.time_ms, b.time_ms);
+            assert_eq!(a.revision, b.revision);
+        };
+
+        let mut far = anchor;
+        far[12] = 1e30;
+        assert!(motion.step(far, 110, false).is_err());
+        assert_same(&motion, &control);
+
+        // The spring stays finite, but the inverse transform overflows.
+        let mut thin = anchor;
+        thin[0] = 1e-307;
+        thin[12] = 100.;
+        assert_eq!(
+            motion.step(thin, 115, false).unwrap_err(),
+            "flying-pet pose overflow"
+        );
+        assert_same(&motion, &control);
+
+        anchor[12] = 10.;
+        assert_eq!(
+            motion.step(anchor, 120, false).unwrap(),
+            control.step(anchor, 120, false).unwrap()
+        );
+        assert_same(&motion, &control);
     }
 
     #[test]
