@@ -484,24 +484,34 @@ pub(crate) fn app_drift_command(
     })
 }
 
+// Native column owners keep their own kind dispatch and write tracking.
+#[cfg(feature = "app-world")]
+macro_rules! buffer_exchange {
+    ($vis:vis fn exchange) => {
+        $vis fn exchange(
+            &mut self,
+            kind: u32,
+            offset: usize,
+            count: usize,
+            input: Option<&[f64]>,
+        ) -> $crate::app_runtime::Result<Vec<f64>> {
+            self.access_buffer(
+                kind,
+                &$crate::app_runtime::BufferExchange {
+                    offset,
+                    count,
+                    input,
+                },
+            )
+        }
+    };
+}
+#[cfg(feature = "app-world")]
+pub(crate) use buffer_exchange;
+
 #[cfg(feature = "app-world")]
 impl Kart {
-    pub(crate) fn exchange(
-        &mut self,
-        kind: u32,
-        offset: usize,
-        count: usize,
-        input: Option<&[f64]>,
-    ) -> crate::app_runtime::Result<Vec<f64>> {
-        self.access_buffer(
-            kind,
-            &crate::app_runtime::BufferExchange {
-                offset,
-                count,
-                input,
-            },
-        )
-    }
+    buffer_exchange!(pub(crate) fn exchange);
 
     pub(crate) fn access_buffer<A: crate::app_runtime::BufferAccess>(
         &mut self,

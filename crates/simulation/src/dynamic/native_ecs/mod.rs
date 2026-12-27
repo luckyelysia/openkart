@@ -7,7 +7,7 @@ use super::{
 #[cfg(any(test, feature = "test-fixtures"))]
 use crate::ecs_storage::with_world;
 use crate::scene::{SceneColumns, SceneIndex};
-use bevy_ecs::{prelude::*, schedule::ExecutorKind, world::WorldId};
+use bevy_ecs::{prelude::*, world::WorldId};
 mod grid;
 pub(crate) use grid::{grid_snapshots, GridState};
 mod native_context;
@@ -307,34 +307,7 @@ impl Owners {
         // and single-threaded with no worker executor. Disjoint queries expose access
         // for scheduling; threads require worker/alias/order proofs and
         // measured benefit first (not yet measured), never extra Worlds.
-        let mut prepare = Schedule::default();
-        prepare
-            .set_executor_kind(ExecutorKind::SingleThreaded)
-            .add_systems(prepare_system);
-        let mut update = Schedule::default();
-        update
-            .set_executor_kind(ExecutorKind::SingleThreaded)
-            .add_systems(update_system);
-        let mut pair = Schedule::default();
-        pair.set_executor_kind(ExecutorKind::SingleThreaded)
-            .add_systems(pair_system);
-        let mut commit = Schedule::default();
-        commit
-            .set_executor_kind(ExecutorKind::SingleThreaded)
-            .add_systems(commit_system);
-        for schedule in [&mut prepare, &mut update, &mut pair, &mut commit] {
-            schedule.initialize(world).map_err(|_| ())?;
-        }
-        {
-            let mut c = world.resource_mut::<Command>();
-            c.warmup = true;
-            c.actors = count;
-        }
-        for schedule in [&mut prepare, &mut update, &mut pair, &mut commit] {
-            schedule.run(world);
-        }
-        world.resource_mut::<Command>().warmup = false;
-
+        let [prepare, update, pair, commit] = obstacle_schedules!(world, count);
         self.prepare_schedule = Some(prepare);
         self.update_schedule = Some(update);
         self.pair_schedule = Some(pair);

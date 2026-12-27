@@ -1,6 +1,44 @@
 //! ABI 3 geometry arena; world ABI1 may borrow resident scene matrices/bounds.
 //! Fixed buffers are allocated at configuration, never during update/query.
 use super::{cross, f, intersects, ray, sub, triangle_center, v, V};
+
+// Each backend supplies its own systems and Command. Initialize all phases
+// before warming any of them, with no command borrow held across a run.
+#[cfg(feature = "bevy-ecs")]
+macro_rules! obstacle_schedules {
+    ($world:expr, $count:expr) => {{
+        use bevy_ecs::schedule::ExecutorKind;
+
+        let world = &mut *$world;
+        let mut schedules = [
+            self::prepare_system.into_configs(),
+            self::update_system.into_configs(),
+            self::pair_system.into_configs(),
+            self::commit_system.into_configs(),
+        ]
+        .map(|system| {
+            let mut schedule = Schedule::default();
+            schedule
+                .set_executor_kind(ExecutorKind::SingleThreaded)
+                .add_systems(system);
+            schedule
+        });
+        for schedule in &mut schedules {
+            schedule.initialize(world).map_err(|_| ())?;
+        }
+        {
+            let mut command = world.resource_mut::<self::Command>();
+            command.warmup = true;
+            command.actors = $count;
+        }
+        for schedule in &mut schedules {
+            schedule.run(world);
+        }
+        world.resource_mut::<self::Command>().warmup = false;
+        schedules
+    }};
+}
+
 #[cfg(all(feature = "bevy-ecs", not(feature = "app-world")))]
 mod obstacle_ecs;
 #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
@@ -1101,22 +1139,7 @@ impl Dynamic {
     }
 
     #[cfg(feature = "app-world")]
-    fn exchange(
-        &mut self,
-        kind: u32,
-        offset: usize,
-        count: usize,
-        input: Option<&[f64]>,
-    ) -> crate::app_runtime::Result<Vec<f64>> {
-        self.access_buffer(
-            kind,
-            &crate::app_runtime::BufferExchange {
-                offset,
-                count,
-                input,
-            },
-        )
-    }
+    crate::kart::buffer_exchange!(fn exchange);
 
     #[cfg(feature = "app-world")]
     fn access_buffer<A: crate::app_runtime::BufferAccess>(

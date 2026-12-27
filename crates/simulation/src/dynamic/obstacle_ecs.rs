@@ -4,7 +4,7 @@ use super::{
     Dynamic, ObstacleOwner,
 };
 use crate::ecs_storage::{with_world, Read, Row, Rows, Write};
-use bevy_ecs::{prelude::*, schedule::ExecutorKind};
+use bevy_ecs::prelude::*;
 
 // Stable component data are shared with the authored handle cache, never copied.
 type Geometry = Row<Option<Dynamic>>;
@@ -178,7 +178,7 @@ impl Owners {
         count: usize,
         state: ObstacleOwner,
     ) -> Result<(), ()> {
-        let (prepare, update, pair, commit) = with_world(|world| {
+        let [prepare, update, pair, commit] = with_world(|world| {
             for id in first..first + count {
                 world
                     .entity_mut(self.rows.entity(id).ok_or(())?)
@@ -194,34 +194,7 @@ impl Owners {
             // Deferred optimization (ecs-parallel-systems): execution is synchronous
             // and single-threaded; worker/shared-memory execution needs phase/alias/order proofs and
             // measured benefit for the admitted 14 actors (not yet measured).
-            let mut prepare = Schedule::default();
-            prepare
-                .set_executor_kind(ExecutorKind::SingleThreaded)
-                .add_systems(prepare_system);
-            let mut update = Schedule::default();
-            update
-                .set_executor_kind(ExecutorKind::SingleThreaded)
-                .add_systems(update_system);
-            let mut pair = Schedule::default();
-            pair.set_executor_kind(ExecutorKind::SingleThreaded)
-                .add_systems(pair_system);
-            let mut commit = Schedule::default();
-            commit
-                .set_executor_kind(ExecutorKind::SingleThreaded)
-                .add_systems(commit_system);
-            for schedule in [&mut prepare, &mut update, &mut pair, &mut commit] {
-                schedule.initialize(world).map_err(|_| ())?;
-            }
-            {
-                let mut c = world.resource_mut::<Command>();
-                c.warmup = true;
-                c.actors = count;
-            }
-            for schedule in [&mut prepare, &mut update, &mut pair, &mut commit] {
-                schedule.run(world);
-            }
-            world.resource_mut::<Command>().warmup = false;
-            Ok::<_, ()>((prepare, update, pair, commit))
+            Ok::<_, ()>(obstacle_schedules!(world, count))
         })?;
         self.prepare_schedule = Some(prepare);
         self.update_schedule = Some(update);

@@ -1337,22 +1337,7 @@ pub(crate) fn app_access_buffer<A: crate::app_runtime::BufferAccess>(
 
 #[cfg(feature = "app-world")]
 impl Step {
-    pub(crate) fn exchange(
-        &mut self,
-        kind: u32,
-        offset: usize,
-        count: usize,
-        input: Option<&[f64]>,
-    ) -> crate::app_runtime::Result<Vec<f64>> {
-        self.access_buffer(
-            kind,
-            &crate::app_runtime::BufferExchange {
-                offset,
-                count,
-                input,
-            },
-        )
-    }
+    crate::kart::buffer_exchange!(pub(crate) fn exchange);
 
     pub(crate) fn access_buffer<A: crate::app_runtime::BufferAccess>(
         &mut self,
