@@ -231,20 +231,51 @@ pub(crate) struct NpcAppearance {
 }
 
 #[cfg(feature = "desktop")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NpcVisuals {
+    Disabled,
+    Rider,
+    RiderAndBalloon,
+}
+
+#[cfg(feature = "desktop")]
+impl NpcVisuals {
+    fn for_client(client: &Client<'_>) -> Self {
+        if client.pack_region() != "cn" || client.region() != "cn" {
+            return Self::Disabled;
+        }
+        if client.is_p2626() {
+            Self::RiderAndBalloon
+        } else if client.is_p872() || client.legacy_time_attack().is_some() || client.is_p3563() {
+            Self::Rider
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
 fn npc_appearances(
-    p2626_cn: bool,
+    visuals: NpcVisuals,
     step: &Value,
     mode: &Value,
     level: &Value,
 ) -> Vec<NpcAppearance> {
-    if !p2626_cn || attr(step, "type") != Some("34") || mode["name"] != "AiKart" {
+    if visuals == NpcVisuals::Disabled
+        || attr(step, "type") != Some("34")
+        || mode["name"] != "AiKart"
+    {
         return Vec::new();
     }
     let mini = attr(mode, "miniNpc") == Some("true");
     rows(level, "AiKart")
         .map(|seat| NpcAppearance {
             mini,
-            balloon: attr(seat, "balloonId").and_then(|s| s.parse().ok()),
+            balloon: if visuals == NpcVisuals::RiderAndBalloon {
+                attr(seat, "balloonId").and_then(|s| s.parse().ok())
+            } else {
+                None
+            },
             uniform: attr(seat, "uniformId").and_then(|s| s.parse().ok()),
         })
         .collect()
@@ -1021,12 +1052,7 @@ impl RacePack {
         });
         let mut mission = Mission {
             #[cfg(feature = "desktop")]
-            npc_appearances: npc_appearances(
-                c.is_p2626() && c.pack_region() == "cn" && c.region() == "cn",
-                node,
-                mode,
-                row,
-            ),
+            npc_appearances: npc_appearances(NpcVisuals::for_client(c), node, mode, row),
             #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
@@ -1160,7 +1186,7 @@ mod tests {
             {"name":"Other","attributes":[{"name":"uniformId","value":"42"}]},
             {"name":"AiKart","attributes":[{"name":"uniformId","value":"12"}]}
         ]});
-        let selected = npc_appearances(true, &step("34"), &mode, &level);
+        let selected = npc_appearances(NpcVisuals::RiderAndBalloon, &step("34"), &mode, &level);
         assert_eq!(
             selected
                 .iter()
@@ -1176,14 +1202,57 @@ mod tests {
             [None, None, Some(31), None]
         );
         assert!(selected.iter().all(|a| a.mini));
+        let riders = npc_appearances(NpcVisuals::Rider, &step("34"), &mode, &level);
+        assert_eq!(riders.len(), selected.len());
+        for (rider, decorated) in riders.iter().zip(&selected) {
+            assert_eq!(rider.uniform, decorated.uniform);
+            assert!(rider.mini);
+            assert_eq!(rider.balloon, None);
+        }
+        assert!(npc_appearances(
+            NpcVisuals::RiderAndBalloon,
+            &step("34"),
+            &json!({"name":"AiKart"}),
+            &level
+        )
+        .iter()
+        .all(|a| !a.mini));
+        assert!(npc_appearances(NpcVisuals::Disabled, &step("34"), &mode, &level).is_empty());
         assert!(
-            npc_appearances(true, &step("34"), &json!({"name":"AiKart"}), &level)
-                .iter()
-                .all(|a| !a.mini)
+            npc_appearances(NpcVisuals::RiderAndBalloon, &step("35"), &mode, &level).is_empty()
         );
-        assert!(npc_appearances(false, &step("34"), &mode, &level).is_empty());
-        assert!(npc_appearances(true, &step("35"), &mode, &level).is_empty());
-        assert!(npc_appearances(true, &step("34"), &json!({"name":"Shadow"}), &level).is_empty());
+        assert!(npc_appearances(
+            NpcVisuals::RiderAndBalloon,
+            &step("34"),
+            &json!({"name":"Shadow"}),
+            &level
+        )
+        .is_empty());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn story_riders_keep_default_seats_and_ignore_player_and_level_overrides() {
+        let step = json!({"attributes":[{"name":"type","value":"34"}]});
+        let mode = json!({"name":"AiKart","attributes":[
+            {"name":"isFixedChar","value":"true"},{"name":"fixedUniformId","value":"45"}
+        ]});
+        let seats = ["-1", "0", "25", "65536", "25"].map(|value| {
+            json!({
+                "name":"AiKart","attributes":[{"name":"uniformId","value":value},
+                    {"name":"miniNpc","value":"true"},{"name":"balloonId","value":"4"}]
+            })
+        });
+        let level = json!({"attributes":[{"name":"miniNpc","value":"true"}],"children":seats});
+        let riders = npc_appearances(NpcVisuals::Rider, &step, &mode, &level);
+        assert_eq!(
+            riders
+                .iter()
+                .map(|r| r.uniform.map(u16::from))
+                .collect::<Vec<_>>(),
+            [None, None, Some(25), None, Some(25)]
+        );
+        assert!(riders.iter().all(|r| !r.mini && r.balloon.is_none()));
     }
 
     #[test]
