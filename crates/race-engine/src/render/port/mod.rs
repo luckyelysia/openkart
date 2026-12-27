@@ -94,6 +94,88 @@ enum ImageRestore {
         base_rgba: Option<Vec<u8>>,
     },
 }
+
+fn flip_rows(rgba: &mut [u8], width: u32) {
+    let stride = width as usize * 4;
+    let half = rgba.len() / stride / 2 * stride;
+    let (top, bottom) = rgba.split_at_mut(half);
+    for (a, b) in top
+        .chunks_exact_mut(stride)
+        .zip(bottom.rchunks_exact_mut(stride))
+    {
+        a.swap_with_slice(b);
+    }
+}
+
+// The layout and mip lengths have already passed texture_data admission.
+fn rgba_mip(kind: u32, mip: &[u32], bytes: &[u8], flip: bool) -> Result<Vec<u8>, String> {
+    let mut rgba = if kind == 0 {
+        bytes.to_vec()
+    } else {
+        crate::world_texture::decode(bytes, mip[0], mip[1], kind).map_err(fail)?
+    };
+    if flip {
+        flip_rows(&mut rgba, mip[0]);
+    }
+    Ok(rgba)
+}
+
+// Return the upload payload and any base-only write needed after GPU image creation.
+fn encoded_upload<'a>(
+    layout: &[u32],
+    bytes: &[u8],
+    flip_y: bool,
+    base_rgba: Option<&'a [u8]>,
+) -> Result<(crate::world_scene::Texture, Option<&'a [u8]>), String> {
+    let mut source = crate::world_scene::texture_data(layout, bytes).map_err(fail)?;
+    if base_rgba.is_some_and(|base| base.len() != (layout[1] * layout[2] * 4) as usize) {
+        return Err(fail("M4 restored base texture size"));
+    }
+    if !flip_y {
+        return Ok((source, base_rgba));
+    }
+    let kind = layout[0];
+    if kind == 0 {
+        let mut offset = 0;
+        for mip in layout[10..].chunks_exact(3) {
+            let end = offset + mip[2] as usize;
+            flip_rows(&mut source.data[offset..end], mip[0]);
+            offset = end;
+        }
+        // Generated RGBA mips must still derive from the original, unpatched base.
+        return Ok((source, base_rgba));
+    }
+
+    // Check the entire expanded chain before decoding even the first block.
+    let mut total = 0usize;
+    for mip in source.layout[10..].chunks_exact_mut(3) {
+        mip[2] = mip[0] * mip[1] * 4;
+        total = total
+            .checked_add(mip[2] as usize)
+            .filter(|&len| len <= MAX_BYTES)
+            .ok_or("M4 decoded texture budget")?;
+    }
+    source.layout[0] = 0;
+    // Keep BC's original mip count when passing the decoded payload as RGBA.
+    source.layout[9] &= !1;
+
+    // A patched base is already in upload coordinates, including the flip.
+    let mut offset = layout[12] as usize;
+    source.data = match base_rgba {
+        Some(base) => base.to_vec(),
+        None => rgba_mip(kind, &layout[10..13], &bytes[..offset], true)?,
+    };
+    source.data.reserve_exact(total - source.data.len());
+    for mip in layout[13..].chunks_exact(3) {
+        let end = offset + mip[2] as usize;
+        source
+            .data
+            .extend_from_slice(&rgba_mip(kind, mip, &bytes[offset..end], true)?);
+        offset = end;
+    }
+    Ok((source, None))
+}
+
 struct Draw {
     pipeline: RenderPipeline,
     uniforms: BindGroup,
@@ -610,33 +692,17 @@ impl Port {
         if self.free_image_slots() == 0 {
             return Err(fail("M4 image budget"));
         }
-        let mut source = crate::world_scene::texture_data(layout, bytes).map_err(fail)?;
-        if flip_y && layout[0] == 0 {
-            let mut offset = 0;
-            for mip in layout[10..].chunks_exact(3) {
-                let width = mip[0] as usize * 4;
-                let height = mip[1] as usize;
-                for y in 0..height / 2 {
-                    for x in 0..width {
-                        source.data.swap(
-                            offset + y * width + x,
-                            offset + (height - y - 1) * width + x,
-                        );
-                    }
-                }
-                offset += mip[2] as usize;
-            }
-        }
+        let (source, overlay) = encoded_upload(layout, bytes, flip_y, base_rgba)?;
         let (image, _) = crate::world_gpu::image(
             device,
             queue,
             &image_layout(device, 1),
             &source,
-            base_rgba.is_some(),
+            overlay.is_some(),
             srgb,
         )
         .map_err(fail)?;
-        if let Some(rgba) = base_rgba {
+        if let Some(rgba) = overlay {
             queue.write_texture(
                 image.texture.as_image_copy(),
                 rgba,

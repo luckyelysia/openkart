@@ -10,6 +10,43 @@ pub(super) struct StagedBuffers {
     pub(super) index_commits: BTreeMap<u32, [u64; 2]>,
 }
 
+impl ImageRestore {
+    fn patch(&mut self, size: [u32; 2], r: &[u32; STRIDE], bytes: &[u8]) -> Result<(), String> {
+        let pixels = match self {
+            ImageRestore::Raw { rgba, target, .. } => (!*target).then_some(rgba),
+            ImageRestore::Encoded {
+                layout,
+                bytes,
+                flip,
+                base_rgba,
+                ..
+            } => {
+                if base_rgba.is_none() {
+                    *base_rgba = Some(rgba_mip(
+                        layout[0],
+                        &layout[10..13],
+                        &bytes[..layout[12] as usize],
+                        *flip,
+                    )?);
+                }
+                base_rgba.as_mut()
+            }
+        };
+        // Keep one bounded base-level image, never an accumulating dirty
+        // journal. Aliases share it; other mips retain original contents.
+        if let Some(rgba) = pixels {
+            rgba.resize(size[0] as usize * size[1] as usize * 4, 0);
+            for y in 0..r[5] as usize {
+                let dst = ((r[3] as usize + y) * size[0] as usize + r[2] as usize) * 4;
+                let src = r[6] as usize + y * r[7] as usize;
+                rgba[dst..dst + r[4] as usize * 4]
+                    .copy_from_slice(&bytes[src..src + r[4] as usize * 4]);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Port {
     pub(super) fn stage_buffers(
         &mut self,
@@ -30,63 +67,7 @@ impl Port {
         for r in rows.iter_mut() {
             if r[0] == 5 {
                 let image = &self.images[&r[1]];
-                let mut restore = image.restore.lock().unwrap();
-                let pixels = match &mut *restore {
-                    ImageRestore::Raw { rgba, target, .. } => {
-                        if *target {
-                            None
-                        } else {
-                            Some(rgba)
-                        }
-                    }
-                    ImageRestore::Encoded {
-                        layout,
-                        bytes,
-                        flip,
-                        base_rgba,
-                        ..
-                    } => {
-                        if base_rgba.is_none() {
-                            let length = layout[12] as usize;
-                            let mut rgba = if layout[0] == 0 {
-                                bytes[..length].to_vec()
-                            } else {
-                                crate::world_texture::decode(
-                                    &bytes[..length],
-                                    layout[1],
-                                    layout[2],
-                                    layout[0],
-                                )
-                                .map_err(fail)?
-                            };
-                            if *flip && layout[0] == 0 {
-                                let row = layout[1] as usize * 4;
-                                for y in 0..layout[2] as usize / 2 {
-                                    for x in 0..row {
-                                        rgba.swap(
-                                            y * row + x,
-                                            (layout[2] as usize - y - 1) * row + x,
-                                        );
-                                    }
-                                }
-                            }
-                            *base_rgba = Some(rgba);
-                        }
-                        base_rgba.as_mut()
-                    }
-                };
-                // Keep one bounded base-level image, never an accumulating dirty
-                // journal. Aliases share it; other mips retain original contents.
-                if let Some(rgba) = pixels {
-                    rgba.resize(image.size[0] as usize * image.size[1] as usize * 4, 0);
-                    for y in 0..r[5] as usize {
-                        let dst =
-                            ((r[3] as usize + y) * image.size[0] as usize + r[2] as usize) * 4;
-                        let src = r[6] as usize + y * r[7] as usize;
-                        rgba[dst..dst + r[4] as usize * 4]
-                            .copy_from_slice(&bytes[src..src + r[4] as usize * 4]);
-                    }
-                }
+                image.restore.lock().unwrap().patch(image.size, r, bytes)?;
             }
             if r[0] == 3 || r[0] == 8 {
                 let n = r[3] as usize;
@@ -466,5 +447,123 @@ impl Port {
             }
         }
         Ok((panel_viewports, scopes.len() as u64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Red then blue on the base, blue then red in the cropped tail.
+    fn as09_mips(kind: u32) -> (Vec<u32>, Vec<u8>, Vec<u8>) {
+        let block = if kind == 1 { 8 } else { 16 };
+        let layout = vec![
+            kind, 4, 4, 2, 1001, 1002, 1008, 1006, 4, 2, 4, 4, block, 2, 2, block,
+        ];
+        let mut bytes = Vec::new();
+        for rows in [[0, 0, 0x55, 0x55], [0x55, 0, 0, 0]] {
+            match kind {
+                2 => bytes.extend([0x11; 8]),
+                3 => bytes.extend([17, 0, 0, 0, 0, 0, 0, 0]),
+                _ => {}
+            }
+            bytes.extend([0, 0xf8, 0x1f, 0]);
+            bytes.extend(rows);
+        }
+        let alpha = if kind == 1 { 255 } else { 17 };
+        let red = [255, 0, 0, alpha];
+        let blue = [0, 0, 255, alpha];
+        let flipped = [blue.repeat(8), red.repeat(8), red.repeat(2), blue.repeat(2)].concat();
+        (layout, bytes, flipped)
+    }
+
+    #[test]
+    fn as09_bc_upload_flips_each_mip_like_rgba() {
+        for kind in 1..=3 {
+            let (layout, bytes, expected) = as09_mips(kind);
+            let mut rgba = layout.clone();
+            rgba[0] = 0;
+            rgba[12] = 64;
+            rgba[15] = 16;
+            let original = [
+                &expected[32..64],
+                &expected[..32],
+                &expected[72..],
+                &expected[64..72],
+            ]
+            .concat();
+            let (reference, _) = encoded_upload(&rgba, &original, true, None).unwrap();
+            assert_eq!(reference.data, expected);
+            let (source, _) = encoded_upload(&layout, &bytes, true, None).unwrap();
+            assert_eq!(source.layout, reference.layout);
+            assert_eq!(source.data, reference.data);
+        }
+    }
+
+    #[test]
+    fn as09_bc_patch_and_restore_keep_upload_coordinates() {
+        for kind in 1..=3 {
+            let (layout, bytes, mut expected) = as09_mips(kind);
+            let mut recipe = ImageRestore::Encoded {
+                layout,
+                bytes,
+                flip: true,
+                srgb: false,
+                base_rgba: None,
+            };
+            let mut row = [0; STRIDE];
+            row[..8].copy_from_slice(&[5, 1, 1, 0, 1, 1, 0, 256]);
+            for y in [0, 2] {
+                row[3] = y;
+                let pixel = [1, 2, 3, y as u8];
+                recipe.patch([4, 4], &row, &pixel).unwrap();
+                let start = y as usize * 16 + 4;
+                expected[start..start + 4].copy_from_slice(&pixel);
+                let ImageRestore::Encoded {
+                    layout,
+                    bytes,
+                    flip,
+                    base_rgba,
+                    ..
+                } = &recipe
+                else {
+                    unreachable!()
+                };
+                assert_eq!(base_rgba.as_deref().unwrap(), &expected[..64]);
+                let (restored, overlay) =
+                    encoded_upload(layout, bytes, *flip, base_rgba.as_deref()).unwrap();
+                assert!(overlay.is_none());
+                assert_eq!(restored.data, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn as09_bc_preserves_compressed_fast_path_and_single_mip_count() {
+        let (mut layout, mut bytes, expected) = as09_mips(1);
+        layout.truncate(13);
+        layout[3] = 1;
+        layout[9] = 3;
+        bytes.truncate(8);
+        let (plain, _) = encoded_upload(&layout, &bytes, false, None).unwrap();
+        assert_eq!(plain.layout, layout);
+        assert_eq!(plain.data, bytes);
+        let (flipped, _) = encoded_upload(&layout, &bytes, true, None).unwrap();
+        assert_eq!(flipped.layout[3], 1);
+        assert_eq!(flipped.layout[9], 2);
+        assert_eq!(flipped.data, expected[..64]);
+    }
+
+    #[test]
+    fn as09_bc_budget_includes_decoded_tail() {
+        let layout = [
+            1, 4096, 4096, 2, 1001, 1001, 1008, 1006, 1, 0, 4096, 4096, 8388608, 2048, 2048,
+            2097152,
+        ];
+        let bytes = vec![0; 8388608 + 2097152];
+        assert_eq!(
+            encoded_upload(&layout, &bytes, true, None).err().as_deref(),
+            Some("M4 decoded texture budget")
+        );
     }
 }
