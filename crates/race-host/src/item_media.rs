@@ -47,6 +47,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 type Point = [f64; 3];
+const SOUND_WINDOW_MS: u32 = 250;
 pub(crate) struct Cube {
     pub pos: Point,
     pub ready: u32,

@@ -263,7 +263,7 @@ fn a_booster_icon_disappearing_cannot_request_a_throw() {
 
 #[cfg(all(feature = "desktop", unix))]
 #[test]
-fn cold_subscription_skips_only_consumed_driver_actions() -> Result<(), String> {
+fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(), String> {
     use crate::{
         authority::{Limits, Manifest},
         host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, VehicleId},
@@ -309,7 +309,7 @@ fn cold_subscription_skips_only_consumed_driver_actions() -> Result<(), String> 
 
     let (dir, path) = crate::world_session::content::fixture();
     let mut prepared = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?;
-    let mut connect = |id, batches: &[(u32, u64)]| -> Result<Vec<Vec<u32>>, String> {
+    let mut connect = |id, batches: &[(u32, u64)], first_sound: u64| -> Result<Vec<_>, String> {
         let roster = Roster::new(
             RaceId(id),
             (0..2)
@@ -354,6 +354,21 @@ fn cold_subscription_skips_only_consumed_driver_actions() -> Result<(), String> 
                         request: DriverRequest::Throw,
                     })
                     .collect();
+                view.cues = view
+                    .driver_actions
+                    .iter()
+                    .map(|action| game::PhaseEvent {
+                        serial: first_sound + (action.serial - 1),
+                        time: action.time,
+                        owner: action.slot,
+                        target: 0,
+                        item: Some(action.item),
+                        phase: "use".into(),
+                        cast: Some(action.serial),
+                        cloud_ms: None,
+                        anchor: None,
+                    })
+                    .collect();
                 FieldUpdate {
                     step,
                     frames: grid.frames().to_vec(),
@@ -380,20 +395,37 @@ fn cold_subscription_skips_only_consumed_driver_actions() -> Result<(), String> 
         let feed = race.feed.as_mut().unwrap();
         assert!(feed.items.is_none());
         let mut media = display();
+        media.focus = 1;
+        media.sounds.insert("waterFly".into(), "launch.ogg".into());
         media.poses = vec![identity_mat4(); 2];
         feed.items = Some(media);
         feed.start()?;
         let mut input = DrivingInput::new(Default::default());
         let mut releases = Vec::new();
         while feed.poll(&mut input, None)?.is_some() {
-            releases.push(feed.items.as_mut().unwrap().take_released(1).collect());
+            let media = feed.items.as_mut().unwrap();
+            let motions = media.take_released(1).collect::<Vec<_>>();
+            releases.push((motions, std::mem::take(&mut media.cues)));
         }
         Ok(releases)
     };
-    assert_eq!(connect(42, &[(1, 1)])?, [vec![15]]);
+    let launch = || (vec![15], vec!["waterFly".to_owned()]);
+    // The phase stream includes events unrelated to throws. A malformed
+    // first baseline must not advance either display cursor.
+    for serial in [0, u64::from(u32::MAX) + 1, u64::MAX] {
+        assert_eq!(
+            connect(42, &[(1, 1)], serial).unwrap_err(),
+            "Invalid field item presentation"
+        );
+    }
+    assert_eq!(connect(42, &[(1, 1)], 7)?, [launch()]);
     // Cold reload at 48 ms. The first serial is still present in every baseline.
-    assert_eq!(connect(42, &[(4, 1), (5, 2)])?, [vec![], vec![15]]);
-    assert_eq!(connect(42, &[(6, 3)])?, [vec![15]]);
-    assert_eq!(connect(43, &[(1, 1)])?, [vec![15]]);
+    assert_eq!(
+        connect(42, &[(4, 1), (5, 2)], 7)?,
+        [(vec![], vec![]), launch()]
+    );
+    assert_eq!(connect(42, &[(6, 3)], 7)?, [launch()]);
+    // A new race can reuse the exact sound serial just consumed above.
+    assert_eq!(connect(43, &[(1, 1)], 9)?, [launch()]);
     Ok(())
 }

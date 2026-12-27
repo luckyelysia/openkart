@@ -352,7 +352,7 @@ impl ItemMedia {
                 continue;
             }
             self.last_sound = Some(c.serial);
-            if now.saturating_sub(c.time) > 250 {
+            if now.saturating_sub(c.time) > SOUND_WINDOW_MS {
                 continue;
             }
             // Covered items never fall back to audio, even for an empty

@@ -23,6 +23,15 @@ struct ActionCursor {
     serials: [u64; 8],
 }
 
+// The original action file rejects unknown fields. Keep it readable by
+// clients that only persist throws, even after a sound-only update.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "format", deny_unknown_fields)]
+enum SoundCursor {
+    #[serde(rename = "openkart.item-sounds/1")]
+    V1 { race: u64, serial: u64 },
+}
+
 fn check_file(md: &fs::Metadata) -> io::Result<()> {
     #[cfg(windows)]
     {
@@ -38,15 +47,39 @@ fn check_file(md: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-// Display only the category. Tempfile and OS errors can contain local paths.
-fn warning(operation: &str, error: &io::Error) -> String {
-    format!(
-        "Cannot {operation} driver action cursor: {:?}",
-        error.kind()
-    )
+impl Cursor for ActionCursor {
+    const NAME: &'static str = "driver action";
 }
 
-impl ActionCursor {
+impl Cursor for SoundCursor {
+    const NAME: &'static str = "item sound";
+}
+
+trait Cursor: serde::Serialize + serde::de::DeserializeOwned {
+    const NAME: &'static str;
+
+    // Tempfile and OS errors can contain local paths.
+    fn warning(operation: &str, error: &io::Error) -> String {
+        format!(
+            "Cannot {operation} {} cursor: {:?}",
+            Self::NAME,
+            error.kind()
+        )
+    }
+
+    fn restore(path: &Path) -> Option<Self> {
+        Self::load(path).unwrap_or_else(|e| {
+            eprintln!("{}", Self::warning("restore", &e));
+            None
+        })
+    }
+
+    fn commit(&self, path: &Path) {
+        if let Err(e) = self.save(path) {
+            eprintln!("{}", Self::warning("save", &e));
+        }
+    }
+
     fn load(path: &Path) -> io::Result<Option<Self>> {
         match fs::symlink_metadata(path) {
             Ok(md) => check_file(&md)?,
@@ -100,27 +133,36 @@ impl ItemMedia {
         file: Option<&Path>,
     ) {
         let now = view.now;
-        let Some(path) = file.filter(|_| self.explicit_fly_actions) else {
+        let Some(path) = file else {
             return self.accept_view(view, now);
         };
+        // The full local name includes the invitation, verified server and
+        // viewing seat. Never substitute an extension on the invitation.
+        let sounds = || path.with_added_extension("sounds");
         // Only a validated subscription can restore progress. An in-place
         // display rebuild already inherits the live cursor from resume_from.
-        if first {
-            match ActionCursor::load(path) {
-                Ok(Some(saved)) if saved.race == race.0 => {
-                    for (last, serial) in self.last_action.iter_mut().zip(saved.serials) {
-                        if serial <= view.driver_action_limit() {
-                            *last = serial;
-                        }
+        if first && self.explicit_fly_actions {
+            if let Some(saved) = ActionCursor::restore(path).filter(|s| s.race == race.0) {
+                for (last, serial) in self.last_action.iter_mut().zip(saved.serials) {
+                    if serial <= view.driver_action_limit() {
+                        *last = serial;
                     }
                 }
-                Ok(_) => {}
-                Err(e) => eprintln!("{}", warning("restore", &e)),
+            }
+        }
+        if first {
+            // Phase serials are global across the field. Only restore an
+            // overlap witnessed by this baseline, never a future serial.
+            if let Some(SoundCursor::V1 { race: id, serial }) = SoundCursor::restore(&sounds()) {
+                if id == race.0 && view.cues.iter().any(|cue| cue.serial == serial) {
+                    self.last_sound = Some(serial);
+                }
             }
         }
         let before = self.last_action;
+        let previous_sound = self.last_sound;
         self.accept_view(view, now);
-        // Commit only after the display consumes an action. A network worker
+        // Commit only after the display consumes a view. A network worker
         // may receive many snapshots that never reach the display.
         if before != self.last_action {
             let cursor = ActionCursor {
@@ -128,8 +170,20 @@ impl ItemMedia {
                 race: race.0,
                 serials: std::array::from_fn(|i| self.last_action[i]),
             };
-            if let Err(e) = cursor.save(path) {
-                eprintln!("{}", warning("save", &e));
+            cursor.commit(path);
+        }
+        if previous_sound != self.last_sound {
+            // A cloud overlay can disappear on retirement, and later
+            // serials can describe older transitions. Anchor the overlap
+            // to a fresh cue that survives the whole playback window.
+            if let Some(cue) = self.view.cues.iter().rev().find(|cue| {
+                cue.phase != "cloudScreen" && now.saturating_sub(cue.time) <= super::SOUND_WINDOW_MS
+            }) {
+                SoundCursor::V1 {
+                    race: race.0,
+                    serial: cue.serial,
+                }
+                .commit(&sounds());
             }
         }
     }
@@ -147,6 +201,83 @@ mod tests {
         }
     }
 
+    fn pickup(serial: u64, time: u32) -> openkart_rules::race_items::PhaseEvent {
+        openkart_rules::race_items::PhaseEvent {
+            serial,
+            time,
+            phase: "eaten".into(),
+            owner: 0,
+            target: 0,
+            item: None,
+            cast: None,
+            anchor: None,
+            cloud_ms: None,
+        }
+    }
+
+    #[test]
+    fn sound_only_room_resumes_at_the_window_edge_and_retry_rearms_it() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("seat.actions");
+        let mut view = openkart_rules::race_items::ItemState::new(2, 0, 42).presentation();
+        view.now = 16;
+        view.cues = vec![pickup(1, 6)];
+        // The newest serial is a visual overlay, removed on retirement.
+        view.cues.push(openkart_rules::race_items::PhaseEvent {
+            item: Some(openkart_rules::race_items::Item::Cloud2),
+            phase: "cloudScreen".into(),
+            ..pickup(2, 16)
+        });
+        assert!(view.validate(2, 2, 0));
+        let mut first = ItemMedia::default();
+        first.accept_room_view(view.clone(), RaceId(42), true, Some(&path));
+        assert_eq!(first.cues, ["eaten"]);
+        assert!(!path.exists());
+
+        view.now = 256;
+        view.cues.pop();
+        assert!(view.validate(2, 17, 0));
+        let mut resumed = ItemMedia::default();
+        resumed.accept_room_view(view.clone(), RaceId(42), true, Some(&path));
+        assert!(resumed.cues.is_empty());
+        view.cues.push(pickup(3, 256));
+        resumed.accept_room_view(view.clone(), RaceId(42), false, Some(&path));
+        assert_eq!(resumed.cues, ["eaten"]);
+
+        let mut other = ItemMedia::default();
+        let other_path = dir.path().join("other.actions");
+        other.accept_room_view(view.clone(), RaceId(42), true, Some(&other_path));
+        assert_eq!(other.cues, ["eaten", "eaten"]);
+        resumed.positions.push([0.; 3]);
+        resumed.reset();
+        resumed.accept_view(view, 257);
+        assert_eq!(resumed.cues, ["eaten"]);
+        Ok(())
+    }
+
+    #[test]
+    fn future_sound_cursor_cannot_silence_a_baseline_or_clobber_actions() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("seat.actions");
+        let sounds = path.with_added_extension("sounds");
+        cursor().save(&path)?;
+        let original = fs::read(&path)?;
+        let mut view = openkart_rules::race_items::ItemState::new(2, 0, 42).presentation();
+        view.cues.push(pickup(1, 0));
+        for serial in [2, u64::MAX] {
+            SoundCursor::V1 { race: 42, serial }.save(&sounds)?;
+            let mut media = ItemMedia::default();
+            media.accept_room_view(view.clone(), RaceId(42), true, Some(&path));
+            assert_eq!(media.cues, ["eaten"]);
+            assert!(matches!(
+                SoundCursor::load(&sounds)?,
+                Some(SoundCursor::V1 { serial: 1, .. })
+            ));
+        }
+        assert_eq!(fs::read(&path)?, original);
+        Ok(())
+    }
+
     #[test]
     fn rejects_oversized_and_unrelated_files_without_replacing_them() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -159,12 +290,15 @@ mod tests {
         bytes.push(b' ');
         for contents in [
             bytes,
+            br#"{"format":"openkart.item-sounds/1","race":42,"serial":1,"token":"rotated"}"#.to_vec(),
             br#"{"race":42,"serials":[1,1,1,1,1,1,1,1]}"#.to_vec(),
             br#"{"format":"openkart.driver-actions/1","race":42,"serials":[1,1,1,1,1,1,1,1],"token":"rotated"}"#.to_vec(),
         ] {
             fs::write(&path, &contents)?;
             assert!(ActionCursor::load(&path).is_err());
             assert!(cursor().save(&path).is_err());
+            assert!(SoundCursor::load(&path).is_err());
+            assert!(SoundCursor::V1 { race: 42, serial: 1 }.save(&path).is_err());
             assert_eq!(fs::read(&path)?, contents);
         }
         Ok(())
@@ -187,6 +321,13 @@ mod tests {
         for path in [&link, &fifo] {
             assert!(ActionCursor::load(path).is_err());
             assert!(cursor().save(path).is_err());
+            assert!(SoundCursor::load(path).is_err());
+            assert!(SoundCursor::V1 {
+                race: 42,
+                serial: 1
+            }
+            .save(path)
+            .is_err());
         }
         assert!(fs::symlink_metadata(&link)?.is_symlink());
         assert!(fs::symlink_metadata(&fifo)?.file_type().is_fifo());
@@ -201,12 +342,16 @@ mod tests {
         let save = cursor().save(&path).unwrap_err();
         let restore = io::Error::new(io::ErrorKind::InvalidData, path.display().to_string());
         assert_eq!(
-            warning("save", &save),
+            ActionCursor::warning("save", &save),
             "Cannot save driver action cursor: NotFound"
         );
         assert_eq!(
-            warning("restore", &restore),
+            ActionCursor::warning("restore", &restore),
             "Cannot restore driver action cursor: InvalidData"
+        );
+        assert_eq!(
+            SoundCursor::warning("save", &save),
+            "Cannot save item sound cursor: NotFound"
         );
         Ok(())
     }

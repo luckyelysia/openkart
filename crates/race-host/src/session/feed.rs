@@ -419,7 +419,20 @@ impl Subscription {
         self.last = Some(update.step);
         self.status = std::mem::take(&mut update.status);
         if let (Some(bank), Some(view)) = (&mut self.items, self.status.item_view.take()) {
-            if !view.validate(self.count, update.step, bank.cubes.len()) {
+            // A phase can emit several sounds per request. Allow a full
+            // 32-bit count per committed step, independent of how many
+            // events the history retains. Never latch a poisoned serial.
+            let cue_limit = u64::from(update.step) * u64::from(u32::MAX);
+            if !view.validate(self.count, update.step, bank.cubes.len())
+                || view
+                    .cues
+                    .iter()
+                    .any(|c| !(1..=cue_limit).contains(&c.serial))
+                || view
+                    .cues
+                    .windows(2)
+                    .any(|pair| pair[0].serial >= pair[1].serial)
+            {
                 return Err("Invalid field item presentation".into());
             }
             for (i, f) in update.frames.iter_mut().enumerate() {
