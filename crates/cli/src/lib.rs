@@ -1458,20 +1458,22 @@ fn load_race(
     {
         equipment.kart_item_id = None;
     }
+    let tuning = args.parts.is_some() || args.level.is_some();
+    let explicit = tuning || args.flying_pet.is_some();
     let mut selected_parts = None;
-    if args.parts.is_some() || args.level.is_some() || args.flying_pet.is_some() {
+    if explicit || (strict && equipment.uses_explicit_build()) {
         let row = match equipment.kart_item_id {
             Some(row) => row,
-            None => unique_kart_row(&kart, &matching_kart_rows(&mut pack, &kart)?)?,
+            None if explicit => {
+                select_kart_row(&kart, &matching_kart_rows(&mut pack, &kart)?, None)?
+            }
+            None => kart_row(&mut pack, &kart)?,
         };
         equipment.kart_item_id = Some(row);
-        if args.parts.is_some() || args.level.is_some() {
+        if tuning {
             let info = pack.tuning(&kart, row)?;
             selected_parts = machine::race_tuning(args, &info, &mut equipment)?;
         }
-    }
-    if strict && equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
-        equipment.kart_item_id = Some(kart_row(&mut pack, &kart)?);
     }
     let character =
         match selection::character_item(args, player, single_race_character, &mut equipment) {
@@ -1604,8 +1606,8 @@ fn select_required(
 }
 
 fn matching_kart_rows(pack: &mut RacePack, kart: &str) -> Result<Vec<u16>, String> {
-    let catalog = pack.equipment_catalog()?;
-    let rows = catalog
+    Ok(pack
+        .equipment_catalog()?
         .items(EquipmentSlot::Kart)?
         .into_iter()
         .filter(|r| {
@@ -1614,11 +1616,18 @@ fn matching_kart_rows(pack: &mut RacePack, kart: &str) -> Result<Vec<u16>, Strin
                 .is_some_and(|id| id.eq_ignore_ascii_case(kart))
         })
         .map(|r| r.id)
-        .collect::<Vec<_>>();
-    Ok(rows)
+        .collect())
 }
 
-fn unique_kart_row(kart: &str, rows: &[u16]) -> Result<u16, String> {
+fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
+    let rows = matching_kart_rows(pack, kart)?;
+    select_kart_row(kart, &rows, pack.registered_kart(kart)?.map(|(id, _)| id))
+}
+
+fn select_kart_row(kart: &str, rows: &[u16], registered: Option<u16>) -> Result<u16, String> {
+    if let Some(id) = registered.filter(|id| rows.contains(id)) {
+        return Ok(id);
+    }
     match rows {
         [id] => Ok(*id),
         [] => Err(format!("no equipment row for {kart}")),
@@ -1626,16 +1635,6 @@ fn unique_kart_row(kart: &str, rows: &[u16]) -> Result<u16, String> {
             "ambiguous kart {kart}; choose --kart-item-id from {rows:?}"
         )),
     }
-}
-
-fn kart_row(pack: &mut RacePack, kart: &str) -> Result<u16, String> {
-    let rows = matching_kart_rows(pack, kart)?;
-    if let Some((id, _)) = pack.registered_kart(kart)? {
-        if rows.contains(&id) {
-            return Ok(id);
-        }
-    }
-    unique_kart_row(kart, &rows)
 }
 
 fn select_asset(
@@ -1672,13 +1671,16 @@ mod tests {
     }
 
     #[test]
-    fn tuning_only_infers_a_unique_row() {
-        assert_eq!(unique_kart_row("kart", &[54]), Ok(54));
-        assert!(unique_kart_row("kart", &[])
+    fn explicit_equipment_requires_a_unique_row_and_profiles_prefer_a_matching_registration() {
+        assert_eq!(select_kart_row("kart", &[54], None), Ok(54));
+        assert!(select_kart_row("kart", &[], None)
             .unwrap_err()
             .contains("no equipment row"));
-        let error = unique_kart_row("kart", &[54, 89]).unwrap_err();
+        let error = select_kart_row("kart", &[54, 89], None).unwrap_err();
         assert!(error.contains("--kart-item-id") && error.contains("[54, 89]"));
+        assert_eq!(select_kart_row("kart", &[54, 89], Some(89)), Ok(89));
+        assert_eq!(select_kart_row("kart", &[54, 89], Some(1)), Err(error));
+        assert_eq!(select_kart_row("kart", &[54], Some(1)), Ok(54));
     }
 
     #[test]

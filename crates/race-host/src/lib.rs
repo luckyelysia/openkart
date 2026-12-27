@@ -1152,6 +1152,13 @@ impl Race {
             return Err("legacy S1–S3 stock is only available in time attack".into());
         }
         let mut selection = equipment.unwrap_or_default();
+        let stock_identity = |client: &mut assets::Client<'_>| {
+            if historical.is_some() {
+                discovery::unique_legacy_kart(client, kart_id).map(Some)
+            } else {
+                host::bootstrap::kart_item_identity(client, kart_id)
+            }
+        };
         // A shared grid selects its vehicle by model. Attach a pet to that
         // registered stock row without admitting garage overrides from a room.
         if training
@@ -1162,11 +1169,7 @@ impl Race {
             stock.pet_id = None;
             stock.flying_pet_id = None;
             if !stock.uses_explicit_build() {
-                selection.kart_item_id = if historical.is_some() {
-                    Some(discovery::unique_legacy_kart(&mut client, kart_id)?.0)
-                } else {
-                    host::bootstrap::kart_item_identity(&mut client, kart_id)?.map(|(id, _)| id)
-                };
+                selection.kart_item_id = stock_identity(&mut client)?.map(|(id, _)| id);
             }
         }
         let equipment = if explicit_build {
@@ -1224,10 +1227,8 @@ impl Race {
             )?)
         } else if let Some(id) = selection.kart_item_id.filter(|_| series.is_some()) {
             Some((id, kart_id.to_owned()))
-        } else if historical.is_some() {
-            Some(discovery::unique_legacy_kart(&mut client, kart_id)?)
         } else {
-            host::bootstrap::kart_item_identity(&mut client, kart_id)?
+            stock_identity(&mut client)?
         };
         let identity = item_identity.as_ref().filter(|_| p872_stock_speed);
         let mut external_p872_stock = None;

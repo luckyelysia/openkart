@@ -173,11 +173,8 @@ impl Race {
                     assets.track.graph = focus.track.graph.clone();
                 }
                 let display = crate::host::bootstrap::peer_kart(race)?;
-                let (pet, flying) = race
-                    .equipment
-                    .take()
-                    .map(|e| (e.pet, e.flying_pet))
-                    .unwrap_or_default();
+                let (pet, flying) =
+                    crate::host::bootstrap::race_pet_models(race.equipment.as_ref());
                 visuals.push(PeerVisual {
                     display,
                     assets,

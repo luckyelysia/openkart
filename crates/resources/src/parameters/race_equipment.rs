@@ -363,15 +363,17 @@ pub struct RacePetPresentation {
     pub flying_follower: bool,
 }
 
+/// The caller supplies the flying permission for this seat. A single-driver
+/// loadout limits it to the local owner, while a grid admits each owner separately.
 pub fn race_pet_presentation(
     ordinary_admitted: bool,
     flying_admitted: bool,
-    local_driver: bool,
+    flying_allowed: bool,
     visible: bool,
 ) -> RacePetPresentation {
     RacePetPresentation {
         rider_pet: ordinary_admitted && visible,
-        flying_follower: flying_admitted && local_driver && visible,
+        flying_follower: flying_admitted && flying_allowed && visible,
     }
 }
 
@@ -1067,6 +1069,14 @@ mod tests {
             json!({"riderPet":true,"flyingFollower":true})
         );
         assert_eq!(apply("prepareRaceLoadout", &input).unwrap(), result);
+        let mut hidden = input.clone();
+        hidden["visible"] = false.into();
+        let hidden = apply("prepareRaceLoadout", &hidden).unwrap();
+        assert_eq!(hidden["spec"], result["spec"]);
+        assert_eq!(
+            hidden["petPresentation"],
+            json!({"riderPet":false,"flyingFollower":false})
+        );
         let mut stock = input["spec"].clone();
         xun_body_stock(&mut stock).unwrap();
         input["spec"] = stock;

@@ -6,14 +6,38 @@ use super::{
 use crate::assets::{table_attr, Client};
 use openkart_race_engine::{
     resources::{ResourceAsset, ResourcePetAnimation},
-    BevyRenderer, DriverPetModel, DriverPets, RuntimeError,
+    DriverPetModel, DriverPets, RuntimeError,
 };
 use openkart_resources::{
     image_codecs::decode_png,
-    parameters::{RacePetClock, RacePetCommand, RacePetCountdown},
+    parameters::{race_pet_presentation, RacePetClock, RacePetCommand, RacePetCountdown},
     textures::compose_character,
 };
 use std::collections::BTreeSet;
+
+/// A grid seat owns both admitted models, regardless of camera focus.
+pub(super) struct SeatPets<'a> {
+    pub ordinary: Option<&'a RacePetModel>,
+    pub flying: Option<&'a RacePetModel>,
+}
+
+impl<'a> SeatPets<'a> {
+    pub fn new(
+        ordinary: &'a Option<RacePetModel>,
+        flying: &'a Option<RacePetModel>,
+        hidden: bool,
+    ) -> Self {
+        let display = race_pet_presentation(ordinary.is_some(), flying.is_some(), true, !hidden);
+        Self {
+            ordinary: ordinary.as_ref().filter(|_| display.rider_pet),
+            flying: flying.as_ref().filter(|_| display.flying_follower),
+        }
+    }
+
+    pub fn peer(peer: &'a crate::session::feed::PeerVisual) -> Self {
+        Self::new(&peer.pet, &peer.flying, peer.display.options.hide_character)
+    }
+}
 
 // Both lockdown variants switch the primary rider's follower on a
 // balloon-reduced hit or the main pulse, never on a secondary shock.
@@ -161,19 +185,6 @@ pub(super) struct FlyingPetAssets {
 }
 
 impl FlyingPetAssets {
-    pub fn load(
-        renderer: &mut BevyRenderer,
-        view: u32,
-        client: &mut Client<'_>,
-        pet: &RacePetModel,
-    ) -> Result<Self, String> {
-        Self::prepare(client, pet, &mut |layout, pixels| {
-            renderer
-                .map_texture(view, layout, pixels)
-                .map_err(|error| error.to_string())
-        })
-    }
-
     pub(super) fn prepare(
         client: &mut Client<'_>,
         pet: &RacePetModel,
@@ -227,19 +238,6 @@ pub(super) struct OrdinaryPetAssets {
 }
 
 impl OrdinaryPetAssets {
-    pub fn load(
-        renderer: &mut BevyRenderer,
-        view: u32,
-        client: &mut Client<'_>,
-        pet: &RacePetModel,
-    ) -> Result<Self, String> {
-        Self::prepare(client, pet, &mut |layout, pixels| {
-            renderer
-                .map_texture(view, layout, pixels)
-                .map_err(|error| error.to_string())
-        })
-    }
-
     pub(super) fn prepare(
         client: &mut Client<'_>,
         pet: &RacePetModel,

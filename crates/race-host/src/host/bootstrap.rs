@@ -3782,27 +3782,16 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     })
 }
 
-pub(super) fn race_pet_models(
+/// Preserve admitted models for every seat. Visibility belongs to the view.
+pub(crate) fn race_pet_models(
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
 ) -> (
     Option<super::race_equipment::RacePetModel>,
     Option<super::race_equipment::RacePetModel>,
 ) {
-    equipment.map_or((None, None), |equipment| {
-        let display = parameters::race_pet_presentation(
-            equipment.pet.is_some(),
-            equipment.flying_pet.is_some(),
-            true,
-            true,
-        );
-        (
-            equipment.pet.clone().filter(|_| display.rider_pet),
-            equipment
-                .flying_pet
-                .clone()
-                .filter(|_| display.flying_follower),
-        )
-    })
+    equipment
+        .map(|e| (e.pet.clone(), e.flying_pet.clone()))
+        .unwrap_or_default()
 }
 
 pub(super) fn vehicle_tachometer(presentation: &Value, grade: u16) -> Option<String> {

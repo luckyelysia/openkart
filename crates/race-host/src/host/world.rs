@@ -17,6 +17,7 @@ use crate::{
         bootstrap::BootstrappedRace,
         ghost::{GhostPlayback, GhostSampler},
         hud::HudRenderer,
+        race_pet::{FlyingPetAssets, OrdinaryPetAssets, SeatPets},
         session::FrameObservation,
         textures::{
             compose_layered_actor, decode_image, decode_texture, load_common_plate,
@@ -180,8 +181,8 @@ struct RoomActor {
     kart: ResourceAsset,
     character: ResourceAsset,
     appearance: DriverAppearance,
-    pet: Option<super::race_pet::OrdinaryPetAssets>,
-    flying: Option<super::race_pet::FlyingPetAssets>,
+    pet: Option<OrdinaryPetAssets>,
+    flying: Option<FlyingPetAssets>,
     decorations: Vec<DriverDecoration>,
 }
 
@@ -201,14 +202,8 @@ impl RoomActor {
             motions: &self.appearance.motions,
             textures: [toon, body, suit, face],
             options: &self.appearance.options,
-            pets: self
-                .pet
-                .as_ref()
-                .map(super::race_pet::OrdinaryPetAssets::models),
-            flying: self
-                .flying
-                .as_ref()
-                .map(super::race_pet::FlyingPetAssets::models),
+            pets: self.pet.as_ref().map(OrdinaryPetAssets::models),
+            flying: self.flying.as_ref().map(FlyingPetAssets::models),
             decorations: &self.decorations,
         }
     }
@@ -2040,36 +2035,17 @@ impl WorldScene {
             live_count,
         )?;
         let driving_assets = uploader.load_driving_fx(&driving, &mut missing)?;
-        let pet = boot
-            .pet
-            .as_ref()
-            .filter(|_| !boot.driver_options.hide_character)
-            .map(|pet| {
-                super::race_pet::OrdinaryPetAssets::load(
-                    uploader.renderer,
-                    view,
-                    uploader.client,
-                    pet,
-                )
-            })
-            .transpose()?;
+        let pets = SeatPets::new(
+            &boot.pet,
+            &boot.flying_pet,
+            boot.driver_options.hide_character,
+        );
+        let pet = uploader.ordinary_pet(&pets)?;
         // Resolve the pack setting once for the whole view, even when only a peer has a pet.
-        let has_flying_pet = (!boot.driver_options.hide_character && boot.flying_pet.is_some())
-            || peers
-                .iter()
-                .any(|p| !p.display.options.hide_character && p.flying.is_some());
+        let has_flying_pet =
+            pets.flying.is_some() || peers.iter().any(|p| SeatPets::peer(p).flying.is_some());
         let show_flying = has_flying_pet && super::race_pet::flying_pet_visible(uploader.client)?;
-        let flying = match &boot.flying_pet {
-            Some(pet) if show_flying && !boot.driver_options.hide_character => {
-                Some(super::race_pet::FlyingPetAssets::load(
-                    uploader.renderer,
-                    view,
-                    uploader.client,
-                    pet,
-                )?)
-            }
-            _ => None,
-        };
+        let flying = uploader.flying_pet(&pets, show_flying)?;
         let mut player_options = options.clone();
         if let Some(index) = boot.coating {
             let (width, height, rgba) =
@@ -2137,7 +2113,6 @@ impl WorldScene {
                 .into_iter()
                 .map(|(_, c)| c)
                 .collect();
-            let show = !options.hide_character;
             let layers = CharacterLayers::read(
                 uploader.client,
                 &v.character_root,
@@ -2154,28 +2129,9 @@ impl WorldScene {
                 options,
                 presentation,
             )?;
-            let pet = peer
-                .pet
-                .as_ref()
-                .filter(|_| show)
-                .map(|p| {
-                    super::race_pet::OrdinaryPetAssets::load(
-                        uploader.renderer,
-                        view,
-                        uploader.client,
-                        p,
-                    )
-                })
-                .transpose()?;
-            let flying = match &peer.flying {
-                Some(p) if show && show_flying => Some(super::race_pet::FlyingPetAssets::load(
-                    uploader.renderer,
-                    view,
-                    uploader.client,
-                    p,
-                )?),
-                _ => None,
-            };
+            let pets = SeatPets::peer(peer);
+            let pet = uploader.ordinary_pet(&pets)?;
+            let flying = uploader.flying_pet(&pets, show_flying)?;
             let decorations = uploader.driver_decorations(
                 v.decorations
                     .iter()
@@ -2227,13 +2183,8 @@ impl WorldScene {
                         [toon, kart_tex, suit_tex, face_tex],
                         &player_options,
                         Some((&effects.animation, &kart_clips)),
-                        pet.as_ref()
-                            .map(super::race_pet::OrdinaryPetAssets::models)
-                            .as_ref(),
-                        flying
-                            .as_ref()
-                            .map(super::race_pet::FlyingPetAssets::models)
-                            .as_ref(),
+                        pet.as_ref().map(OrdinaryPetAssets::models).as_ref(),
+                        flying.as_ref().map(FlyingPetAssets::models).as_ref(),
                         linked_actor.as_ref(),
                         &decorations,
                         peer_equipment,
@@ -2852,29 +2803,23 @@ impl WorldScene {
         }
 
         let mut flying_riders = Vec::new();
-        if flying.is_some() {
-            flying_riders.push(FlyingRider {
-                actor: driver_actor,
-                slot: primary_slot,
-                hits: Vec::new(),
-            });
-        }
-        flying_riders.extend(
-            item_rivals
-                .iter()
-                .take(equipped_peers.len())
-                .enumerate()
-                .filter(|(i, _)| {
-                    custom
-                        .get(*i)
-                        .map_or(flying.is_some(), |v| v.flying.is_some())
-                })
-                .map(|(_, r)| FlyingRider {
-                    actor: r.actor,
-                    slot: r.slot,
+        let mut bind_flying = |actor, slot, equipped| {
+            if equipped {
+                flying_riders.push(FlyingRider {
+                    actor,
+                    slot,
                     hits: Vec::new(),
-                }),
-        );
+                });
+            }
+        };
+        bind_flying(driver_actor, primary_slot, flying.is_some());
+        for (i, rider) in item_rivals.iter().take(equipped_peers.len()).enumerate() {
+            // Shared outfits reuse the primary models, never its hit history.
+            let equipped = custom
+                .get(i)
+                .map_or(flying.is_some(), |v| v.flying.is_some());
+            bind_flying(rider.actor, rider.slot, equipped);
+        }
         let peer_pets = custom
             .iter_mut()
             .filter_map(|v| v.pet.take().map(|p| p.presentation))
@@ -3098,14 +3043,15 @@ impl WorldScene {
             self.hud.story_failure_age_ms,
             self.projection.is_none().then_some((new_record, best_ms)),
         )?;
+        let pet_clock = frame.pet_clock(obs.revision.generation, obs.countdown_step);
         for pet in self.pet.iter_mut().chain(&mut self.peer_pets) {
-            pet.prepare(frame.pet_clock(obs.revision.generation, obs.countdown_step))?;
+            pet.prepare(pet_clock)?;
         }
         for rider in &self.flying_riders {
             renderer.update_driver_flying_pet(
                 self.view,
                 rider.actor,
-                frame.pet_clock(obs.revision.generation, obs.countdown_step),
+                pet_clock,
                 frame.world_time_ms(0.) as u32,
                 &rider.hits,
             )?;
@@ -3581,6 +3527,35 @@ struct TextureUploader<'a, 'b> {
 }
 
 impl TextureUploader<'_, '_> {
+    fn ordinary_pet(&mut self, pets: &SeatPets<'_>) -> Result<Option<OrdinaryPetAssets>, String> {
+        pets.ordinary
+            .map(|pet| {
+                OrdinaryPetAssets::prepare(self.client, pet, &mut |layout, pixels| {
+                    self.renderer
+                        .map_texture(self.view, layout, pixels)
+                        .map_err(msg)
+                })
+            })
+            .transpose()
+    }
+
+    fn flying_pet(
+        &mut self,
+        pets: &SeatPets<'_>,
+        show: bool,
+    ) -> Result<Option<FlyingPetAssets>, String> {
+        pets.flying
+            .filter(|_| show)
+            .map(|pet| {
+                FlyingPetAssets::prepare(self.client, pet, &mut |layout, pixels| {
+                    self.renderer
+                        .map_texture(self.view, layout, pixels)
+                        .map_err(msg)
+                })
+            })
+            .transpose()
+    }
+
     fn load_driving_fx(
         &mut self,
         plan: &DrivingFxPlan,
