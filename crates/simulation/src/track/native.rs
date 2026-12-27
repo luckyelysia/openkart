@@ -634,6 +634,14 @@ impl TrackPhase<'_> {
     }
     pub fn replace_state(&mut self, actor: u32, state: [f64; 9]) -> Result<()> {
         self.with_actor(actor, |w, id| {
+            if !state.iter().all(|word| word.is_finite()) {
+                return Err("AI route state contains a non-finite value");
+            }
+            let section = state[0];
+            if section < 0. || section.fract() != 0. || section >= w.geometry.section_count() as f64
+            {
+                return Err("AI route section is invalid");
+            }
             *w.actors.write(id) = ActorRouteState::from_wire(state);
             Ok(())
         })
@@ -879,8 +887,7 @@ mod tests {
             b.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
     }
-    #[test]
-    fn typed_route_access_matches_abi_inputs_outputs_and_continuation_state() {
+    fn with_single_section(test: impl FnOnce()) {
         let mut world = bevy_ecs::world::World::new();
         crate::app_runtime::in_world(&mut world, || {
             assert_eq!(track_configure(1, 2, 1, 2, 0, 0), 0);
@@ -900,6 +907,60 @@ mod tests {
                     100., -10., 10., 100., 0., 0., 1., 0.,
                 ]);
             });
+            test();
+            track_dispose();
+        });
+    }
+
+    fn assert_rejected_state(word: usize, value: f64) {
+        let original = [-0., 1., 25., -100., -75., -1., 2., -0., 4.];
+        replace_state(0, original).unwrap();
+        let mut candidate = [0.; 9];
+        candidate[word] = value;
+        assert!(replace_state(0, candidate).is_err(), "word {word}: {value}");
+        exact(&state(0).unwrap(), &original);
+        let sample = sample_ahead(0, 0., 0).unwrap().unwrap();
+        assert_eq!(&sample[..3], &[0., 0., 25.]);
+        assert!(relocate(0).unwrap().into_iter().all(f64::is_finite));
+    }
+
+    #[test]
+    fn at11_rejects_invalid_section_before_sampling() {
+        with_single_section(|| {
+            for section in [1., -1., 0.5, f64::MAX] {
+                assert_rejected_state(0, section);
+            }
+        });
+    }
+
+    #[test]
+    fn at11_rejects_nonfinite_words_without_mutating_state() {
+        with_single_section(|| {
+            for word in 0..9 {
+                for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                    assert_rejected_state(word, value);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn at11_round_trips_section_bounds_signed_distances_and_reset_flags() {
+        let mut world = bevy_ecs::world::World::new();
+        crate::app_runtime::in_world(&mut world, || {
+            assert_eq!(track_configure(2, 0, 0, 0, 0, 0), 0);
+            for section in [-0., 0., 1.] {
+                let words = [section, 0., -0.5, -100., -100.5, -1., -0., 1., -2.];
+                replace_state(0, words).unwrap();
+                exact(&state(0).unwrap(), &words);
+            }
+            track_dispose();
+        });
+    }
+
+    #[test]
+    fn typed_route_access_matches_abi_inputs_outputs_and_continuation_state() {
+        with_single_section(|| {
             let position = [-0., 0., 25.];
             WORLD.with(|cell| {
                 let mut w = cell.borrow_mut();
@@ -937,7 +998,6 @@ mod tests {
             assert_eq!(step(job), Ok(RouteStep::Complete));
             exact(&state(1).unwrap(), &state(2).unwrap());
             assert!(state(128).is_err());
-            track_dispose();
         });
     }
 }
