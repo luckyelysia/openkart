@@ -283,7 +283,7 @@ pub fn native_sine(value: f64) -> Result<f64, &'static str> {
     if value == 0. && value.is_sign_positive() {
         return Ok(value * 0.9999999999999999);
     }
-    if !value.is_finite() || value < 0. || exponent < 0x3030 || exponent > 0x40f5 {
+    if !value.is_finite() || value < 0. || !(0x3030..=0x40f5).contains(&exponent) {
         return Err("P3528 native sin input is outside the proven non-negative normal SSE branch.");
     }
     let scaled = coefficient(64) * value;

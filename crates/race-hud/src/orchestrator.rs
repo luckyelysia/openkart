@@ -1019,8 +1019,7 @@ impl RaceHud {
             })
             .map(|group| {
                 let offset = self.horizontal_offset(group.node);
-                let projected = layout.project_rect(group.authored_rect, offset);
-                projected
+                layout.project_rect(group.authored_rect, offset)
             });
         Ok(HudFramePlan {
             dashboard_plays: Vec::new(),

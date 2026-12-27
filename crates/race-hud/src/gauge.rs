@@ -224,8 +224,6 @@ pub fn ht_charge_pose(ratio: f64, team: bool) -> Result<HtChargePose, String> {
         1.0
     } else if r < f(0.6) {
         f(0.8)
-    } else if r < f(0.677) {
-        1.0
     } else if r < f(0.93) {
         1.0
     } else {

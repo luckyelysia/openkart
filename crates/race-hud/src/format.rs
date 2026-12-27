@@ -34,7 +34,7 @@ pub fn mq_speed_text(speed_kmh: f64) -> (String, String) {
         0.0
     };
     let kmh = speed.trunc() as i64;
-    let ratio = (speed as f32 * (19.0_f32 / 350.0_f32)) as f32 as f64;
+    let ratio = (speed as f32 * (19.0_f32 / 350.0_f32)) as f64;
     let count = ratio.trunc() as i64 as u32 as usize;
     let filled = if count < 15 { '1' } else { '2' };
     let mut gauge = String::with_capacity(19);
