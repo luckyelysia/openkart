@@ -11,6 +11,10 @@ impl ItemState {
         d: &Definition,
     ) {
         let car = &field[owner];
+        let Some(use_end) = self.now.checked_add(d.use_ms) else {
+            self.history.deadline_overflow = true;
+            return;
+        };
         let id = self.emit(car, car, item, Outcome::Cast, None);
         let launch = Cast {
             id,
@@ -20,7 +24,7 @@ impl ItemState {
             from: car.pos,
             start: self.now,
             impact: self.now,
-            end: self.now + d.use_ms,
+            end: use_end,
             phase: "use",
             launched: true,
             hit: true,
@@ -44,21 +48,29 @@ impl ItemState {
             }
             if item == Item::SlotLock {
                 // Registration is immediate. Use still runs with no recipients.
+                let Some(end) = self.now.checked_add(d.affect_ms) else {
+                    self.history.deadline_overflow = true;
+                    return;
+                };
                 self.casts.push(Cast {
                     target,
                     phase: "hit",
                     hit: false,
-                    end: self.now + d.affect_ms,
+                    end,
                     ..launch.clone()
                 });
             } else {
+                let Some(end) = self.now.checked_add(d.life("pre")) else {
+                    self.history.deadline_overflow = true;
+                    return;
+                };
                 if car.team.is_none() {
                     self.signal_at(item, "pre", owner, target, self.now, Some(id));
                 }
                 self.casts.push(Cast {
                     target,
                     phase: "pre",
-                    end: self.now + d.life("pre"),
+                    end,
                     ..launch.clone()
                 });
             }
@@ -129,9 +141,13 @@ impl ItemState {
             ("hit", Outcome::Hit, d.affect_ms)
         };
         // Carry the authored boundary through a quantized or skipped tick.
+        let Some(end) = c.end.checked_add(life) else {
+            self.history.deadline_overflow = true;
+            return;
+        };
         c.phase = phase;
         c.impact = c.end;
-        c.end = c.impact + life;
+        c.end = end;
         self.emit(&field[i], target, item, outcome, Some(c.id));
         if c.end > self.now {
             self.signal_at(item, phase, i, j, c.impact, Some(c.id));
@@ -187,7 +203,13 @@ mod tests {
         });
         (game, bank, field)
     }
-    fn tick(game: &mut ItemState, bank: &ItemRules, field: &[Racer], now: u32) -> Vec<usize> {
+
+    fn try_tick(
+        game: &mut ItemState,
+        bank: &ItemRules,
+        field: &[Racer],
+        now: u32,
+    ) -> Result<Vec<Action>, &'static str> {
         game.tick(
             bank,
             field,
@@ -196,13 +218,105 @@ mod tests {
             0,
             |_, _| unreachable!(),
         )
-        .unwrap()
-        .into_iter()
-        .map(|a| match a {
-            Action::Impact(index) => game.casts[index].target,
-            _ => panic!("unexpected action"),
-        })
-        .collect()
+    }
+
+    fn tick(game: &mut ItemState, bank: &ItemRules, field: &[Racer], now: u32) -> Vec<usize> {
+        try_tick(game, bank, field, now)
+            .unwrap()
+            .into_iter()
+            .map(|a| match a {
+                Action::Impact(index) => game.casts[index].target,
+                _ => panic!("unexpected action"),
+            })
+            .collect()
+    }
+
+    fn assert_overflow_rollback(game: &mut ItemState, bank: &ItemRules, field: &[Racer], now: u32) {
+        let before = game.clone();
+        let checksum = game.checksum(now / TICK_MS).unwrap();
+        assert!(matches!(
+            try_tick(game, bank, field, now),
+            Err("Item phase deadline overflow")
+        ));
+        // Full equality also covers presentation history, omitted from the checksum.
+        assert_eq!(*game, before);
+        assert_eq!(game.checksum(now / TICK_MS).unwrap(), checksum);
+    }
+
+    #[test]
+    fn at08_use_overflow_rolls_back_launch() {
+        for item in [Item::Devil, Item::NewDevil, Item::SlotLock] {
+            let (mut game, mut bank, field) = setup(item);
+            bank.defs.get_mut(item.name()).unwrap().use_ms = u32::MAX - 15;
+            assert_overflow_rollback(&mut game, &bank, &field, 16);
+        }
+    }
+
+    #[test]
+    fn at08_slot_lock_affect_overflow_rolls_back_launch() {
+        let (mut game, mut bank, field) = setup(Item::SlotLock);
+        bank.defs.get_mut(Item::SlotLock.name()).unwrap().affect_ms = u32::MAX - 15;
+        assert_overflow_rollback(&mut game, &bank, &field, 16);
+    }
+
+    #[test]
+    fn at08_devil_pre_overflow_rolls_back_launch() {
+        for item in [Item::Devil, Item::NewDevil] {
+            let (mut game, mut bank, field) = setup(item);
+            let d = bank.defs.get_mut(item.name()).unwrap();
+            d.duration.insert("pre", u32::MAX - 15);
+            assert_overflow_rollback(&mut game, &bank, &field, 16);
+        }
+    }
+
+    #[test]
+    fn at08_devil_hit_overflow_rolls_back_only_resolution() {
+        for item in [Item::Devil, Item::NewDevil] {
+            let (mut game, mut bank, mut field) = setup(item);
+            bank.defs.get_mut(item.name()).unwrap().affect_ms = u32::MAX - 1015;
+            // The first recipient escapes before the second overflows.
+            bank.gear[2].pet_devil = Some(100);
+            assert!(tick(&mut game, &bank, &field, 16).is_empty());
+            field[0].pressed = false;
+            assert_overflow_rollback(&mut game, &bank, &field, 1024);
+
+            // The authored impact was at 1016, even on a late tick.
+            bank.defs.get_mut(item.name()).unwrap().affect_ms = u32::MAX - 1016;
+            assert_eq!(tick(&mut game, &bank, &field, 1024), [3]);
+            assert!(game
+                .casts
+                .iter()
+                .any(|c| (c.phase, c.impact, c.end) == ("hit", 1016, u32::MAX)));
+        }
+    }
+
+    #[test]
+    fn at08_launch_deadlines_can_equal_max() {
+        for item in [Item::Devil, Item::NewDevil, Item::SlotLock] {
+            let (mut game, mut bank, field) = setup(item);
+            let d = bank.defs.get_mut(item.name()).unwrap();
+            d.use_ms = u32::MAX - 16;
+            d.affect_ms = u32::MAX - 16;
+            d.duration.insert("pre", u32::MAX - 16);
+            tick(&mut game, &bank, &field, 16);
+            assert_eq!(game.casts.len(), 3);
+            assert!(game.casts.iter().all(|c| c.end == u32::MAX));
+        }
+    }
+
+    #[test]
+    fn at08_no_opponents_skip_recipient_deadlines() {
+        for item in [Item::Devil, Item::NewDevil, Item::SlotLock] {
+            let (mut game, mut bank, mut field) = setup(item);
+            field[2].active = false;
+            field[3].active = false;
+            let d = bank.defs.get_mut(item.name()).unwrap();
+            d.affect_ms = u32::MAX;
+            d.duration.insert("pre", u32::MAX);
+            assert!(tick(&mut game, &bank, &field, 16).is_empty());
+            assert_eq!(game.casts.len(), 1);
+            assert_eq!(game.casts[0].phase, "use");
+        }
     }
 
     #[test]
