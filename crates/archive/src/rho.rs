@@ -208,6 +208,7 @@ pub(super) struct RhoState {
     pub(super) blocks: RhoBlockTable,
     pub(super) files: Vec<RhoFile>,
     pub(super) queue: VecDeque<(u32, String)>,
+    // Mark directories on enqueue so a later sibling cannot claim a queued ID.
     pub(super) visited: HashSet<u32>,
     pub(super) paths: HashSet<String>,
     pub(super) folder: Option<(u32, String)>,
@@ -224,15 +225,20 @@ struct RhoPending {
 
 impl RhoState {
     fn commit(&mut self, pending: RhoPending) -> Result<RhoStep<'_>> {
-        // Check the next breadth-first request before consuming the current one.
-        let next = self.queue.front().or_else(|| pending.folders.front());
-        let request = if let Some(&(id, _)) = next {
-            if self.visited.contains(&id) {
+        let blocks = pending.blocks.as_ref().unwrap_or(&self.blocks);
+        let mut new_ids = HashSet::new();
+        for &(id, _) in &pending.folders {
+            if self.visited.contains(&id) || !new_ids.insert(id) {
                 return Err(err("RHO_FOLDER_CYCLE"));
             }
-            let blocks = pending.blocks.as_ref().unwrap_or(&self.blocks);
+            if blocks.get(id).is_none() {
+                return Err(err("RHO_MISSING_BLOCK"));
+            }
+        }
+        let next = self.queue.front().or_else(|| pending.folders.front());
+        let request = if let Some(&(id, _)) = next {
             let block = blocks.get(id).ok_or_else(|| err("RHO_MISSING_BLOCK"))?;
-            Some((id, block.range()?))
+            Some(block.range()?)
         } else {
             None
         };
@@ -243,12 +249,12 @@ impl RhoState {
         if let Some(blocks) = pending.blocks {
             self.blocks = blocks;
         }
+        self.visited.extend(new_ids);
         self.queue.extend(pending.folders);
         self.files.extend(pending.files);
         self.paths.extend(pending.paths);
         self.folder = self.queue.pop_front();
-        if let Some((id, range)) = request {
-            self.visited.insert(id);
+        if let Some(range) = request {
             self.phase = 2;
             Ok(RhoStep::Read(range))
         } else {
@@ -537,6 +543,38 @@ mod rho_retry {
         assert_eq!(retry.phase, 3);
     }
 
+    fn retry_invalid_tail(tail: u32, code: &str) {
+        let root = directory(&[1, 2], &[]);
+        let leaf = directory(&[], &[]);
+        let blocks = table(&[
+            (u32::MAX, 2, root.len()),
+            (1, 3, leaf.len()),
+            (2, 4, leaf.len()),
+        ]);
+        let mut retry = start(3, 1024);
+        let mut fresh = start(3, 1024);
+        assert_eq!(step(&mut retry, &blocks), step(&mut fresh, &blocks));
+        let bad = directory(&[1, tail], &[]);
+        assert_eq!(retry.advance(&bad).err().as_deref(), Some(code));
+        assert_eq!(retry.folder, fresh.folder);
+        assert_eq!(retry.queue, fresh.queue);
+        assert_eq!(retry.visited, fresh.visited);
+        for bytes in [&root, &leaf, &leaf] {
+            assert_eq!(step(&mut retry, bytes), step(&mut fresh, bytes));
+        }
+        assert_eq!(retry.phase, 3);
+    }
+
+    #[test]
+    fn missing_tail_child_leaves_root_retryable() {
+        retry_invalid_tail(9, "RHO_MISSING_BLOCK");
+    }
+
+    #[test]
+    fn duplicate_tail_child_leaves_root_retryable() {
+        retry_invalid_tail(1, "RHO_FOLDER_CYCLE");
+    }
+
     #[test]
     fn directory_failures_preserve_current_folder_and_pending_siblings() {
         let a = ("a", *b"txt\0");
@@ -580,6 +618,19 @@ mod rho_retry {
             assert!(retry.files.is_empty() && retry.paths.is_empty() && retry.queue.is_empty());
         }
         assert_eq!(step(&mut retry, &root), step(&mut fresh, &root));
+        // The next request is a queued sibling, not the newly parsed child.
+        for (child, code) in [
+            (u32::MAX, "RHO_FOLDER_CYCLE"),
+            (1, "RHO_FOLDER_CYCLE"),
+            (2, "RHO_FOLDER_CYCLE"),
+            (9, "RHO_MISSING_BLOCK"),
+        ] {
+            let bad = directory(&[child], &[a]);
+            assert_eq!(retry.advance(&bad).err().as_deref(), Some(code));
+            assert_eq!(retry.folder, fresh.folder);
+            assert_eq!(retry.queue, fresh.queue);
+            assert_eq!(retry.visited, fresh.visited);
+        }
         let mut over_limit = first.clone();
         over_limit[12..16].copy_from_slice(&200000u32.to_le_bytes());
         assert_eq!(
