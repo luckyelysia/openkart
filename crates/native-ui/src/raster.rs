@@ -189,21 +189,27 @@ impl BitmapFont {
                 data,
                 entries,
             } => {
-                let entry = entries.get(&code);
-                let width = entry
-                    .map(|&(w, _)| w)
-                    .filter(|&w| w > 0)
-                    .unwrap_or(*default_width);
+                let entry = entries.get(&code).filter(|e| e.0 > 0);
+                let width = entry.map_or(*default_width, |&(w, _)| w);
                 let pixels = checked_pixels(width, *height)?;
+                let glyph = if let Some(&(_, offset)) = entry {
+                    let bits = pixels
+                        .checked_mul(*depth)
+                        .ok_or_else(|| "UI font raster overflow".to_string())?;
+                    let bytes = data
+                        .get(offset..)
+                        .and_then(|tail| tail.get(..bits.div_ceil(8)))
+                        .ok_or_else(|| "BitmapFont glyph out of BMX bounds".to_string())?;
+                    Some(bytes)
+                } else {
+                    None
+                };
                 let mut out = vec![0u8; pixels];
-                if let Some(&(_, offset)) = entry.filter(|e| e.0 > 0) {
-                    let needed = (pixels * depth).div_ceil(8);
-                    if offset + needed > data.len() {
-                        return Err("BitmapFont glyph out of BMX bounds".into());
-                    }
+                if let Some(bytes) = glyph {
                     let mask = (1u8 << depth) - 1;
                     for (k, slot) in out.iter_mut().enumerate() {
-                        *slot = (data[offset + k * depth / 8] >> (k * depth % 8)) & mask;
+                        let bit = k * depth;
+                        *slot = (bytes[bit / 8] >> (bit % 8)) & mask;
                     }
                 } else {
                     for y in 2..height.saturating_sub(2) {
@@ -427,7 +433,9 @@ impl FontBank {
                     let Some(base) = bank.bitmap_fonts.get(base_name).cloned() else {
                         bank.unsupported_fonts.insert(
                             name,
-                            format!("{kind} references non-bitmap or missing base font {base_name:?}"),
+                            format!(
+                                "{kind} references non-bitmap or missing base font {base_name:?}"
+                            ),
                         );
                         continue;
                     };
@@ -466,7 +474,8 @@ impl FontBank {
             return font.metrics(text);
         }
         let font = self.bitmap_fonts.get(font_name)?;
-        let advances: BTreeMap<_, _> = text.chars()
+        let advances: BTreeMap<_, _> = text
+            .chars()
             .map(|glyph| (glyph, font.advance(u32::from(glyph))))
             .collect();
         Some(serde_json::json!({"height": font.height(), "advances": advances}))
@@ -576,8 +585,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// Builds a minimal valid 1-bit BMH + BMX font containing glyphs for `'A'` and `'1'`.
-    fn synthetic_bmh_bmx() -> (Vec<u8>, Vec<u8>) {
+    /// Builds a 1-bit font with a configurable BMX offset for 'A' (normally 2).
+    fn synthetic_bmh_bmx(a_offset: u32) -> (Vec<u8>, Vec<u8>) {
         // 3x3 glyph bitmaps (9 pixels = 2 bytes per glyph, LSB-first):
         // '1' (0x31): center column (pixels 1, 4, 7) => bitmask 0b0_1001_0010 = [0x92, 0x00]
         // 'A' (0x41): top + sides + mid (pixels 1, 3, 4, 5, 6, 8) => [0x7A, 0x01]
@@ -587,6 +596,7 @@ mod tests {
         bmh.extend_from_slice(&3u32.to_le_bytes()); // height = 3
         bmh.extend_from_slice(&3u32.to_le_bytes()); // default width = 3
         bmh.extend_from_slice(&1u32.to_le_bytes()); // depth = 1
+
         // Range 1: '1'..'1'
         bmh.extend_from_slice(&(b'1' as u16).to_le_bytes());
         bmh.extend_from_slice(&(b'1' as u16).to_le_bytes());
@@ -596,14 +606,61 @@ mod tests {
         bmh.extend_from_slice(&(b'A' as u16).to_le_bytes());
         bmh.extend_from_slice(&(b'A' as u16).to_le_bytes());
         bmh.push(3u8);
-        bmh.extend_from_slice(&2u32.to_le_bytes());
+        bmh.extend_from_slice(&a_offset.to_le_bytes());
         bmh.extend_from_slice(&(bmx.len() as u32).to_le_bytes());
         (bmh, bmx)
     }
 
     #[test]
+    fn bmx_bounds_are_checked_lazily_per_glyph() {
+        // 'A' needs two bytes. Offset 3 leaves only the last byte of the payload.
+        for offset in [u32::MAX, 3] {
+            let (bmh, bmx) = synthetic_bmh_bmx(offset);
+            let font = BitmapFont::from_bmh_bmx(&bmh, &bmx).unwrap();
+            assert_eq!(
+                font.rasterize_rgba("A", [255; 4], [0; 4]).unwrap_err(),
+                "BitmapFont glyph out of BMX bounds"
+            );
+            let (_, rgba) = font.rasterize_rgba("1", [255; 4], [0; 4]).unwrap().unwrap();
+            assert_eq!(rgba.chunks_exact(4).filter(|px| *px == [255; 4]).count(), 3);
+        }
+    }
+
+    #[test]
+    fn bmx_exact_end_and_max_usize_offset_at_each_depth() {
+        for (depth, data, expected) in [
+            (1, vec![0xff, 0x11], [1, 0, 0, 0, 1]),
+            (2, vec![0xff, 0x39, 0x01], [1, 2, 3, 0, 1]),
+            (4, vec![0xff, 0x21, 0x03, 0x01], [1, 2, 3, 0, 1]),
+        ] {
+            let font = BitmapFont {
+                kind: BitmapFontKind::Raw {
+                    height: 5,
+                    default_width: 3,
+                    depth,
+                    data,
+                    entries: BTreeMap::from([
+                        (1, (1, usize::MAX)),
+                        (2, (1, 1)),
+                        (3, (0, usize::MAX)),
+                    ]),
+                },
+            };
+            assert_eq!(
+                font.raster_glyph(1).err().as_deref(),
+                Some("BitmapFont glyph out of BMX bounds")
+            );
+            assert_eq!(font.raster_glyph(2).unwrap().data, expected);
+            let fallback = font.raster_glyph(3).unwrap();
+            assert_eq!(fallback.width, 3);
+            assert_eq!(fallback.data[7], 1);
+            assert_eq!(fallback.data, font.raster_glyph(4).unwrap().data);
+        }
+    }
+
+    #[test]
     fn authored_bitmap_font_and_outline_filter_rasterize_accurately() {
-        let (bmh, bmx) = synthetic_bmh_bmx();
+        let (bmh, bmx) = synthetic_bmh_bmx(2);
         let xml = json!({
             "name": "Fonts",
             "attributes": [],
