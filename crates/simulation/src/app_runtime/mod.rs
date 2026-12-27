@@ -517,427 +517,130 @@ fn access_buffer<A: BufferAccess>(
     }
 }
 
-/// Array indices are batch IDs. A null entry reserves a retired ID so the
-/// remaining scene, track and physics operations never change position.
-pub const OPERATIONS: &str = r#"[{"name":"abi_version","arity":0},{"name":"configure","arity":2},{"name":"dispose","arity":0},{"name":"dynamic_abi_version","arity":0},{"name":"dynamic_active","arity":2},{"name":"dynamic_bind_scene","arity":4},{"name":"dynamic_configure","arity":1},{"name":"dynamic_contact_center","arity":2},{"name":"dynamic_dispose","arity":1},{"name":"dynamic_ecs_stat","arity":1},{"name":"dynamic_ecs_version","arity":0},{"name":"dynamic_obb","arity":1},{"name":"dynamic_ray","arity":3},{"name":"dynamic_ready","arity":2},{"name":"dynamic_seed","arity":1},{"name":"dynamic_update","arity":4},{"name":"dynamic_world_dispose","arity":0},{"name":"ecs_domain_records","arity":1},{"name":"ecs_registry_stat","arity":1},{"name":"ecs_runtime_version","arity":0},{"name":"index_stats","arity":0},{"name":"kart_abi_version","arity":0},{"name":"kart_flags_len","arity":0},null,{"name":"kart_runtime_layout","arity":0},{"name":"kart_runtime_len","arity":0},{"name":"kart_values_len","arity":0},{"name":"obb","arity":0},{"name":"obstacle_world_commit","arity":0},{"name":"obstacle_world_configure","arity":3},{"name":"obstacle_world_pair","arity":0},{"name":"obstacle_world_prepare","arity":2},{"name":"obstacle_world_update","arity":1},{"name":"rays","arity":1},{"name":"scene_abi_version","arity":0},{"name":"scene_command","arity":1},{"name":"scene_command_for","arity":2},{"name":"scene_configure","arity":5},{"name":"scene_configure_compact","arity":5},{"name":"scene_create","arity":6},{"name":"scene_dispose","arity":0},{"name":"scene_seal","arity":0},{"name":"scene_select","arity":1},{"name":"seal","arity":0},{"name":"simulation_abi_version","arity":0},{"name":"simulation_cancel","arity":0},{"name":"simulation_configure","arity":3},{"name":"simulation_dispose","arity":0},{"name":"simulation_frame","arity":2},{"name":"simulation_step","arity":2},{"name":"track_abi_version","arity":0},{"name":"track_configure","arity":6},{"name":"track_dispose","arity":0},{"name":"track_event","arity":2},{"name":"track_event_geometry_count","arity":2},{"name":"track_map","arity":2},{"name":"track_prefix_mode","arity":1},{"name":"track_prepare_prefixes","arity":0},{"name":"track_query","arity":2},{"name":"track_route_begin","arity":2},{"name":"track_route_cancel","arity":1},{"name":"track_route_step","arity":1},{"name":"wheel_rays","arity":0},{"name":"world_abi_version","arity":0},{"name":"dynamic_obstacle_prepare","arity":3},{"name":"dynamic_obstacle_throttle","arity":3},{"name":"dynamic_obstacle_update","arity":2}]"#;
+// Keep OPERATIONS a compact, compile-time string for the wire API. concat!
+// needs literal arities, so count the parameter types once for both outputs.
+macro_rules! operations {
+    (@arity) => { 0 };
+    (@arity $a:ty) => { 1 };
+    (@arity $a:ty, $b:ty) => { 2 };
+    (@arity $a:ty, $b:ty, $c:ty) => { 3 };
+    (@arity $a:ty, $b:ty, $c:ty, $d:ty) => { 4 };
+    (@arity $a:ty, $b:ty, $c:ty, $d:ty, $e:ty) => { 5 };
+    (@arity $a:ty, $b:ty, $c:ty, $d:ty, $e:ty, $f:ty) => { 6 };
 
-fn validate(op: u32, args: &[f64]) -> Result<()> {
-    match op {
-        0 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        1 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        2 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        3 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        4 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        5 => {
-            if args.len() != 4 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-            <u32 as Word>::decode(args[3])?;
-        }
-        6 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        7 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        8 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        9 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        10 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        11 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        12 => {
-            if args.len() != 3 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-        }
-        13 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        14 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        15 => {
-            if args.len() != 4 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-            <u32 as Word>::decode(args[3])?;
-        }
-        16 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        17 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        18 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        19 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        20 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        21 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        22 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        24 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        25 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        26 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        27 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        28 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        29 => {
-            if args.len() != 3 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-        }
-        30 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        31 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        32 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        33 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        34 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        35 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        36 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        37 => {
-            if args.len() != 5 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-            <u32 as Word>::decode(args[3])?;
-            <u32 as Word>::decode(args[4])?;
-        }
-        38 => {
-            if args.len() != 5 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-            <u32 as Word>::decode(args[3])?;
-            <u32 as Word>::decode(args[4])?;
-        }
-        39 => {
-            if args.len() != 6 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-            <u32 as Word>::decode(args[3])?;
-            <u32 as Word>::decode(args[4])?;
-            <u32 as Word>::decode(args[5])?;
-        }
-        40 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        41 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        42 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        43 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        44 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        45 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        46 => {
-            if args.len() != 3 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-        }
-        47 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        48 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[1])?;
-        }
-        49 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[1])?;
-        }
-        50 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        51 => {
-            if args.len() != 6 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-            <u32 as Word>::decode(args[2])?;
-            <u32 as Word>::decode(args[3])?;
-            <u32 as Word>::decode(args[4])?;
-            <u32 as Word>::decode(args[5])?;
-        }
-        52 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        53 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        54 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        55 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        56 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        57 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        58 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        59 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[1])?;
-        }
-        60 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        61 => {
-            if args.len() != 1 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        62 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        63 => {
-            if args.len() != 0 {
-                return Err("Command arity mismatch");
-            }
-        }
-        64 | 65 => {
-            if args.len() != 3 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-            <u32 as Word>::decode(args[2])?;
-        }
-        66 => {
-            if args.len() != 2 {
-                return Err("Command arity mismatch");
-            }
-            <u32 as Word>::decode(args[0])?;
-        }
-        _ => return Err("Unknown simulation command"),
-    }
-    Ok(())
+    (@schema null) => { "null" };
+    (@schema $name:ident($($arg:ty),*)) => {
+        concat!(r#"{"name":""#, stringify!($name), r#"","arity":"#, operations!(@arity $($arg),*), "}")
+    };
+    (@array $first:expr, $($rest:expr,)*) => {
+        concat!("[", $first, $(",", $rest,)* "]")
+    };
+
+    ($($id:literal => $name:ident $(($($arg:ty),*))?,)+) => {
+        // A missing, duplicate or reordered slot would change every following wire ID.
+        const _: () = {
+            let ids = [$($id),+];
+            let mut index = 0;
+            while index < ids.len() {
+                assert!(ids[index] == index);
+                index += 1;
+            }
+        };
+
+        /// Array indices are batch IDs. A null entry reserves a retired ID.
+        pub const OPERATIONS: &str = operations!(@array
+            $(operations!(@schema $name $(($($arg),*))?),)+
+        );
+        const ARITIES: [usize; 67] = [$(operations!(@arity $($($arg),*)?)),+];
+
+        fn validate(op: u32, args: &[f64]) -> Result<()> {
+            let mut values = args.iter().copied();
+            match op {
+                // Only slots with a parameter list (even an empty one) are callable.
+                $($(
+                    $id => {
+                        if args.len() != ARITIES[$id] {
+                            return Err("Command arity mismatch");
+                        }
+                        $(<$arg as Word>::decode(values.next().expect("arity checked"))?;)*
+                    }
+                )?)+
+                _ => return Err("Unknown simulation command"),
+            }
+            Ok(())
+        }
+    };
 }
 
-const ARITIES: [usize; 67] = [
-    0, 2, 0, 0, 2, 4, 1, 2, 1, 1, 0, 1, 3, 2, 1, 4, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 2,
-    1, 1, 0, 1, 2, 5, 5, 6, 0, 0, 1, 0, 0, 0, 3, 0, 2, 2, 0, 6, 0, 2, 2, 2, 1, 0, 2, 2, 1, 1, 0, 0,
-    3, 3, 2,
-];
+operations! {
+    0 => abi_version(),
+    1 => configure(u32, u32),
+    2 => dispose(),
+    3 => dynamic_abi_version(),
+    4 => dynamic_active(u32, u32),
+    5 => dynamic_bind_scene(u32, u32, u32, u32),
+    6 => dynamic_configure(u32),
+    7 => dynamic_contact_center(u32, u32),
+    8 => dynamic_dispose(u32),
+    9 => dynamic_ecs_stat(u32),
+    10 => dynamic_ecs_version(),
+    11 => dynamic_obb(u32),
+    12 => dynamic_ray(u32, u32, u32),
+    13 => dynamic_ready(u32, u32),
+    14 => dynamic_seed(u32),
+    15 => dynamic_update(u32, u32, u32, u32),
+    16 => dynamic_world_dispose(),
+    17 => ecs_domain_records(u32),
+    18 => ecs_registry_stat(u32),
+    19 => ecs_runtime_version(),
+    20 => index_stats(),
+    21 => kart_abi_version(),
+    22 => kart_flags_len(),
+    23 => null,
+    24 => kart_runtime_layout(),
+    25 => kart_runtime_len(),
+    26 => kart_values_len(),
+    27 => obb(),
+    28 => obstacle_world_commit(),
+    29 => obstacle_world_configure(u32, u32, u32),
+    30 => obstacle_world_pair(),
+    31 => obstacle_world_prepare(u32, u32),
+    32 => obstacle_world_update(u32),
+    33 => rays(u32),
+    34 => scene_abi_version(),
+    35 => scene_command(u32),
+    36 => scene_command_for(u32, u32),
+    37 => scene_configure(u32, u32, u32, u32, u32),
+    38 => scene_configure_compact(u32, u32, u32, u32, u32),
+    39 => scene_create(u32, u32, u32, u32, u32, u32),
+    40 => scene_dispose(),
+    41 => scene_seal(),
+    42 => scene_select(u32),
+    43 => seal(),
+    44 => simulation_abi_version(),
+    45 => simulation_cancel(),
+    46 => simulation_configure(u32, u32, u32),
+    47 => simulation_dispose(),
+    48 => simulation_frame(f64, u32),
+    49 => simulation_step(f64, u32),
+    50 => track_abi_version(),
+    51 => track_configure(u32, u32, u32, u32, u32, u32),
+    52 => track_dispose(),
+    53 => track_event(u32, u32),
+    54 => track_event_geometry_count(u32, u32),
+    55 => track_map(u32, u32),
+    56 => track_prefix_mode(u32),
+    57 => track_prepare_prefixes(),
+    58 => track_query(u32, u32),
+    59 => track_route_begin(u32, u32),
+    60 => track_route_cancel(u32),
+    61 => track_route_step(u32),
+    62 => wheel_rays(),
+    63 => world_abi_version(),
+    64 => dynamic_obstacle_prepare(u32, f64, u32),
+    65 => dynamic_obstacle_throttle(u32, f64, u32),
+    66 => dynamic_obstacle_update(u32, f64),
+}
 
 pub fn validate_batch(ops: &[u32], args: &[f64]) -> Result<()> {
     if ops.len() > 256 || args.len() > 2048 {
@@ -1535,6 +1238,54 @@ mod world_command_tests {
             ],
             [Ok(()); 3]
         );
+    }
+
+    #[test]
+    fn operation_schema_matches_wire_snapshot() {
+        const EXPECTED: &str = concat!(
+            r#"[{"name":"abi_version","arity":0},{"name":"configure","arity":2},"#,
+            r#"{"name":"dispose","arity":0},{"name":"dynamic_abi_version","arity":0},"#,
+            r#"{"name":"dynamic_active","arity":2},{"name":"dynamic_bind_scene","arity":4},"#,
+            r#"{"name":"dynamic_configure","arity":1},"#,
+            r#"{"name":"dynamic_contact_center","arity":2},"#,
+            r#"{"name":"dynamic_dispose","arity":1},{"name":"dynamic_ecs_stat","arity":1},"#,
+            r#"{"name":"dynamic_ecs_version","arity":0},{"name":"dynamic_obb","arity":1},"#,
+            r#"{"name":"dynamic_ray","arity":3},{"name":"dynamic_ready","arity":2},"#,
+            r#"{"name":"dynamic_seed","arity":1},{"name":"dynamic_update","arity":4},"#,
+            r#"{"name":"dynamic_world_dispose","arity":0},"#,
+            r#"{"name":"ecs_domain_records","arity":1},{"name":"ecs_registry_stat","arity":1},"#,
+            r#"{"name":"ecs_runtime_version","arity":0},{"name":"index_stats","arity":0},"#,
+            r#"{"name":"kart_abi_version","arity":0},{"name":"kart_flags_len","arity":0},null,"#,
+            r#"{"name":"kart_runtime_layout","arity":0},{"name":"kart_runtime_len","arity":0},"#,
+            r#"{"name":"kart_values_len","arity":0},{"name":"obb","arity":0},"#,
+            r#"{"name":"obstacle_world_commit","arity":0},"#,
+            r#"{"name":"obstacle_world_configure","arity":3},"#,
+            r#"{"name":"obstacle_world_pair","arity":0},"#,
+            r#"{"name":"obstacle_world_prepare","arity":2},"#,
+            r#"{"name":"obstacle_world_update","arity":1},{"name":"rays","arity":1},"#,
+            r#"{"name":"scene_abi_version","arity":0},{"name":"scene_command","arity":1},"#,
+            r#"{"name":"scene_command_for","arity":2},{"name":"scene_configure","arity":5},"#,
+            r#"{"name":"scene_configure_compact","arity":5},{"name":"scene_create","arity":6},"#,
+            r#"{"name":"scene_dispose","arity":0},{"name":"scene_seal","arity":0},"#,
+            r#"{"name":"scene_select","arity":1},{"name":"seal","arity":0},"#,
+            r#"{"name":"simulation_abi_version","arity":0},"#,
+            r#"{"name":"simulation_cancel","arity":0},"#,
+            r#"{"name":"simulation_configure","arity":3},"#,
+            r#"{"name":"simulation_dispose","arity":0},{"name":"simulation_frame","arity":2},"#,
+            r#"{"name":"simulation_step","arity":2},{"name":"track_abi_version","arity":0},"#,
+            r#"{"name":"track_configure","arity":6},{"name":"track_dispose","arity":0},"#,
+            r#"{"name":"track_event","arity":2},"#,
+            r#"{"name":"track_event_geometry_count","arity":2},{"name":"track_map","arity":2},"#,
+            r#"{"name":"track_prefix_mode","arity":1},"#,
+            r#"{"name":"track_prepare_prefixes","arity":0},{"name":"track_query","arity":2},"#,
+            r#"{"name":"track_route_begin","arity":2},{"name":"track_route_cancel","arity":1},"#,
+            r#"{"name":"track_route_step","arity":1},{"name":"wheel_rays","arity":0},"#,
+            r#"{"name":"world_abi_version","arity":0},"#,
+            r#"{"name":"dynamic_obstacle_prepare","arity":3},"#,
+            r#"{"name":"dynamic_obstacle_throttle","arity":3},"#,
+            r#"{"name":"dynamic_obstacle_update","arity":2}]"#,
+        );
+        assert_eq!(OPERATIONS, EXPECTED);
     }
 
     #[test]
