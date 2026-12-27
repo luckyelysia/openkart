@@ -147,16 +147,16 @@ pub(super) fn mounts<'a>(
     Ok(())
 }
 pub(super) fn part_name(name: &str) -> Option<(String, u32)> {
-    let lower = name.to_lowercase();
-    if !lower.ends_with(".rho5") {
+    const PREFIX: &str = "DataPack";
+    let (stem, extension) = name.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("rho5") {
         return None;
     }
-    let at = name.rfind('_')?;
-    let group = &name[..at];
-    let digits = &name[at + 1..name.len() - 5];
-    if !group.to_lowercase().starts_with("datapack")
-        || group.len() <= 8
-        || !group[8..].bytes().all(|b| b.is_ascii_digit())
+    let (group, digits) = stem.rsplit_once('_')?;
+    let (prefix, group_number) = group.split_at_checked(PREFIX.len())?;
+    if !prefix.eq_ignore_ascii_case(PREFIX)
+        || group_number.is_empty()
+        || !group_number.bytes().all(|b| b.is_ascii_digit())
         || digits.len() != 5
         || !digits.bytes().all(|b| b.is_ascii_digit())
     {
@@ -339,6 +339,34 @@ pub fn rho5_part_name(name: &str) -> Option<(String, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at05_rejects_kelvin_sign_in_rho5_prefix() {
+        assert_eq!(rho5_part_name("DataPac\u{212A}1_00000.rho5"), None);
+    }
+
+    #[test]
+    fn at05_requires_complete_prefix_and_ascii_numbers() {
+        for name in [
+            "DataPac_00000.rho5",
+            "DataPack_00000.rho5",
+            "DataPack１_00000.rho5",
+            "DataPack1_0000１.rho5",
+            "DataPack1_0000.rho5",
+            "DataPack1_000000.rho5",
+            "DataPack1_+0001.rho5",
+        ] {
+            assert_eq!(rho5_part_name(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn at05_preserves_mixed_case_rho5_group() {
+        assert_eq!(
+            rho5_part_name("dAtAPaCk012_00042.RhO5"),
+            Some(("dAtAPaCk012".into(), 42))
+        );
+    }
 
     #[test]
     fn region_and_supplemental_part_names_are_recognized_case_insensitively() {
