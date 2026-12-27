@@ -390,52 +390,53 @@ pub fn create(world: &mut World, kind: u32, a: &[f64], text: &str) -> Result<u32
     if !world.contains_resource::<Owners>() {
         world.insert_resource(Owners::default());
     }
-    let mut owners = world.resource_mut::<Owners>();
-    owners.next = owners
-        .next
-        .checked_add(1)
-        .filter(|id| *id < 0x80000000)
-        .ok_or_else(|| RuntimeError::message("Replay/network handle budget"))?;
-    let id = owners.next;
-    if let Some(events) = pending_fleet.as_ref() {
-        for peer in events.peers() {
-            if !matches!(owners.entries.get(&peer.motion), Some(Owner::Remote(_)))
-                || !matches!(owners.entries.get(&peer.scale), Some(Owner::Scale(_)))
-                || !matches!(
-                    owners.entries.get(&peer.presentation),
-                    Some(Owner::Control(_))
-                )
-                || peer.observation.is_some_and(|id| {
-                    !matches!(owners.entries.get(&id), Some(Owner::Observation(_)))
-                })
-            {
-                return Err(RuntimeError::message("Foreign resident remote owner"));
+    let id = {
+        let mut owners = world.resource_mut::<Owners>();
+        owners.next = owners
+            .next
+            .checked_add(1)
+            .filter(|id| *id < 0x80000000)
+            .ok_or_else(|| RuntimeError::message("Replay/network handle budget"))?;
+        if let Some(events) = pending_fleet.as_ref() {
+            for peer in events.peers() {
+                if !matches!(owners.entries.get(&peer.motion), Some(Owner::Remote(_)))
+                    || !matches!(owners.entries.get(&peer.scale), Some(Owner::Scale(_)))
+                    || !matches!(
+                        owners.entries.get(&peer.presentation),
+                        Some(Owner::Control(_))
+                    )
+                    || peer.observation.is_some_and(|id| {
+                        !matches!(owners.entries.get(&id), Some(Owner::Observation(_)))
+                    })
+                {
+                    return Err(RuntimeError::message("Foreign resident remote owner"));
+                }
             }
-        }
-        for peer in events.peers() {
-            owners.links.insert(
-                peer.motion,
-                NativeLink {
-                    scale: peer.scale,
-                    giant: peer.giant,
-                    presentation: peer.presentation,
-                },
-            );
-            if let Some(observation) = peer.observation {
-                if let Some(presentation) = peer.observation_presentation {
-                    owners.links.insert(
-                        observation,
-                        NativeLink {
-                            scale: peer.scale,
-                            giant: None,
-                            presentation,
-                        },
-                    );
+            for peer in events.peers() {
+                owners.links.insert(
+                    peer.motion,
+                    NativeLink {
+                        scale: peer.scale,
+                        giant: peer.giant,
+                        presentation: peer.presentation,
+                    },
+                );
+                if let Some(observation) = peer.observation {
+                    if let Some(presentation) = peer.observation_presentation {
+                        owners.links.insert(
+                            observation,
+                            NativeLink {
+                                scale: peer.scale,
+                                giant: None,
+                                presentation,
+                            },
+                        );
+                    }
                 }
             }
         }
-    }
-    drop(owners);
+        owners.next
+    };
     let owner = if let Some(events) = pending_fleet {
         let identity = world.id();
         let entity = world
@@ -752,15 +753,18 @@ fn motion_clock_command(offset: f64, op: u32, a: &[f64]) -> Answer {
     }
 }
 pub fn remove(world: &mut World, id: u32) -> bool {
-    let Some(mut owners) = world.get_resource_mut::<Owners>() else {
-        return false;
+    let owner = {
+        let Some(mut owners) = world.get_resource_mut::<Owners>() else {
+            return false;
+        };
+        let Some(owner) = owners.entries.remove(&id) else {
+            return false;
+        };
+        owners.links.remove(&id);
+        owners.sources.remove(&id);
+        owners.sources.retain(|_, link| link.timeline != id);
+        owner
     };
-    let Some(owner) = owners.entries.remove(&id) else {
-        return false;
-    };
-    owners.links.remove(&id);
-    owners.sources.remove(&id);
-    owners.sources.retain(|_, link| link.timeline != id);
     let io = match &owner {
         Owner::Policy(handle) | Owner::Sender(handle) => Some(*handle),
         _ => None,
@@ -775,7 +779,6 @@ pub fn remove(world: &mut World, id: u32) -> bool {
     } else {
         None
     };
-    drop(owners);
     if let Some(handle) = io {
         if handle.world == world.id() {
             world.despawn(handle.entity);
@@ -798,14 +801,15 @@ pub fn remove(world: &mut World, id: u32) -> bool {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let mut owners = world.resource_mut::<Owners>();
-        for (motion, observation) in peers {
-            owners.links.remove(&motion);
-            if let Some(observation) = observation {
-                owners.links.remove(&observation);
+        {
+            let mut owners = world.resource_mut::<Owners>();
+            for (motion, observation) in peers {
+                owners.links.remove(&motion);
+                if let Some(observation) = observation {
+                    owners.links.remove(&observation);
+                }
             }
         }
-        drop(owners);
         if handle.world == world.id() {
             world.despawn(handle.entity);
         }

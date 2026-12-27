@@ -87,7 +87,7 @@ fn source_values(
     if ![0, 1, 2, 3, 5, 6].contains(&mode) {
         return Err("Native network source has unsupported motion mode");
     }
-    let q = kart_basis::quaternion(kart_basis::body_basis(&values));
+    let q = kart_basis::quaternion(kart_basis::body_basis(values));
     let client = |offset: usize| {
         [
             f(values[offset]),
@@ -115,7 +115,7 @@ fn source_values(
             client(131)
         },
     };
-    let scale_mode = driver.visual_scale_mode().into();
+    let scale_mode = driver.visual_scale_mode();
     let [scale_x, scale_y, _] = driver.frame_collision_shape();
     let state = n(35);
     Ok(MotionSource {

@@ -306,14 +306,14 @@ impl Routes {
             }
             2 => self.state(kernel).map(|state| json!(state)),
             3 => {
-                if a.is_empty() || a.len() % 4 != 0 {
+                let (rows, remainder) = a.as_chunks::<4>();
+                if rows.is_empty() || !remainder.is_empty() {
                     return Err(error("Replay is missing a track trajectory"));
                 }
                 // Check the whole input before seed resets weather or touches the track.
                 let route_z = |y: f64| crate::actor_math::f(-y);
-                let rows = a.chunks_exact(4);
                 let mut last_time = f64::NEG_INFINITY;
-                for s in rows.clone() {
+                for s in rows {
                     if !s[0].is_finite() || s[0] < last_time {
                         return Err(error("Invalid replay route sample time"));
                     }
@@ -447,6 +447,12 @@ mod tests {
         assert_eq!((weather.flash, weather.rain), (2, Some(false)));
         assert_eq!(routes.previous, Some([0., 0., 125.]));
         with_kernel(&mut world, |kernel| {
+            for rows in [&[][..], &[10., 0., -25., 0., 11.]] {
+                assert_eq!(
+                    routes.command(kernel, &mut source, Some(7), 3, rows, ""),
+                    Err(error("Replay is missing a track trajectory"))
+                );
+            }
             for (column, value) in [
                 (0, 9.),
                 (0, f64::NAN),

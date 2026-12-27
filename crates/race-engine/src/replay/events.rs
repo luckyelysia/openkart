@@ -963,7 +963,7 @@ impl Events {
         };
         let eligible = access.remote(peer.motion)?.eligible();
         let reset = peer.reset.is_none_or(|start| {
-            time - start > 2000. || (((time - start).max(0.) as u32) / 100) % 2 == 0
+            time - start > 2000. || (((time - start).max(0.) as u32) / 100).is_multiple_of(2)
         });
         Ok(
             (eligible || openkart_simulation::app_runtime::number_word(time.trunc()) % 200 >= 100)
@@ -1126,7 +1126,8 @@ impl Events {
                 let peer = self.peers.get(text);
                 let start = peer.and_then(|p| p.reset);
                 Ok(FleetReply::Flag(start.is_none_or(|start| {
-                    time - start > 2000. || (((time - start).max(0.) as u32) / 100) % 2 == 0
+                    time - start > 2000.
+                        || (((time - start).max(0.) as u32) / 100).is_multiple_of(2)
                 })))
             }
             13 => {
