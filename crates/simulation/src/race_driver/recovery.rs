@@ -117,6 +117,55 @@ impl Recovery {
 }
 
 #[test]
+fn recovery_buffers_input_from_the_hit_but_cannot_land_before_release() {
+    for (press, accepted) in [(999., false), (1000., true)] {
+        let mut recovery = Recovery::default();
+        recovery.start(1200., 0., 1000.);
+        recovery.forward(press);
+        assert!(!recovery.update(1199., true, 0., true));
+        assert_eq!(recovery.update(1200., true, 0., true), accepted);
+    }
+}
+
+#[test]
+fn recovery_deadline_includes_the_last_key_and_ground_sample_without_backdating() {
+    // All presses are inside the landing key window. Only the lifetime cuts it short.
+    for (landed, press, tick, accepted) in [
+        (false, 1850., 1850., true),
+        (false, 1850., 1851., false),
+        (true, 1850., 1851., true),
+        (true, 1851., 1851., false),
+    ] {
+        let mut recovery = Recovery::default();
+        recovery.start(1000., 850., 1000.);
+        assert!(!recovery.update(1800., landed, 0., false));
+        recovery.forward(press);
+        assert_eq!(
+            recovery.update(tick, true, 0., false),
+            accepted,
+            "landed={landed} press={press} tick={tick}"
+        );
+        assert!(!recovery.active());
+    }
+}
+
+#[test]
+fn map_recovery_consumes_an_unused_window_on_its_final_tick() {
+    for (grade, end) in [(0., 1500.), (1., 3500.), (2., 3500.)] {
+        let mut values = [0.; 512];
+        values[super::EXTENDED_RECOVERY] = grade;
+        values[super::kart_word::GROUNDED] = 1.;
+        let mut recovery = Recovery::default();
+        recovery.start(1000., 0., 1000.);
+        assert!(!recovery.update_map(1000., &values));
+        assert!(!recovery.update_map(end - 1., &values));
+        assert!(recovery.active());
+        assert!(!recovery.update_map(end, &values));
+        assert!(!recovery.active());
+    }
+}
+
+#[test]
 fn landing_accepts_both_key_boundaries_and_consumes_once() {
     for extension in [0., 2000.] {
         for (offset, accepted) in [

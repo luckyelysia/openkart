@@ -163,6 +163,33 @@ fn landing_boost_preserves_duration_and_vehicle_gates() {
 }
 
 #[test]
+fn only_the_missile_opens_a_base_vehicle_landing_window() {
+    use super::Item::{Rocket, WaterBomb, WaterFly};
+    use openkart_simulation::race_driver::{Recovery, EXTENDED_RECOVERY};
+
+    for (item, required) in [(WaterFly, 1), (Rocket, 0), (WaterBomb, 1)] {
+        let (life, grades) = landing_boost(item.hit_id(), Some(850)).unwrap();
+        assert_eq!(grades, RecoveryGrades::uniform(required), "{item:?}");
+        for (grade, extension) in [(0, 0.), (1, 2000.)] {
+            let mut values = [0.; 512];
+            values[EXTENDED_RECOVERY] = f64::from(grade);
+            for landing in [1850., 1851.] {
+                let mut recovery = Recovery::default();
+                if grades.accepts(&values) {
+                    recovery.start(1000., life.into(), 1000.);
+                }
+                recovery.forward(1800.);
+                assert_eq!(
+                    recovery.update(landing, true, extension, true),
+                    (item == Rocket || grade == 1) && landing == 1850.,
+                    "{item:?} grade={grade} landing={landing}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn full_hits_select_the_receivers_landing_window() {
     use openkart_simulation::race_driver::{EXTENDED_RECOVERY, HIT_RECOVERY_PROFILE};
     use HitRecoveryProfile::*;
