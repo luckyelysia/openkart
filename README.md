@@ -33,6 +33,8 @@ Re-run the same command to upgrade; set `OPENKART_VERSION` and
 choose a release and destination. Running a race still requires `--client` to
 point to an existing local `Data` directory.
 
+To build the latest `main` with Git and Cargo, use `curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh -s -- --from-source` or `.\install.ps1 -FromSource`.
+
 After installing the executable, save your local pack path, list the available
 assets, and select a track, kart, and character.
 

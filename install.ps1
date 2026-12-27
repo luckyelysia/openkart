@@ -1,7 +1,8 @@
 param(
     [string]$Version = $env:OPENKART_VERSION,
     [string]$InstallDir = $env:OPENKART_INSTALL_DIR,
-    [string]$BaseUrl = ''
+    [string]$BaseUrl = '',
+    [switch]$FromSource
 )
 
 $ErrorActionPreference = 'Stop'
@@ -74,49 +75,95 @@ function Get-LatestReleaseTag {
     return $location.Substring($prefix.Length)
 }
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if ([string]::IsNullOrWhiteSpace($Version)) {
-    $Version = Get-LatestReleaseTag
-}
-if ($Version -in '.', '..' -or $Version -cnotmatch '\A[A-Za-z0-9._-]+\z') {
-    Stop-Installer "invalid release tag: $Version"
+function Build-Source([string]$Directory) {
+    if ($Version -or $BaseUrl) {
+        Stop-Installer '-FromSource conflicts with -Version, OPENKART_VERSION and -BaseUrl.'
+    }
+    foreach ($tool in 'git', 'cargo') {
+        if (-not (Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue)) {
+            Stop-Installer "$tool is required for -FromSource."
+        }
+    }
+    $src = Join-Path $Directory 'src'
+    & git clone --depth 1 --branch main https://github.com/suspace-lab/openkart.git $src
+    if ($LASTEXITCODE -ne 0) {
+        Stop-Installer 'could not clone OpenKart main.'
+    }
+    Push-Location -LiteralPath $src
+    try {
+        & cargo build --release --locked -p openkart-cli --target x86_64-pc-windows-msvc --target-dir ..\target
+        if ($LASTEXITCODE -ne 0) {
+            Stop-Installer 'could not build OpenKart.'
+        }
+    }
+    finally {
+        Pop-Location
+    }
 }
 
-$archiveName = "openkart-$Version-x86_64-pc-windows-msvc.zip"
-if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
-    $BaseUrl = "https://github.com/suspace-lab/openkart/releases/download/$Version"
+function Get-ReleaseBinary {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $Version = Get-LatestReleaseTag
+    }
+    if ($Version -in '.', '..' -or $Version -cnotmatch '\A[A-Za-z0-9._-]+\z') {
+        Stop-Installer "invalid release tag: $Version"
+    }
+
+    $archiveName = "openkart-$Version-x86_64-pc-windows-msvc.zip"
+    if ([string]::IsNullOrWhiteSpace($BaseUrl)) {
+        $BaseUrl = "https://github.com/suspace-lab/openkart/releases/download/$Version"
+    }
+    $BaseUrl = $BaseUrl.TrimEnd('/')
+    $manifestPath = Join-Path ([IO.Path]::GetTempPath()) ("openkart-sums-" + [guid]::NewGuid().ToString('N') + '.txt')
+    $archivePath = Join-Path ([IO.Path]::GetTempPath()) ("openkart-" + [guid]::NewGuid().ToString('N') + '.zip')
+    try {
+        try {
+            Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $manifestPath -UseBasicParsing
+            Invoke-WebRequest -Uri "$BaseUrl/$archiveName" -OutFile $archivePath -UseBasicParsing
+        }
+        catch {
+            Stop-Installer "could not download release assets: $($_.Exception.Message)"
+        }
+
+        $manifest = [IO.File]::ReadAllText($manifestPath)
+        $escapedName = [regex]::Escape($archiveName)
+        $hashMatches = [regex]::Matches($manifest, "(?m)^([0-9A-Fa-f]{64})  $escapedName\r?$")
+        if ($hashMatches.Count -ne 1) {
+            Stop-Installer "SHA256SUMS.txt has no unique valid entry for $archiveName"
+        }
+        $expectedHash = $hashMatches[0].Groups[1].Value.ToLowerInvariant()
+        $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -ne $expectedHash) {
+            Stop-Installer "SHA-256 mismatch for $archiveName"
+        }
+
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir
+        $candidatePath = Join-Path $extractDir 'openkart.exe'
+        if (-not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
+            Stop-Installer 'the ZIP does not contain openkart.exe at its root.'
+        }
+        return $candidatePath
+    }
+    finally {
+        Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
+    }
 }
-$BaseUrl = $BaseUrl.TrimEnd('/')
-$manifestPath = Join-Path ([IO.Path]::GetTempPath()) ("openkart-sums-" + [guid]::NewGuid().ToString('N') + '.txt')
-$archivePath = Join-Path ([IO.Path]::GetTempPath()) ("openkart-" + [guid]::NewGuid().ToString('N') + '.zip')
+
 $extractDir = Join-Path ([IO.Path]::GetTempPath()) ("openkart-extract-" + [guid]::NewGuid().ToString('N'))
 $stagedPath = $null
 
 try {
-    try {
-        Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $manifestPath -UseBasicParsing
-        Invoke-WebRequest -Uri "$BaseUrl/$archiveName" -OutFile $archivePath -UseBasicParsing
+    if ($FromSource) {
+        Build-Source $extractDir
+        $candidatePath = Join-Path $extractDir 'target\x86_64-pc-windows-msvc\release\openkart.exe'
+        if (-not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
+            Stop-Installer 'build did not produce openkart.exe.'
+        }
     }
-    catch {
-        Stop-Installer "could not download release assets: $($_.Exception.Message)"
-    }
-
-    $manifest = [IO.File]::ReadAllText($manifestPath)
-    $escapedName = [regex]::Escape($archiveName)
-    $hashMatches = [regex]::Matches($manifest, "(?m)^([0-9A-Fa-f]{64})  $escapedName\r?$")
-    if ($hashMatches.Count -ne 1) {
-        Stop-Installer "SHA256SUMS.txt has no unique valid entry for $archiveName"
-    }
-    $expectedHash = $hashMatches[0].Groups[1].Value.ToLowerInvariant()
-    $actualHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($actualHash -ne $expectedHash) {
-        Stop-Installer "SHA-256 mismatch for $archiveName"
-    }
-
-    Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir
-    $candidatePath = Join-Path $extractDir 'openkart.exe'
-    if (-not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) {
-        Stop-Installer 'the ZIP does not contain openkart.exe at its root.'
+    else {
+        $candidatePath = Get-ReleaseBinary
     }
 
     try {
@@ -179,7 +226,5 @@ finally {
     if ($stagedPath -and (Test-Path -LiteralPath $stagedPath)) {
         Remove-Item -LiteralPath $stagedPath -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item -LiteralPath $manifestPath -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $archivePath -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $extractDir -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -3,11 +3,12 @@ set -eu
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--version <tag>] [--install-dir <dir>] [--base-url <url>] [--help]
+Usage: install.sh [--from-source | --version <tag>] [--install-dir <dir>] [--base-url <url>] [--help]
 
 Install the OpenKart CLI for macOS arm64/x64 or Linux x64.
 
 Options:
+  --from-source         Build main with Git and Cargo instead of downloading a release
   --version <tag>       Release tag (defaults to OPENKART_VERSION, then latest)
   --install-dir <dir>   Destination (defaults to OPENKART_INSTALL_DIR, then
                         ~/.local/bin)
@@ -32,9 +33,14 @@ if [ -z "$install_dir" ]; then
   install_dir="$HOME/.local/bin"
 fi
 base_url=
+from_source=false
 
 while [ "$#" -gt 0 ]; do
   case $1 in
+    --from-source)
+      from_source=true
+      shift
+      ;;
     --version)
       [ "$#" -ge 2 ] || fail 'missing value for --version'
       version=$2
@@ -61,7 +67,15 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$install_dir" ] || fail 'install directory cannot be empty'
-command -v curl >/dev/null 2>&1 || fail 'curl is required'
+if [ "$from_source" = true ]; then
+  if [ -n "$version" ] || [ -n "$base_url" ]; then
+    fail '--from-source conflicts with --version, OPENKART_VERSION and --base-url'
+  fi
+  command -v git >/dev/null 2>&1 || fail 'git is required for --from-source'
+  command -v cargo >/dev/null 2>&1 || fail 'cargo is required for --from-source'
+else
+  command -v curl >/dev/null 2>&1 || fail 'curl is required'
+fi
 
 os=$(uname -s) || fail 'could not detect operating system with uname -s'
 arch=$(uname -m) || fail 'could not detect CPU architecture with uname -m'
@@ -80,41 +94,6 @@ case "$os:$arch" in
     ;;
 esac
 
-if [ -z "$version" ]; then
-  if latest_json=$(curl -fsL --max-time 15 -H 'Accept: application/vnd.github+json' \
-    'https://api.github.com/repos/suspace-lab/openkart/releases/latest'); then
-    version=$(printf '%s\n' "$latest_json" | sed -n \
-      's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p')
-  fi
-  if [ -z "$version" ]; then
-    # The web redirect is independent of the anonymous API quota. Inspect
-    # the first hop only. With no stable release GitHub can point to /releases.
-    releases=https://github.com/suspace-lab/openkart/releases
-    hint='set OPENKART_VERSION or pass --version'
-    redirect=$(curl -sS --no-location --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' \
-      "$releases/latest") || fail "GitHub API and release page unavailable; $hint"
-    case $redirect in
-      301\ *|302\ *|303\ *|307\ *|308\ *) location=${redirect#* } ;;
-      *) fail "GitHub API returned no tag and releases/latest returned HTTP ${redirect%% *}; $hint" ;;
-    esac
-    case $location in
-      "$releases"/tag/?*) version=${location#"$releases"/tag/} ;;
-      "$releases"|"$releases"/) fail "no stable GitHub release found; $hint" ;;
-      *) fail "unexpected GitHub releases/latest redirect; $hint" ;;
-    esac
-  fi
-fi
-[ -n "$version" ] || fail 'release tag is empty; set OPENKART_VERSION or pass --version'
-case $version in
-  .|..|*[!A-Za-z0-9._-]*) fail "invalid release tag: $version" ;;
-esac
-
-archive="openkart-$version-$target.tar.gz"
-if [ -z "$base_url" ]; then
-  base_url="https://github.com/suspace-lab/openkart/releases/download/$version"
-fi
-base_url=${base_url%/}
-
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/openkart-install.XXXXXX") ||
   fail 'could not create a temporary directory'
 replacement=
@@ -127,42 +106,96 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
-manifest="$tmp_dir/SHA256SUMS.txt"
-archive_path="$tmp_dir/$archive"
-curl -fsSL "$base_url/SHA256SUMS.txt" -o "$manifest" ||
-  fail 'could not download SHA256SUMS.txt'
-curl -fsSL "$base_url/$archive" -o "$archive_path" ||
-  fail "could not download $archive"
+build_source() {
+  git clone --depth 1 --branch main https://github.com/suspace-lab/openkart.git "$tmp_dir/src" ||
+    fail 'could not clone OpenKart main'
+  (
+    cd "$tmp_dir/src" || exit 1
+    cargo build --release --locked -p openkart-cli --target "$target" --target-dir ../target
+  ) || fail 'could not build OpenKart'
+  candidate="$tmp_dir/target/$target/release/openkart"
+  [ -f "$candidate" ] || fail 'build did not produce openkart'
+}
 
-expected=$(awk -v name="$archive" 'NF == 2 && $2 == name { print $1 }' "$manifest" | tr 'A-F' 'a-f')
-case $expected in
-  ''|*[!0-9A-Fa-f]*) fail "SHA256SUMS.txt has no valid entry for $archive" ;;
-esac
-[ "${#expected}" -eq 64 ] || fail "SHA256SUMS.txt has no valid entry for $archive"
+download_release() {
+  if [ -z "$version" ]; then
+    if latest_json=$(curl -fsL --max-time 15 -H 'Accept: application/vnd.github+json' \
+      'https://api.github.com/repos/suspace-lab/openkart/releases/latest'); then
+      version=$(printf '%s\n' "$latest_json" | sed -n \
+        's/^[[:space:]]*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | sed -n '1p')
+    fi
+    if [ -z "$version" ]; then
+      # The web redirect is independent of the anonymous API quota. Inspect
+      # the first hop only. With no stable release GitHub can point to /releases.
+      releases=https://github.com/suspace-lab/openkart/releases
+      hint='set OPENKART_VERSION or pass --version'
+      redirect=$(curl -sS --no-location --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' \
+        "$releases/latest") || fail "GitHub API and release page unavailable; $hint"
+      case $redirect in
+        301\ *|302\ *|303\ *|307\ *|308\ *) location=${redirect#* } ;;
+        *) fail "GitHub API returned no tag and releases/latest returned HTTP ${redirect%% *}; $hint" ;;
+      esac
+      case $location in
+        "$releases"/tag/?*) version=${location#"$releases"/tag/} ;;
+        "$releases"|"$releases"/) fail "no stable GitHub release found; $hint" ;;
+        *) fail "unexpected GitHub releases/latest redirect; $hint" ;;
+      esac
+    fi
+  fi
+  [ -n "$version" ] || fail 'release tag is empty; set OPENKART_VERSION or pass --version'
+  case $version in
+    .|..|*[!A-Za-z0-9._-]*) fail "invalid release tag: $version" ;;
+  esac
 
-if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$archive_path" | awk '{ print $1 }')
-elif command -v shasum >/dev/null 2>&1; then
-  actual=$(shasum -a 256 "$archive_path" | awk '{ print $1 }')
+  archive="openkart-$version-$target.tar.gz"
+  if [ -z "$base_url" ]; then
+    base_url="https://github.com/suspace-lab/openkart/releases/download/$version"
+  fi
+  base_url=${base_url%/}
+
+  manifest="$tmp_dir/SHA256SUMS.txt"
+  archive_path="$tmp_dir/$archive"
+  curl -fsSL "$base_url/SHA256SUMS.txt" -o "$manifest" ||
+    fail 'could not download SHA256SUMS.txt'
+  curl -fsSL "$base_url/$archive" -o "$archive_path" ||
+    fail "could not download $archive"
+
+  expected=$(awk -v name="$archive" 'NF == 2 && $2 == name { print $1 }' "$manifest" | tr 'A-F' 'a-f')
+  case $expected in
+    ''|*[!0-9A-Fa-f]*) fail "SHA256SUMS.txt has no valid entry for $archive" ;;
+  esac
+  [ "${#expected}" -eq 64 ] || fail "SHA256SUMS.txt has no valid entry for $archive"
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum "$archive_path" | awk '{ print $1 }')
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 "$archive_path" | awk '{ print $1 }')
+  else
+    fail 'sha256sum or shasum -a 256 is required to verify the download'
+  fi
+  [ "$actual" = "$expected" ] || fail "SHA-256 mismatch for $archive"
+
+  extract_dir="$tmp_dir/extracted"
+  mkdir "$extract_dir"
+  archive_root="openkart-$version-$target"
+  tar -xzf "$archive_path" -C "$extract_dir" "$archive_root/openkart" ||
+    fail "could not extract $archive_root/openkart from $archive"
+  candidate="$extract_dir/$archive_root/openkart"
+  [ -f "$candidate" ] || fail "archive does not contain $archive_root/openkart"
+}
+
+if [ "$from_source" = true ]; then
+  build_source </dev/null
 else
-  fail 'sha256sum or shasum -a 256 is required to verify the download'
+  download_release
 fi
-[ "$actual" = "$expected" ] || fail "SHA-256 mismatch for $archive"
-
-extract_dir="$tmp_dir/extracted"
-mkdir "$extract_dir"
-archive_root="openkart-$version-$target"
-tar -xzf "$archive_path" -C "$extract_dir" "$archive_root/openkart" ||
-  fail "could not extract $archive_root/openkart from $archive"
-candidate="$extract_dir/$archive_root/openkart"
-[ -f "$candidate" ] || fail "archive does not contain $archive_root/openkart"
 
 mkdir -p "$install_dir" || fail "could not create install directory: $install_dir"
 target_path="$install_dir/openkart"
 [ ! -d "$target_path" ] || fail "install target is a directory: $target_path"
 replacement=$(mktemp "$install_dir/.openkart.XXXXXX") ||
   fail "could not stage the executable in $install_dir"
-cp "$candidate" "$replacement" || fail 'could not stage the downloaded executable'
+cp "$candidate" "$replacement" || fail 'could not stage the executable'
 chmod 0755 "$replacement" || fail 'could not mark the executable as runnable'
 mv -f "$replacement" "$target_path" || fail "could not replace $target_path"
 replacement=

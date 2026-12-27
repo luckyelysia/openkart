@@ -27,6 +27,8 @@ irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | ie
 `install.ps1` 中使用 `-Version <tag>`、`-InstallDir <dir>` 来指定版本和目录。
 运行比赛时仍需用 `--client` 指向已有的本地 `Data` 目录。
 
+装好 Git 和 Cargo 后，可用 `curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh -s -- --from-source` 或 `.\install.ps1 -FromSource` 编译安装最新的 `main`。
+
 安装可执行文件后，先保存本地资源包路径，再列出可用资源并选择赛道、卡丁车和角色。
 
 ```sh

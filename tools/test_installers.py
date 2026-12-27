@@ -1,4 +1,4 @@
-"""Exercise the native installer against loopback GitHub responses."""
+"""Exercise the native installer with local fixtures."""
 
 import os
 import subprocess
@@ -30,6 +30,88 @@ class GitHub(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+class SourceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.dest = self.root / "install dir"
+        self.dest.mkdir()
+        self.target = self.dest / ("openkart.exe" if WINDOWS else "openkart")
+        self.target.write_bytes(b"original")
+        self.env = dict(os.environ, HOME=temp.name, TMPDIR=temp.name, TEMP=temp.name, TMP=temp.name,
+                        OPENKART_VERSION="", OPENKART_INSTALL_DIR=str(self.dest),
+                        PATH=temp.name + os.pathsep + os.environ["PATH"])
+
+    def run_source(self, *args):
+        if WINDOWS:
+            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                       "-File", str(ROOT / "install.ps1"), "-FromSource"]
+            source = None
+        else:
+            command = ["/bin/sh", "-s", "--", "--from-source"]
+            source = (ROOT / "install.sh").read_bytes()
+        result = subprocess.run(command + list(args), input=source, env=self.env,
+                                cwd=self.root, capture_output=True, timeout=40)
+        self.assertFalse(list(self.root.glob("openkart-*/")))
+        return result
+
+    def check_error(self, message, *args):
+        result = self.run_source(*args)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, b" ".join(result.stderr.split()))
+        self.assertEqual(self.target.read_bytes(), b"original")
+
+    def test_release_options_conflict(self):
+        self.check_error(b"conflicts", "-Version" if WINDOWS else "--version", "v1")
+        self.check_error(b"conflicts", "-BaseUrl" if WINDOWS else "--base-url", "mirror")
+        self.env["OPENKART_VERSION"] = "v1"
+        self.check_error(b"conflicts")
+
+    @unittest.skipIf(WINDOWS, "POSIX command lookup")
+    def test_missing_tools(self):
+        self.env["PATH"] = str(self.root)
+        self.check_error(b"git is required")
+        (self.root / "git").symlink_to("/bin/sh")
+        self.check_error(b"cargo is required")
+
+    def test_local_clone(self):
+        repo = self.root / "repo"
+
+        def git(*args):
+            subprocess.run(["git", "-C", str(repo), *args], env=self.env, check=True)
+
+        repo.mkdir()
+        git("init", "-q", "-b", "main")
+        git("-c", "user.name=test", "-c", "user.email=test@example.org",
+            "commit", "-q", "--allow-empty", "-m", "test")
+        self.env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{repo.as_uri()}.insteadOf",
+                        GIT_CONFIG_VALUE_0="https://github.com/suspace-lab/openkart.git",
+                        GIT_ALLOW_PROTOCOL="file")
+        if WINDOWS:
+            # Stop before the installer can update the user PATH.
+            (self.root / "cargo.cmd").write_text("@exit /b 1\n")
+        else:
+            cargo = self.root / "cargo"
+            cargo.write_text("""#!/bin/sh
+set -eu
+[ -f .git/shallow ]
+[ "$*" = "build --release --locked -p openkart-cli --target $7 --target-dir ../target" ]
+mkdir -p "../target/$7/release"
+printf '%s\\n' '#!/bin/sh' 'echo "mock $1"' > "../target/$7/release/openkart"
+exit "$BUILD_STATUS"
+""")
+            cargo.chmod(0o755)
+        self.env["BUILD_STATUS"] = "1"
+        self.check_error(b"could not build OpenKart")
+        if not WINDOWS:
+            self.env["BUILD_STATUS"] = "0"
+            result = self.run_source("--install-dir", str(self.dest))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"Installed mock --version", result.stdout)
+            self.assertEqual(self.target.stat().st_mode & 0o777, 0o755)
 
 
 class InstallerTests(unittest.TestCase):
