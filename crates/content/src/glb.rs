@@ -94,15 +94,6 @@ impl<'a> Model<'a> {
             (5126, "VEC2") => (4, 2),
             _ => return Err(bad()),
         };
-        for key in ["min", "max"] {
-            if let Some(bound) = a.get(key) {
-                let values = array(bound)?;
-                require(values.len() == components)?;
-                for value in values {
-                    require((value.as_f64().ok_or_else(bad)? as f32).is_finite())?;
-                }
-            }
-        }
         let (start, view) =
             self.view(num(&a["bufferView"])?, if indices { 34963 } else { 34962 })?;
         let off = opt(a, "byteOffset", 0)?;
@@ -174,6 +165,33 @@ impl<'a> Model<'a> {
 }
 fn float(b: &[u8]) -> f32 {
     f32::from_le_bytes(b[..4].try_into().unwrap())
+}
+fn check_vectors<const N: usize>(a: &Value, data: &[u8], positions: bool) -> Result<()> {
+    if !positions && a.get("min").is_none() && a.get("max").is_none() {
+        return require(data.as_chunks::<4>().0.iter().all(|b| float(b).is_finite()));
+    }
+    let mut lo = [f32::INFINITY; N];
+    let mut hi = [f32::NEG_INFINITY; N];
+    for row in data.chunks_exact(N * 4) {
+        for axis in 0..N {
+            let x = float(&row[axis * 4..]);
+            require(x.is_finite() && (!positions || x.abs() <= 8192.))?;
+            lo[axis] = lo[axis].min(x);
+            hi[axis] = hi[axis].max(x);
+        }
+    }
+    for (key, actual) in [("min", lo), ("max", hi)] {
+        if let Some(bound) = a.get(key) {
+            let values = array(bound)?;
+            require(values.len() == N)?;
+            for (value, want) in values.iter().zip(actual) {
+                require(value.as_f64().ok_or_else(bad)? as f32 == want)?;
+            }
+        } else {
+            require(!positions)?;
+        }
+    }
+    Ok(())
 }
 fn position(bytes: &[u8], i: usize) -> [f32; 3] {
     std::array::from_fn(|j| float(&bytes[12 * i + j * 4..]))
@@ -295,7 +313,8 @@ fn parse(
             let pid = num(&attrs["POSITION"])?;
             let (pos, _) = m.accessor(pid, "VEC3", vmax - vertices)?;
             let count = pos.len() / 12;
-            let (idx, width) = m.accessor(num(&p["indices"])?, "SCALAR", imax - indices)?;
+            let iid = num(&p["indices"])?;
+            let (idx, width) = m.accessor(iid, "SCALAR", imax - indices)?;
             let ni = idx.len() / width;
             require(ni % 3 == 0)?;
             indices += ni;
@@ -305,37 +324,22 @@ fn parse(
                 ni.max(count)
             };
             check(vertices <= vmax, LIMIT, "Vertex budget exceeded")?;
-            for axis in 0..3 {
-                let mut lo = f32::INFINITY;
-                let mut hi = f32::NEG_INFINITY;
-                for b in pos.as_chunks::<12>().0 {
-                    let x = float(&b[4 * axis..]);
-                    require(x.is_finite() && x.abs() <= 8192.)?;
-                    lo = lo.min(x);
-                    hi = hi.max(x);
-                }
-                for (k, want) in [("min", lo), ("max", hi)] {
-                    let bounds = array(&root["accessors"][pid][k])?;
-                    require(
-                        bounds.len() == 3 && bounds[axis].as_f64().ok_or_else(bad)? as f32 == want,
-                    )?;
-                }
-            }
+            check_vectors::<3>(&root["accessors"][pid], pos, true)?;
             let (mut normals, mut texcoords) = (None, None);
             for (k, ty) in [("NORMAL", "VEC3"), ("TEXCOORD_0", "VEC2")] {
                 if let Some(a) = attrs.get(k) {
-                    let (data, size) = m.accessor(num(a)?, ty, vmax)?;
-                    require(
-                        data.len() / size == count
-                            && data.as_chunks::<4>().0.iter().all(|b| float(b).is_finite()),
-                    )?;
+                    let id = num(a)?;
+                    let (data, size) = m.accessor(id, ty, vmax)?;
+                    require(data.len() / size == count)?;
                     if k == "NORMAL" {
+                        check_vectors::<3>(&root["accessors"][id], data, false)?;
                         require((0..count).all(|i| {
                             let n = length(position(data, i));
                             n.is_finite() && n > 0.
                         }))?;
                         normals = Some(data);
                     } else {
+                        check_vectors::<2>(&root["accessors"][id], data, false)?;
                         texcoords = Some(data);
                     }
                 }
@@ -371,6 +375,7 @@ fn parse(
                     }
                 }
             }
+            let (mut min_index, mut max_index) = (usize::MAX, 0);
             for tri in idx.chunks_exact(3 * width) {
                 let mut t = [[0.; 3]; 3];
                 for (dst, b) in t.iter_mut().zip(tri.chunks_exact(width)) {
@@ -380,6 +385,8 @@ fn parse(
                         word(b)?
                     };
                     require(i < count)?;
+                    min_index = min_index.min(i);
+                    max_index = max_index.max(i);
                     *dst = position(pos, i);
                     if output.is_some() {
                         if normals.is_some() {
@@ -414,6 +421,13 @@ fn parse(
                     } else {
                         walls.push(t)
                     }
+                }
+            }
+            for (key, actual) in [("min", min_index), ("max", max_index)] {
+                if let Some(bound) = root["accessors"][iid].get(key) {
+                    let values = array(bound)?;
+                    // Equality with a decoded u16/u32 enforces the component range.
+                    require(values.len() == 1 && num(&values[0])? == actual)?;
                 }
             }
             if output.is_some() {

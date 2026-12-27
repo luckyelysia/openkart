@@ -858,6 +858,88 @@ fn as10_non_position_bounds_are_optional() {
 }
 
 #[test]
+fn at03_u16_bounds_match_the_index_slice() {
+    let t = Tree::new();
+    mutate_model(&t, |v, _| {
+        let a = &mut v["accessors"][1];
+        a["byteOffset"] = json!(12);
+        a["count"] = json!(6);
+        a["min"] = json!([4]);
+        a["max"] = json!([7]);
+    });
+    t.validate().unwrap();
+    for (min, max) in [
+        (-1., 7.),
+        (4., 65536.),
+        (4.5, 7.),
+        (0., 7.),
+        (4., 23.),
+        (7., 4.),
+    ] {
+        mutate_model(&t, |v, _| {
+            v["accessors"][1]["min"] = json!([min]);
+            v["accessors"][1]["max"] = json!([max]);
+        });
+        t.fails("invalid_glb");
+    }
+}
+
+#[test]
+fn at03_u32_bounds_require_exact_integers() {
+    let t = Tree::new();
+    mutate_model(&t, |v, bin| {
+        v["bufferViews"][1] = json!({"buffer":0,"byteOffset":bin.len(),"byteLength":12});
+        bin.extend([2u32, 0, 1].into_iter().flat_map(u32::to_le_bytes));
+        v["buffers"][0]["byteLength"] = json!(bin.len());
+        let a = &mut v["accessors"][1];
+        a["componentType"] = json!(5125);
+        a["count"] = json!(3);
+        a["max"] = json!([2.0]);
+    });
+    t.validate().unwrap();
+    for max in [2.00000001, 3., 4294967296.] {
+        mutate_model(&t, |v, _| v["accessors"][1]["max"] = json!([max]));
+        t.fails("invalid_glb");
+    }
+}
+
+#[test]
+fn at03_normal_bounds_precede_normalization() {
+    let t = textured_model();
+    t.validate().unwrap();
+    mutate_model(&t, |v, _| v["accessors"][3]["min"] = json!([0, 2, 0]));
+    let rider = scene(&t.discover().unwrap()).unwrap().character;
+    assert_eq!(rider.nodes[0].primitives[0].normals[0], [0., 1., 0.]);
+    mutate_model(&t, |v, _| v["accessors"][3]["min"] = json!([0, 1, 0]));
+    t.fails("invalid_glb");
+}
+
+#[test]
+fn at03_uv_bounds_include_unused_vertices() {
+    let t = textured_model();
+    mutate_model(&t, |v, bin| {
+        v["accessors"][1]["count"] = json!(3);
+        let start = v["bufferViews"][2]["byteOffset"].as_u64().unwrap() as usize;
+        bin[start + 24..start + 28].copy_from_slice(&0.9f32.to_le_bytes());
+        v["accessors"][2]["max"] = json!([0.9, 0.75]);
+    });
+    t.validate().unwrap();
+    mutate_model(&t, |v, _| v["accessors"][2]["max"] = json!([0.25, 0.75]));
+    t.fails("invalid_glb");
+}
+
+#[test]
+fn at03_position_still_requires_both_bounds() {
+    for key in ["min", "max"] {
+        let t = Tree::new();
+        mutate_model(&t, |v, _| {
+            v["accessors"][0].as_object_mut().unwrap().remove(key);
+        });
+        t.fails("invalid_glb");
+    }
+}
+
+#[test]
 fn embedded_texture_and_indexed_attributes() {
     let t = textured_model();
     let rider = scene(&t.discover().unwrap()).unwrap().character;
