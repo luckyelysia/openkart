@@ -1,6 +1,9 @@
 //! Scenario racer body overlap and pair response.
 use super::*;
 
+// Preserve the historical f32 cap used by P3563 multiplayer collisions.
+const P3563_SPIN_LIMIT: f32 = f32::from_bits(0x3fc9_0fd8);
+
 pub struct PairBody {
     pub position: V,
     pub matrix: [f64; 9],
@@ -119,7 +122,7 @@ fn solve(
         Policy::Multiplayer => {
             // Limit the vector length before balance and FPS scaling.
             let angular = spin.scale(f(0.05));
-            let limit = f(1.570796);
+            let limit = f64::from(P3563_SPIN_LIMIT);
             if angular.length() > limit {
                 angular.unit_copy().scale(limit)
             } else {
@@ -159,6 +162,7 @@ mod tests {
 
     const IDENTITY: [f64; 9] = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
     const QUARTER_TURN: [f64; 9] = [0., -1., 0., 1., 0., 0., 0., 0., 1.];
+    const EXPECTED_SPIN_LIMIT: f64 = 1.570796012878418_f64;
 
     fn body(half: [f64; 2]) -> PairBody {
         PairBody {
@@ -243,9 +247,9 @@ mod tests {
         let normal = story_response(&a, &b, false).unwrap().1;
         let ex = story_response(&a, &b, true).unwrap().1;
         let multi = p3563_pair_response(&a, &b, [1.; 2], [1.; 2]).unwrap().1;
-        assert!(ex.length() > f(1.570796));
+        assert!(ex.length() > EXPECTED_SPIN_LIMIT);
         assert!((ex.y / normal.y - 2.5).abs() < 1e-5);
-        assert!(multi.length() <= f(1.570796));
+        assert!(multi.length() <= EXPECTED_SPIN_LIMIT);
         assert!(ex.y * multi.y < 0.);
     }
 
@@ -259,7 +263,7 @@ mod tests {
         for (mass, side, linear, spin) in [
             (100., 0., -0.7, 0.),
             (100., 16., -0.7, -0.8853311538696289),
-            (100., 240., -0.7, -1.570796),
+            (100., 240., -0.7, -EXPECTED_SPIN_LIMIT),
             (150., 16., -0.84, -1.0765372514724731),
         ] {
             b.mass = mass;
@@ -269,15 +273,17 @@ mod tests {
                 let (dv, dw, strength) = p3563_pair_response(&a, &b, half, [1.; 2]).unwrap();
                 assert_eq!(dv, V::new(f(linear), 0., 0.));
                 assert_eq!(dw, V::new(0., 0., f(spin)));
+                if side == 240. {
+                    assert_eq!((dw.z as f32).to_bits(), 0xbfc9_0fd8);
+                }
                 assert_eq!(strength, -f(linear));
             }
         }
         // R * I^-1 * R changes the sign for a rotated body.
         a.velocity = V::new(1., 0., 16.);
         a.matrix = QUARTER_TURN;
-        assert_eq!(
-            p3563_pair_response(&a, &b, half, [1.; 2]).unwrap().1,
-            V::new(0., -f(1.570796), 0.)
-        );
+        let dw = p3563_pair_response(&a, &b, half, [1.; 2]).unwrap().1;
+        assert_eq!(dw, V::new(0., -EXPECTED_SPIN_LIMIT, 0.));
+        assert_eq!((dw.y as f32).to_bits(), 0xbfc9_0fd8);
     }
 }
