@@ -79,6 +79,74 @@ fn rocket_balloon_replaces_countdown_and_emp() -> Result<(), String> {
 }
 
 #[test]
+fn at09_balloon_cooldown_sums_wide_before_rounding() -> Result<(), String> {
+    let mut rules = test_rules(Item::CokeRocket);
+    for (lives, pop, ready) in [
+        ([u32::MAX, 1], 268_435_456, 268_435_456),
+        ([1, 1], 1, 1),
+        ([1000, 1000], 63, 125),
+    ] {
+        rules.balloon_lives = lives;
+        let (mut game, cars) = launch_coke_rocket(&rules, Some((100, 1)))?;
+        let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Balloon(0, true), Action::Impact(0)]
+        ));
+        assert_eq!(game.cars[0].pop_until, 94 + pop);
+        assert_eq!(game.cars[0].balloon_ready, 94 + ready);
+    }
+    Ok(())
+}
+
+#[test]
+fn at09_missed_roll_only_pops_with_effect_one() -> Result<(), String> {
+    let mut rules = test_rules(Item::CokeRocket);
+    rules.balloon_lives = [u32::MAX, 1];
+    for balloon in [None, Some((1, 0)), Some((1, 1))] {
+        let (mut game, cars) = launch_coke_rocket(&rules, balloon)?;
+        let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        let popped = balloon == Some((1, 1));
+        assert_eq!(game.casts[0].phase, "hit");
+        assert_eq!(
+            matches!(actions.first(), Some(Action::Balloon(0, false))),
+            popped
+        );
+        let deadline = if popped { 94 + 268_435_456 } else { 0 };
+        assert_eq!(game.cars[0].pop_until, deadline);
+        assert_eq!(game.cars[0].balloon_ready, deadline);
+    }
+    Ok(())
+}
+
+#[test]
+fn at09_balloon_deadline_overflow_rolls_back_the_tick() -> Result<(), String> {
+    let rules = test_rules(Item::CokeRocket);
+    let (mut game, cars) = launch_coke_rocket(&rules, Some((100, 1)))?;
+    let before = game.clone();
+    for step in [u64::MAX - 124, u64::MAX - 62] {
+        let result = game.tick(&rules, &cars, 1504, step, 0, fixed_destination);
+        assert!(matches!(result, Err("Item phase deadline overflow")));
+        assert_eq!(game, before);
+    }
+    Ok(())
+}
+
+fn launch_coke_rocket(
+    rules: &ItemRules,
+    balloon: Option<(u32, u32)>,
+) -> Result<(ItemState, [Racer; 3]), String> {
+    let mut game = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    cars[0].balloon = balloon;
+    game.cars[1].slot = Some(Item::CokeRocket);
+    cars[1].pressed = true;
+    game.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    Ok((game, cars))
+}
+
+#[test]
 fn lockdown_launcher_feedback_precedes_defenses_and_latches_on_entry() -> Result<(), String> {
     for item in [Item::LockdownRocket, Item::BlockRocket] {
         for teams in [false, true] {

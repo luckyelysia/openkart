@@ -30,8 +30,16 @@ impl ItemState {
             if let Some((prob, effect)) = balloon {
                 let reduced = gear < prob;
                 if reduced || effect == 1 {
-                    self.cars[j].pop_until = self.step + steps(bank.balloon_lives[0]);
-                    self.cars[j].balloon_ready = self.step + steps(bank.balloon_lives.iter().sum());
+                    let [pop_ms, cooldown_ms] = bank.balloon_lives.map(u64::from);
+                    let deadline = |ms: u64| self.step.checked_add(ms.div_ceil(u64::from(TICK_MS)));
+                    let (Some(pop_until), Some(balloon_ready)) =
+                        (deadline(pop_ms), deadline(pop_ms + cooldown_ms))
+                    else {
+                        self.history.deadline_overflow = true;
+                        return;
+                    };
+                    self.cars[j].pop_until = pop_until;
+                    self.cars[j].balloon_ready = balloon_ready;
                     actions.push(Action::Balloon(j, reduced));
                 }
                 if reduced {
