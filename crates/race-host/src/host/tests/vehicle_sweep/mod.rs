@@ -1,4 +1,5 @@
 mod assembly;
+mod kart_xml;
 
 use super::{
     inventory::{Inventory, Item},

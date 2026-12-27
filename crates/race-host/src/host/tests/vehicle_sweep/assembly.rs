@@ -4,7 +4,7 @@ use crate::{
     assets::{table_attr, Client},
     host::{
         audio::{vehicle_audio_snapshot, verify_vehicle_audio},
-        bootstrap::{equipment_configuration, parse_xml_bytes, vehicle_tachometer},
+        bootstrap::{equipment_configuration, vehicle_tachometer},
         textures::{
             compose_layered_actor, decode_image, load_common_plate, load_fixed_plate,
             scene_texture_candidates,
@@ -186,17 +186,14 @@ pub(super) fn scan(
     cache: &mut PackCache,
     report: &mut Vehicle,
 ) -> Result<(), String> {
-    let parameter = client.find_parameter(&rig.root)?;
-    let definition = parameter
-        .as_ref()
-        .map(|(path, bytes)| parse_xml_bytes(path, bytes))
-        .transpose()?;
+    let parameter = client.kart_parameter_document(&rig.root)?;
+    let definition = parameter.as_ref().map(|(_, document)| document);
     let empty = Value::Null;
-    let body = definition.as_ref().and_then(find_body).unwrap_or(&empty);
+    let body = definition.and_then(find_body).unwrap_or(&empty);
     if let Some((path, _)) = &parameter {
         report.opened.insert(path.clone());
     }
-    if let Some(definition) = &definition {
+    if let Some(definition) = definition {
         inventory_fields(report, definition);
     }
     let (words, _, visual, grade, rear, options, _) = equipment_configuration(
@@ -550,7 +547,7 @@ pub(super) fn scan(
             report.issue("lamp-unbound", key, name);
         }
     }
-    scan_short_trails(definition.as_ref(), &visual, &nodes, &driving, report);
+    scan_short_trails(definition, &visual, &nodes, &driving, report);
     for (name, id) in &nodes {
         if name.is_empty() || declared_nodes.contains(id) {
             continue;
@@ -842,10 +839,10 @@ fn original_pack_vehicle_short_trail_scan_requires_the_short_trail_binding() -> 
     };
     let mut client = Client::open(std::path::Path::new(&path))?;
     let rig = super::super::read_rig(&mut client, 1636, "whiteKnightXUN")?;
-    let (path, bytes) = client
-        .find_parameter(&rig.root)?
+    let (_, document) = client
+        .kart_parameter_document(&rig.root)?
         .ok_or("missing BodyParam")?;
-    let definition = Some(parse_xml_bytes(&path, &bytes)?);
+    let definition = Some(document);
     let mut parameters = crate::host::bootstrap::load_kart_parameter_tree(&mut client, &rig.root)?;
     let metadata = actor_attachments(&rig.graph)?;
     let nodes: BTreeMap<_, _> = metadata.nodes_by_name().collect();

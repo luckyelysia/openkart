@@ -1639,11 +1639,39 @@ impl<'a> Client<'a> {
         self.with_shared_kart(id, |client, candidates| client.find_first(candidates))
     }
 
-    pub(crate) fn shared_model_folder(&mut self, logical: &str) -> Result<Option<String>, String> {
-        let Some((path, bytes)) = self.find_parameter(logical)? else {
+    /// Keep the logical kart's winning member for both model selection and
+    /// configuration. Only the declared CN vehicle overlay has single-byte XML.
+    pub(crate) fn kart_parameter_document(
+        &mut self,
+        root: &str,
+    ) -> Result<Option<(String, Value)>, String> {
+        let Some((path, bytes)) = self.find_parameter(root)? else {
             return Ok(None);
         };
-        let document = crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?;
+        let document = if self.is_p2626() && self.region() == "cn" && bytes.starts_with(b"<") {
+            // Exact lookup rejects duplicate declared owners, even identical
+            // copies. A supplemental namesake cannot authorize this encoding.
+            let file = self
+                .find_exact(&path)?
+                .ok_or_else(|| format!("{path}: missing parameter owner"))?;
+            if !file.authoritative
+                || file.source_kind != "rho"
+                || file.source_name != "character_dao.rho.gz"
+                || file.bytes != bytes
+            {
+                return Err(format!("{path}: unexpected kart parameter owner"));
+            }
+            parse_single_byte_kart(&path, &bytes).map_err(|e| format!("{path}: {e}"))?
+        } else {
+            crate::host::bootstrap::parse_xml_bytes(&path, &bytes)?
+        };
+        Ok(Some((path, document)))
+    }
+
+    pub(crate) fn shared_model_folder(&mut self, logical: &str) -> Result<Option<String>, String> {
+        let Some((_, document)) = self.kart_parameter_document(logical)? else {
+            return Ok(None);
+        };
         let body = if document["name"].as_str() == Some("BodyParam") {
             Some(&document)
         } else {
@@ -1980,6 +2008,35 @@ fn asset_candidates(kind: AssetKind, id: &str, region: &str) -> Vec<String> {
         }
     }
     out
+}
+
+fn parse_single_byte_kart(path: &str, bytes: &[u8]) -> Result<Value, String> {
+    // Bind the exception to the original members, including their declaration.
+    // Even a printable edit may change a driving parameter or redirect a model.
+    let expected = match path.to_ascii_lowercase().as_str() {
+        "kart_/porschetaycan4s/param@cn.xml" => {
+            "42d61b7169fe19e71758004b6f5ecb486ed1e68990b28c4c6b1eb30155685d56"
+        }
+        "kart_/ventusx/param@cn.xml" => {
+            "093b850a11005f66eb37bc77916c052d507854d95edb886b499a576f6f52c169"
+        }
+        "kart_/cottonv1/param@cn.xml" => {
+            "23c2f1c31af2edad007685c5bedc29c6d64897164f8b894e501b0a2c9c00fed9"
+        }
+        "kart_/cottonv1_be/param@cn.xml" => {
+            "a4e4dd7b36fc8f75c48c75cc3f336b3c627ec61a833a2fd2dd690141492829b7"
+        }
+        _ => return Err("unexpected single-byte kart parameter path".into()),
+    };
+    if !bytes.starts_with(b"<?xml version='1.0' encoding='UTF-16'?>")
+        || !bytes
+            .iter()
+            .all(|&b| matches!(b, b' '..=b'~' | b'\t' | b'\r' | b'\n'))
+        || format!("{:x}", Sha256::digest(bytes)) != expected
+    {
+        return Err("invalid single-byte kart parameters".into());
+    }
+    text_archive_xml(bytes)
 }
 
 fn parameter_candidates(root: &str) -> Vec<String> {
@@ -2529,6 +2586,66 @@ mod tests {
             .modern_layout()
             .unwrap_err()
             .contains("mixes classic and modern"));
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA"]
+    fn p2626_single_byte_kart_requires_an_intact_unique_declared_member() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
+        let mut client = Client::open(Path::new(&data))?;
+        let root = "kart_/cottonV1";
+        let (path, bytes) = client.find_parameter(root)?.unwrap();
+        assert!(crate::host::bootstrap::parse_xml_bytes(&path, &bytes).is_err());
+        let original = parse_single_byte_kart(&path, &bytes)?;
+        assert_eq!(client.kart_parameter_document(root)?.unwrap().1, original);
+        assert_eq!(table_attr(&original, "TachometerName"), Some("dual_v1"));
+        let (other, _) = client.find_in_rho5_with_provenance(&path)?.unwrap();
+        let alternate = crate::host::bootstrap::parse_xml_bytes(&path, &other)?;
+        assert_ne!(table_attr(&alternate, "TachometerName"), Some("dual_v1"));
+        assert!(parse_single_byte_kart(&path, &other).is_err());
+        assert!(parse_single_byte_kart("kart_/cottonV1_BE/param@cn.xml", &bytes).is_err());
+        assert!(parse_single_byte_kart("kart_/cottonV1/param.xml", &bytes).is_err());
+        assert!(parse_single_byte_kart(&path, &bytes[..bytes.len() - 1]).is_err());
+        for (needle, replacement) in [
+            ("UTF-16", "UTF-8"),
+            ("1.0", "1.1"),
+            ("154", "155"),
+            ("154", "1\0 54"),
+            ("154", "1\u{7f}54"),
+            ("154", "1é54"),
+            ("154", "1\u{b}54"),
+        ] {
+            let altered = std::str::from_utf8(&bytes)
+                .unwrap()
+                .replacen(needle, replacement, 1);
+            assert!(parse_single_byte_kart(&path, altered.as_bytes()).is_err());
+        }
+
+        let (utf_path, utf_bytes) = client.find_parameter("kart_/baramX")?.unwrap();
+        assert!(utf_bytes.starts_with(&[255, 254]));
+        assert_eq!(
+            client.kart_parameter_document("kart_/baramX")?.unwrap().1,
+            crate::host::bootstrap::parse_xml_bytes(&utf_path, &utf_bytes)?
+        );
+        client.region_override = Region::Kr;
+        assert!(client.kart_parameter_document(root).is_err());
+        client.region_override = Region::Cn;
+        let mut mounts = client.mounts()?.to_vec();
+        let owner = mounts
+            .iter()
+            .find(|m| {
+                m.file_name == "character_dao.rho.gz"
+                    && mount_relative(&m.mount_path, &path).is_some()
+            })
+            .unwrap()
+            .clone();
+        mounts.push(owner);
+        client.declared_mounts = Ok(Arc::new(MountIndex::new(mounts.into())));
+        assert!(client
+            .kart_parameter_document(root)
+            .unwrap_err()
+            .contains("multiple exact pack owners"));
+        Ok(())
     }
 
     #[test]

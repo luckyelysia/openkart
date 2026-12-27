@@ -1017,7 +1017,7 @@ pub(super) fn load_kart_parameter_tree(
     client: &mut Client<'_>,
     kart_root: &str,
 ) -> Result<Value, String> {
-    let Some((path, bytes)) = client.find_parameter(kart_root)? else {
+    let Some((_, root)) = client.kart_parameter_document(kart_root)? else {
         eprintln!("{kart_root}: vehicle parameters unavailable. Using pack defaults.");
         return Ok(json!({
             "body": {"attributes": []},
@@ -1025,7 +1025,6 @@ pub(super) fn load_kart_parameter_tree(
             "tailLampTeam": {"attributes": []},
         }));
     };
-    let root = parse_xml_bytes(&path, &bytes)?;
     let find_child = |tags: &[&str]| {
         let matches_tag = |name: &Value| {
             name.as_str()
