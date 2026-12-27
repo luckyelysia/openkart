@@ -132,11 +132,12 @@ pub(super) fn conflicts_with_best(target: &Path, best: &Path) -> bool {
 }
 
 fn validate_export_timestamps(stamps: &[f64]) -> Result<(), String> {
-    if stamps.len() % 9 != 0 {
+    let (frames, remainder) = stamps.as_chunks::<9>();
+    if !remainder.is_empty() {
         return Err("KSV export has an incomplete stamp".into());
     }
     let mut previous = None;
-    for (index, stamp) in stamps.chunks_exact(9).enumerate() {
+    for (index, stamp) in frames.iter().enumerate() {
         let time = stamp[0];
         if !time.is_finite() || time.fract() != 0. || !(0. ..=i16::MAX as f64).contains(&time) {
             return Err(format!(
@@ -165,6 +166,24 @@ impl BestRecorder {
         self.competition.encode(&mut info)?;
         encode_ksv_bytes(&info, self.ceiling)
     }
+}
+
+#[test]
+fn export_checks_frame_boundaries_before_timestamps() {
+    let build = |stamps: &[f64]| super::build_ksv_info("track", 0, 100, stamps);
+    assert!(validate_export_timestamps(&[]).is_ok());
+    assert!(build(&[]).is_err());
+
+    let mut stamps = [1.; 27];
+    assert!(validate_export_timestamps(&stamps).is_ok());
+    stamps[9] = 1.5;
+    stamps[18] = -1.;
+    let error = validate_export_timestamps(&stamps).unwrap_err();
+    assert!(error.contains("frame 1 "), "{error}");
+    let truncated = &stamps[..26];
+    let error = validate_export_timestamps(truncated).unwrap_err();
+    assert_eq!(error, "KSV export has an incomplete stamp");
+    assert!(build(truncated).is_err());
 }
 
 #[cfg(test)]

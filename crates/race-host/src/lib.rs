@@ -1567,9 +1567,11 @@ impl Race {
                 None,
             ),
             GhostMode::Best => Self::best_playback(
-                refresh_best
-                    .then(|| competition.load_best())
-                    .unwrap_or(Ok(None)),
+                if refresh_best {
+                    competition.load_best()
+                } else {
+                    Ok(None)
+                },
                 recording_allowed,
             ),
             GhostMode::Path(path) => {
@@ -1871,7 +1873,7 @@ impl Race {
             control_used: false,
         };
         if let Some(observer) = &mut observer {
-            observer.ready(&self, false);
+            observer.ready(self, false);
         }
         // Scripted driving never submits a personal best.
         let mut outcome = Outcome::TickLimit;
@@ -1950,7 +1952,7 @@ impl Race {
             sim_ms += f64::from(TICK_MS);
             if finished {
                 if let Some(observer) = &mut observer {
-                    observer.settle(session::Settlement::new(&self, &session.last, true));
+                    observer.settle(session::Settlement::new(self, &session.last, true));
                 }
                 outcome = Outcome::Finished;
                 break;

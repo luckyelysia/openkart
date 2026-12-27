@@ -998,11 +998,12 @@ fn build_ksv_info_with_metadata(
     metadata: Option<&RecordMetadata>,
     start_slot: u8,
 ) -> Result<Value, String> {
-    if stamps.is_empty() || stamps.len() % 9 != 0 {
+    let (frames, remainder) = stamps.as_chunks::<9>();
+    if frames.is_empty() || !remainder.is_empty() {
         return Err("recorded ghost does not contain complete KSV stamps".into());
     }
-    let mut rows = Vec::with_capacity(stamps.len() / 9);
-    for chunk in stamps.chunks_exact(9) {
+    let mut rows = Vec::with_capacity(frames.len());
+    for chunk in frames {
         rows.push(json!({
             "time": chunk[0],
             "x": chunk[1],

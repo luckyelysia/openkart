@@ -350,10 +350,10 @@ impl Catalog {
     }
 }
 
-fn matching_entries<'a>(
-    entries: &'a [AssetEntry],
+fn matching_entries(
+    entries: &[AssetEntry],
     mut matches: impl FnMut(&AssetEntry) -> bool,
-) -> Vec<&'a AssetEntry> {
+) -> Vec<&AssetEntry> {
     entries.iter().filter(|entry| matches(entry)).collect()
 }
 
