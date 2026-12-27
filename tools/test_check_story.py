@@ -40,6 +40,7 @@ class StoryTest(unittest.TestCase):
     def invoke(self, replies, *flags, error=None):
         output = io.StringIO()
         with patch.object(sys, "argv", ["check-story.py", "fake", "data", *flags]), \
+                patch.dict(os.environ, OPENKART_CONFIG="stale.yaml", OPENKART_GHOST_DIR="stale-ghosts"), \
                 patch("subprocess.run", side_effect=replies) as run, contextlib.redirect_stdout(output):
             if error:
                 with self.assertRaisesRegex(SystemExit, error):
@@ -49,9 +50,11 @@ class StoryTest(unittest.TestCase):
                 CHECK["main"]()
         calls = run.call_args_list
         for call in calls:
-            directory = call.kwargs["env"]["OPENKART_GHOST_DIR"]
-            self.assertNotEqual(directory, os.environ.get("OPENKART_GHOST_DIR"))
-            self.assertFalse(Path(directory).exists())
+            env = call.kwargs["env"]
+            directory = Path(env["OPENKART_GHOST_DIR"])
+            self.assertNotEqual(directory, Path("stale-ghosts"))
+            self.assertEqual(env["OPENKART_CONFIG"], str(directory / "config.yaml"))
+            self.assertFalse(directory.exists())
         return output.getvalue(), calls
 
     def setUp(self):

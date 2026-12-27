@@ -13,6 +13,10 @@ spec = importlib.util.spec_from_file_location("checker", Path(__file__).with_nam
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
+spec = importlib.util.spec_from_file_location("matrix", Path(__file__).parent / "item_matrix/matrix.py")
+matrix = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(matrix)
+
 HOST, ENGINE, DIRECT = "openkart-race-host", "openkart-race-engine", "openkart-direct"
 NATIVE = "room::native::tests::"
 DIRECT_CASES = [
@@ -66,6 +70,14 @@ class ItemCheck(unittest.TestCase):
         self.assertIn("32/32 tests passed", self.check())
         self.runs[HOST] = checker.REQUIRED_P3563
         self.assertIn("12/12 tests passed", self.check(full=False))
+
+    def test_matrix_full_requires_direct(self):
+        full = matrix.requirements("full")
+        self.assertEqual(len(full), 32)
+        self.assertEqual(full, matrix.requirements("cross") + checker.REQUIRED_FULL_EXTRA + DIRECT_CASES)
+        with patch.object(checker, "REQUIRED_DIRECT", DIRECT_CASES[:-1]):
+            with self.assertRaisesRegex(ValueError, "full required test list"):
+                matrix.verify_oracle(matrix.load(), checker_module=checker)
 
     def test_each_direct_case_required_in_direct(self):
         for name in DIRECT_CASES:

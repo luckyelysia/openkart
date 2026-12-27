@@ -118,7 +118,8 @@ def main():
     args = parser.parse_args()
     try:
         with tempfile.TemporaryDirectory() as ghosts:
-            check(args, dict(os.environ, OPENKART_GHOST_DIR=ghosts))
+            check(args, dict(os.environ, OPENKART_GHOST_DIR=ghosts,
+                             OPENKART_CONFIG=str(Path(ghosts) / "config.yaml")))
     except StoryError as exc:
         raise SystemExit(str(exc)) from None
     except subprocess.CalledProcessError as exc:

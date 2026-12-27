@@ -220,7 +220,16 @@ def verify_oracle(doc, source=None, checker_module=None):
 def requirements(mode, validate=True):
     base = ['item_media::sweep::all_item_stages', 'item_media::sweep::p3563_story_item_evidence_matches_catalog', 'item_media::sweep::p3563_grid_cloud_sources_cover_natural_states', 'item_media::sweep::p3563_optional_media_preserves_definitions_and_hit_motion', 'item_media::sweep::p3563_rocket_pair_never_grants_resistance', 'item_media::sweep::p3563_ordinary_and_area_emp', 'item_media::sweep::pack_inventory_consumes_one_press_and_binds_the_selected_variant', 'story::items::p3563_story_npc_schedule_keeps_players_pool_separate', 'story::items::stage_tests::p3563_stage_items', 'story::items::story_p3563_pack', 'world_session::m1_world::grid_item_motion_escape_and_rewind', 'world_session::m1_world::shared_grid_equipment_uses_the_selected_rider_for_every_slot']
     cross = ['story::items::story_item_identity_does_not_require_an_engine_grade', 'story::items::stage_tests::story_npc_schedule_keeps_the_players_pool_separate_in_both_packs', 'item_media::sweep::emp::concurrent_pickups_ignore_seat_order', 'item_media::sweep::emp::emp_distinguishes_ordinary_and_area_drag', 'item_media::sweep::magnet_rewards_can_strike_during_launch::p2626', 'item_media::sweep::area_ufo_uses_the_rank_pool_and_the_recipients_bonus', 'item_media::sweep::optional_media_preserves_definitions_and_hit_motion', 'item_media::sweep::rocket_pair_never_grants_resistance_in_either_pack', 'story::items::stage_tests::story_prizes_require_an_exact_shield_token', 'story::items::stage_tests::story_cloud_crossings_follow_the_cast_variant', 'item_media::sweep::contact::ordinary_siren_contact_and_next_pickup_replay', 'item_media::sweep::story_npc_schedule_loads_all_item_missions']
-    full = ['world::scene::classic_camera_tests::item_scene_sweep::item_scene_sweep', 'world::scene::view_prepare::tests::desktop_item_playback_uses_the_simulation_epoch_and_leaves_world_sources_alone']
+    full = [
+        'world::scene::classic_camera_tests::item_scene_sweep::item_scene_sweep',
+        'world::scene::view_prepare::tests::desktop_item_playback_uses_the_simulation_epoch_and_leaves_world_sources_alone',
+        'room::native::tests::shared_rider_defaults_and_recording_round_trip',
+        'room::native::tests::shared_rider_changes_authoritative_pickup_and_admission',
+        'room::native::tests::omitted_box_list_uses_course_markers_and_keeps_item_play_enabled',
+        'room::native::tests::item_room_transfers_authoritative_view_with_track_markers',
+        'room::native::tests::native_client_and_automatic_driver_agree_through_team_settlement',
+        'room::m6::m7_m6_faults',
+    ]
     if validate:
         verify_checker_requirements(base, cross, full)
     return base + (cross if mode in {'cross','full'} else []) + (full if mode == 'full' else [])
@@ -237,7 +246,9 @@ def verify_checker_requirements(base, cross, full, checker_module=None):
     expected=(
         ('single',base,list(checker_module.REQUIRED_P3563)),
         ('cross',base+cross,list(checker_module.REQUIRED_P3563)+list(checker_module.REQUIRED_CROSS_PACK)),
-        ('full',base+cross+full,list(checker_module.REQUIRED_P3563)+list(checker_module.REQUIRED_CROSS_PACK)+list(checker_module.REQUIRED_FULL_EXTRA)),
+        ('full', base + cross + full,
+         list(checker_module.REQUIRED_P3563) + list(checker_module.REQUIRED_CROSS_PACK)
+         + list(checker_module.REQUIRED_FULL_EXTRA) + list(checker_module.REQUIRED_DIRECT)),
     )
     for mode,actual,authoritative in expected:
         if actual!=authoritative or len(authoritative)!=len(set(authoritative)):
