@@ -21,9 +21,16 @@ struct Metadata {
     previous_time: f64,
     previous: Option<Stamp>,
 }
+#[derive(Clone, Copy)]
+struct Frame {
+    sequence: u64,
+    stamp: Stamp,
+}
 pub struct Recorder {
     state: Metadata,
-    stamps: Vec<Stamp>,
+    frames: Vec<Frame>,
+    // Belongs to the recorder, never rewound by a snapshot, import or reseed.
+    last_sequence: u64,
 }
 #[derive(Clone)]
 pub struct PracticeRecording {
@@ -31,11 +38,22 @@ pub struct PracticeRecording {
     state: Metadata,
     length: usize,
     // finish_frame can replace the last sample in an otherwise append-only prefix.
-    tail: Option<Stamp>,
-    durable: Option<Vec<Stamp>>,
+    tail: Option<Frame>,
+    durable: Option<Vec<Frame>>,
 }
 impl PracticeRecording {
-    fn restore_tail(&self, prefix: &mut [Stamp]) {
+    fn checked_prefix<'a>(&self, frames: &'a [Frame]) -> Result<&'a [Frame], &'static str> {
+        // A surviving frame still has its original predecessors. Regrowing a
+        // discarded prefix assigns a new sequence even for identical samples.
+        frames
+            .get(..self.length)
+            .filter(|prefix| {
+                prefix.last().map(|frame| frame.sequence) == self.tail.map(|frame| frame.sequence)
+            })
+            .ok_or("Practice recorder prefix was discarded")
+    }
+
+    fn restore_tail(&self, prefix: &mut [Frame]) {
         if let (Some(last), Some(saved)) = (prefix.last_mut(), self.tail) {
             *last = saved;
         }
@@ -52,8 +70,8 @@ pub fn capture_practice(bound: &BoundRecorder) -> Result<PracticeRecording, &'st
     Ok(PracticeRecording {
         owner: bound.clone(),
         state: recorder.state.clone(),
-        length: recorder.stamps.len(),
-        tail: recorder.stamps.last().copied(),
+        length: recorder.frames.len(),
+        tail: recorder.frames.last().copied(),
         durable: None,
     })
 }
@@ -63,10 +81,7 @@ pub fn retain_practice(snapshot: &PracticeRecording) -> Result<PracticeRecording
     }
     let owner = snapshot.owner.upgrade().ok_or("Stale practice recorder")?;
     let recorder = owner.lock().map_err(|_| "Busy practice recorder")?;
-    if snapshot.length > recorder.stamps.len() {
-        return Err("Practice recorder prefix was discarded");
-    }
-    let mut prefix = recorder.stamps[..snapshot.length].to_vec();
+    let mut prefix = snapshot.checked_prefix(&recorder.frames)?.to_vec();
     snapshot.restore_tail(&mut prefix);
     let mut retained = snapshot.clone();
     retained.durable = Some(prefix);
@@ -82,8 +97,8 @@ fn with_validated_practice(
     }
     let owner = bound.upgrade().ok_or("Stale practice recorder")?;
     let mut recorder = owner.lock().map_err(|_| "Busy practice recorder")?;
-    if snapshot.durable.is_none() && snapshot.length > recorder.stamps.len() {
-        return Err("Practice recorder prefix was discarded");
+    if snapshot.durable.is_none() {
+        snapshot.checked_prefix(&recorder.frames)?;
     }
     apply(&mut recorder);
     Ok(())
@@ -99,11 +114,11 @@ pub fn restore_practice(
     snapshot: &PracticeRecording,
 ) -> Result<(), &'static str> {
     with_validated_practice(bound, snapshot, |recorder| {
-        if let Some(stamps) = &snapshot.durable {
-            recorder.stamps.clone_from(stamps);
+        if let Some(frames) = &snapshot.durable {
+            recorder.frames.clone_from(frames);
         } else {
-            recorder.stamps.truncate(snapshot.length);
-            snapshot.restore_tail(&mut recorder.stamps);
+            recorder.frames.truncate(snapshot.length);
+            snapshot.restore_tail(&mut recorder.frames);
         }
         recorder.state = snapshot.state.clone();
     })
@@ -135,14 +150,20 @@ impl Recorder {
                 previous_time: 0.,
                 previous: None,
             },
-            stamps: Vec::new(),
+            frames: Vec::new(),
+            last_sequence: 0,
         }
     }
-    fn push(&mut self, value: Stamp) -> Result<(), &'static str> {
-        if self.stamps.len() >= LIMIT {
+    fn push(&mut self, stamp: Stamp) -> Result<(), &'static str> {
+        if self.frames.len() >= LIMIT {
             return Err("KSV stamp budget");
         }
-        self.stamps.push(value);
+        let sequence = self
+            .last_sequence
+            .checked_add(1)
+            .ok_or("KSV frame identity exhausted")?;
+        self.frames.push(Frame { sequence, stamp });
+        self.last_sequence = sequence;
         Ok(())
     }
     fn begin(&mut self, mut value: Stamp) -> Result<(), &'static str> {
@@ -155,19 +176,20 @@ impl Recorder {
         if s.stopped || s.finish_elapsed_ms.is_some() {
             return Ok(false);
         }
-        if self.stamps.len() >= LIMIT {
+        if self.frames.len() >= LIMIT {
             s.stopped = true;
             return Ok(false);
         }
         if !s.started {
+            let mut seed = value;
+            seed[0] = 0.;
+            self.push(seed)?;
+            let s = &mut self.state;
             s.started = true;
             s.base = value[0];
             s.next = value[0];
             s.previous_time = value[0];
             s.previous = Some(value);
-            let mut seed = value;
-            seed[0] = 0.;
-            self.push(seed)?;
             return Ok(true);
         }
         if value[0] - s.next < 100. {
@@ -206,12 +228,20 @@ impl Recorder {
             return Err("Invalid KSV finish time");
         }
         value[0] -= self.state.base;
-        if self.stamps.last().is_some_and(|last| value[0] < last[0]) {
+        if self
+            .frames
+            .last()
+            .is_some_and(|last| value[0] < last.stamp[0])
+        {
             return Err("KSV finish precedes the latest recorded sample");
         }
-        if let Some(last) = self.stamps.last_mut().filter(|last| last[0] == value[0]) {
-            *last = value;
-        } else if self.stamps.len() < LIMIT {
+        if let Some(last) = self
+            .frames
+            .last_mut()
+            .filter(|last| last.stamp[0] == value[0])
+        {
+            last.stamp = value;
+        } else if self.frames.len() < LIMIT {
             self.push(value)?;
         }
         self.state.finish_elapsed_ms = Some(finish_elapsed_ms);
@@ -237,7 +267,7 @@ impl Recorder {
             s.base,
             s.next,
             s.previous_time,
-            self.stamps.len() as f64,
+            self.frames.len() as f64,
             s.previous.is_some() as u8 as f64,
         ];
         out.extend(s.previous.unwrap_or([0.; 9]));
@@ -339,7 +369,7 @@ pub fn command(
                     r.entries.len() as f64,
                     r.entries
                         .values()
-                        .map(|v| v.lock().map(|v| v.stamps.len()).unwrap_or(0))
+                        .map(|v| v.lock().map(|v| v.frames.len()).unwrap_or(0))
                         .sum::<usize>() as f64,
                 ]
             })
@@ -452,23 +482,23 @@ pub fn command(
                 if op == 3 {
                     return Ok(r.metadata());
                 }
-                Ok(r.stamps
+                Ok(r.frames
                     .iter()
-                    .flat_map(|&s| {
+                    .flat_map(|frame| {
                         if op == 4 {
-                            s
+                            frame.stamp
                         } else {
-                            encoded(s, r.state.ceiling)
+                            encoded(frame.stamp, r.state.ceiling)
                         }
                     })
                     .collect())
             }
             6 => {
                 let (state, len) = Recorder::parsed_metadata(values)?;
-                if len > r.stamps.len() {
+                if len > r.frames.len() {
                     return Err("The replay rewind target was discarded");
                 }
-                r.stamps.truncate(len);
+                r.frames.truncate(len);
                 r.state = state;
                 Ok(vec![])
             }
@@ -478,12 +508,16 @@ pub fn command(
                 if values.len() != 17 + len * 9 {
                     return Err("Invalid KSV restore length");
                 }
-                let stamps = values[17..]
-                    .chunks_exact(9)
-                    .map(stamp)
-                    .collect::<Result<Vec<_>, _>>()?;
-                r.state = state;
-                r.stamps = stamps;
+                // Wire stamps carry no recorder-local identities.
+                let mut imported = Recorder {
+                    state,
+                    frames: Vec::with_capacity(len),
+                    last_sequence: r.last_sequence,
+                };
+                for row in values[17..].chunks_exact(9) {
+                    imported.push(stamp(row)?)?;
+                }
+                *r = imported;
                 Ok(vec![])
             }
             _ => Err("Unknown KSV operation"),
@@ -494,9 +528,10 @@ pub fn command(
 pub fn seed(bound: &BoundRecorder, sample: Stamp) -> Result<(), &'static str> {
     if let Some(r) = bound.upgrade() {
         let mut r = r.lock().map_err(|_| "KSV state poisoned")?;
-        let ceiling = r.state.ceiling;
-        *r = Recorder::new(ceiling);
-        r.begin(sample)?;
+        let mut seeded = Recorder::new(r.state.ceiling);
+        seeded.last_sequence = r.last_sequence;
+        seeded.begin(sample)?;
+        *r = seeded;
     }
     Ok(())
 }
@@ -616,6 +651,85 @@ mod tests {
         check_same_time_finish(true);
     }
 
+    fn check_regrown_prefix(retain: bool) {
+        let mut world = World::new();
+        let (id, owner) = recording(&mut world);
+        advance(&owner, pose(0.)).unwrap();
+        let start = capture_practice(&owner).unwrap();
+        advance(&owner, pose(100.)).unwrap();
+        advance(&owner, pose(200.)).unwrap();
+        let discarded = capture_practice(&owner).unwrap();
+        restore_practice(&owner, &start).unwrap();
+        advance(&owner, pose(300.)).unwrap();
+        advance(&owner, pose(400.)).unwrap();
+        let metadata = command(&mut world, id, 3, &[]).unwrap();
+        let stamps = command(&mut world, id, 4, &[]).unwrap();
+        if retain {
+            assert!(retain_practice(&discarded).is_err());
+        } else {
+            assert!(restore_practice(&owner, &discarded).is_err());
+        }
+        assert!(validate_practice(&owner, &discarded).is_err());
+        assert_eq!(command(&mut world, id, 3, &[]).unwrap(), metadata);
+        assert_eq!(command(&mut world, id, 4, &[]).unwrap(), stamps);
+        assert_eq!(command(&mut world, id, 11, &[]).unwrap(), [0.]);
+        advance(&owner, pose(500.)).unwrap();
+        let frames = command(&mut world, id, 4, &[]).unwrap();
+        let times: Vec<_> = frames.chunks_exact(9).map(|frame| frame[0]).collect();
+        assert_eq!(times, [0., 300., 400., 500.]);
+    }
+
+    #[test]
+    fn practice_restore_rejects_regrown_prefix() {
+        check_regrown_prefix(false);
+    }
+
+    #[test]
+    fn practice_retain_rejects_regrown_prefix() {
+        check_regrown_prefix(true);
+    }
+
+    #[test]
+    fn durable_restore_preserves_frame_identity_without_rewinding_the_sequence() {
+        let mut world = World::new();
+        let (id, owner) = recording(&mut world);
+        advance(&owner, pose(0.)).unwrap();
+        let original = capture_practice(&owner).unwrap();
+        let durable = retain_practice(&original).unwrap();
+        advance(&owner, pose(100.)).unwrap();
+        let discarded = capture_practice(&owner).unwrap();
+        let stamps = command(&mut world, id, 4, &[]).unwrap();
+
+        restore_practice(&owner, &durable).unwrap();
+        advance(&owner, pose(100.)).unwrap();
+        assert_eq!(command(&mut world, id, 4, &[]).unwrap(), stamps);
+        validate_practice(&owner, &original).unwrap();
+        assert!(retain_practice(&discarded).is_err());
+        assert!(restore_practice(&owner, &discarded).is_err());
+    }
+
+    #[test]
+    fn reseed_and_wire_import_assign_fresh_identities_to_identical_frames() {
+        let mut world = World::new();
+        let (id, owner) = recording(&mut world);
+        seed(&owner, pose(0.)).unwrap();
+        let original = capture_practice(&owner).unwrap();
+        seed(&owner, pose(0.)).unwrap();
+        assert!(validate_practice(&owner, &original).is_err());
+
+        let reseeded = capture_practice(&owner).unwrap();
+        let mut wire = command(&mut world, id, 3, &[]).unwrap();
+        assert_eq!(wire.len(), 17);
+        wire.extend(command(&mut world, id, 4, &[]).unwrap());
+        assert_eq!(wire.len(), 17 + 9);
+        command(&mut world, id, 7, &wire).unwrap();
+        assert_eq!(command(&mut world, id, 4, &[]).unwrap(), pose(0.));
+        for stale in [&original, &reseeded] {
+            assert!(retain_practice(stale).is_err());
+            assert!(restore_practice(&owner, stale).is_err());
+        }
+    }
+
     #[test]
     fn practice_truncates_appends_and_rejects_foreign_or_discarded_prefix_atomically() {
         let mut world = World::new();
@@ -655,21 +769,23 @@ mod tests {
         recorder.finish_frame(pose(7350.), 350.).unwrap();
         assert_eq!(recorder.completion(), [1., 350.]);
         recorder.update(pose(7800.)).unwrap();
-        assert_eq!(recorder.stamps.last().unwrap()[0], 350.);
+        assert_eq!(recorder.frames.last().unwrap().stamp[0], 350.);
 
         let mut recorder = Recorder::new(1500.);
         recorder.update(pose(7000.)).unwrap();
         recorder.update(pose(607000.)).unwrap();
         recorder.finish_frame(pose(607150.), 600100.).unwrap();
         assert_eq!(recorder.completion(), [1., 600100.]);
-        assert_eq!(recorder.stamps.len(), 3);
+        assert_eq!(recorder.frames.len(), 3);
     }
 
     #[test]
     fn stamp_limit_stops_ghost_capture_without_failing_the_race() {
         let mut recorder = Recorder::new(1500.);
         recorder.state.started = true;
-        recorder.stamps.resize(LIMIT, pose(0.));
+        for _ in 0..LIMIT {
+            recorder.push(pose(0.)).unwrap();
+        }
         assert!(!recorder.update(pose(100.)).unwrap());
         assert_eq!(recorder.completion(), [2.]);
     }
