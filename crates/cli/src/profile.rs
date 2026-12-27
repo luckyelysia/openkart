@@ -97,13 +97,15 @@ impl Profile {
             config.loadout = None;
         }
         let Some(p) = &selected else { return Ok(None) };
-        if p.stock_exceed && p.equipment.exceed.is_some() {
-            return Err("profile: stockExceed conflicts with equipment.exceed".into());
+        if args.story.is_none() {
+            if p.stock_exceed && p.equipment.exceed.is_some() {
+                return Err("profile: stockExceed conflicts with equipment.exceed".into());
+            }
+            args.rider_color = args.rider_color.or(p.rider_color);
         }
         if args.nickname.is_none() {
             args.nickname.clone_from(&p.nickname);
         }
-        args.rider_color = args.rider_color.or(p.rider_color);
         if let Some(kart) = &p.kart {
             config.kart = Some(kart.clone());
         }

@@ -137,7 +137,15 @@ pub(super) fn race_loadout(
     if profile.kart.is_some() && profile.equipment.kart_item_id.is_none() {
         base.kart_item_id = None;
     }
-    if args.no_inherited_performance {
+    if args.story.is_some() {
+        // Free missions can select the player by row alone. Keep only those
+        // selectors before applying mission rows and explicit race equipment.
+        base = RaceEquipmentSelection {
+            kart_item_id: base.kart_item_id.filter(|_| args.kart.is_none()),
+            character_id: base.character_id,
+            ..Default::default()
+        };
+    } else if args.no_inherited_performance {
         base = machine::reset_build(base)?;
         if args.kart.is_some() {
             base.kart_item_id = None;
@@ -153,6 +161,63 @@ mod tests {
     use super::*;
     use crate::config::ConfigFile;
     use std::path::Path;
+
+    #[test]
+    fn story_inherits_only_driver_selectors_before_explicit_equipment() -> Result<(), String> {
+        let path = Path::new("config.yaml");
+        let file = ConfigFile::parse(
+            "loadout:
+  default: {kartItemId: 1, balloonId: 2, partsCoatingId: 3}
+  byKart:
+    test: {characterId: 4, partsTailLampId: 5}",
+            path,
+        )?;
+        let config = ResolvedConfig::from_file(path, Some(&file))?;
+        let mut args = RunArgs {
+            story: Some("chapter:1:0".into()),
+            ..Default::default()
+        };
+        let mut player = Profile::default();
+        let mut expected = RaceEquipmentSelection {
+            kart_item_id: Some(1),
+            character_id: Some(EquipmentItem::Id(4)),
+            ..Default::default()
+        };
+        assert_eq!(
+            race_loadout(&config, &args, "test", &player, Default::default())?,
+            expected
+        );
+
+        player.equipment = RaceEquipmentSelection {
+            kart_item_id: Some(7),
+            character_id: Some(EquipmentItem::Id(8)),
+            factory_abilities: Some(vec![123]),
+            flying_pet_id: Some(EquipmentItem::Id(9)),
+            color_id: Some(EquipmentItem::Id(10)),
+            ..Default::default()
+        };
+        expected.kart_item_id = Some(7);
+        expected.character_id = Some(EquipmentItem::Id(8));
+        assert_eq!(
+            race_loadout(&config, &args, "test", &player, Default::default())?,
+            expected
+        );
+
+        args.kart = Some("test".into());
+        args.appearance.plate = Some("12".into());
+        let gear = RaceEquipmentSelection {
+            pet_id: Some(EquipmentItem::Id(13)),
+            ..Default::default()
+        };
+        expected.kart_item_id = None;
+        expected.plate_id = Some(EquipmentItem::Name("12".into()));
+        expected.pet_id = gear.pet_id.clone();
+        assert_eq!(
+            race_loadout(&config, &args, "test", &player, gear)?,
+            expected
+        );
+        Ok(())
+    }
 
     #[test]
     fn temporary_reset_preserves_cosmetics_and_explicit_parts() -> Result<(), String> {

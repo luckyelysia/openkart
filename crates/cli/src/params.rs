@@ -164,9 +164,9 @@ pub(super) fn prepare(
     }
     if let Prepared::Data(Some((pack, catalog))) = &mut prepared {
         // Only narrow multi-category searches when the vehicle is known here.
-        // Legacy equipment can still override the profile during race loading.
+        // A mission or per-race equipment can still replace the profile kart.
         let grade = if args.appearance.needs_search()
-            && (args.kart.is_some() || args.race_equipment.is_none())
+            && (args.kart.is_some() || (args.story.is_none() && args.race_equipment.is_none()))
         {
             let row = args
                 .kart_item_id

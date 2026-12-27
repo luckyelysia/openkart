@@ -705,7 +705,7 @@ impl Report {
 }
 
 impl RacePack {
-    /// A fixed mission row selects the stock vehicle, not a garage build.
+    /// Both a mission and a player can select a stock vehicle by row.
     /// Only drop the redundant selector when stock lookup returns the same ID.
     pub fn prepare_story_loadout(
         &mut self,
@@ -714,7 +714,10 @@ impl RacePack {
         equipment: &mut crate::RaceEquipmentSelection,
     ) -> Result<(), String> {
         self.prepare_story_kart(m, kart)?;
-        let Some(id) = m.kart.filter(|id| Some(*id) == equipment.kart_item_id) else {
+        let Some(id) = equipment
+            .kart_item_id
+            .filter(|id| m.kart.is_none_or(|fixed| fixed == *id))
+        else {
             return Ok(());
         };
         let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
