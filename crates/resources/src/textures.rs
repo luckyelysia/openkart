@@ -141,14 +141,33 @@ pub fn tga(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(rgba_packet(width, height, out))
 }
 
+fn dds_take<'a>(bytes: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8]> {
+    let end = at.checked_add(len).ok_or("DDS offset overflow")?;
+    let data = bytes.get(*at..end).ok_or("DDS data truncated")?;
+    *at = end;
+    Ok(data)
+}
+
+fn dds_packet_len(levels: usize, payload: usize) -> Result<usize> {
+    levels
+        .checked_mul(12)
+        .and_then(|n| n.checked_add(24))
+        .and_then(|n| n.checked_add(payload))
+        .filter(|&n| n <= isize::MAX as usize)
+        .ok_or("DDS packet too large".into())
+}
+
 pub fn dds(bytes: &[u8]) -> Result<Vec<u8>> {
-    if bytes.len() < 128 || word(bytes, 0)? != 0x20534444 {
+    // dwSize excludes the magic and may include extra bytes after the base header.
+    let header_len = word(bytes, 4)? as usize;
+    if header_len < 124 || word(bytes, 0)? != 0x20534444 {
         return Err("Invalid DDS header/magic".into());
     }
+    let mut at = 4;
+    dds_take(bytes, &mut at, header_len)?;
     let width = word(bytes, 16)? as usize;
     let height = word(bytes, 12)? as usize;
     size(width, height, 4)?;
-    let mut at = word(bytes, 4)? as usize + 4;
     let code = word(bytes, 84)?;
     let (kind, block, channels) = match code {
         0x31545844 => (1, 8, 0),
@@ -156,8 +175,7 @@ pub fn dds(bytes: &[u8]) -> Result<Vec<u8>> {
         0x35545844 => (3, 16, 0),
         0x31435445 => (4, 8, 0),
         0x30315844 => {
-            let dxgi = word(bytes, 128)?;
-            at = at.checked_add(20).ok_or("DDS offset overflow")?;
+            let dxgi = word(dds_take(bytes, &mut at, 20)?, 0)?;
             match dxgi {
                 96 => (5, 16, 0),
                 95 => (6, 16, 0),
@@ -198,7 +216,10 @@ pub fn dds(bytes: &[u8]) -> Result<Vec<u8>> {
         return Err("Incomplete DDS cubemap faces".into());
     }
     let faces = if cube { 6 } else { 1 };
-    let mut levels = Vec::new();
+    let level_count = count.checked_mul(faces).ok_or("DDS level count overflow")?;
+    // Keep only borrowed slices (at most 6 * 32) until every face has been checked.
+    let mut levels = Vec::with_capacity(level_count);
+    let mut total = 0usize;
     for _ in 0..faces {
         let mut w = width;
         let mut h = height;
@@ -211,23 +232,17 @@ pub fn dds(bytes: &[u8]) -> Result<Vec<u8>> {
                     .and_then(|n| n.checked_mul(block))
                     .ok_or("DDS mip overflow")?
             };
-            let bytes = bytes.get(at..at + n).ok_or("DDS mip truncated")?;
-            at += n;
-            let data = if kind == 0 {
-                bytes
-                    .chunks_exact(channels)
-                    .flat_map(|p| [p[2], p[1], p[0], if channels == 4 { p[3] } else { 255 }])
-                    .collect::<Vec<_>>()
-            } else {
-                bytes.to_vec()
-            };
-            levels.push((w as u32, h as u32, data));
+            let data = dds_take(bytes, &mut at, n)?;
+            let len = if kind == 0 { size(w, h, 4)? } else { n };
+            total = total.checked_add(len).ok_or("DDS payload overflow")?;
+            levels.push((w as u32, h as u32, len as u32, data));
             w = (w >> 1).max(1);
             h = (h >> 1).max(1);
         }
     }
-    let total = levels.iter().map(|v| v.2.len()).sum::<usize>();
-    let mut out = Vec::with_capacity(24 + levels.len() * 12 + total);
+    let mut out = Vec::new();
+    out.try_reserve_exact(dds_packet_len(level_count, total)?)
+        .map_err(|_| "DDS packet allocation failed")?;
     for value in [
         kind,
         width as u32,
@@ -238,15 +253,102 @@ pub fn dds(bytes: &[u8]) -> Result<Vec<u8>> {
     ] {
         out.extend_from_slice(&value.to_le_bytes())
     }
-    for (w, h, data) in &levels {
+    for (w, h, len, _) in &levels {
         out.extend_from_slice(&w.to_le_bytes());
         out.extend_from_slice(&h.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes())
+        out.extend_from_slice(&len.to_le_bytes())
     }
-    for (_, _, data) in levels {
-        out.extend(data)
+    for (_, _, _, data) in levels {
+        if kind == 0 {
+            for p in data.chunks_exact(channels) {
+                out.extend_from_slice(&[p[2], p[1], p[0], if channels == 4 { p[3] } else { 255 }]);
+            }
+        } else {
+            out.extend_from_slice(data);
+        }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod dds_tests {
+    use super::{dds, dds_packet_len, dds_take};
+
+    fn header(code: [u8; 4]) -> Vec<u8> {
+        let mut bytes = vec![0; 128];
+        bytes[..4].copy_from_slice(b"DDS ");
+        bytes[4] = 124;
+        bytes[12] = 1;
+        bytes[16] = 1;
+        bytes[76] = 32;
+        bytes[84..88].copy_from_slice(&code);
+        bytes
+    }
+
+    #[test]
+    fn dds_rejects_pixels_inside_header_and_oversized_offsets() {
+        let mut bytes = header([0; 4]);
+        bytes[88] = 32;
+        for i in [94, 97, 100, 107] {
+            bytes[i] = 255;
+        }
+        bytes[124..].copy_from_slice(&[1, 2, 3, 4]);
+        for len in [120u32, 123, 124, 125, u32::MAX] {
+            bytes[4..8].copy_from_slice(&len.to_le_bytes());
+            assert!(dds(&bytes).is_err());
+        }
+        bytes[4..8].copy_from_slice(&128u32.to_le_bytes());
+        bytes.resize(132, 0);
+        bytes.extend_from_slice(&[5, 6, 7, 8]);
+        assert_eq!(&dds(&bytes).unwrap()[36..], &[7, 6, 5, 8]);
+        bytes[88] = 24;
+        bytes.pop();
+        assert_eq!(&dds(&bytes).unwrap()[32..], &[4, 0, 0, 0, 7, 6, 5, 255]);
+    }
+
+    #[test]
+    fn dds_requires_full_dx10_extension_before_blocks() {
+        let mut bytes = header(*b"DX10");
+        bytes.resize(148, 0);
+        bytes[128] = 95;
+        assert!(dds(&bytes[..147]).is_err());
+        bytes.extend_from_slice(&[0xab; 16]);
+        assert!(dds(&bytes[..163]).is_err());
+        let packet = dds(&bytes).unwrap();
+        assert_eq!(&packet[..4], &6u32.to_le_bytes());
+        assert_eq!(&packet[36..], &[0xab; 16]);
+    }
+
+    #[test]
+    fn dds_cube_mips_end_exactly_at_last_face() {
+        let mut bytes = header(*b"DXT1");
+        bytes[8..12].copy_from_slice(&0x20000u32.to_le_bytes());
+        bytes[12] = 4;
+        bytes[16] = 4;
+        bytes[28] = 2;
+        bytes[112..116].copy_from_slice(&0xfe00u32.to_le_bytes());
+        bytes.extend(0..96);
+        assert!(dds(&bytes[..bytes.len() - 1]).is_err());
+        let mut expected = vec![1u32, 4, 4, 2, 6, 12];
+        for _ in 0..6 {
+            expected.extend([4, 4, 8, 2, 2, 8]);
+        }
+        let mut packet: Vec<_> = expected.into_iter().flat_map(u32::to_le_bytes).collect();
+        packet.extend(0..96);
+        assert_eq!(dds(&bytes).unwrap(), packet);
+    }
+
+    #[test]
+    fn dds_bounds_offsets_and_packet_without_large_allocations() {
+        let mut at = usize::MAX;
+        assert!(dds_take(&[], &mut at, 1).is_err());
+        assert!(dds_packet_len(usize::MAX, 0).is_err());
+        assert!(dds_packet_len(usize::MAX / 12, 0).is_err());
+        assert!(dds_packet_len(1, usize::MAX).is_err());
+        assert!(dds_packet_len(1, isize::MAX as usize).is_err());
+        let payload = 6 * 128 * 1024 * 1024;
+        assert_eq!(dds_packet_len(6, payload).unwrap(), payload + 96);
+    }
 }
 
 fn rgb(word: u32) -> [u16; 3] {
