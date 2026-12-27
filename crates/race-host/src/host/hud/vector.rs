@@ -32,14 +32,7 @@ impl VectorFace for Face {
     }
 
     fn rasterize(&self, text: &str, fill: [u8; 4]) -> Result<([u32; 2], Vec<u8>), String> {
-        self.metrics(text)
-            .ok_or("Missing vector glyph or oversized UI text")?;
-        let (size, mut rgba) = notice::line(&self.font, text, self.px);
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel[..3].copy_from_slice(&fill[..3]);
-            pixel[3] = ((u16::from(pixel[3]) * u16::from(fill[3]) + 127) / 255) as u8;
-        }
-        Ok((size, rgba))
+        self.rasterize_with_outline(text, fill, [0; 4])
     }
 
     fn rasterize_with_outline(
@@ -48,33 +41,42 @@ impl VectorFace for Face {
         fill: [u8; 4],
         outline: [u8; 4],
     ) -> Result<([u32; 2], Vec<u8>), String> {
-        let ([w, h], mut pixels) = self.rasterize(text, fill)?;
-        if self.outlined && outline[3] > 0 {
-            // line() reserves one pixel around the glyphs. Composite the
-            // border underneath the anti-aliased foreground in that margin.
-            let mask: Vec<_> = pixels.chunks_exact(4).map(|p| u32::from(p[3])).collect();
-            let width = w as usize;
-            for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-                let x = i % width;
-                let y = i / width;
-                let mut edge = 0;
-                for row in y.saturating_sub(1)..=(y + 1).min(h as usize - 1) {
-                    for col in x.saturating_sub(1)..=(x + 1).min(width - 1) {
-                        edge = edge.max(mask[row * width + col]);
-                    }
-                }
-                let fg = mask[i];
-                let bg = (255 - fg) * edge * u32::from(outline[3]) / (255 * 255);
-                if bg > 0 {
-                    for k in 0..3 {
-                        pixel[k] = ((fg * u32::from(fill[k]) + bg * u32::from(outline[k]))
-                            / (fg + bg)) as u8;
-                    }
-                    pixel[3] = (fg + bg) as u8;
-                }
+        self.metrics(text)
+            .ok_or("Missing vector glyph or oversized UI text")?;
+        let (size, mut rgba) = notice::line(&self.font, text, self.px);
+        let outline = if self.outlined { outline } else { [0; 4] };
+        paint_glyphs(size, &mut rgba, fill, outline);
+        Ok((size, rgba))
+    }
+}
+
+fn paint_glyphs([w, h]: [u32; 2], pixels: &mut [u8], fill: [u8; 4], outline: [u8; 4]) {
+    // Dilate the original glyph coverage, before fill opacity changes it.
+    let mask = (outline[3] > 0).then(|| pixels.chunks_exact(4).map(|p| p[3]).collect::<Vec<_>>());
+    let width = w as usize;
+    for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        let fg = (u32::from(pixel[3]) * u32::from(fill[3]) + 127) / 255;
+        pixel[..3].copy_from_slice(&fill[..3]);
+        pixel[3] = fg as u8;
+
+        let Some(mask) = &mask else { continue };
+        let x = i % width;
+        let y = i / width;
+        let mut edge = 0;
+        for row in y.saturating_sub(1)..=(y + 1).min(h as usize - 1) {
+            for col in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                edge = edge.max(mask[row * width + col]);
             }
         }
-        Ok(([w, h], pixels))
+        // Composite the fill over the one-pixel outline in line()'s margin.
+        let bg = (255 - fg) * u32::from(edge) * u32::from(outline[3]) / (255 * 255);
+        if bg > 0 {
+            for k in 0..3 {
+                pixel[k] =
+                    ((fg * u32::from(fill[k]) + bg * u32::from(outline[k])) / (fg + bg)) as u8;
+            }
+            pixel[3] = (fg + bg) as u8;
+        }
     }
 }
 
@@ -232,6 +234,47 @@ pub(super) fn bind_rank(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as08_opaque_outline_is_independent_of_fill_alpha() {
+        let outline = [0, 0, 255, 255];
+        for alpha in [0, 128, 255] {
+            let mut pixels = [[255, 255, 255, 0]; 9];
+            pixels[4][3] = 255;
+            paint_glyphs(
+                [3, 3],
+                pixels.as_flattened_mut(),
+                [255, 0, 0, alpha],
+                outline,
+            );
+            let mut expected = [outline; 9];
+            expected[4] = [alpha, 0, 255 - alpha, 255];
+            assert_eq!(pixels, expected, "fill alpha {alpha}");
+        }
+    }
+
+    #[test]
+    fn as08_partial_coverage_scales_outline_once() {
+        let mut pixels = [[255, 255, 255, 0]; 9];
+        pixels[4][3] = 128;
+        paint_glyphs(
+            [3, 3],
+            pixels.as_flattened_mut(),
+            [255, 0, 0, 128],
+            [0, 0, 255, 128],
+        );
+        assert_eq!(pixels[0], [0, 0, 255, 64]);
+    }
+
+    #[test]
+    fn as08_disabled_outline_preserves_fill_and_coverage() {
+        let mut pixels = [[255, 255, 255, 0], [255, 255, 255, 128], [255; 4]];
+        paint_glyphs([3, 1], pixels.as_flattened_mut(), [10, 20, 30, 129], [0; 4]);
+        assert_eq!(
+            pixels,
+            [[10, 20, 30, 0], [10, 20, 30, 65], [10, 20, 30, 129]]
+        );
+    }
 
     #[test]
     #[ignore = "requires a local TTF-backed HUD"]
