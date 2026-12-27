@@ -260,3 +260,140 @@ fn a_booster_icon_disappearing_cannot_request_a_throw() {
         assert!(media.released.iter().all(Vec::is_empty));
     }
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+fn cold_subscription_skips_only_consumed_driver_actions() -> Result<(), String> {
+    use crate::{
+        authority::{Limits, Manifest},
+        host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, VehicleId},
+        session::{
+            feed::{FieldUpdate, RaceFeed},
+            live::DrivingInput,
+            FieldStatus,
+        },
+        PreparedRace, Race,
+    };
+
+    struct Replay {
+        manifest: Manifest,
+        file: std::path::PathBuf,
+        updates: std::vec::IntoIter<FieldUpdate>,
+    }
+    impl RaceFeed for Replay {
+        fn item_teams(&self) -> bool {
+            false
+        }
+        fn item_boxes(&self) -> Option<&[[f64; 3]]> {
+            Some(&[])
+        }
+        fn manifest(&self) -> Option<&Manifest> {
+            Some(&self.manifest)
+        }
+        fn driver_action_file(&self) -> Option<&Path> {
+            Some(&self.file)
+        }
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn drive(&mut self, _: crate::session::Action) -> Result<(), String> {
+            unreachable!()
+        }
+        fn reset(&mut self) -> Result<(), String> {
+            unreachable!()
+        }
+        fn poll(&mut self) -> Result<Option<FieldUpdate>, String> {
+            Ok(self.updates.next())
+        }
+    }
+
+    let (dir, path) = crate::world_session::content::fixture();
+    let mut prepared = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?;
+    let mut connect = |id, batches: &[(u32, u64)]| -> Result<Vec<Vec<u32>>, String> {
+        let roster = Roster::new(
+            RaceId(id),
+            (0..2)
+                .map(|slot| Entry {
+                    slot,
+                    participant: ParticipantId(u64::from(slot) + 1),
+                    vehicle: VehicleId(u64::from(slot) + 1),
+                })
+                .collect(),
+        )?;
+        let grid = prepared.authority(
+            roster,
+            Policy {
+                ahead: 2,
+                hold_steps: 1,
+            },
+            Limits {
+                loading_steps: 10,
+                grace_steps: 60,
+                first_finish_steps: None,
+                finish_steps: 100,
+            },
+        )?;
+        let mut manifest = grid.manifest().clone();
+        manifest.rules.items = Some(crate::match_rules::ItemRules {
+            revision: crate::match_rules::ITEM_REVISION,
+            seed: 42,
+            layout: crate::items::layout_digest(std::iter::empty()),
+            digest: [0; 32],
+        });
+        let updates = batches
+            .iter()
+            .map(|&(step, last)| {
+                let mut view = ItemState::new(2, 0, 42).presentation();
+                view.now = (step - 1) * 16;
+                view.driver_actions = (1..=last)
+                    .map(|serial| game::DriverAction {
+                        serial,
+                        time: (serial as u32 - 1) * 16,
+                        slot: 1,
+                        item: Item::WaterFly,
+                        request: DriverRequest::Throw,
+                    })
+                    .collect();
+                FieldUpdate {
+                    step,
+                    frames: grid.frames().to_vec(),
+                    receipt: None,
+                    status: FieldStatus {
+                        item_view: Some(view),
+                        ..Default::default()
+                    },
+                }
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+        let mut race = Race::load_content(&path, "ring", "box", "pilot", None)?;
+        race.loadout.kart_item_id = Some(1);
+        race.follow_field(
+            2,
+            Some(1),
+            Replay {
+                manifest,
+                file: dir.path().join("actions"),
+                updates,
+            },
+        )?;
+        let feed = race.feed.as_mut().unwrap();
+        assert!(feed.items.is_none());
+        let mut media = display();
+        media.poses = vec![identity_mat4(); 2];
+        feed.items = Some(media);
+        feed.start()?;
+        let mut input = DrivingInput::new(Default::default());
+        let mut releases = Vec::new();
+        while feed.poll(&mut input, None)?.is_some() {
+            releases.push(feed.items.as_mut().unwrap().take_released(1).collect());
+        }
+        Ok(releases)
+    };
+    assert_eq!(connect(42, &[(1, 1)])?, [vec![15]]);
+    // Cold reload at 48 ms. The first serial is still present in every baseline.
+    assert_eq!(connect(42, &[(4, 1), (5, 2)])?, [vec![], vec![15]]);
+    assert_eq!(connect(42, &[(6, 3)])?, [vec![15]]);
+    assert_eq!(connect(43, &[(1, 1)])?, [vec![15]]);
+    Ok(())
+}

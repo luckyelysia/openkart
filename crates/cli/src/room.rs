@@ -62,7 +62,10 @@ pub(super) fn configure(
     Ok((rules, focus, source))
 }
 
-struct Connection(NativeClient);
+struct Connection {
+    client: NativeClient,
+    actions: std::path::PathBuf,
+}
 
 pub(super) fn attach(
     race: &mut Race,
@@ -71,12 +74,14 @@ pub(super) fn attach(
     track: &str,
     rules: room::Rules,
 ) -> Result<(), String> {
+    let invite = args.invite.as_deref().ok_or("missing invitation")?;
+    let pin = args.pin.as_deref().ok_or("missing server fingerprint")?;
     let client = NativeClient::with_source(
         args.connect.as_deref().ok_or("missing address")?,
         track,
         source.clone(),
-        args.invite.as_deref().ok_or("missing invitation")?,
-        args.pin.as_deref().ok_or("missing server fingerprint")?,
+        invite,
+        pin,
         rules.clone(),
     )?;
     let slot = client.seat().checked_sub(1).map(usize::from);
@@ -85,52 +90,59 @@ pub(super) fn attach(
     let focus = slot.unwrap_or(0);
     let name = client.nicknames().get(focus).map_or("", String::as_str);
     race.set_nickname(&openkart_runtime::room_nickname(focus, name)?)?;
+    // The verified server fingerprint and the original seat (zero for a
+    // spectator) stay stable when the invitation token rotates.
+    let actions = invite.with_file_name(format!(".openkart-{pin}-{}.actions", client.seat()));
     race.follow_field_with_peers(
         client.count().into(),
         slot,
-        Connection(client),
+        Connection { client, actions },
         rules.other_drivers(&source, track, focus, true),
     )
 }
 
 impl RaceFeed for Connection {
+    fn driver_action_file(&self) -> Option<&std::path::Path> {
+        Some(&self.actions)
+    }
+
     fn lobby_ready(&self) -> Option<(u8, u8)> {
-        self.0.lobby_ready()
+        self.client.lobby_ready()
     }
     fn lobby_remaining(&self) -> Option<std::time::Duration> {
-        self.0.lobby_remaining()
+        self.client.lobby_remaining()
     }
 
     fn nicknames(&self) -> &[String] {
-        self.0.nicknames()
+        self.client.nicknames()
     }
 
     fn bind_grid(&mut self, grid: &openkart_runtime::authority::GridBinding) -> Result<(), String> {
-        self.0.bind_grid(grid)
+        self.client.bind_grid(grid)
     }
     fn manifest(&self) -> Option<&openkart_runtime::authority::Manifest> {
-        self.0.manifest()
+        self.client.manifest()
     }
     fn item_teams(&self) -> bool {
-        self.0.item_teams()
+        self.client.item_teams()
     }
     fn item_boxes(&self) -> Option<&[[f64; 3]]> {
-        self.0.item_boxes()
+        self.client.item_boxes()
     }
     fn reconnecting(&self) -> bool {
-        self.0.reconnecting()
+        self.client.reconnecting()
     }
     fn start(&mut self) -> Result<(), String> {
-        self.0.start()
+        self.client.start()
     }
     fn drive(&mut self, action: Action) -> Result<(), String> {
-        self.0.drive(action.mask())
+        self.client.drive(action.mask())
     }
     fn reset(&mut self) -> Result<(), String> {
-        self.0.reset()
+        self.client.reset()
     }
     fn poll(&mut self) -> Result<Option<FieldUpdate>, String> {
-        let Some(frame) = self.0.poll()? else {
+        let Some(frame) = self.client.poll()? else {
             return Ok(None);
         };
         let receipt = if let Some(result) = frame.receipt {

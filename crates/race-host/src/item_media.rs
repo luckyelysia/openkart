@@ -31,6 +31,8 @@ use serde_json::Value;
 #[cfg(test)]
 use std::path::Path;
 
+#[cfg(feature = "desktop")]
+mod action_cursor;
 mod audio;
 mod gear;
 #[cfg(test)]

@@ -20,3 +20,11 @@ request once per race and slot. Changing spectator focus or restoring the
 display keeps that cursor. A fresh race clears it. An empty list means no
 throw for these two items. Other items and modes keep their cue dispatch.
 Paired missiles share one driver motion and keep a sound per projectile.
+
+For a cold reconnect, the desktop client stores the race ID and the last
+consumed action serial for each original grid slot beside the invitation.
+The local `.openkart-<server fingerprint>-<seat>.actions` file survives
+ticket rotation. Seat zero is the spectator. The client checks the race ID
+after validating the first baseline. An overlapping baseline can still
+deliver unseen actions. The file contains no ticket or gameplay state.
+Keep it with the invitation when moving a live session to another directory.

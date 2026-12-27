@@ -49,6 +49,11 @@ pub trait RaceFeed: Send + Sync {
     fn reconnecting(&self) -> bool {
         false
     }
+    /// Optional local file for this server and viewing seat, stable across
+    /// ticket rotation. Never derive it from a remote frame.
+    fn driver_action_file(&self) -> Option<&std::path::Path> {
+        None
+    }
     fn start(&mut self) -> Result<(), String>;
     fn drive(&mut self, action: Action) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
@@ -410,13 +415,13 @@ impl Subscription {
                 bank.focus = observer.seat().unwrap_or(usize::MAX);
             }
         }
+        let first = self.last.is_none();
         self.last = Some(update.step);
         self.status = std::mem::take(&mut update.status);
         if let (Some(bank), Some(view)) = (&mut self.items, self.status.item_view.take()) {
             if !view.validate(self.count, update.step, bank.cubes.len()) {
                 return Err("Invalid field item presentation".into());
             }
-            let now = view.now;
             for (i, f) in update.frames.iter_mut().enumerate() {
                 bank.poses[i] = crate::item_media::kart_pose(f.position, f.right, f.forward, f.up);
                 bank.positions[i] = f.position;
@@ -426,7 +431,12 @@ impl Subscription {
             // A rebuilt media bank can outlive the first admitted baseline.
             bank.set_water_teams(manifest.roster.teams());
             bank.spectator = self.slot.is_none();
-            bank.accept_view(view, now);
+            bank.accept_room_view(
+                view,
+                manifest.roster.race(),
+                first,
+                self.source.driver_action_file(),
+            );
             // The first mounted actor has no participant visibility binding.
             // Apply concealment to its display pose even when watching another car.
             if bank.spectator && bank.hides_vehicle(focus) {
