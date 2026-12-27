@@ -87,18 +87,27 @@ impl<'a> Model<'a> {
         check(count <= max, LIMIT, "Accessor count exceeds budget")?;
         require(count > 0 && a["type"] == kind && a.get("normalized").is_none_or(|x| x == false))?;
         let indices = kind == "SCALAR";
-        let size = match (num(&a["componentType"])?, kind) {
-            (5123, "SCALAR") => 2,
-            (5125, "SCALAR") => 4,
-            (5126, "VEC3") => 12,
-            (5126, "VEC2") => 8,
+        let (align, components) = match (num(&a["componentType"])?, kind) {
+            (5123, "SCALAR") => (2, 1),
+            (5125, "SCALAR") => (4, 1),
+            (5126, "VEC3") => (4, 3),
+            (5126, "VEC2") => (4, 2),
             _ => return Err(bad()),
         };
+        for key in ["min", "max"] {
+            if let Some(bound) = a.get(key) {
+                let values = array(bound)?;
+                require(values.len() == components)?;
+                for value in values {
+                    require((value.as_f64().ok_or_else(bad)? as f32).is_finite())?;
+                }
+            }
+        }
         let (start, view) =
             self.view(num(&a["bufferView"])?, if indices { 34963 } else { 34962 })?;
         let off = opt(a, "byteOffset", 0)?;
-        let align = size.min(4);
         require(off % align == 0 && start % align == 0)?;
+        let size = align * components;
         let bytes = view
             .get(off..off.checked_add(count * size).ok_or_else(bad)?)
             .ok_or_else(bad)?;

@@ -781,8 +781,7 @@ fn combined_scene_budget_counts_instances() {
     assert_eq!(scene(&t.discover().unwrap()).unwrap_err().code, "limit");
 }
 
-#[test]
-fn embedded_texture_and_indexed_attributes() {
+fn textured_model() -> Tree {
     let t = Tree::new();
     mutate_model(&t, |v, bin| {
         let n = v["accessors"][0]["count"].as_u64().unwrap() as usize;
@@ -817,6 +816,50 @@ fn embedded_texture_and_indexed_attributes() {
         v["textures"] = json!([{"source":0}]);
         v["images"] = json!([{"mimeType":"image/png","bufferView":4}]);
     });
+    t
+}
+
+#[test]
+fn as10_scalar_rejects_string_bound() {
+    let t = Tree::new();
+    mutate_model(&t, |v, _| v["accessors"][1]["min"] = json!("wrong"));
+    t.fails("invalid_glb");
+}
+
+#[test]
+fn as10_bounds_match_accessor_dimensions() {
+    for (i, bound) in [(1, json!([0, 1])), (2, json!([0])), (3, json!([0, 1]))] {
+        let t = textured_model();
+        mutate_model(&t, |v, _| v["accessors"][i]["max"] = bound);
+        t.fails("invalid_glb");
+    }
+}
+
+#[test]
+fn as10_bounds_require_finite_numbers() {
+    for bound in [json!([0, "wrong", 0]), json!([0, 1e40, 0])] {
+        let t = textured_model();
+        mutate_model(&t, |v, _| v["accessors"][3]["min"] = bound);
+        t.fails("invalid_glb");
+    }
+}
+
+#[test]
+fn as10_non_position_bounds_are_optional() {
+    let t = textured_model();
+    t.validate().unwrap();
+    mutate_model(&t, |v, _| {
+        v["accessors"][1]["min"] = json!([0]);
+        v["accessors"][1]["max"] = json!([23]);
+        v["accessors"][2]["min"] = json!([0.25, 0.75]);
+        v["accessors"][3]["max"] = json!([0, 2, 0]);
+    });
+    t.validate().unwrap();
+}
+
+#[test]
+fn embedded_texture_and_indexed_attributes() {
+    let t = textured_model();
     let rider = scene(&t.discover().unwrap()).unwrap().character;
     let p = &rider.nodes[0].primitives[0];
     assert_eq!(p.indices[..6], [0, 1, 2, 0, 2, 3]);
