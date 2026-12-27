@@ -181,6 +181,12 @@ impl Focus {
 struct Signals {
     lost: AtomicBool,
     overflow: AtomicBool,
+    #[cfg(test)]
+    fail_heartbeat: bool,
+    #[cfg(test)]
+    _workers: Option<mpsc::Sender<()>>,
+    #[cfg(all(test, unix))]
+    reader_gate: std::sync::Mutex<()>,
 }
 struct Link<T> {
     #[cfg(unix)]
@@ -279,6 +285,8 @@ fn link<T: Send + 'static>(
     thread::Builder::new()
         .name(format!("{schema}-read"))
         .spawn(move || {
+            #[cfg(all(test, unix))]
+            drop(signals.reader_gate.lock().unwrap());
             let mut reader = BufReader::new(file);
             let mut line = Vec::new();
             let mut window = Instant::now();
@@ -346,21 +354,41 @@ impl Cache {
     }
 }
 
+// Own cancellation from before the first link starts. Only a fully connected
+// Remote takes over the guard, so an early return also stops idle pipe readers.
+struct DisconnectOnDrop(Arc<Signals>);
+
+impl std::ops::Deref for DisconnectOnDrop {
+    type Target = Signals;
+    fn deref(&self) -> &Signals {
+        &self.0
+    }
+}
+
+impl Drop for DisconnectOnDrop {
+    fn drop(&mut self) {
+        self.lost.store(true, Ordering::Release);
+    }
+}
+
 pub struct Remote {
+    signals: DisconnectOnDrop,
     control: Link<Command>,
     input: Option<Link<Input>>,
-    signals: Arc<Signals>,
     cache: Cache,
 }
 
-impl Drop for Remote {
-    fn drop(&mut self) {
-        self.signals.lost.store(true, Ordering::Release);
-    }
-}
 impl Remote {
     pub fn connect(control: File, input: Option<File>, launch_id: String) -> io::Result<Self> {
-        let signals = Arc::new(Signals::default());
+        Self::connect_inner(control, input, launch_id, Arc::default())
+    }
+    fn connect_inner(
+        control: File,
+        input: Option<File>,
+        launch_id: String,
+        signals: Arc<Signals>,
+    ) -> io::Result<Self> {
+        let guard = DisconnectOnDrop(signals.clone());
         let (beat, beats) = mpsc::sync_channel(1);
         let control = link(
             control,
@@ -412,6 +440,10 @@ impl Remote {
             })
             .transpose()?;
         let timer = signals.clone();
+        #[cfg(test)]
+        if signals.fail_heartbeat {
+            return Err(io::Error::other("heartbeat spawn failed"));
+        }
         thread::Builder::new()
             .name("session-heartbeat".into())
             .spawn(move || {
@@ -425,7 +457,7 @@ impl Remote {
         Ok(Self {
             control,
             input,
-            signals,
+            signals: guard,
             cache: Cache::default(),
         })
     }
@@ -486,6 +518,144 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TIMEOUT: Duration = Duration::from_secs(3);
+
+    #[cfg(unix)]
+    fn idle_pair() -> (File, File) {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let (a, b) = UnixStream::pair().unwrap();
+        (File::from(OwnedFd::from(a)), File::from(OwnedFd::from(b)))
+    }
+
+    #[cfg(windows)]
+    fn idle_pair() -> (File, File) {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::{
+            Foundation::INVALID_HANDLE_VALUE,
+            Storage::FileSystem::PIPE_ACCESS_DUPLEX,
+            System::Pipes::{
+                CreateNamedPipeW, SetNamedPipeHandleState, PIPE_NOWAIT, PIPE_READMODE_MESSAGE,
+                PIPE_TYPE_MESSAGE,
+            },
+        };
+        let name = format!(r"\\.\pipe\openkart-{}", launch_id());
+        let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: the name is nul-terminated and the optional security attributes are null.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_MESSAGE,
+                1,
+                8192,
+                8192,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(
+            handle,
+            INVALID_HANDLE_VALUE,
+            "{}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: adopt the new server handle exactly once.
+        let peer = unsafe { File::from_raw_handle(handle) };
+        let client = File::options().read(true).write(true).open(name).unwrap();
+        let mode = PIPE_READMODE_MESSAGE | PIPE_NOWAIT;
+        // SAFETY: client and mode live through the call. Both optional arguments are null.
+        let ok = unsafe {
+            SetNamedPipeHandleState(
+                client.as_raw_handle(),
+                &mode,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+        (peer, client)
+    }
+
+    fn receipts_until_eof(mut peer: File) -> Vec<Value> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            peer.read_to_end(&mut bytes).unwrap();
+            tx.send(bytes).unwrap();
+        });
+        let bytes = rx
+            .recv_timeout(TIMEOUT)
+            .expect("session still owns a handle");
+        serde_json::Deserializer::from_slice(&bytes)
+            .into_iter()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn failed_start(fail_heartbeat: bool) {
+        for _ in 0..4 {
+            let (ctl, control) = idle_pair();
+            let (inp, input) = idle_pair();
+            // Closing only the input peer makes the second hello write fail.
+            let inp = fail_heartbeat.then_some(inp);
+            let (workers, exits) = mpsc::channel();
+            let signals = Arc::new(Signals {
+                fail_heartbeat,
+                _workers: Some(workers),
+                ..Default::default()
+            });
+            // Unix shutdown can otherwise let the reader set lost before we check it.
+            #[cfg(unix)]
+            let gate = signals.reader_gate.lock().unwrap();
+            let err = Remote::connect_inner(control, Some(input), launch_id(), signals.clone())
+                .err()
+                .expect("startup succeeded");
+            if fail_heartbeat {
+                assert_eq!(err.to_string(), "heartbeat spawn failed");
+            }
+            let cancelled = signals.lost.load(Ordering::Acquire);
+            #[cfg(unix)]
+            drop(gate);
+            drop(signals);
+            // Each reader and writer holds Signals. The last one out closes the channel.
+            assert_eq!(
+                exits.recv_timeout(TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            assert!(cancelled, "connect returned without cancelling the workers");
+            assert_eq!(receipts_until_eof(ctl)[0]["schema"], CONTROL);
+            if let Some(inp) = inp {
+                assert_eq!(receipts_until_eof(inp)[0]["schema"], INPUT);
+            }
+        }
+    }
+
+    #[test]
+    fn at16_input_hello_failure_releases_control() {
+        failed_start(false);
+    }
+
+    #[test]
+    fn at16_heartbeat_spawn_failure_releases_both_links() {
+        failed_start(true);
+    }
+
+    #[test]
+    fn at16_close_flushes_final_receipt() {
+        let (ctl, control) = idle_pair();
+        let mut remote = Remote::connect(control, None, "test".into()).unwrap();
+        assert!(!remote.lost());
+        remote.reply(None, json!({"id":1,"applied":true}));
+        drop(remote);
+        let frames = receipts_until_eof(ctl);
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["type"], "hello");
+        assert_eq!(
+            frames[1],
+            json!({"schema":CONTROL,"launchId":"test","id":1,"applied":true})
+        );
+    }
+
     #[test]
     fn retry_replays_its_receipt_even_after_episode_change() {
         let mut cache = Cache::default();
