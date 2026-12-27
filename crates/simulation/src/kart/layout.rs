@@ -146,6 +146,47 @@ pub(crate) enum Flag {
     P3553CrashEffectRequest = 34,
     ItemRecoveryBoost = 35,
 }
+
+// ABI 3 callers can own the outer frame themselves. Pin its persistent state
+// to absolute offsets in the exported arrays even without a local frame loop.
+const _: () = {
+    use RuntimeField::*;
+    assert!(TriggerTimer.word() == 32);
+    assert!(ItemBrakeUntilSpeed.word() + 1 == 32 + super::RUNTIME_LEN);
+    assert!(Flag::ItemRecoveryBoost as usize + 1 == super::FLAG_LEN);
+
+    assert!(TeamGaugeValue.word() == 36);
+    assert!(TeamGaugeTickMs.word() == 37);
+    assert!(InstantWallPreSpeedKmh.word() == 40);
+    assert!(WallCollisionPreSpeedKmh.word() == 46);
+    assert!(CurrentReverseSnapshot.word() == 52);
+    assert!(DualBoosterMode.word() == 69);
+    assert!(DualBoosterState.word() == 70);
+    assert!(GravityAnchorMs.word() == 77);
+    assert!(TeamSlotWindowEndMs.word() == 83);
+    assert!(LandingShockAudioStrength.word() == 90);
+    assert!(ObstacleSuppressionRemainingMs.word() == 106);
+    assert!(EventScaleAnchorMs.word() == 112);
+    assert!(EventScaleDurationMs.word() == 113);
+    assert!(EventScaleMode.word() == 114);
+    assert!(TeamGaugeSettledAtMs.word() == 115);
+    assert!(DualReadyRemainingMs.word() == 116);
+    assert!(Flag::TeamGaugeFullPending as usize == 5);
+    assert!(Flag::VisualScaleRestorePending as usize == 31);
+};
+
+#[test]
+fn finish_frame_snapshots_dual_state_before_expiring_readiness() {
+    let mut kart = super::fresh_kart();
+    kart.values[69..=70].copy_from_slice(&[1., 6.]);
+    kart.values[116] = 25.75;
+    kart.finish_frame(1000.);
+    // The presentation snapshot uses whole milliseconds. With dual boost
+    // disabled, the live countdown has already been cleared for the next frame.
+    assert_eq!(&kart.values[426..=428], &[1., 6., 25.]);
+    assert_eq!(kart.n(RuntimeField::DualReadyRemainingMs), 0.);
+}
+
 pub(crate) mod kart_word {
     pub(crate) const POSITION: usize = 0;
     pub(crate) const POSITION_Y: usize = 1;
@@ -176,6 +217,7 @@ pub(crate) mod kart_word {
     pub(crate) const CHANGE: usize = 214;
     pub(crate) const HIT: usize = 218;
     pub(crate) const GROUNDED: usize = 222;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const GAUGE_RATIO: usize = 223;
     pub(crate) const MOTORCYCLE_PRESENTATION: usize = 224;
     pub(crate) const BOOST_SECONDS: usize = 225;
@@ -183,13 +225,21 @@ pub(crate) mod kart_word {
     pub(crate) const DRIFT_DIRECTION: usize = 227;
     pub(crate) const DRIFT_TIME: usize = 228;
     pub(crate) const NITRO_COUNT: usize = 229;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const CLOCK_MS: usize = 230;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const RHYTHM_ACCUMULATOR: usize = 231;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const RHYTHM_ENABLED: usize = 232;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const RHYTHM_TICK: usize = 233;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const RHYTHM_PREVIOUS_PENDING: usize = 234;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const RHYTHM_PREVIOUS_MS: usize = 235;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const ELAPSED_MS: usize = 236;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DRIFT_ENERGY: usize = 239;
     pub(crate) const SPEED_SLOTS: usize = 240;
     pub(crate) const SLOT_DISABLED: usize = 245;
@@ -249,27 +299,43 @@ pub(crate) mod kart_word {
     pub(crate) const NORMAL_BOOSTER_TIME: usize = 309;
     pub(crate) const TEAM_BOOSTER_TIME: usize = 310;
     pub(crate) const INSTANT_GAUGE_RECHARGE_ON_DEPLETION: usize = 311;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const START_BOOSTER_TIME_SPEED: usize = 312;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DRIFT_BOOST_TICK: usize = 313;
+    #[cfg(any(test, feature = "app-world"))]
     pub(crate) const INST_ACCEL_GAUGE_MIN_USABLE: usize = 314;
     pub(crate) const INST_ACCEL_GAUGE_COOLDOWN_TIME: usize = 315;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const INST_ACCEL_GAUGE_MIN_VEL_LOSS: usize = 316;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const CHARGE_INST_ACCEL_GAUGE_BY_WALL: usize = 317;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const CHARGE_INST_ACCEL_GAUGE_BY_WALL_ADDED: usize = 318;
     pub(crate) const INST_ACCEL_GAUGE_MIN_VEL_BOUND: usize = 319;
     pub(crate) const WALL_COLL_GAUGE_COOLDOWN_TIME: usize = 320;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const WALL_COLL_GAUGE_MAX_VEL_LOSS: usize = 321;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const WALL_COLL_GAUGE_MIN_VEL_LOSS: usize = 322;
     pub(crate) const CHARGER_SYSTEM_BOOSTER_USE_COUNT: usize = 323;
     pub(crate) const CHARGER_SYSTEM_USE_TIME: usize = 324;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOSTER_ENABLED: usize = 325;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_TRANS_LOW_SPEED: usize = 326;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOSTER_TICK_MIN: usize = 327;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOSTER_TICK_MAX: usize = 328;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const BOOSTER_HELD: usize = 329;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOST_AUTO_ARM: usize = 330;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOST_AUTO: usize = 331;
     pub(crate) const EXTERNAL_TEAM_GAUGE: usize = 332;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const TEAM_BOOSTER_DIRECT: usize = 333;
     pub(crate) const ANIMAL_BOOSTER_TIME: usize = 334;
     pub(crate) const AIRBORNE_DRIFT_REQUEST: usize = 335;
@@ -278,24 +344,31 @@ pub(crate) mod kart_word {
     pub(crate) const RAIL_DRIVE_SCALE: usize = 338;
     pub(crate) const RAIL_LOOKAHEAD: usize = 339;
     pub(crate) const CLASSIC_PHYSICS: usize = 340;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const MAX_ELAPSED_MS: usize = 341;
     pub(crate) const UNROUNDED_STEERING_SCALE: usize = 342;
     pub(crate) const TRANSFORM_FORCE_FOLLOWS_ANIMATION: usize = 343;
     pub(crate) const SPEED_GAUGE_USES_DRAFT_TICK: usize = 344;
     pub(crate) const DRAFT_TICK: usize = 345;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOSTER_SPEED_RECOVERY_REARM: usize = 346;
     pub(crate) const HW_CONTACT_DISABLED: usize = 347;
     pub(crate) const DRIFT_BOOST_DISABLED: usize = 349;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const LEGACY_TEAM_SLOT_LOCK_MS: usize = 350;
     pub(crate) const THROTTLE: usize = 384;
     pub(crate) const REVERSE: usize = 385;
     pub(crate) const STEERING: usize = 386;
     pub(crate) const RAW_STEERING: usize = 387;
     pub(crate) const STEERING_INVERTED: usize = 388;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const CONTROL_END: usize = 389;
     pub(crate) const PREVIOUS_CONTACT: usize = 394;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const TEAM_QUEUE_COUNT: usize = 396;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const TEAM_QUEUE_FRONT: usize = 397;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const TEAM_QUEUE_END: usize = 398;
     pub(crate) const NORMAL: usize = 400;
     pub(crate) const NORMAL_Y: usize = 401;
@@ -305,14 +378,21 @@ pub(crate) mod kart_word {
     pub(crate) const CONTACT_AUX: usize = 406;
     pub(crate) const CONTACT_NORMAL_SPEED: usize = 412;
     pub(crate) const BOOST_DURATION: usize = 413;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_REMAINING: usize = 414;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const TEAM_QUEUE_APPEND: usize = 416;
     pub(crate) const SPECIAL_QUERY_COUNT: usize = 417;
     pub(crate) const RECOVERY_HIT_COUNT: usize = 418;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const FINAL_PHYSICS_STATE: usize = 424;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const FINAL_DISPLAY_SPEED: usize = 425;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const FINAL_DUAL_MODE: usize = 426;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const FINAL_DUAL_STATE: usize = 427;
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const FINAL_DUAL_REMAINING: usize = 428;
     pub(crate) const RAIL_FRAME: usize = 430;
     pub(crate) const RAIL_RELATIVE_ORIENTATION: usize = 439;
@@ -393,12 +473,15 @@ pub(crate) mod mode_word {
     pub(crate) const LATERAL_IMPULSE_CANCELLED: usize = 6;
     pub(crate) const MODE_CONTACT_POLICY: usize = 7;
     pub(crate) const MODE_FORCE_CONTACT: usize = 8;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const MODE_FREEZE_PHYSICS: usize = 9;
     pub(crate) const ATTRACTOR_ENABLED: usize = 10;
     pub(crate) const ATTRACTOR_X: usize = 11;
     pub(crate) const ATTRACTOR_Y: usize = 12;
     pub(crate) const ATTRACTOR_Z: usize = 13;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const MODE_GAUGE_FACTOR: usize = 14;
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const QUEUED_BOOSTERS: usize = 19;
     pub(crate) const FORCED_ANGULAR_MODE: usize = 20;
     pub(crate) const FORCE_ZONE_ENABLED: usize = 21;

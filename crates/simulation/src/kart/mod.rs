@@ -39,6 +39,7 @@ const COMPRESSION: usize = kart_word::COMPRESSION;
 const CHANGE: usize = kart_word::CHANGE;
 const HIT: usize = kart_word::HIT;
 const GROUNDED: usize = kart_word::GROUNDED;
+#[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
 const C: usize = 256;
 const NORMAL: usize = kart_word::NORMAL;
 const VELOCITY: usize = kart_word::VELOCITY;
@@ -351,6 +352,7 @@ pub fn magnet_force(origin: [f64; 3], target: [f64; 3]) -> [f64; 3] {
 }
 
 impl Kart {
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) fn finish_frame(&mut self, time: f64) -> u32 {
         // Each item tick supplies a fresh force for all substeps of one frame.
         put(&mut self.values, EXTRA, [0.; 3]);

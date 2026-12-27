@@ -675,6 +675,7 @@ impl Kart {
         );
         true
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn grant_booster(&mut self) -> bool {
         let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let mut granted = false;
@@ -708,6 +709,7 @@ impl Kart {
             )),
         );
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn gauge_ratio(&self) -> f64 {
         let maximum = f(max(self.values[kart_word::DRIFT_MAX_GAUGE], 1.0));
         f(min(

@@ -217,6 +217,7 @@ impl Kart {
             f(self.n(RuntimeField::PendingGauge) * multiplier),
         );
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn clock(&mut self, now: u32) {
         let a = &mut self.values;
         let last = a[kart_word::CLOCK_MS] as u32;
@@ -394,6 +395,7 @@ impl Kart {
         self.set(RuntimeField::StateRemainingMs, duration);
         self.values[kart_word::BOOST_SECONDS] = duration * 0.001;
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn stop_drift(&mut self) {
         if self.values[kart_word::SLIP_MODE_DRAG] == 1.0
             && self.flag(Flag::ActiveDrift)
@@ -405,6 +407,7 @@ impl Kart {
         self.flags[Flag::ActiveDrift as usize] = 0;
         self.flags[Flag::DelayedDriftRequest as usize] = 0;
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn start_button_boost(&mut self) -> u32 {
         if self.n(RuntimeField::DriftLifecycleB50) <= 0.0
             || self.values[kart_word::GRIP_MODE] != 0.0
@@ -437,6 +440,7 @@ impl Kart {
         self.values[kart_word::BOOST_SECONDS] = 0.0;
         event
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) fn set_drift_pressed(&mut self, pressed: bool, direction: f64) {
         if self.values[kart_word::GRIP_MODE] != 0. {
             return;
@@ -465,6 +469,7 @@ impl Kart {
         }
         self.values[kart_word::DRIFT_DIRECTION] = direction;
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) fn set_forward_pressed(&mut self, pressed: bool) {
         if pressed {
             self.flags[Flag::ForwardOneShot as usize] = 1;
@@ -486,6 +491,7 @@ impl Kart {
             self.flags[Flag::InstantAccelerationActive as usize] = 1;
         }
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn instant_wall(&mut self, now: u32) {
         let cooldown = uint(self.values[kart_word::INST_ACCEL_GAUGE_COOLDOWN_TIME]);
         let length = f(self.values[kart_word::INST_ACCEL_GAUGE_LENGTH]);
@@ -568,6 +574,7 @@ impl Kart {
         self.set(RuntimeField::ResetRefillAnchorMs, 0.0);
         self.set(RuntimeField::WallCollisionAnchorMs, now as f64);
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn wall_refill(&mut self, value: f64) {
         let value = f(value);
         self.set(RuntimeField::ResetRefillInitial, value);
@@ -577,6 +584,7 @@ impl Kart {
         self.set(RuntimeField::ResetRefillInitial, 0.0);
         self.set(RuntimeField::ResetRefillRemaining, 0.0);
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn settle_wall(&mut self, now: u32) {
         if uint(self.values[kart_word::WALL_COLL_GAUGE_COOLDOWN_TIME]) == 0 {
             return;
@@ -644,6 +652,7 @@ impl Kart {
             )),
         );
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn event_gravity(&mut self, now: u32) {
         if self.n(RuntimeField::GravityDivisor) != 1.0
             && self.n(RuntimeField::GravityAnchorMs) == 0.0
@@ -743,6 +752,7 @@ impl Kart {
             uint(self.n(RuntimeField::CurrentUpdateMs) + duration) as f64,
         );
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn charger_expiry(&mut self, time: f64) {
         if self.n(RuntimeField::ChargerExpiryMs) == 0.0
             || !self.flag(Flag::ChargerActive)
@@ -755,12 +765,14 @@ impl Kart {
         self.set(RuntimeField::ChargerExpiryMs, 0.0);
         self.set(RuntimeField::ChargerPendingUses, 0.0);
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn clear_dual(&mut self, state: f64) {
         self.set(RuntimeField::DualBoosterState, state);
         if self.n(RuntimeField::DualBoosterMode) == 1.0 {
             self.set(RuntimeField::DualBoosterMode, 0.0);
         }
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn refresh_dual(&mut self) -> bool {
         if self.values[kart_word::DUAL_BOOSTER_ENABLED] == 0.0 {
             self.set(RuntimeField::DualReadyRemainingMs, 0.0);
@@ -839,6 +851,7 @@ impl Kart {
             self.set(RuntimeField::DualBoosterState, 6.0);
         }
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn update_dual(&mut self) {
         if self.n(RuntimeField::PhysicsState) == 10.0 {
             if f(self.values[kart_word::DUAL_TRANS_LOW_SPEED])
@@ -884,6 +897,7 @@ impl Kart {
             }
         }
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn convert_team_slots(&mut self, time: f64, disable: bool) {
         let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let mut converted = false;
@@ -911,6 +925,7 @@ impl Kart {
     }
     // The queue is an explicit command side channel. Return append/pop commands;
     // all gauge arithmetic, slot conversion and flags remain native.
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn team_gauge(&mut self, time: f64) -> u32 {
         if self.values[kart_word::TEAM_BOOSTER] == 0.0 {
             return 0;
@@ -966,6 +981,7 @@ impl Kart {
         }
         commands
     }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn team_slot_window(&mut self, time: f64) {
         let end = self.n(RuntimeField::TeamSlotWindowEndMs);
         if end == 0. {
@@ -1037,6 +1053,7 @@ impl Kart {
         }
         started
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn publish_gauge(&mut self) {
         self.values[kart_word::GAUGE_RATIO] = self.gauge_ratio();
         self.values[kart_word::DRIFT_ENERGY] = self.n(RuntimeField::PendingGauge);

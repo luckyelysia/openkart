@@ -6,6 +6,7 @@ use std::sync::Arc;
 pub(crate) mod drift_frame;
 pub(crate) mod environment;
 mod finish;
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 pub(crate) mod frame_word;
 #[cfg(feature = "app-world")]
 pub(crate) mod native;
@@ -22,6 +23,7 @@ struct EventInput {
     id: f64,
     duration: f64,
     present: f64,
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     status: f64,
 }
 #[cfg(feature = "app-world")]
@@ -33,12 +35,13 @@ pub(crate) struct EventContact {
 
 impl EventInputs {
     fn get(&self, index: usize) -> EventInput {
-        let [id, duration, present, status] = self.words.as_chunks::<4>().0[index];
+        let row = &self.words.as_chunks::<4>().0[index];
         EventInput {
-            id,
-            duration,
-            present,
-            status,
+            id: row[0],
+            duration: row[1],
+            present: row[2],
+            #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
+            status: row[3],
         }
     }
 
@@ -65,6 +68,20 @@ impl EventInputs {
     fn publish_status(&mut self, index: usize, status: i32) {
         self.words.as_chunks_mut::<4>().0[index][3] = status as f64;
     }
+}
+
+#[test]
+fn event_status_occupies_only_the_last_word_of_each_contact() {
+    let mut inputs = EventInputs::default();
+    inputs.words[28..].copy_from_slice(&[17., 250., 1., 0.]);
+    inputs.publish_status(6, 1);
+    inputs.publish_status(7, 3);
+    assert_eq!(&inputs.words[27..], &[1., 17., 250., 1., 3.]);
+    let last = inputs.get(7);
+    assert_eq!(
+        (last.id, last.duration, last.present, last.status),
+        (17., 250., 1., 3.)
+    );
 }
 
 const TRIANGLE_DESCRIPTOR_WORDS: usize = 4;
@@ -113,7 +130,7 @@ impl TriangleDescriptor {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, any(feature = "app-world", not(feature = "bevy-ecs"))))]
     pub(crate) fn wire(self) -> [f64; TRIANGLE_DESCRIPTOR_WORDS] {
         let [x, y, z] = self.auxiliary;
         [self.surface, x, y, z]
@@ -434,6 +451,7 @@ impl Step {
         }
     }
 
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     fn static_descriptor_count(&self) -> usize {
         self.triangles.len() / TRIANGLE_DESCRIPTOR_WORDS
     }
@@ -1217,7 +1235,7 @@ impl Step {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "app-world", not(feature = "bevy-ecs"))))]
 pub(crate) fn test_install_legacy(step: &Step, kart: &Kart) {
     let mut legacy = step.clone();
     if !legacy.owned_moving_triangles.is_empty() {
@@ -1233,7 +1251,7 @@ pub(crate) fn test_install_legacy(step: &Step, kart: &Kart) {
     KART.with(|owner| *owner.borrow_mut() = kart.clone());
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "app-world", not(feature = "bevy-ecs"))))]
 pub(crate) fn test_legacy_bits() -> Vec<u64> {
     STEP.with(|step| {
         KART.with(|kart| {

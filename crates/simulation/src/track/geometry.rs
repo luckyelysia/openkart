@@ -122,6 +122,7 @@ impl Geometry {
     pub(super) fn section_count(&self) -> usize {
         self.sections.len() / SECTION_WORDS
     }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn get_section(&self, id: usize) -> Option<Section<'_>> {
         self.sections
             .as_chunks::<SECTION_WORDS>()

@@ -2,6 +2,7 @@
 //! This module updates kart state only and never calls back into the app or
 //! gameplay logic.
 use super::*;
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 type Result<T> = std::result::Result<T, &'static str>;
 
 /// Borrowed synchronous mode hook over the legacy frame layout.
@@ -14,6 +15,7 @@ pub struct ModeFrame<'a> {
     pub io: &'a [f64],
 }
 
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 use super::frame_word::{self, HEADER_WORDS as HEADER};
 #[cfg(feature = "app-world")]
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -99,6 +101,7 @@ const SCALE: [[f64; 4]; 9] = [
     [950., 7., 7., 7.],
 ];
 
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 fn mode(p: &[f64]) -> f64 {
     if p[frame_word::VISUAL_Y] == f(0.2) {
         3.
@@ -110,6 +113,7 @@ fn mode(p: &[f64]) -> f64 {
         0.
     }
 }
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 fn prepare(s: &mut Step, k: &mut Kart, p: &[f64]) {
     k.values[kart_word::THROTTLE..kart_word::CONTROL_END]
         .copy_from_slice(&p[frame_word::THROTTLE..frame_word::COLLISION_X]);
@@ -131,6 +135,7 @@ fn prepare(s: &mut Step, k: &mut Kart, p: &[f64]) {
         .copy_from_slice(&p[frame_word::COLLISION_X..frame_word::WHEEL_POSITION]);
     s.io[step_word::PRESS_MODE] = mode(p);
 }
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 fn effect(events: &mut Vec<f64>, kind: f64, now: f64, values: [f64; 4]) {
     events.extend([
         kind,
@@ -141,6 +146,7 @@ fn effect(events: &mut Vec<f64>, kind: f64, now: f64, values: [f64; 4]) {
         values[kart_word::VELOCITY],
     ]);
 }
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 pub(crate) fn press(s: &mut Step, k: &mut Kart, p: &mut [f64], status: i32, events: &mut Vec<f64>) {
     let direction = if status == 3 { 2. } else { 1. };
     k.set(RuntimeField::PressState, direction);
@@ -172,6 +178,7 @@ pub(crate) fn press(s: &mut Step, k: &mut Kart, p: &mut [f64], status: i32, even
     }
     prepare(s, k, p);
 }
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 fn scales(k: &mut Kart, p: &mut [f64], events: &mut Vec<f64>) {
     let now = uint(p[frame_word::TIME]);
     if p[frame_word::SCALE_RESET_PENDING] != 0. {
@@ -279,7 +286,7 @@ pub(crate) fn advance_with_policy(
         .map(FrameOutput::into_wire)
     })
 }
-#[cfg(all(test, not(feature = "app-world")))]
+#[cfg(all(test, not(feature = "bevy-ecs")))]
 pub(crate) fn advance(packet: &[f64]) -> Result<Vec<f64>> {
     validate(packet)?;
     STEP.with(|step| {
@@ -295,6 +302,7 @@ pub(crate) fn advance(packet: &[f64]) -> Result<Vec<f64>> {
         })
     })
 }
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 pub(crate) fn validate(packet: &[f64]) -> Result<()> {
     if packet.len() < HEADER || packet.iter().any(|v| !v.is_finite()) {
         return Err("Invalid outer frame packet");
@@ -327,6 +335,7 @@ pub(crate) fn validate(packet: &[f64]) -> Result<()> {
 }
 /// Fixed-size results stay inline. Only frames that emit events need storage
 /// for the variable-length tail. Compatibility callers still receive one vector.
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 #[cfg_attr(
     not(feature = "app-world"),
     allow(
@@ -341,7 +350,7 @@ pub struct FrameOutput {
     pub events: Vec<f64>,
 }
 
-#[cfg(any(test, feature = "app-world"))]
+#[cfg(any(feature = "app-world", all(test, not(feature = "bevy-ecs"))))]
 impl FrameOutput {
     pub(crate) fn into_wire(self) -> Vec<f64> {
         let mut words = Vec::with_capacity(HEADER + 3 + self.events.len());
@@ -387,6 +396,7 @@ fn typed_frame_round_trips_header_commands_and_event_rows() {
     }
 }
 
+#[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 pub(crate) fn advance_in(
     mut s: &mut Step,
     mut k: &mut Kart,
