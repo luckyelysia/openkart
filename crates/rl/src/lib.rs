@@ -17,6 +17,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    fn for_preroll(result: Result<Self, String>) -> Result<Option<Box<Self>>, String> {
+        // RolloutSession::snapshot exposes only String errors. Replay only
+        // for the host's explicit unsupported-scene case.
+        match result {
+            Ok(snapshot) => Ok(Some(Box::new(snapshot))),
+            Err(e) if e == "Dynamic scenes cannot be checkpointed" => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     // Explicit restores and cached prerolls must resume with the same input edges.
     fn restore_into(&self, session: &mut RolloutSession) -> Result<(Action, Step), String> {
         session.restore(&self.session)?;
@@ -107,7 +117,7 @@ impl Env {
         }
         self.reset()?;
         let step = self.step_repeat(Action::default(), ticks)?;
-        self.preroll = self.snapshot().ok().map(Box::new);
+        self.preroll = Snapshot::for_preroll(self.snapshot())?;
         Ok(step)
     }
 
@@ -147,6 +157,19 @@ impl Env {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dynamic_scenes_can_skip_preroll_capture() {
+        let unsupported = "Dynamic scenes cannot be checkpointed";
+        assert!(Snapshot::for_preroll(Err(unsupported.into()))
+            .unwrap()
+            .is_none());
+        let failure = "capture failed";
+        assert_eq!(
+            Snapshot::for_preroll(Err(failure.into())).err().unwrap(),
+            failure
+        );
+    }
 
     #[test]
     fn batch_handle_can_cross_threads() {

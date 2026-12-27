@@ -4,7 +4,7 @@ use openkart_rl::{
     Action, Env, PreparedRace, RaceMode, RaceOptions, Region, Snapshot, SpeedGrade, Status, VecEnv,
     WIDTH,
 };
-use policy::{project, FEATURES, TAIL};
+use policy::{column, project, FEATURES, TAIL};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -154,6 +154,94 @@ mod entry_tests {
         }
     }
 
+    // Exercise the actual ABI without the optional local data pack.
+    #[cfg(unix)]
+    fn synthetic_policy(count: usize) -> Result<u64, String> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let src = std::env::temp_dir().join(format!("okrl-{}-{id}", std::process::id()));
+        let script = include_str!("../../../docs/content-v1/example.md")
+            .split_once("<<'PY'\n")
+            .unwrap()
+            .1
+            .split_once("\nPY\n")
+            .unwrap()
+            .0;
+        let generated = std::process::Command::new("python3")
+            .args(["-c", script])
+            .arg(&src)
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .output()
+            .unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+        let race = PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2));
+        std::fs::remove_dir_all(&src).unwrap();
+        let trainer = Trainer::from_race(race?, count, 2, 320, 0, true)?;
+        HANDLES.with(|handles| handles.borrow_mut().insert(id, trainer));
+        Ok(id)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bad_arguments_leave_storage_and_handle_usable() -> Result<(), String> {
+        for count in [1, 2] {
+            let id = synthetic_policy(count)?;
+            let mut rows = vec![0.; count * (2 * FEATURES + TAIL)];
+            let masks = vec![1; count];
+            assert_eq!(call(id, STEP, 250, &masks, &mut rows), 1);
+            assert_eq!(call(id, LAST, 0, &[], &mut rows), 1);
+            let before = rows.clone();
+            let checkpoint_error = if count == 1 {
+                "no checkpoint"
+            } else {
+                "checkpoint requires one row"
+            };
+            for (op, arg, message) in [
+                (STEP, 0, "repeat must be positive"),
+                (RESET_AT, count as u32, "invalid operation or row"),
+                (RESTORE, 0, checkpoint_error),
+                (99, 0, "invalid operation or row"),
+            ] {
+                rows.fill(-17.);
+                assert_eq!(call(id, op, arg, &masks, &mut rows), 0);
+                assert_eq!(error(), message);
+                assert!(rows.iter().all(|&v| v == -17.));
+                assert_eq!(call(id, LAST, 0, &[], &mut rows), 1);
+                assert_eq!(rows, before);
+            }
+            assert_eq!(call(id, STEP, 1, &masks, &mut rows), 1);
+            assert_eq!(call(id, RESET_AT, 0, &[], &mut rows), 1);
+            assert_eq!(okrl_v1_drop(id), 1);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn policy_columns_match_single_row_through_autoreset() -> Result<(), String> {
+        let single = synthetic_policy(1)?;
+        let batch = synthetic_policy(2)?;
+        let mut row = [0.; 86];
+        let mut rows = [0.; 172];
+        for repeat in [250, 40, 40] {
+            assert_eq!(call(single, STEP, repeat, &[1], &mut row), 1);
+            assert_eq!(call(batch, STEP, repeat, &[1, 1], &mut rows), 1);
+            for i in 0..2 {
+                assert_eq!(rows[i * 40..][..40], row[..40]);
+                assert_eq!(rows[80 + i * 40..][..40], row[40..80]);
+                assert_eq!(rows[160 + i * 6..][..6], row[80..]);
+            }
+            assert_eq!(row[48], row[83] / 3500.);
+        }
+        assert_eq!(row[81], 2.);
+        assert_eq!(okrl_v1_drop(single), 1);
+        assert_eq!(okrl_v1_drop(batch), 1);
+        Ok(())
+    }
+
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA and isolated ghost storage"]
     fn raw_checkpoint_replays_from_a_held_action_and_reset_restores_preroll() {
@@ -250,20 +338,31 @@ impl Trainer {
             options,
             c.region,
         )?;
-        let backend = if c.count == 1 {
-            Backend::One(Box::new(Env::new(race, c.limit)?), None)
+        Self::from_race(race, c.count, c.threads, c.limit, c.preroll, c.policy)
+    }
+
+    fn from_race(
+        race: PreparedRace,
+        count: usize,
+        threads: usize,
+        limit: u32,
+        preroll: u32,
+        policy: bool,
+    ) -> Result<Self, String> {
+        let backend = if count == 1 {
+            Backend::One(Box::new(Env::new(race, limit)?), None)
         } else {
-            Backend::Many(VecEnv::new(race, c.count, c.limit, c.threads)?)
+            Backend::Many(VecEnv::new(race, count, limit, threads)?)
         };
         let mut trainer = Self {
             backend,
-            actions: vec![Action::default(); c.count],
-            distances: vec![0.; c.count],
-            policy: c.policy,
-            preroll: c.preroll,
+            actions: vec![Action::default(); count],
+            distances: vec![0.; count],
+            policy,
+            preroll,
             failed: false,
         };
-        if c.preroll != 0 {
+        if preroll != 0 {
             trainer.reset(None)?;
         }
         Ok(trainer)
@@ -307,9 +406,6 @@ impl Trainer {
         match op {
             0 => self.reset(None)?,
             1 => {
-                if arg == 0 {
-                    return Err("repeat must be positive".into());
-                }
                 for (action, &mask) in self.actions.iter_mut().zip(masks) {
                     *action = Action::from_mask(mask);
                 }
@@ -324,13 +420,13 @@ impl Trainer {
                             .iter_mut()
                             .zip(e.last().observations.chunks_exact(WIDTH))
                         {
-                            *dst = row[18];
+                            *dst = row[column::DISTANCE];
                         }
                         e.step_repeat(&self.actions, arg)?;
                     }
                 }
             }
-            2 if (arg as usize) < count => self.reset(Some(arg as usize))?,
+            2 => self.reset(Some(arg as usize))?,
             3 | 4 => {
                 let Backend::One(e, slot) = &mut self.backend else {
                     return Err("checkpoint requires one row".into());
@@ -342,7 +438,7 @@ impl Trainer {
                 }
             }
             5 => {}
-            _ => return Err("invalid operation or row".into()),
+            _ => unreachable!("validated operation"),
         }
         if !self.policy {
             self.visit(|i, row, s| {
@@ -496,6 +592,18 @@ pub unsafe extern "C" fn okrl_v1_call(
                 || (op == 1 && (n != count || input.is_null()))
             {
                 return Err("invalid training buffer".into());
+            }
+            // Reject invalid calls before writing to the caller's buffer or
+            // marking a potentially mutating operation in progress.
+            match op {
+                1 if arg == 0 => return Err("repeat must be positive".into()),
+                2 if arg as usize >= count => return Err("invalid operation or row".into()),
+                3 | 4 if count != 1 => return Err("checkpoint requires one row".into()),
+                4 if matches!(t.backend, Backend::One(_, None)) => {
+                    return Err("no checkpoint".into())
+                }
+                0..=5 => {}
+                _ => return Err("invalid operation or row".into()),
             }
             let masks = if op == 1 {
                 unsafe { std::slice::from_raw_parts(input, n) }

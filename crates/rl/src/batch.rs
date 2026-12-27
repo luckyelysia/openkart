@@ -16,6 +16,7 @@ pub struct VecEnv {
     limit: u32,
     rows: Vec<f32>,
     statuses: Vec<Status>,
+    needs_rebuild: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -119,15 +120,33 @@ impl Worker {
         })
     }
 
-    fn collect(&mut self, rows: &mut [f32], statuses: &mut [Status]) -> Result<(), String> {
-        let chunk = receive_briefly(&self.receive).map_err(|_| STOPPED)??;
+    fn dispatch(&mut self, command: Command, actions: &[Action]) -> Result<(), String> {
+        let stopped = || format!("environment {}: {STOPPED}", self.start);
+        let mut chunk = self.chunk.take().ok_or_else(stopped)?;
+        if !actions.is_empty() {
+            let end = self.start + chunk.actions.len();
+            chunk.actions.copy_from_slice(&actions[self.start..end]);
+        }
+        self.send
+            .send(Some((command, chunk)))
+            .map_err(|_| stopped())
+    }
+
+    fn collect(&mut self) -> Result<(), String> {
+        self.chunk = Some(
+            receive_briefly(&self.receive)
+                .map_err(|_| format!("environment {}: {STOPPED}", self.start))??,
+        );
+        Ok(())
+    }
+
+    fn publish(&self, rows: &mut [f32], statuses: &mut [Status]) {
+        let chunk = self.chunk.as_ref().expect("collected chunk");
         for (i, step) in chunk.steps.iter().enumerate() {
             let index = self.start + i;
             rows[index * WIDTH..(index + 1) * WIDTH].copy_from_slice(&step.observation.row());
             statuses[index] = step.status;
         }
-        self.chunk = Some(chunk);
-        Ok(())
     }
 }
 
@@ -159,7 +178,8 @@ impl VecEnv {
         for i in 0..threads {
             let len = count / threads + usize::from(i < count % threads);
             let mut worker = Worker::new(race.clone(), start, len, limit)?;
-            worker.collect(&mut rows, &mut statuses)?;
+            worker.collect()?;
+            worker.publish(&mut rows, &mut statuses);
             workers.push(worker);
             start += len;
         }
@@ -168,9 +188,16 @@ impl VecEnv {
             limit,
             rows,
             statuses,
+            needs_rebuild: None,
         })
     }
 
+    /// Worker failure is terminal, even for resets of unaffected rows.
+    pub fn needs_rebuild(&self) -> bool {
+        self.needs_rebuild.is_some()
+    }
+
+    /// The last complete publication, including after a worker failure.
     pub fn last(&self) -> Batch<'_> {
         Batch {
             observations: &self.rows,
@@ -183,22 +210,14 @@ impl VecEnv {
     }
 
     pub fn reset_at_with_preroll(&mut self, index: usize, ticks: u32) -> Result<Step, String> {
+        self.ensure_ready()?;
         if index >= self.statuses.len() || ticks >= self.limit {
             return Err("invalid environment index".into());
         }
-        let worker = self
-            .workers
-            .iter_mut()
-            .rev()
-            .find(|w| w.start <= index)
-            .ok_or(STOPPED)?;
-        let chunk = worker.chunk.take().ok_or(STOPPED)?;
-        worker
-            .send
-            .send(Some((Command::ResetAt(index, ticks), chunk)))
-            .map_err(|_| STOPPED)?;
-        worker.collect(&mut self.rows, &mut self.statuses)?;
-        Ok(worker.chunk.as_ref().ok_or(STOPPED)?.steps[index - worker.start])
+        let i = self.workers.partition_point(|w| w.start <= index) - 1;
+        self.dispatch(i..i + 1, Command::ResetAt(index, ticks), &[])?;
+        let worker = &self.workers[i];
+        Ok(worker.chunk.as_ref().expect("collected chunk").steps[index - worker.start])
     }
 
     pub fn reset(&mut self) -> Result<Batch<'_>, String> {
@@ -219,30 +238,120 @@ impl VecEnv {
     }
 
     pub fn step_repeat(&mut self, actions: &[Action], repeat: u32) -> Result<Batch<'_>, String> {
-        if actions.len() != self.statuses.len() || repeat == 0 {
-            return Err("provide one action per environment and positive repeat".into());
-        }
         self.apply(Command::Step(repeat), actions)
     }
 
+    fn ensure_ready(&self) -> Result<(), String> {
+        match &self.needs_rebuild {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
     fn apply(&mut self, command: Command, actions: &[Action]) -> Result<Batch<'_>, String> {
-        if matches!(command,Command::Reset(n)|Command::ResetDone(n) if n>=self.limit) {
+        self.ensure_ready()?;
+        if matches!(command, Command::Step(n) if actions.len() != self.statuses.len() || n == 0) {
+            return Err("provide one action per environment and positive repeat".into());
+        }
+        if matches!(command, Command::Reset(n) | Command::ResetDone(n) if n >= self.limit) {
             return Err("preroll must be shorter than the episode".into());
         }
-        if self.workers.iter().any(|w| w.chunk.is_none()) {
-            return Err(STOPPED.into());
-        }
-        for w in &mut self.workers {
-            let mut chunk = w.chunk.take().unwrap();
-            if !actions.is_empty() {
-                let end = w.start + chunk.actions.len();
-                chunk.actions.copy_from_slice(&actions[w.start..end]);
-            }
-            w.send.send(Some((command, chunk))).map_err(|_| STOPPED)?;
-        }
-        for w in &mut self.workers {
-            w.collect(&mut self.rows, &mut self.statuses)?;
-        }
+        self.dispatch(0..self.workers.len(), command, actions)?;
         Ok(self.last())
+    }
+
+    fn dispatch(
+        &mut self,
+        range: std::ops::Range<usize>,
+        command: Command,
+        actions: &[Action],
+    ) -> Result<(), String> {
+        let workers = &mut self.workers[range];
+        let mut sent = 0;
+        let mut send_error = None;
+        for worker in &mut *workers {
+            if let Err(e) = worker.dispatch(command, actions) {
+                send_error = Some(e);
+                break;
+            }
+            sent += 1;
+        }
+        // Drain every accepted command. Earlier chunks take precedence over
+        // a later send failure, regardless of the order workers finished in.
+        let mut first_error = None;
+        for worker in &mut workers[..sent] {
+            if let Err(e) = worker.collect() {
+                first_error.get_or_insert(e);
+            }
+        }
+        if let Some(e) = first_error.or(send_error) {
+            let message = format!("{e} (rebuild VecEnv before continuing)");
+            self.needs_rebuild = Some(message.clone());
+            return Err(message);
+        }
+        for worker in workers {
+            worker.publish(&mut self.rows, &mut self.statuses);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_chunk_failure_drains_replies_and_requires_rebuild() -> Result<(), String> {
+        let (_tmp, src) = crate::training_fixture();
+        let load = || PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2));
+        let mut batch = VecEnv::new(load()?, 3, 500, 3)?;
+        let drive = [Action::from_mask(1); 3];
+        assert!(batch.step_repeat(&drive, 0).is_err());
+        assert!(batch.reset_at(3).is_err());
+        assert!(!batch.needs_rebuild());
+
+        // Give only the middle worker a shorter episode so the same valid
+        // dispatch succeeds on both sides of the failing chunk.
+        let mut middle = Worker::new(Arc::new(Mutex::new(load()?)), 1, 1, 300)?;
+        middle.collect()?;
+        batch.workers[1] = middle;
+        let before = batch.step_repeat(&drive, 250)?;
+        let rows = before.observations.to_vec();
+        let statuses = before.statuses.to_vec();
+        let error = batch.reset_with_preroll(300).err().unwrap();
+        assert!(error.contains("environment 1: preroll must be shorter than the episode"));
+        assert!(error.contains("rebuild VecEnv"));
+        assert!(batch.needs_rebuild());
+        for i in [0, 2] {
+            assert_eq!(
+                batch.workers[i].chunk.as_ref().unwrap().steps[0]
+                    .status
+                    .ticks,
+                300
+            );
+        }
+        assert_eq!(batch.last().observations, rows);
+        assert_eq!(batch.last().statuses, statuses);
+        assert_eq!(batch.step(&drive).err().unwrap(), error);
+        assert_eq!(batch.reset().err().unwrap(), error);
+        assert_eq!(batch.reset_done(0).err().unwrap(), error);
+        assert_eq!(batch.reset_at(0).unwrap_err(), error);
+        Ok(())
+    }
+
+    #[test]
+    fn disconnected_worker_drains_previous_sends() -> Result<(), String> {
+        let (_tmp, src) = crate::training_fixture();
+        let race = PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2))?;
+        let mut batch = VecEnv::new(race, 2, 10, 2)?;
+        let stopped = &mut batch.workers[1];
+        stopped.send.send(None).unwrap();
+        stopped.thread.take().unwrap().join().unwrap();
+        let error = batch.step(&[Action::default(); 2]).err().unwrap();
+        assert!(error.contains("environment 1: training worker stopped"));
+        assert!(batch.needs_rebuild());
+        assert!(batch.workers[0].chunk.is_some());
+        assert_eq!(batch.last().statuses[0].ticks, 0);
+        Ok(())
     }
 }

@@ -4,39 +4,60 @@ use openkart_rl::{Status, DISTANCES};
 pub const FEATURES: usize = 40;
 pub const TAIL: usize = 6;
 
+/// Raw v1 Observation::row offsets, shared by projection and reward tracking.
+pub(super) mod column {
+    pub const VELOCITY: usize = 3;
+    pub const AXES: [usize; 3] = [6, 9, 12];
+    pub const SPEED_KMH: usize = 15;
+    pub const LAP: usize = 16;
+    pub const SECTION: usize = 17;
+    pub const DISTANCE: usize = 18;
+    pub const SLOTS: usize = 19;
+    pub const GAUGE: usize = 22;
+    pub const BOOSTER_STATE: usize = 23;
+    pub const FLAGS: std::ops::Range<usize> = 24..28;
+    pub const CRASHES: usize = 28;
+    pub const ELAPSED_MS: usize = 30;
+    pub const RESET_KART: usize = 31;
+    pub const AHEAD: usize = 32;
+}
+
 pub fn project(f: &mut [f32], o: &[f32], s: Status) {
-    f[0] = o[15] / 300.;
-    for (j, k) in [6, 9, 12].into_iter().enumerate() {
-        f[1 + j] = (o[3] * o[k] + o[4] * o[k + 1] + o[5] * o[k + 2]) / 80.;
+    let v = &o[column::VELOCITY..][..3];
+    f[0] = o[column::SPEED_KMH] / 300.;
+    for (j, k) in column::AXES.into_iter().enumerate() {
+        f[1 + j] = (v[0] * o[k] + v[1] * o[k + 1] + v[2] * o[k + 2]) / 80.;
     }
-    f[4..8].copy_from_slice(&o[24..28]);
-    f[8] = o[18] / 3500.;
-    f[9] = o[17] / 61.;
-    f[10] = o[31];
-    f[11] = o[22];
-    f[12] = 0.5 * o[19..21].iter().filter(|x| **x >= 0.).count() as f32;
-    f[13] = o[19] / 10.;
-    f[14] = o[20] / 10.;
+    f[4..8].copy_from_slice(&o[column::FLAGS]);
+    f[8] = o[column::DISTANCE] / 3500.;
+    f[9] = o[column::SECTION] / 61.;
+    f[10] = o[column::RESET_KART];
+    f[11] = o[column::GAUGE];
+    let slots = &o[column::SLOTS..][..2];
+    f[12] = 0.5 * slots.iter().filter(|x| **x >= 0.).count() as f32;
+    f[13] = slots[0] / 10.;
+    f[14] = slots[1] / 10.;
     f[15] = (s.collisions > 0).into();
     f[16] = 0.;
-    f[17] = (o[23] > 0.).into();
-    f[18] = o[23] / 10.;
-    f[19] = o[30] / 100000.;
+    f[17] = (o[column::BOOSTER_STATE] > 0.).into();
+    f[18] = o[column::BOOSTER_STATE] / 10.;
+    f[19] = o[column::ELAPSED_MS] / 100000.;
     f[20] = (s.drift_starts > 0).into();
     f[21] = 0.;
-    f[22] = o[28] / 10.;
-    f[23] = o[16];
+    f[22] = o[column::CRASHES] / 10.;
+    f[23] = o[column::LAP];
     for (j, d) in DISTANCES.into_iter().enumerate() {
+        let point = &o[column::AHEAD + j * 4..][..4];
         for k in 0..3 {
-            f[24 + j * 4 + k] = o[32 + j * 4 + k] / d as f32;
+            f[24 + j * 4 + k] = point[k] / d as f32;
         }
-        f[27 + j * 4] = o[35 + j * 4];
+        f[27 + j * 4] = point[3];
     }
 }
 
 pub fn transition(o: &[f32], s: Status, prev: f32, repeat: u32, preroll: u32) -> [f32; TAIL] {
     let bound = 3. * s.advanced as f32;
-    let reward = (o[18] - prev).clamp(-bound, bound) - 0.4 * s.collisions as f32
+    let reward = (o[column::DISTANCE] - prev).clamp(-bound, bound) - 0.4 * s.collisions as f32
         + if s.terminated { 10. } else { 0. };
     [
         reward,
@@ -54,7 +75,7 @@ pub fn transition(o: &[f32], s: Status, prev: f32, repeat: u32, preroll: u32) ->
         } else {
             0.
         },
-        o[18],
+        o[column::DISTANCE],
         s.ticks.saturating_sub(preroll).div_ceil(repeat) as f32,
         s.finish_ms.unwrap_or_default() as _,
     ]
@@ -84,12 +105,23 @@ mod tests {
 
     #[test]
     fn layout_overwrites_every_column() {
-        let mut o = [0.; 48];
+        // Use raw column numbers as sentinels independent of the projection.
+        let mut o: [f32; 48] = std::array::from_fn(|i| i as f32);
+        o[19] = -1.;
         o[36] = 2.5;
         o[39] = 1.;
         let mut features = [f32::NAN; FEATURES];
         project(&mut features, &o, Status::default());
         assert!(features.iter().all(|f| f.is_finite()));
-        assert_eq!(&features[28..32], &[0.1, 0., 0., 1.]);
+        assert_eq!(
+            &features[..4],
+            &[15. / 300., 86. / 80., 122. / 80., 158. / 80.]
+        );
+        assert_eq!(&features[4..8], &[24., 25., 26., 27.]);
+        assert_eq!(&features[8..12], &[18. / 3500., 17. / 61., 31., 22.]);
+        assert_eq!(&features[12..16], &[0.5, -0.1, 2., 0.]);
+        assert_eq!(&features[16..20], &[0., 1., 2.3, 30. / 100000.]);
+        assert_eq!(&features[20..24], &[0., 0., 2.8, 16.]);
+        assert_eq!(&features[28..32], &[0.1, 37. / 25., 38. / 25., 1.]);
     }
 }
