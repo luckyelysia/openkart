@@ -46,10 +46,17 @@ impl KartCatalog {
             return Err("CSV column/order mismatch".into());
         }
         let types = input["types"].as_array().ok_or("missing numeric schema")?;
-        let fields = columns[3..]
-            .iter()
-            .map(|c| c.as_str().map(str::to_owned).ok_or("invalid CSV field"))
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let fields: Vec<_> = header.into_iter().skip(3).collect();
+        // Only numeric columns share the JSON values object, even for sparse rows.
+        let mut positions = BTreeMap::new();
+        for (i, field) in fields.iter().enumerate() {
+            let column = i + 4;
+            if let Some(first) = positions.insert(field, column) {
+                return Err(format!(
+                    "duplicate CSV numeric field at columns {first} and {column}"
+                ));
+            }
+        }
         let field_types = (0..fields.len())
             .map(|i| types.get(i).and_then(Value::as_str))
             .collect::<Vec<_>>();
@@ -226,6 +233,75 @@ pub(super) fn lookup(input: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::parameters::csv;
+
+    fn duplicate_mass(name: &str, cells: &str) -> Value {
+        json!({
+            "name": name,
+            "csv": format!("id,speedType,source,mass,mass\n1,4,replacement,{cells}\n"),
+            "columns": ["id", "speedType", "source", "mass", "mass"],
+            "types": ["f32", "f32"]
+        })
+    }
+
+    #[test]
+    fn full_csv_rejects_duplicate_numeric_fields_even_with_empty_cells() {
+        for cells in ["100,120", "100,", ",120"] {
+            let input = duplicate_mass("test-duplicate-mass", cells);
+            assert_eq!(
+                csv(&input).unwrap_err(),
+                "duplicate CSV numeric field at columns 4 and 5"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_fields_cannot_replace_a_registered_catalog() {
+        let original = "test-duplicate-mass-original";
+        let fallback = "test-duplicate-mass-fallback";
+        for (name, source, mass) in [(original, "first", 90), (fallback, "second", 95)] {
+            register(&json!({
+                "name": name,
+                "csv": format!("id,speedType,source,mass\n1,4,{source},{mass}\n"),
+                "columns": ["id", "speedType", "source", "mass"],
+                "types": ["f32"]
+            }))
+            .unwrap();
+        }
+        for cells in ["100,120", "100,", ",120"] {
+            assert_eq!(
+                register(&duplicate_mass(original, cells)).unwrap_err(),
+                "duplicate CSV numeric field at columns 4 and 5"
+            );
+            assert_eq!(
+                lookup_first(&[original, fallback], "1:4").unwrap(),
+                json!({"source": "first", "values": {"mass": 90.0}})
+            );
+            assert_eq!(
+                lookup_first(&[fallback, original], "1:4").unwrap(),
+                json!({"source": "second", "values": {"mass": 95.0}})
+            );
+        }
+        let mut catalogs = store().lock().unwrap();
+        catalogs.remove(original);
+        catalogs.remove(fallback);
+    }
+
+    #[test]
+    fn distinct_case_sensitive_fields_preserve_sparse_values_and_row_order() {
+        let input = json!({
+            "csv": "\u{feff}id,speedType,source,mass,Mass\r\n2,7,a,0.1,2\r\n1,4,b,,3\r\n",
+            "columns": ["id", "speedType", "source", "mass", "Mass"],
+            "types": ["f32", "u8"]
+        });
+        assert_eq!(
+            csv(&input).unwrap(),
+            json!([
+                ["2:7", {"source": "a", "values": {"mass": f64::from(0.1_f32), "Mass": 2.0}}],
+                ["1:4", {"source": "b", "values": {"Mass": 3.0}}]
+            ])
+        );
+    }
 
     #[test]
     fn compact_catalog_matches_full_csv_and_serves_single_row_lookups() {
