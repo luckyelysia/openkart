@@ -1539,21 +1539,17 @@ fn same_export_dir(a: &Path, b: &Path) -> bool {
 }
 
 fn folds_export_case(dir: &Path) -> bool {
-    // Reserve case variants conservatively on macOS and Windows. On other
-    // systems look for a case alias of the directory without writing a probe.
-    if cfg!(any(target_os = "macos", windows)) {
-        return true;
-    }
-    let Some(name) = dir.file_name() else {
-        return false;
-    };
-    [name.to_ascii_uppercase(), name.to_ascii_lowercase()]
-        .into_iter()
-        .filter(|variant| variant != name)
-        .any(|variant| {
-            let other = dir.with_file_name(variant);
-            other.symlink_metadata().is_ok_and(|m| m.is_dir()) && same_export_dir(dir, &other)
-        })
+    cfg!(any(target_os = "macos", windows)) || probe_export_case(dir).unwrap_or(true)
+}
+
+// The export directory may be a mount point with different rules from its
+// parent. Only a confirmed miss for a live probe permits distinct spellings.
+fn probe_export_case(dir: &Path) -> io::Result<bool> {
+    let probe = tempfile::Builder::new().prefix(".case-").tempfile_in(dir)?;
+    let name = probe.path().file_name().expect("named temporary file");
+    let folded = dir.join(name.to_ascii_uppercase()).try_exists();
+    probe.close()?;
+    folded
 }
 
 fn same_export_entry(a: &Path, b: &Path) -> bool {
@@ -1630,6 +1626,20 @@ fn export_test_competition() -> CompetitionIdentity {
         3,
         RaceMode::TimeAttack,
     )
+}
+
+#[test]
+fn export_case_probe_uses_the_export_directory_and_leaves_it_empty() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("123");
+    assert!(probe_export_case(&dir).is_err());
+    assert!(folds_export_case(&dir));
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("lower"), []).unwrap();
+    let insensitive = dir.join("LOWER").try_exists().unwrap();
+    fs::remove_file(dir.join("lower")).unwrap();
+    assert_eq!(probe_export_case(&dir).unwrap(), insensitive);
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
 }
 
 #[test]
