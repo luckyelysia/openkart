@@ -338,6 +338,9 @@ pub struct RunArgs {
     #[cfg(feature = "capture-fixtures")]
     #[arg(long, hide = true, conflicts_with_all = ["headless", "screenshot"])]
     pub fixture_capture: Option<PathBuf>,
+    #[cfg(feature = "capture-fixtures")]
+    #[arg(long, hide = true, requires = "fixture_capture", conflicts_with_all = ["windowed", "fullscreen"])]
+    pub fixture_offscreen: bool,
     /// Authorized local legacy stock JSON
     #[arg(long = "legacy-stock", value_name = "PATH")]
     pub p872_stock: Option<PathBuf>,
@@ -1316,13 +1319,17 @@ fn launch_race(
         } else if args.story.is_none() {
             race.set_share_command(args.share_command(&share)?);
         }
-        Race::run_desktop_observed_with_vsync(
-            options,
-            screenshot,
-            move |_| Ok(race),
-            outputs,
-            vsync,
-        )?
+        match screenshot {
+            #[cfg(feature = "capture-fixtures")]
+            Some(path) if args.fixture_offscreen => race.run_offscreen_fixture(options, path)?,
+            screenshot => Race::run_desktop_observed_with_vsync(
+                options,
+                screenshot,
+                move |_| Ok(race),
+                outputs,
+                vsync,
+            )?,
+        }
     };
     if let Some(report) = &summary.story {
         if let Some(pass) = report.passed {

@@ -1866,7 +1866,13 @@ impl Desktop {
                     self.race.as_mut().unwrap(),
                     metrics,
                     || {
-                        let window = self.window.clone().ok_or("Missing fixture window")?;
+                        let Some(window) = self.window.clone() else {
+                            return pollster::block_on(BevyGpuReplacement::offscreen(
+                                metrics.physical,
+                                true,
+                            ))
+                            .map_err(|e| e.to_string());
+                        };
                         pollster::block_on(BevyGpuReplacement::create_desktop_with_options(
                             window,
                             metrics.physical,

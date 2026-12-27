@@ -2,6 +2,48 @@
 use super::*;
 use crate::{host::TimedInputEdge, session::live::ACTION_SLOTS, TICK_MS};
 use openkart_rules::race_items::Item;
+
+impl Race {
+    /// Mount the same race and drive the prime and capture frames without
+    /// constructing a window, surface or event loop.
+    #[doc(hidden)]
+    pub fn run_offscreen_fixture(
+        mut self,
+        options: DesktopOptions,
+        path: PathBuf,
+    ) -> Result<Summary, String> {
+        if !self.fixture {
+            return Err("Offscreen capture requires a fixture".into());
+        }
+        if let Ok(script) = std::env::var("OPENKART_CAPTURE_PATHS") {
+            let paths = script
+                .split(',')
+                .map(str::parse::<usize>)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            self.story
+                .as_mut()
+                .ok_or("Fixture paths require a story race")?
+                .set_fixture_paths(&paths)?;
+        }
+        let client = self.scene_client()?;
+        let mut app = Desktop::new(Some(self), options, Some(path), None)?;
+        app.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        let gpu = pollster::block_on(BevyRenderer::offscreen(app.physical_size, true))
+            .map_err(|e| e.to_string())?;
+        eprintln!("capture offscreen backend={}", gpu.backend());
+        app.mount_candidate(gpu, client)?;
+        app.world.as_mut().unwrap().legacy()?.offscreen = true;
+        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        let result = app.draw().and_then(|_| app.draw());
+        app.release_candidate();
+        let outcome = result?.ok_or("Offscreen fixture did not complete")?;
+        Ok(app.build_summary(outcome))
+    }
+}
+
 fn parse_capture_range(value: &str) -> Option<(u32, u32)> {
     let value = value.trim();
     if value.is_empty() {
@@ -134,6 +176,12 @@ pub(super) fn advance(
             }
             let ended = m.update(session)?;
             if let Some(items) = m.items.as_ref().filter(|_| !grants.is_empty()) {
+                if !items.game.events.is_empty() || tick == ticks {
+                    let distances = std::iter::once(session.last.continuous_distance)
+                        .chain(m.hud_drivers.iter().map(|driver| driver.distance))
+                        .collect::<Vec<_>>();
+                    eprintln!("capture item distances tick={tick} d={distances:?}");
+                }
                 for e in &items.game.events {
                     eprintln!(
                         "capture item tick={tick} owner={} target={} item={:?} outcome={:?}",

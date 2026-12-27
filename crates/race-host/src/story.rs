@@ -326,6 +326,22 @@ pub struct Mission {
     pub(crate) items: Option<items::StoryItems>,
 }
 impl Mission {
+    /// Pin the initial route choices before the fixture creates its fleet.
+    #[cfg(all(feature = "desktop", feature = "capture-fixtures"))]
+    pub(crate) fn set_fixture_paths(&mut self, paths: &[usize]) -> Result<(), String> {
+        let fleet = self.fleet.as_mut().ok_or("Missing fixture fleet")?;
+        if paths.len() != fleet.drivers.len()
+            || paths.iter().any(|&i| i >= fleet.paths.len())
+            || fleet.drivers.iter().any(|d| d.path_override.is_none())
+        {
+            return Err("Expected one valid Ex path per opponent".into());
+        }
+        for (driver, &path) in fleet.drivers.iter_mut().zip(paths) {
+            driver.path_override = Some(path);
+        }
+        Ok(())
+    }
+
     /// Resolve authored speeds separately from the pack's selectable grades.
     pub fn resolve_speed(
         &self,
