@@ -299,7 +299,8 @@ impl StaticTrack {
         }
         let mut road = Road::new(triangles.len(), 4);
         let geometry = Arc::get_mut(&mut road.geometry).unwrap();
-        for (row, triangle) in geometry.triangles.chunks_exact_mut(12).zip(triangles) {
+        let rows = geometry.triangles.as_chunks_mut::<12>().0;
+        for (row, triangle) in rows.iter_mut().zip(triangles) {
             row[..9].copy_from_slice(triangle.vertices.as_flattened());
             row[9..].copy_from_slice(&triangle.normal);
         }

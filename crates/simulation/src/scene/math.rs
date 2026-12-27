@@ -9,7 +9,9 @@ pub fn multiply(a: M, b: M) -> M {
     // Reassociation or fused multiply-add changes matrices, inverses, obstacle
     // trajectories and rendered pixels.
     let mut out = [0.; 16];
-    for (dst, column) in out.chunks_exact_mut(4).zip(b.chunks_exact(4)) {
+    let dst_columns = out.as_chunks_mut::<4>().0;
+    let columns = b.as_chunks::<4>().0;
+    for (dst, column) in dst_columns.iter_mut().zip(columns.iter()) {
         for row in 0..4 {
             dst[row] = a[row] * column[0]
                 + a[row + 4] * column[1]

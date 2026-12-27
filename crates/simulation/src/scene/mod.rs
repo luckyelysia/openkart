@@ -399,9 +399,7 @@ fn allocate_scene(
     if n == 0 || n > 65536 || e > 131072 || p > 65536 || k > 1048576 || b > 4096 {
         return None;
     }
-    let Some(payload_bytes) = payload_charge(n, e, p, k, b) else {
-        return None;
-    };
+    let payload_bytes = payload_charge(n, e, p, k, b)?;
     if !admits(payload_bytes) {
         return None;
     }
@@ -545,7 +543,7 @@ fn seal(s: &mut Scene) -> i32 {
             }
         }
     }
-    for p in s.prs.chunks_exact(32) {
+    for p in s.prs.as_chunks::<32>().0 {
         for at in [3, 8, 13, 18, 21, 24] {
             if p[at] < 0. || at >= 18 && p[8] != 3. {
                 continue;
@@ -1256,10 +1254,11 @@ pub extern "C" fn scene_dispose() {
 fn remove_scene_in(world: &mut bevy_ecs::world::World, handle: u32) {
     let slot = world.resource_mut::<SceneIndex>().slots.remove(&handle);
     if let Some(slot) = slot {
-        let mut index = world.resource_mut::<SceneIndex>();
-        index.live -= 1;
-        index.payload_bytes -= slot.payload_bytes;
-        drop(index);
+        {
+            let mut index = world.resource_mut::<SceneIndex>();
+            index.live -= 1;
+            index.payload_bytes -= slot.payload_bytes;
+        }
         world.despawn(slot.entity);
     }
 }

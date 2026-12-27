@@ -476,7 +476,8 @@ impl World {
         // One flat entry per visit. Keep both build work and
         // storage bounded even when almost every cell has a single face.
         let mut entries = Vec::new();
-        for (id, t) in geometry.triangles.chunks_exact(12).enumerate() {
+        let triangles = geometry.triangles.as_chunks::<12>().0;
+        for (id, t) in triangles.iter().enumerate() {
             // Use the same monotone rounding and truncation as queries,
             // including at grid lines and on either side of zero.
             let [a, b, c] = [0, 3, 6].map(|i| cell(t[i]));
@@ -511,7 +512,7 @@ impl World {
             }
             geometry.indices.extend(cell.iter().map(|entry| entry.1));
         }
-        for (id, t) in geometry.triangles.chunks_exact(12).enumerate() {
+        for (id, t) in triangles.iter().enumerate() {
             geometry.centers[id * 3..id * 3 + 3].copy_from_slice(&triangle_center(t));
         }
         self.sealed = true;
