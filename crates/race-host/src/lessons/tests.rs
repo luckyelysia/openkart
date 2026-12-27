@@ -392,22 +392,26 @@ fn sample(ms: u32, finish: bool) -> crate::RolloutFrame {
     }
 }
 
-#[test]
-fn speed_booster_requires_consumption_and_a_timely_finish() -> Result<(), String> {
-    let course = Course {
-        p2626: false,
+fn speed_booster_course(p2626: bool) -> Course {
+    Course {
+        p2626,
         legacy_pack: None,
         speed: None,
         key: Id::School(6),
         title: String::new(),
         track: "village_L03_03_short".into(),
-        limit_ms: Some(25000),
+        limit_ms: Some(if p2626 { 24000 } else { 25000 }),
         laps: 1,
         kind: Kind::SpeedBoosterUse,
         grade: None,
         start_hint: None,
         pass_message: None,
-    };
+    }
+}
+
+#[test]
+fn speed_booster_requires_consumption_and_a_timely_finish() -> Result<(), String> {
+    let course = speed_booster_course(false);
     for (count, ms, finish, left_course, expected) in [
         (1, 25000, true, false, Some(true)),
         (1, 25001, true, false, Some(false)),
@@ -425,6 +429,99 @@ fn speed_booster_requires_consumption_and_a_timely_finish() -> Result<(), String
             LessonObservation::from_driver(left_course, true, false, 0., 0.),
         )?;
         assert_eq!(attempt.result.map(|r| r.passed), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn speed_booster_use_on_the_crossing_tick_depends_on_the_school() -> Result<(), String> {
+    let idle = || LessonObservation::from_driver(false, false, false, 0., 0.);
+    for p2626 in [false, true] {
+        let course = speed_booster_course(p2626);
+        let limit = course.limit_ms.unwrap();
+        // Keep the crossing in phase 2 so its own use would qualify if recorded too early.
+        let mut crossing = crate::RolloutFrame {
+            phase: 2,
+            lap: course.laps + 1,
+            ..sample(limit, true)
+        };
+        for (phase, prior, current, passed) in [
+            (2, 0, 1, !p2626),
+            (1, 1, 1, !p2626),
+            (2, 1, 0, p2626),
+            (2, 1, 1, true),
+        ] {
+            let mut attempt = Attempt::new(&course);
+            let approach = crate::RolloutFrame {
+                phase,
+                lap: course.laps,
+                result_booster_count: prior,
+                ..sample(if phase == 1 { 0 } else { limit - 16 }, false)
+            };
+            attempt.update(&course, &approach, idle())?;
+            assert_eq!(attempt.result, None);
+            crossing.result_booster_count = current;
+            attempt.update(&course, &crossing, idle())?;
+            assert_eq!(
+                attempt.result.map(|v| (v.passed, v.elapsed_ms)),
+                Some((passed, limit)),
+                "p2626={p2626} phase={phase} prior={prior} current={current}"
+            );
+        }
+
+        // The last attempt passed in both schools. A fresh one still needs its own use.
+        let mut fresh = Attempt::new(&course);
+        assert_eq!(fresh.result, None);
+        crossing.result_booster_count = 0;
+        fresh.update(&course, &crossing, idle())?;
+        assert_eq!(fresh.result.map(|v| v.passed), Some(false));
+    }
+    Ok(())
+}
+
+#[test]
+fn speed_booster_finish_clock_and_lap_gate_depend_on_the_school() -> Result<(), String> {
+    let driver = |left| LessonObservation::from_driver(left, false, false, 0., 0.);
+    for p2626 in [false, true] {
+        let course = speed_booster_course(p2626);
+        let limit = course.limit_ms.unwrap();
+        let late = limit + 1;
+        let pass = Some((true, limit));
+        let timeout = Some((false, late));
+        let approach = crate::RolloutFrame {
+            phase: 2,
+            lap: course.laps,
+            result_booster_count: 1,
+            ..sample(limit - 16, false)
+        };
+        let left_course = Some((false, limit));
+        for (tick, finish, lap, left, modern, legacy) in [
+            (limit, Some(limit), 2, false, pass, pass),
+            (late, Some(late), 2, false, timeout, timeout),
+            (late, Some(limit), 2, false, pass, timeout),
+            (limit, Some(limit), 1, false, pass, None),
+            (limit, None, 2, false, None, pass),
+            (limit, None, 1, false, None, None),
+            (late, None, 1, false, timeout, timeout),
+            (limit, Some(limit), 2, true, left_course, left_course),
+        ] {
+            let mut attempt = Attempt::new(&course);
+            attempt.update(&course, &approach, driver(false))?;
+            assert_eq!(attempt.result, None);
+            let frame = crate::RolloutFrame {
+                phase: 3,
+                lap,
+                elapsed_ms: tick.into(),
+                finish_ms: finish.map(f64::from),
+                ..approach
+            };
+            attempt.update(&course, &frame, driver(left))?;
+            assert_eq!(
+                attempt.result.map(|v| (v.passed, v.elapsed_ms)),
+                if p2626 { legacy } else { modern },
+                "p2626={p2626} tick={tick} finish={finish:?} lap={lap} left={left}"
+            );
+        }
     }
     Ok(())
 }
