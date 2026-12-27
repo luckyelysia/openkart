@@ -128,8 +128,11 @@ impl Fleet {
                             }
                         }
                         0 => {
+                            // Preserve the original 3.141592 before f32 rounding.
+                            const COIN_HALF_TURN: f64 = f64::from_bits(0x4009_21fa_fc8b_007a);
                             coin.angle =
-                                f(f(f((time % 4000) as f64) * f(0.00050000002)) * f(3.141592));
+                                f(f(f((time % 4000) as f64) * f(0.00050000002))
+                                    * f(COIN_HALF_TURN));
                         }
                         _ => {}
                     }

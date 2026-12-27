@@ -114,6 +114,8 @@ impl DeadRacing {
     }
 
     pub(super) fn hud(&mut self, time: f64, active: bool) -> Hud {
+        // Preserve the original 3.141592_f32 before widening to f64.
+        const HUD_HALF_TURN: f32 = f32::from_bits(0x4049_0fd8);
         let target = self.target.as_ref().filter(|_| active);
         let id = target.map(|(_, id)| id);
         let approach_cue = id.is_some() && self.announced_target.as_ref() != id;
@@ -131,7 +133,7 @@ impl DeadRacing {
             warning_cue: std::mem::take(&mut self.warning_cue) && active,
             approach_cue,
             target: target.map(|(point, _)| *point),
-            rotation: f64::from((time as u32 / 20) % 360) * f64::from(3.141592_f32) / 180.,
+            rotation: f64::from((time as u32 / 20) % 360) * f64::from(HUD_HALF_TURN) / 180.,
             target_alpha: ((time as u32 / 2) % 255) as u8,
         }
     }

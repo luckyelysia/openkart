@@ -184,7 +184,9 @@ pub(crate) fn command(c: &Value) -> Result<Value, crate::RuntimeError> {
             let angular_impulse = -f(f(relative.dot(direction) * f(1.4)) / f(inverse + rotational));
             let mut angular = transform(ai, aa.cross(direction.scale(angular_impulse)))
                 .scale(f(if p872 { 0.02 } else { 0.05 }));
-            let limit = f(1.570796);
+            // Preserve the original 1.570796 before f32 rounding.
+            const ANGULAR_SPEED_LIMIT: f64 = f64::from_bits(0x3ff9_21fa_fc8b_007a);
+            let limit = f(ANGULAR_SPEED_LIMIT);
             if !p872 && angular.length() > limit {
                 angular = angular.unit_copy().scale(limit)
             }
