@@ -656,7 +656,8 @@ fn pair_actor(
     let x = f(s[obstacle_word::POSITION_X] - px);
     let y = f(s[obstacle_word::POSITION_Y] - py);
     let z = f(s[obstacle_word::POSITION_Z] - pz);
-    if !(f(f(f(x * x) + f(z * z)) + f(y * y)) < f(radius * radius)) {
+    let distance_squared = f(f(f(x * x) + f(z * z)) + f(y * y));
+    if distance_squared.partial_cmp(&f(radius * radius)) != Some(std::cmp::Ordering::Less) {
         return Ok(());
     }
     let n = if s[obstacle_word::PREPARED] != 0.0 {
@@ -884,22 +885,22 @@ fn update_geometry_with_reader(
                     f(f(f(center[j] - previous_center[j]) * 1000.0) / f(elapsed as f64));
             }
         }
-        for j in 0..9 {
-            d.geometry[i * 18 + j] = vertices[j];
-            d.previous[i * 9 + j] = vertices[j];
+        for (j, value) in vertices.into_iter().enumerate() {
+            d.geometry[i * 18 + j] = value;
+            d.previous[i * 9 + j] = value;
         }
         if length > 0.0 {
             d.changes[i] |= 1;
-            for j in 0..3 {
+            for (j, component) in normal.into_iter().enumerate() {
                 d.geometry[i * 18 + 9 + j] = if mode == 0 {
-                    f(normal[j] * f(1.0 / length))
+                    f(component * f(1.0 / length))
                 } else {
-                    f(normal[j] / length)
+                    f(component / length)
                 };
             }
         }
-        for j in 0..3 {
-            d.geometry[i * 18 + 15 + j] = center[j];
+        for (j, component) in center.into_iter().enumerate() {
+            d.geometry[i * 18 + 15 + j] = component;
         }
         d.ready[i] = true;
     }
