@@ -2,6 +2,7 @@ use super::peer::{enc, jmax, num, round_half_up};
 use super::{error, input, Answer};
 use serde::Serialize;
 use serde_json::{json, value::RawValue, Number, Value};
+use std::cmp::Ordering::Greater;
 use std::collections::BTreeMap;
 fn min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
@@ -192,7 +193,7 @@ impl Client {
                     )
                 }
             }
-            "motion-buffer" => json!(!(first > 8192.)),
+            "motion-buffer" => json!(first.partial_cmp(&8192.) != Some(Greater)),
 
             "set" => {
                 let key = v["key"]

@@ -224,13 +224,19 @@ impl Remote {
         let target = relay_normalize(quaternion(raw.rotation));
         let mut snapped = false;
         let mut correction = 0.;
-        if d.pose.is_none() || bypass || d.revision != Some(revision) || dt > 500. {
-            d.offset = [0.; 3];
-            d.remaining = 0.;
-            d.rotation = Some(target);
-            snapped = true;
-        } else if d.anchor != self.anchor {
-            let old = d.pose.as_ref().unwrap();
+        let correction_pose = match d.pose.as_ref() {
+            Some(old) if !(bypass || d.revision != Some(revision) || dt > 500.) => {
+                (d.anchor != self.anchor).then_some(old)
+            }
+            _ => {
+                d.offset = [0.; 3];
+                d.remaining = 0.;
+                d.rotation = Some(target);
+                snapped = true;
+                None
+            }
+        };
+        if let Some(old) = correction_pose {
             let offset = std::array::from_fn(|i| {
                 old.position[i] + old.velocity[i] * dt / 1000. - raw.position[i]
             });

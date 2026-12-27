@@ -120,9 +120,9 @@ impl Remote {
             relay.contact_at = relay.frame;
         }
         if let Some(pose) = self.relay.as_mut().and_then(|relay| relay.pose.as_mut()) {
-            for i in 0..3 {
-                self.position[i] += offset[i];
-                pose.position[i] += offset[i];
+            for (i, delta) in offset.into_iter().enumerate() {
+                self.position[i] += delta;
+                pose.position[i] += delta;
             }
         }
         Ok(())

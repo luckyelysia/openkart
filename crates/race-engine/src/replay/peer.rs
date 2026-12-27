@@ -1,6 +1,7 @@
 use super::{error, input, newer, Answer};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cmp::Ordering::{Greater, Less};
 use std::collections::BTreeMap;
 
 mod commands;
@@ -588,9 +589,14 @@ impl Peers {
             .unwrap_or_else(|| v["peer"].as_str().unwrap_or(""));
         let time = a.first().copied().unwrap_or(f64::NAN);
         if ["maintenance-delay", "gather-delay", "control-size"].contains(&op) {
-            return Ok(
-                json!({"state":{},"answer":match op{"maintenance-delay"=>json!(1000.),"gather-delay"=>json!(10000.),_=>json!(!(time>256.))}}),
-            );
+            return Ok(json!({
+                "state": {},
+                "answer": match op {
+                    "maintenance-delay" => json!(1000.),
+                    "gather-delay" => json!(10000.),
+                    _ => json!(time.partial_cmp(&256.) != Some(Greater)),
+                }
+            }));
         }
         if op == "mask" {
             let mut mask = 0u32;
@@ -668,7 +674,9 @@ impl Peers {
                 PeerAnswer::Empty
             }
             PeerCommand::Request { room } => {
-                let allowed = room && s.relay_notice && !(time - s.last_relay_request < 10000.);
+                let allowed = room
+                    && s.relay_notice
+                    && (time - s.last_relay_request).partial_cmp(&10000.) != Some(Less);
                 if allowed {
                     s.last_relay_request = time;
                 }
@@ -767,7 +775,7 @@ impl Peers {
                     s.probe_at = time;
                 }
                 let rows = &mut s.sent_sequences;
-                rows.retain(|row| !(time - row.sent_at > 2000.));
+                rows.retain(|row| (time - row.sent_at).partial_cmp(&2000.) != Some(Greater));
                 if let Some(row) = rows.iter_mut().find(|row| sent_key(row.sequence, sequence)) {
                     row.sent_at = time;
                 } else {
@@ -823,7 +831,9 @@ impl Peers {
                 PeerAnswer::Flag(accepted)
             }
             PeerCommand::Ack => PeerAnswer::Flag(time - s.ack_at >= 250.),
-            PeerCommand::ControlOpen { open } => PeerAnswer::Flag(open && !(time > 4096.)),
+            PeerCommand::ControlOpen { open } => {
+                PeerAnswer::Flag(open && time.partial_cmp(&4096.) != Some(Greater))
+            }
             PeerCommand::Control(message) => match message {
                 ControlMessage::Ping { at } if at.is_finite() => {
                     PeerAnswer::Pong { r#type: "pong", at }
