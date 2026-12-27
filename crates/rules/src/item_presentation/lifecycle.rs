@@ -178,10 +178,19 @@ pub fn project_reticle(
     let ndc_x = (vp[0] * x + vp[4] * y + vp[8] * z + vp[12]) * w;
     let ndc_y = (vp[1] * x + vp[5] * y + vp[9] * z + vp[13]) * w;
     let ndc_z = (vp[2] * x + vp[6] * y + vp[10] * z + vp[14]) * w;
-    let visible = ndc_z >= -1.0 && ndc_z <= 1.0;
+    let visible = (-1.0..=1.0).contains(&ndc_z);
     ReticleProjection {
         index: phase_index,
         visible,
         position: [ndc_x * width * 0.5, ndc_y * height * 0.5, 0.0],
     }
+}
+
+#[test]
+fn reticle_includes_both_depth_planes_and_rejects_nan() {
+    let id = super::identity_mat4();
+    let visible = |z| project_reticle([0., 0., z], 0, &id, &id, 800., 600.).visible;
+    assert!(visible(-1.));
+    assert!(visible(1.));
+    assert!(!visible(f64::NAN));
 }

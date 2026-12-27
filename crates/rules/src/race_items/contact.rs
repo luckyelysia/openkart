@@ -55,7 +55,7 @@ impl ItemState {
                 // AE5996 comiss / jbe rejects equality and unordered results.
                 || c.mine_up.is_some_and(|up| {
                     let dot = (0..3).map(|a| up[a] as f32 * p.anchor[8 + a] as f32).sum::<f32>();
-                    !(dot > 0.5)
+                    dot.partial_cmp(&0.5) != Some(std::cmp::Ordering::Greater)
                 })
             {
                 continue;
@@ -353,4 +353,28 @@ impl ItemState {
         }
         true
     }
+}
+
+#[test]
+fn placed_mine_requires_strict_up_alignment_after_nan() -> Result<(), String> {
+    use super::test_fixtures::{field, fixed_destination, racer, test_rules};
+
+    let rules = test_rules(Item::Mine);
+    let mut cars = field();
+    let mut game = ItemState::new(3, 0, 42);
+    game.cars[1].slot = Some(Item::Mine);
+    cars[1].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    cars[0] = racer(0, -2.);
+    for (step, dot) in [(94, f64::NAN), (95, 0.5_f64.next_up())] {
+        cars[0].anchor[10] = dot;
+        let now = step * TICK_MS;
+        let actions = game.tick(&rules, &cars, now, step.into(), 0, fixed_destination)?;
+        assert!(actions.is_empty());
+    }
+    cars[0].anchor[10] = f64::from(0.5_f32.next_up());
+    let actions = game.tick(&rules, &cars, 1536, 96, 0, fixed_destination)?;
+    assert!(matches!(actions.as_slice(), [Action::Impact(_)]));
+    Ok(())
 }

@@ -358,7 +358,7 @@ impl MovingUfoState {
                 fround(fround(cross_xy[0] * cross_xy[0] + cross_xy[1] * cross_xy[1]).sqrt());
             let bucket = (elapsed / 500.0).floor() as i64;
             const SIGNS: [i32; 9] = [0, 1, 1, 0, 0, 1, 1, 0, 0];
-            let lateral = if bucket > 8 || bucket < 0 {
+            let lateral = if !(0..=8).contains(&bucket) {
                 1.0
             } else if SIGNS[bucket as usize] == 0 {
                 -1.0

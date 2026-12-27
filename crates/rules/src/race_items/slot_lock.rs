@@ -76,7 +76,7 @@ impl SlotLocks {
         }
         // A large clock step can pass both the hit and the entire post phase.
         match cast.phase {
-            "hit" if now - cast.end < cast.lock_post_ms(&bank.defs[item.name()]) => return,
+            "hit" if now - cast.end < cast.lock_post_ms(&bank.defs[item.name()]) => {}
             "hit" | "post" => self.release(item, now),
             _ => {}
         }
