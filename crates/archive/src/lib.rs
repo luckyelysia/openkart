@@ -18,6 +18,7 @@ mod rho5;
 use command::{decode, dispatch, Owner};
 use compression::InflateState;
 pub use compression::{deflate, inflate};
+pub use lookup::KART_PARAMETER_FILES;
 use lookup::{Lookup, LookupEntry};
 use mounts::*;
 use rho::*;

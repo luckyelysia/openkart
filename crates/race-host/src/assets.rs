@@ -4,7 +4,8 @@ use crate::{
     Region,
 };
 use openkart_archive::{
-    decode_pack_index, pack_mounts, pack_region, rho5_part_name, PackMount, Rho5Archive, RhoArchive,
+    decode_pack_index, pack_mounts, pack_region, rho5_part_name, PackMount, Rho5Archive,
+    RhoArchive, KART_PARAMETER_FILES as PARAMETER_FILES,
 };
 use openkart_resources::parameters::legacy_stock;
 use openkart_resources::track_config::P2626_ADVERTISEMENT_COMMON;
@@ -21,17 +22,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-
-const PARAMETER_FILES: [&str; 8] = [
-    "param@cn.bml",
-    "param@cn.eml",
-    "param@cn.kml",
-    "param@cn.xml",
-    "param.bml",
-    "param.eml",
-    "param.kml",
-    "param.xml",
-];
 
 pub(crate) fn p2626_crazy_course(base: &str) -> bool {
     matches!(base, "factory_I04" | "world_I03" | "gold_I03" | "ice_I03")

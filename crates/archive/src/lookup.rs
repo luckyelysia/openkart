@@ -1,6 +1,18 @@
 //! Mounted library lookup, prefixes, aliases, and authoritative resolution.
 use super::*;
 
+/// Kart parameter filenames in lookup order, with CN overrides before global defaults.
+pub const KART_PARAMETER_FILES: [&str; 8] = [
+    "param@cn.bml",
+    "param@cn.eml",
+    "param@cn.kml",
+    "param@cn.xml",
+    "param.bml",
+    "param.eml",
+    "param.kml",
+    "param.xml",
+];
+
 pub(super) struct LookupEntry {
     pub(super) virtual_path: String,
     pub(super) canonical_path: Option<String>,
@@ -353,21 +365,7 @@ impl Lookup {
                             continue;
                         }
                         if !(0..4).all(|j| self.sibling(path, &[&format!("f0{}.1s", j)]).is_some())
-                            || self
-                                .sibling(
-                                    path,
-                                    &[
-                                        "param@cn.bml",
-                                        "param@cn.eml",
-                                        "param@cn.kml",
-                                        "param@cn.xml",
-                                        "param.bml",
-                                        "param.eml",
-                                        "param.kml",
-                                        "param.xml",
-                                    ],
-                                )
-                                .is_none()
+                            || self.sibling(path, &KART_PARAMETER_FILES).is_none()
                         {
                             continue;
                         }
@@ -394,11 +392,7 @@ impl Lookup {
                     .filter_map(|(i, e)| {
                         let path = e.virtual_path.to_lowercase();
                         let name = path.rsplit('/').next().unwrap_or("");
-                        let parts: Vec<_> = name.split('.').collect();
-                        (parts.len() == 2
-                            && (parts[0] == "param" || parts[0] == "param@cn")
-                            && ["bml", "eml", "kml", "xml"].contains(&parts[1]))
-                        .then_some(i)
+                        KART_PARAMETER_FILES.contains(&name).then_some(i)
                     })
                     .collect(),
             )),
@@ -452,4 +446,21 @@ impl Lookup {
             }
         })
     }
+}
+
+#[test]
+fn kart_parameter_files_prefer_cn_then_global_in_format_order() {
+    assert_eq!(
+        KART_PARAMETER_FILES,
+        [
+            "param@cn.bml",
+            "param@cn.eml",
+            "param@cn.kml",
+            "param@cn.xml",
+            "param.bml",
+            "param.eml",
+            "param.kml",
+            "param.xml",
+        ]
+    );
 }
