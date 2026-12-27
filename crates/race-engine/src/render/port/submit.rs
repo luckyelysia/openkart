@@ -17,13 +17,8 @@ pub(super) fn fields(layout: &[u32], bytes: usize) -> Result<Vec<UniformField>, 
     let mut out = Vec::new();
     let mut end = 0;
     for f in layout.chunks_exact(6) {
-        let (offset, stride, count, columns, rows) = (
-            f[0] as usize,
-            f[1] as usize,
-            f[2] as usize,
-            f[3] as usize,
-            f[4] as usize,
-        );
+        // Validate in the layout's u32 address space on both desktop and wasm32.
+        let (offset, stride, count, columns, rows) = (f[0], f[1], f[2], f[3], f[4]);
         if offset % 4 != 0
             || offset < end
             || count == 0
@@ -35,26 +30,27 @@ pub(super) fn fields(layout: &[u32], bytes: usize) -> Result<Vec<UniformField>, 
         {
             return Err(fail("Uniform field shape"));
         }
-        let size = if columns > 1 {
-            (columns - 1) * 16 + rows * 4
-        } else {
-            rows * 4
-        };
+        let size = (columns - 1)
+            .checked_mul(16)
+            .and_then(|prefix| prefix.checked_add(rows.checked_mul(4)?))
+            .ok_or("Uniform field overflow")?;
         if stride < size || stride % 4 != 0 {
             return Err(fail("Uniform field stride"));
         }
-        end = offset
-            .checked_add((count - 1) * stride + size)
+        end = (count - 1)
+            .checked_mul(stride)
+            .and_then(|span| span.checked_add(size))
+            .and_then(|span| offset.checked_add(span))
             .ok_or("Uniform field overflow")?;
-        if end > bytes {
+        if end as usize > bytes {
             return Err(fail("Uniform field range"));
         }
         out.push(UniformField {
-            offset,
-            stride,
-            count,
-            columns,
-            rows,
+            offset: offset as usize,
+            stride: stride as usize,
+            count: count as usize,
+            columns: columns as usize,
+            rows: rows as usize,
             integer: f[5] != 0,
         });
     }
@@ -585,5 +581,45 @@ impl Port {
                 Ok((program.bytes as usize, values))
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fields;
+
+    #[test]
+    fn as02_stride_product_overflows_u32() {
+        let layout = [0, 1 << 31, 3, 1, 1, 0];
+        assert_eq!(
+            fields(&layout, 16).err().as_deref(),
+            Some("Uniform field overflow")
+        );
+    }
+
+    #[test]
+    fn as02_last_element_overflows_u32() {
+        let layout = [0, u32::MAX - 3, 2, 1, 1, 0];
+        assert_eq!(
+            fields(&layout, 16).err().as_deref(),
+            Some("Uniform field overflow")
+        );
+    }
+
+    #[test]
+    fn as02_offset_overflows_u32() {
+        let layout = [u32::MAX - 3, 4, 1, 1, 1, 0];
+        assert_eq!(
+            fields(&layout, 16).err().as_deref(),
+            Some("Uniform field overflow")
+        );
+    }
+
+    #[test]
+    fn as02_four_floats_fit_exactly() {
+        for layout in [[0, 4, 4, 1, 1, 0], [0, 16, 1, 1, 4, 0]] {
+            assert!(fields(&layout, 16).is_ok());
+            assert!(fields(&layout, 15).is_err());
+        }
     }
 }
