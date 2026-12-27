@@ -681,11 +681,42 @@ pub(crate) struct RiderCostume {
     pub fixed_face: bool,
 }
 
+#[derive(Debug)]
+pub(super) enum UniformError {
+    Unavailable(String),
+    Resource(String),
+}
+
+impl UniformError {
+    #[cfg(feature = "desktop")]
+    pub(super) fn layer(custom: bool, error: String) -> Self {
+        if custom {
+            Self::Unavailable(error)
+        } else {
+            Self::Resource(error)
+        }
+    }
+}
+
+impl From<String> for UniformError {
+    fn from(error: String) -> Self {
+        Self::Resource(error)
+    }
+}
+
+impl From<UniformError> for String {
+    fn from(error: UniformError) -> Self {
+        match error {
+            UniformError::Unavailable(message) | UniformError::Resource(message) => message,
+        }
+    }
+}
+
 fn uniform_descriptor<'a>(
     tables: &'a [(Value, bool)],
     character: &str,
     uniform: &str,
-) -> Result<(&'a Value, bool), String> {
+) -> Result<(&'a Value, bool), UniformError> {
     let mut matches = Vec::new();
     for (tree, is_set) in tables {
         for node in tree["children"].as_array().into_iter().flatten() {
@@ -710,12 +741,10 @@ fn uniform_descriptor<'a>(
     }
     match matches.as_slice() {
         [(_, row, is_set)] => Ok((row, *is_set)),
-        [] => Err(format!(
+        [] => Err(UniformError::Unavailable(format!(
             "uniform {uniform} is incompatible with character {character}"
-        )),
-        _ => Err(format!(
-            "ambiguous costume descriptor for {character}/{uniform}"
-        )),
+        ))),
+        _ => Err(format!("ambiguous costume descriptor for {character}/{uniform}").into()),
     }
 }
 
@@ -728,6 +757,51 @@ pub(crate) fn resolve_uniform(
     let catalog = equipment_catalog(client)?;
     let item = catalog.select(EquipmentSlot::Uniform, selector, 0., character)?;
     let uniform = item.internal.ok_or("uniform item has no authored name")?;
+    let costume = uniform_layers(client, character, base_model, &uniform)?;
+    for path in [&costume.model, &costume.body] {
+        if client.find_exact(path)?.is_none() {
+            eprintln!("openkart: warning: missing uniform resource {path}; using the stock rider");
+            return Ok(None);
+        }
+    }
+    Ok(Some(costume))
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn npc_uniform(
+    client: &mut Client<'_>,
+    character: &str,
+    base_model: &str,
+    id: u16,
+) -> Result<RiderCostume, UniformError> {
+    // Unlike an absent optional ID, a broken or ambiguous catalog is fatal.
+    let catalog = equipment_catalog(client)?;
+    let item = catalog
+        .items(EquipmentSlot::Uniform)?
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| UniformError::Unavailable(format!("unknown uniform {id} in this pack")))?;
+    let uniform = item
+        .internal
+        .ok_or_else(|| "uniform item has no authored name".to_owned())?;
+    let costume = uniform_layers(client, character, base_model, &uniform)?;
+    // Stock body sources use the character's own inheritance list.
+    let root = base_model.rsplit_once('/').map_or("", |(root, _)| root);
+    if costume.body != format!("{root}/1.png") && client.find_exact(&costume.body)?.is_none() {
+        return Err(UniformError::Unavailable(format!(
+            "missing uniform resource {}",
+            costume.body
+        )));
+    }
+    Ok(costume)
+}
+
+fn uniform_layers(
+    client: &mut Client<'_>,
+    character: &str,
+    base_model: &str,
+    uniform: &str,
+) -> Result<RiderCostume, UniformError> {
     let root = base_model.rsplit_once('/').map_or("", |(root, _)| root);
     let model_name = root
         .rsplit('/')
@@ -743,7 +817,7 @@ pub(crate) fn resolve_uniform(
         let tree = super::bootstrap::parse_pack_table_root(&path, &bytes)?;
         tables.push((tree, is_set));
     }
-    let (row, is_set) = uniform_descriptor(&tables, model_name, &uniform)?;
+    let (row, is_set) = uniform_descriptor(&tables, model_name, uniform)?;
     let token = |key| {
         let token = table_attr(row, key);
         if token.is_some_and(|s| {
@@ -757,7 +831,8 @@ pub(crate) fn resolve_uniform(
         Ok(token)
     };
     let costume = if is_set {
-        let set = token("set")?.ok_or("costumeSet entry has no set directory")?;
+        let set =
+            token("set")?.ok_or_else(|| "costumeSet entry has no set directory".to_owned())?;
         let folder = format!("{root}/costume/set/{set}");
         RiderCostume {
             model: format!("{folder}/model.1s"),
@@ -800,13 +875,7 @@ pub(crate) fn resolve_uniform(
             fixed_face,
         }
     };
-    for path in [&costume.model, &costume.body] {
-        if client.find_exact(path)?.is_none() {
-            eprintln!("openkart: warning: missing uniform resource {path}; using the stock rider");
-            return Ok(None);
-        }
-    }
-    Ok(Some(costume))
+    Ok(costume)
 }
 
 #[cfg(test)]
@@ -943,9 +1012,15 @@ mod tests {
         let table = |name| json!({"children":[{"name":name,"children":[{"name":"coat"}]}]});
         let tables = [(table("Rider"), false), (table("RIDER"), true)];
         assert!(uniform_descriptor(&tables, "RIDER", "coat").unwrap().1);
-        assert!(uniform_descriptor(&tables, "rider", "coat").is_err());
+        assert!(matches!(
+            uniform_descriptor(&tables, "rider", "coat"),
+            Err(UniformError::Resource(_))
+        ));
         assert!(uniform_descriptor(&tables[..1], "rider", "coat").is_ok());
-        assert!(uniform_descriptor(&tables[..1], "Rider", "Coat").is_err());
+        assert!(matches!(
+            uniform_descriptor(&tables[..1], "Rider", "Coat"),
+            Err(UniformError::Unavailable(_))
+        ));
     }
 
     #[test]

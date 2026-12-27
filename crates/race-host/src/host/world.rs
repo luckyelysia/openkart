@@ -10,6 +10,7 @@ mod podium;
 mod reticle;
 pub(crate) mod studio;
 
+use super::cosmetics::{RiderCostume, UniformError};
 use crate::{
     assets::Client,
     host::{
@@ -26,6 +27,7 @@ use crate::{
         },
     },
     options::AntialiasingMode,
+    story::NpcAppearance,
     ActorPaint, VisualAssets,
 };
 use character_layers::CharacterLayers;
@@ -217,6 +219,232 @@ struct DriverAppearance {
     paths: (String, String, String, Vec<String>),
 }
 
+enum PreparedTexture {
+    Resident(u32, String),
+    Pixels {
+        path: String,
+        sampler: TextureSampler,
+        layout: Vec<u32>,
+        rgba: Vec<u8>,
+    },
+}
+
+impl PreparedTexture {
+    fn upload(self, uploader: &mut TextureUploader<'_, '_>) -> Result<(u32, String), String> {
+        self.install(&mut uploader.resident, |layout, pixels| {
+            uploader
+                .renderer
+                .map_texture(uploader.view, layout, pixels)
+                .map_err(msg)
+        })
+    }
+
+    fn install(
+        self,
+        resident: &mut HashMap<(String, TextureSampler), u32>,
+        map_texture: impl FnOnce(&[u32], &[u8]) -> Result<u32, String>,
+    ) -> Result<(u32, String), String> {
+        match self {
+            Self::Resident(id, path) => Ok((id, path)),
+            Self::Pixels {
+                path,
+                sampler,
+                layout,
+                rgba,
+            } => {
+                let id = map_texture(&layout, &rgba)?;
+                resident.insert((path.to_ascii_lowercase(), sampler), id);
+                Ok((id, path))
+            }
+        }
+    }
+}
+
+enum PreparedFaces {
+    // Inherited faces use exact, per-plane lookup. They are always required.
+    Inherited(BTreeSet<u32>),
+    Own(PreparedTexture, Vec<(u32, Option<PreparedTexture>)>),
+}
+
+struct PreparedRider {
+    suit: PreparedTexture,
+    faces: PreparedFaces,
+    clips: Vec<ResourceAsset>,
+    motions: Vec<[i32; 5]>,
+    award: Vec<[i32; 5]>,
+    clip_paths: Vec<String>,
+}
+
+impl PreparedRider {
+    fn upload(
+        self,
+        uploader: &mut TextureUploader<'_, '_>,
+        kart: PreparedTexture,
+        layers: CharacterLayers,
+        paint: Option<ActorPaint>,
+        mut options: openkart_race_engine::DriverActorOptions,
+    ) -> Result<DriverAppearance, String> {
+        let (kart_tex, kart_path) = kart.upload(uploader)?;
+        let (suit_tex, suit_path) = self.suit.upload(uploader)?;
+        let (face_tex, face_path) = match self.faces {
+            PreparedFaces::Inherited(ids) => {
+                let base = layers.upload_face(uploader, 0, paint)?;
+                for id in ids {
+                    let (texture, _) = layers.upload_face(uploader, id, paint)?;
+                    options.face_textures.push([id, texture]);
+                }
+                base
+            }
+            PreparedFaces::Own(base, variants) => {
+                let base = base.upload(uploader)?;
+                for (id, face) in variants {
+                    let texture = match face {
+                        Some(texture) => texture.upload(uploader)?.0,
+                        None => base.0,
+                    };
+                    options.face_textures.push([id, texture]);
+                }
+                base
+            }
+        };
+        options.award_motions = self.award;
+        Ok(DriverAppearance {
+            textures: [kart_tex, suit_tex, face_tex],
+            clips: self.clips,
+            motions: self.motions,
+            options,
+            paths: (kart_path, suit_path, face_path, self.clip_paths),
+        })
+    }
+}
+
+struct PreparedDriver {
+    kart: Option<ResourceAsset>,
+    character: Option<ResourceAsset>,
+    kart_texture: PreparedTexture,
+    rider: PreparedRider,
+    layers: CharacterLayers,
+    paint: Option<ActorPaint>,
+    options: openkart_race_engine::DriverActorOptions,
+}
+
+struct LoadedDriver {
+    kart: Option<ResourceAsset>,
+    character: Option<ResourceAsset>,
+    actor: DriverAppearance,
+}
+
+impl PreparedDriver {
+    fn upload(self, uploader: &mut TextureUploader<'_, '_>) -> Result<LoadedDriver, String> {
+        Ok(LoadedDriver {
+            kart: self.kart,
+            character: self.character,
+            actor: self.rider.upload(
+                uploader,
+                self.kart_texture,
+                self.layers,
+                self.paint,
+                self.options,
+            )?,
+        })
+    }
+}
+
+fn rider_model(
+    path: &str,
+    bytes: &[u8],
+    kind: &str,
+    custom: bool,
+) -> Result<ResourceAsset, UniformError> {
+    let graph = crate::parse_model(bytes, kind)
+        .map_err(|error| UniformError::layer(custom, format!("{path}: {error}")))?;
+    // Registry admission can fail even for a valid model.
+    Ok(ResourceAsset::from_graph(graph, bytes.len()).map_err(msg)?)
+}
+
+fn opponent_uniform(
+    client: &mut Client<'_>,
+    id: u16,
+    npc: bool,
+    character: Option<(&str, &str)>,
+) -> Result<(Option<RiderCostume>, Option<ResourceAsset>), UniformError> {
+    let (name, path) = character.ok_or_else(|| {
+        UniformError::Unavailable("missing story opponent character for uniform".into())
+    })?;
+    let costume = if npc {
+        Some(super::cosmetics::npc_uniform(client, name, path, id)?)
+    } else {
+        super::cosmetics::resolve_uniform(client, name, path, &crate::EquipmentItem::Id(id))?
+    };
+    let replacement = if let Some(c) = costume.as_ref().filter(|c| c.model != path) {
+        let file = client.find_exact(&c.model)?.ok_or_else(|| {
+            UniformError::Unavailable(format!("missing story opponent costume {}", c.model))
+        })?;
+        Some(rider_model(&c.model, &file.bytes, "model", true)?)
+    } else {
+        None
+    };
+    Ok((costume, replacement))
+}
+
+fn prepare_story_drivers<T>(
+    story: Option<&crate::story::Mission>,
+    mut prepare: impl FnMut(usize, &Value, NpcAppearance) -> Result<T, String>,
+) -> Result<(Vec<T>, bool), String> {
+    let mut models = Vec::new();
+    let mut decorated = false;
+    if let Some(mission) = story {
+        for (index, player) in mission.actors.iter().enumerate() {
+            let npc = mission
+                .npc_appearances
+                .get(index)
+                .copied()
+                .unwrap_or_default();
+            models.push(prepare(index, player, npc)?);
+            decorated |= npc.balloon.is_some();
+        }
+    }
+    Ok((models, decorated))
+}
+
+fn resolve_npc_uniform<T>(
+    index: usize,
+    npc: NpcAppearance,
+    mut resolve: impl FnMut(Option<u16>) -> Result<T, UniformError>,
+) -> Result<T, String> {
+    if let Some(id) = npc.uniform {
+        match resolve(Some(id.get())) {
+            Ok(rider) => return Ok(rider),
+            Err(UniformError::Resource(error)) => return Err(error),
+            Err(UniformError::Unavailable(error)) => {
+                eprintln!(
+                    "Story rider {} uniform {id} unavailable: {error}; using the stock rider",
+                    index + 1
+                );
+            }
+        }
+    }
+    Ok(resolve(None)?)
+}
+
+fn install_ghost<T, U>(
+    index: usize,
+    prepared: Result<T, String>,
+    required_layers: bool,
+    install: impl FnOnce(Option<T>) -> Result<U, String>,
+) -> Result<U, String> {
+    // Only the recorded appearance can be replaced. Never repeat a renderer operation.
+    let driver = match prepared {
+        Ok(driver) => Some(driver),
+        Err(error) if required_layers => return Err(error),
+        Err(error) => {
+            eprintln!("KSV driver {} appearance unavailable: {error}", index + 1);
+            None
+        }
+    };
+    install(driver)
+}
+
 pub(super) fn kart_layers(
     client: &mut Client<'_>,
     kart_root: &str,
@@ -363,6 +591,40 @@ impl TextureUploader<'_, '_> {
         mut options: openkart_race_engine::DriverActorOptions,
         presentation: &Value,
     ) -> Result<DriverAppearance, String> {
+        let kart =
+            self.prepare_kart_texture(kart_root, kart_paint, plate_path, decal_path, presentation)?;
+        let layers = layers.into();
+        let rider = self.prepare_rider(
+            &layers,
+            character_paint,
+            costume,
+            options.character_animation_type,
+        )?;
+        if self.client.resource_version()? == "p872" && presentation["envMap"] == 1 {
+            let sampler = TextureSampler::from_authored(
+                Some(1),
+                Some(1),
+                Some(1),
+                Some(2),
+                Some(0),
+                Some(1),
+                false,
+            );
+            options.legacy_reflection = self
+                .first(&["etc/env.png".into()], sampler)?
+                .map(|(texture, _)| texture);
+        }
+        rider.upload(self, kart, layers, character_paint, options)
+    }
+
+    fn prepare_kart_texture(
+        &mut self,
+        kart_root: &str,
+        kart_paint: Option<ActorPaint>,
+        plate_path: Option<&str>,
+        decal_path: Option<&str>,
+        presentation: &Value,
+    ) -> Result<PreparedTexture, String> {
         let uploader = self;
         let shared = if presentation.is_null() {
             uploader.client.shared_model_folder(kart_root)?
@@ -396,15 +658,24 @@ impl TextureUploader<'_, '_> {
                     .unwrap_or(0)
             })
         });
-        let (kart_tex, kart_path) = uploader.layered_actor_with_plate(
+        uploader.prepare_layered_actor(
             &mask,
             &details,
             Some(&overlay),
             kart_paint,
             plate.as_ref(),
             secondary,
-        )?;
-        let layers = layers.into();
+        )
+    }
+
+    fn prepare_rider(
+        &mut self,
+        layers: &CharacterLayers,
+        character_paint: Option<ActorPaint>,
+        costume: Option<&super::cosmetics::RiderCostume>,
+        animation_type: u8,
+    ) -> Result<PreparedRider, UniformError> {
+        let uploader = self;
         let character_root = layers.root();
         let suit_mask = costume
             .map(|costume| costume.mask.clone())
@@ -420,112 +691,114 @@ impl TextureUploader<'_, '_> {
                 format!("{character_root}/body.tga"),
             ]);
         }
-        let (suit_tex, suit_path) =
-            uploader.layered_actor(&suit_mask, &suit_detail, None, character_paint)?;
-        let face_root = costume.map_or(character_root, |costume| &costume.face_root);
-        let split_face = [
-            format!("{face_root}/f00_1.png"),
-            format!("{face_root}/f00_1.tga"),
-        ];
-        let (face_tex, face_path) = if layers.inherits(face_root) {
-            layers.upload_face(uploader, 0, character_paint)?
-        } else if uploader.client.find_first(&split_face)?.is_some() {
-            uploader.layered_actor(
-                &format!("{face_root}/f00_0.png"),
-                &split_face,
-                None,
-                character_paint,
-            )?
-        } else {
-            uploader.required(
-                &[
-                    format!("{face_root}/f00_0.tga"),
-                    format!("{face_root}/f00_0.png"),
-                    format!("{face_root}/f00.tga"),
-                    format!("{face_root}/f00.png"),
-                ],
-                TextureSampler::repeat_linear(),
-            )?
-        };
-
+        let custom_suit = costume.is_some_and(|c| {
+            c.mask != format!("{character_root}/0.png")
+                || c.body != format!("{character_root}/1.png")
+        });
+        let suit = uploader
+            .prepare_layered_actor(&suit_mask, &suit_detail, None, character_paint, None, None)
+            .map_err(|error| UniformError::layer(custom_suit, error))?;
         let motion_root = costume.map_or(character_root, |costume| &costume.motion_root);
+        let custom_motions = motion_root != character_root;
         let (clips, motions, award, clip_paths) =
             openkart_race_hud::character_motion::bind_character_layers(
                 &layers.motion_roots(motion_root),
-                options.character_animation_type,
+                animation_type,
                 |path| {
-                    let bytes = if layers.inherits(motion_root) {
-                        uploader.client.find_exact(path)?.map(|file| file.bytes)
+                    let source = if layers.inherits(motion_root) {
+                        uploader
+                            .client
+                            .find_exact(path)
+                            .map(|file| file.map(|file| file.bytes))
                     } else {
-                        uploader.client.find(path)?
+                        uploader.client.find(path)
                     };
-                    bytes
-                        .map(|bytes| {
-                            ResourceAsset::new("characterAnimation", &bytes)
-                                .map_err(|error| format!("{path}: {error}"))
-                        })
-                        .transpose()
+                    // Keep archive and registry failures distinct from an absent clip.
+                    Ok(source.transpose().map(|bytes| {
+                        rider_model(path, &bytes?, "characterAnimation", custom_motions)
+                    }))
                 },
-            )?;
-        options.award_motions = award;
-        if uploader.client.resource_version()? == "p872" && presentation["envMap"] == 1 {
-            let sampler = TextureSampler::from_authored(
-                Some(1),
-                Some(1),
-                Some(1),
-                Some(2),
-                Some(0),
-                Some(1),
-                false,
-            );
-            options.legacy_reflection = uploader
-                .first(&["etc/env.png".into()], sampler)?
-                .map(|(texture, _)| texture);
-        }
-        let mut faces = BTreeSet::new();
+            )
+            .map_err(|error| UniformError::layer(custom_motions, error))?;
+        let clips = clips.into_iter().collect::<Result<Vec<_>, _>>()?;
+
+        let mut ids = BTreeSet::new();
         for clip in &clips {
-            faces.extend(clip.character_faces().map_err(msg)?.iter().copied());
+            ids.extend(
+                clip.character_faces()
+                    .map_err(|error| UniformError::layer(custom_motions, msg(error)))?
+                    .iter()
+                    .copied(),
+            );
         }
-        for id in faces.into_iter().filter(|id| *id != 0) {
-            if costume.is_some_and(|costume| costume.fixed_face) {
-                options.face_textures.push([id, face_tex]);
-                continue;
-            }
-            if layers.inherits(face_root) {
-                let (texture, _) = layers.upload_face(uploader, id, character_paint)?;
-                options.face_textures.push([id, texture]);
-                continue;
-            }
-            let stem = format!("{face_root}/f{id:02}");
-            let detail = [format!("{stem}_1.png"), format!("{stem}_1.tga")];
-            let texture = if uploader.client.find_first(&detail)?.is_some() {
-                Some(
-                    uploader
-                        .layered_actor(&format!("{stem}_0.png"), &detail, None, character_paint)?
-                        .0,
+        ids.remove(&0);
+        let face_root = costume.map_or(character_root, |costume| &costume.face_root);
+        let faces = if layers.inherits(face_root) {
+            PreparedFaces::Inherited(ids)
+        } else {
+            uploader
+                .prepare_faces(
+                    face_root,
+                    ids,
+                    character_paint,
+                    costume.is_some_and(|c| c.fixed_face),
                 )
-            } else {
-                uploader
-                    .first(
-                        &[format!("{stem}.png"), format!("{stem}.tga")],
-                        TextureSampler::repeat_linear(),
-                    )?
-                    .map(|(tex, _)| tex)
-            };
-            let texture = match texture {
-                Some(tex) => tex,
-                None if id == 2 => face_tex,
-                None => return Err(format!("Missing authored face texture {stem}")),
-            };
-            options.face_textures.push([id, texture]);
-        }
-        Ok(DriverAppearance {
-            textures: [kart_tex, suit_tex, face_tex],
+                .map_err(|error| UniformError::layer(face_root != character_root, error))?
+        };
+        Ok(PreparedRider {
+            suit,
+            faces,
             clips,
             motions,
-            options,
-            paths: (kart_path, suit_path, face_path, clip_paths),
+            award,
+            clip_paths,
         })
+    }
+
+    fn prepare_faces(
+        &mut self,
+        root: &str,
+        ids: BTreeSet<u32>,
+        paint: Option<ActorPaint>,
+        fixed: bool,
+    ) -> Result<PreparedFaces, String> {
+        let mut face = |id: u32| {
+            let stem = format!("{root}/f{id:02}");
+            let detail = [format!("{stem}_1.png"), format!("{stem}_1.tga")];
+            if self.client.find_first(&detail)?.is_some() {
+                return self
+                    .prepare_layered_actor(
+                        &format!("{stem}_0.png"),
+                        &detail,
+                        None,
+                        paint,
+                        None,
+                        None,
+                    )
+                    .map(Some);
+            }
+            let candidates = if id == 0 {
+                vec![
+                    format!("{stem}_0.tga"),
+                    format!("{stem}_0.png"),
+                    format!("{stem}.tga"),
+                    format!("{stem}.png"),
+                ]
+            } else {
+                vec![format!("{stem}.png"), format!("{stem}.tga")]
+            };
+            self.prepare_first(&candidates, TextureSampler::repeat_linear())
+        };
+        let base = face(0)?.ok_or_else(|| format!("Missing authored face texture {root}/f00"))?;
+        let mut variants = Vec::new();
+        for id in ids {
+            let texture = if fixed { None } else { face(id)? };
+            if !fixed && texture.is_none() && id != 2 {
+                return Err(format!("Missing authored face texture {root}/f{id:02}"));
+            }
+            variants.push((id, texture));
+        }
+        Ok(PreparedFaces::Own(base, variants))
     }
 }
 
@@ -768,6 +1041,114 @@ pub(crate) fn apply_settlement(
 mod tests {
     use super::*;
     use openkart_race_hud::{finish::FinishFrame, orchestrator::RaceResults};
+
+    fn story_pair(balloon: bool) -> crate::story::Mission {
+        let mut mission = crate::story::Mission::default();
+        mission.actors = vec![Value::Null; 2];
+        mission.npc_appearances = vec![
+            NpcAppearance {
+                uniform: std::num::NonZeroU16::new(7),
+                mini: true,
+                ..Default::default()
+            },
+            NpcAppearance {
+                balloon: std::num::NonZeroU16::new(u16::from(balloon)),
+                ..Default::default()
+            },
+        ];
+        mission
+    }
+
+    #[test]
+    fn npc_damaged_uniform_uses_stock_with_or_without_another_balloon() {
+        for balloon in [false, true] {
+            let mission = story_pair(balloon);
+            let mut attempts = Vec::new();
+            let (models, batched) = prepare_story_drivers(Some(&mission), |i, _, npc| {
+                resolve_npc_uniform(i, npc, |id| {
+                    attempts.push((i, id));
+                    if id.is_some() {
+                        rider_model("costume/model/winter.1s", &[0xff], "model", true)?;
+                    }
+                    Ok((id, npc.mini))
+                })
+            })
+            .unwrap();
+            assert_eq!(batched, balloon);
+            assert_eq!(models, [(None, true), (None, false)]);
+            assert_eq!(attempts, [(0, Some(7)), (0, None), (1, None)]);
+        }
+    }
+
+    #[test]
+    fn npc_required_layers_and_stock_failures_propagate() {
+        let npc = story_pair(true).npc_appearances[0];
+        let error = resolve_npc_uniform::<()>(0, npc, |id| {
+            assert_eq!(id, Some(7), "a required layer must never trigger a retry");
+            Err(UniformError::layer(
+                false,
+                "unreadable inherited motion".into(),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(error, "unreadable inherited motion");
+        let error = resolve_npc_uniform::<()>(0, npc, |id| match id {
+            Some(_) => Err(UniformError::Unavailable("missing costume model".into())),
+            None => Err(UniformError::Resource("missing inherited body".into())),
+        })
+        .unwrap_err();
+        assert_eq!(error, "missing inherited body");
+    }
+
+    #[test]
+    fn npc_install_error_is_never_retried_as_a_missing_uniform() {
+        for balloon in [false, true] {
+            let mission = story_pair(balloon);
+            let mut attempts = Vec::new();
+            let result =
+                prepare_story_drivers::<()>(Some(&mission), |i, _, npc| {
+                    let uniform = resolve_npc_uniform(i, npc, |id| {
+                        attempts.push(id);
+                        Ok(id)
+                    })?;
+                    assert_eq!(uniform, Some(7));
+                    let mut resident = HashMap::new();
+                    let sampler = TextureSampler::repeat_linear();
+                    let texture = PreparedTexture::Pixels {
+                        path: "costume/texture/winter.png".into(),
+                        sampler,
+                        layout: pack_rgba_texture([1, 1], &[255; 4], sampler),
+                        rgba: vec![255; 4],
+                    };
+                    let result = texture.install(&mut resident, |_, _| {
+                        Err("renderer rejected texture".into())
+                    });
+                    assert!(resident.is_empty());
+                    result.map(|_| ())
+                });
+            assert_eq!(result.unwrap_err(), "renderer rejected texture");
+            assert_eq!(attempts, [Some(7)]);
+        }
+    }
+
+    #[test]
+    fn ghost_only_replaces_optional_appearance_errors_before_install() {
+        let missing = || Err::<u32, _>("missing inherited face".to_owned());
+        assert_eq!(
+            install_ghost(0, missing(), true, |_| panic!("required layers")),
+            Err::<(), _>("missing inherited face".into())
+        );
+        assert_eq!(
+            install_ghost(0, missing(), false, |actor| Ok(actor.unwrap_or(42))),
+            Ok(42)
+        );
+        let error = install_ghost(0, Ok(7), false, |actor| {
+            assert_eq!(actor, Some(7));
+            Err::<(), _>("renderer rejected actor".into())
+        })
+        .unwrap_err();
+        assert_eq!(error, "renderer rejected actor");
+    }
 
     #[test]
     #[ignore = "requires an isolated desktop GPU process"]
@@ -2250,7 +2631,7 @@ impl WorldScene {
                                player: &Value,
                                recorded: Option<&super::ghost::RecordMetadata>,
                                story_uniform: Option<u16>,
-                               npc: crate::story::NpcAppearance| {
+                               npc: Option<(usize, NpcAppearance)>| {
                 let equipment = super::ghost::ReplayEquipment::new(player, recorded, story_uniform);
                 let recorded = equipment.recorded;
                 let item = |field: &str| equipment.item(field).map(u32::from);
@@ -2284,32 +2665,6 @@ impl WorldScene {
                     let ghost_character = character_name
                         .map(|name| uploader.client.read_character(name))
                         .transpose()?;
-                    let costume = story_uniform
-                        .or(npc.uniform.map(u16::from))
-                        .filter(|&id| id != 0)
-                        .map(|id| {
-                            let (Some(name), Some((path, _))) =
-                                (character_name, ghost_character.as_ref())
-                            else {
-                                return Err("missing story opponent character for uniform".into());
-                            };
-                            super::cosmetics::resolve_uniform(
-                                uploader.client,
-                                name,
-                                path,
-                                &crate::EquipmentItem::Id(id),
-                            )
-                        })
-                        .transpose()?
-                        .flatten();
-                    let costume_model = costume
-                        .as_ref()
-                        .map(|costume| {
-                            uploader.client.find(&costume.model)?.ok_or_else(|| {
-                                format!("missing story opponent costume {}", costume.model)
-                            })
-                        })
-                        .transpose()?;
                     let ghost_kart_root = ghost_kart
                         .as_ref()
                         .map(|(path, _)| parent(path))
@@ -2335,7 +2690,7 @@ impl WorldScene {
                     } else {
                         boot.driver_options.clone()
                     };
-                    if npc.mini {
+                    if npc.is_some_and(|(_, npc)| npc.mini) {
                         // The rider mount is local to the seat and outside the animated rig.
                         driver_options.character_scale = f64::from(0.1_f32);
                     }
@@ -2357,57 +2712,79 @@ impl WorldScene {
                         .as_ref()
                         .map_or(true, |layers| layers.inherits(ghost_character_root));
                     let layers = layers?;
-                    let ghost_character = costume_model
-                        .as_deref()
-                        .or_else(|| ghost_character.as_ref().map(|(_, bytes)| bytes.as_slice()))
-                        .map(|bytes| ResourceAsset::new("model", bytes))
-                        .transpose()
-                        .map_err(msg)?;
-                    let actor = uploader.driver_appearance(
+                    let kart_texture = uploader.prepare_kart_texture(
                         ghost_kart_root,
-                        layers,
                         kart_paint.or(visuals.kart_paint),
-                        character_paint.or(visuals.character_paint),
                         None,
                         None,
-                        costume.as_ref(),
-                        driver_options,
                         &Value::Null,
                     )?;
-                    Ok::<_, String>((ghost_kart, ghost_character, actor, kart_paint))
+                    let paint = character_paint.or(visuals.character_paint);
+                    let base = ghost_character
+                        .as_ref()
+                        .map(|(_, bytes)| ResourceAsset::new("model", bytes))
+                        .transpose()
+                        .map_err(msg)?;
+                    let mut resolve = |uniform: Option<u16>| {
+                        let (costume, replacement) = match uniform {
+                            Some(id) => opponent_uniform(
+                                uploader.client,
+                                id,
+                                npc.is_some(),
+                                character_name
+                                    .zip(ghost_character.as_ref().map(|(path, _)| path.as_str())),
+                            )?,
+                            None => (None, None),
+                        };
+                        let rider = uploader.prepare_rider(
+                            &layers,
+                            paint,
+                            costume.as_ref(),
+                            driver_options.character_animation_type,
+                        )?;
+                        Ok::<_, UniformError>((replacement, rider))
+                    };
+                    let (replacement, rider) = match npc {
+                        Some((index, npc)) => resolve_npc_uniform(index, npc, resolve)?,
+                        None => resolve(story_uniform.filter(|&id| id != 0))?,
+                    };
+                    Ok::<_, String>(PreparedDriver {
+                        kart: ghost_kart,
+                        character: replacement.or(base),
+                        kart_texture,
+                        rider,
+                        layers,
+                        paint,
+                        options: driver_options,
+                    })
                 })();
-                (
-                    appearance,
-                    kart_paint.map(|paint| paint.rank),
-                    required_layers,
-                )
+                (appearance, kart_paint, required_layers)
             };
-            // Prepare decorated story vehicles before the first actor seals raw sources.
-            let decorated = story.filter(|m| m.npc_appearances.iter().any(|a| a.balloon.is_some()));
-            let mut models = Vec::new();
-            if let Some(mission) = decorated {
-                for (player, &npc) in mission.actors.iter().zip(&mission.npc_appearances) {
-                    let (driver, color, _) = load_driver(&mut uploader, player, None, None, npc);
-                    let driver = driver?;
-                    let balloon = npc
-                        .balloon
-                        .map(|id| super::cosmetics::story_balloon(uploader.client, id))
-                        .transpose()?;
-                    let decorations =
-                        uploader.driver_decorations(balloon.iter(), driver.3, &mut missing)?;
-                    models.push((driver, decorations));
-                    actor_colors.push(color);
-                }
-            }
-            let scripted = models
+            // Resolve every NPC through the same path before the first actor seals raw sources.
+            let (models, decorated) = prepare_story_drivers(story, |index, player, npc| {
+                let (driver, paint, _) =
+                    load_driver(&mut uploader, player, None, None, Some((index, npc)));
+                let driver = driver?.upload(&mut uploader)?;
+                let balloon = npc
+                    .balloon
+                    .map(|id| super::cosmetics::story_balloon(uploader.client, id))
+                    .transpose()?;
+                let decorations =
+                    uploader.driver_decorations(balloon.iter(), paint, &mut missing)?;
+                actor_colors.push(paint.map(|p| p.rank));
+                Ok((driver, decorations))
+            })?;
+            let batch = if decorated { &models[..] } else { &[] };
+            let scripted = batch
                 .iter()
-                .map(|((vehicle, rider, actor, _), decorations)| {
+                .map(|(driver, decorations)| {
+                    let actor = &driver.actor;
                     let [body, suit, face] = actor.textures;
                     openkart_race_engine::GridOpponent {
                         animation: None,
                         linked: None,
-                        kart: vehicle.as_ref().unwrap_or(&kart),
-                        character: rider.as_ref().unwrap_or(&character),
+                        kart: driver.kart.as_ref().unwrap_or(&kart),
+                        character: driver.character.as_ref().unwrap_or(&character),
                         clips: &actor.clips,
                         motions: &actor.motions,
                         textures: [toon, body, suit, face],
@@ -2420,22 +2797,20 @@ impl WorldScene {
                 .collect::<Vec<_>>();
             let mut grid;
             (driver_actor, nodes, driving_root, grid) = mount_grid(&mut uploader, &scripted)?;
-            let scripted_actors = if decorated.is_some() {
+            let scripted_actors = if decorated {
                 std::mem::take(&mut grid)
             } else {
                 Vec::new()
             };
             equipped_peers = grid;
             driving_mounts = vec![(driver_actor, driving_root)];
-            let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
-                                player: &Value,
-                                recorded: Option<&super::ghost::RecordMetadata>,
-                                story_uniform: Option<u16>,
-                                npc: crate::story::NpcAppearance,
-                                opaque: bool| {
-                let (driver, color, required_layers) =
-                    load_driver(uploader, player, recorded, story_uniform, npc);
-                let appearance = driver.and_then(|(ghost_kart, ghost_character, actor, _)| {
+            let mount_driver =
+                |uploader: &mut TextureUploader<'_, '_>, driver: &LoadedDriver, opaque: bool| {
+                    let LoadedDriver {
+                        kart: ghost_kart,
+                        character: ghost_character,
+                        actor,
+                    } = driver;
                     let refs: Vec<_> = actor.clips.iter().collect();
                     let [body, suit, face] = actor.textures;
                     let renderer = &mut *uploader.renderer;
@@ -2455,9 +2830,7 @@ impl WorldScene {
                         &actor.options,
                     )
                     .map_err(msg)
-                });
-                (appearance, color, required_layers)
-            };
+                };
             let mut bindings = Vec::new();
             let mut drivers = Vec::with_capacity(live_count);
             // FieldFeed moves the focus to the front, retaining the relative
@@ -2467,18 +2840,12 @@ impl WorldScene {
                     Some(peer) => (peer.actor, peer.root),
                     // Local split-screen clones the same kart topology. The
                     // placement index belongs to the new actor's skeleton.
-                    None => (
-                        mount_driver(
-                            &mut uploader,
-                            &Value::Null,
-                            None,
-                            None,
-                            Default::default(),
-                            true,
-                        )
-                        .0?,
-                        driving_root,
-                    ),
+                    None => {
+                        let (driver, _, _) =
+                            load_driver(&mut uploader, &Value::Null, None, None, None);
+                        let driver = driver?.upload(&mut uploader)?;
+                        (mount_driver(&mut uploader, &driver, true)?, driving_root)
+                    }
                 };
                 driving_mounts.push((actor, root));
                 drivers.push(actor);
@@ -2488,79 +2855,50 @@ impl WorldScene {
                     hidden: false,
                 });
             }
-            if let Some(items) = story.filter(|m| !m.actors.is_empty()) {
-                for (i, player) in items.actors.iter().enumerate() {
-                    let actor = if let Some(scripted) = scripted_actors.get(i) {
-                        scripted.actor
-                    } else {
-                        let npc = items.npc_appearances.get(i).copied().unwrap_or_default();
-                        let (actor, color, required_layers) =
-                            mount_driver(&mut uploader, player, None, None, npc, true);
-                        // A missing or incompatible optional outfit must not reject a race.
-                        let actor = match (actor, npc.uniform) {
-                            (Err(error), Some(id)) if !required_layers => {
-                                eprintln!(
-                                    "Story rider {} uniform {id} unavailable: {error}",
-                                    i + 1
-                                );
-                                mount_driver(
-                                    &mut uploader,
-                                    player,
-                                    None,
-                                    None,
-                                    crate::story::NpcAppearance {
-                                        uniform: None,
-                                        ..npc
-                                    },
-                                    true,
-                                )
-                                .0
-                            }
-                            (actor, _) => actor,
-                        };
-                        actor_colors.push(color);
-                        actor?
-                    };
-                    bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
-                    item_rivals.push(ItemRival {
-                        slot: i + 1,
-                        actor,
-                        hidden: false,
-                    });
-                }
+            for (i, (driver, _)) in models.iter().enumerate() {
+                let actor = if decorated {
+                    scripted_actors
+                        .get(i)
+                        .ok_or("Missing scripted driver")?
+                        .actor
+                } else {
+                    mount_driver(&mut uploader, driver, true)?
+                };
+                bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
+                item_rivals.push(ItemRival {
+                    slot: i + 1,
+                    actor,
+                    hidden: false,
+                });
             }
             if let Some(playback) = ghost {
                 let metadata = playback.recorded_metadata();
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
                     let story_uniform = playback.story_opponent_uniform().filter(|_| index == 0);
-                    let (appearance, tint, required_layers) = mount_driver(
-                        &mut uploader,
-                        player,
-                        recorded,
-                        story_uniform,
-                        Default::default(),
-                        false,
-                    );
-                    let ghost_actor = match appearance {
-                        Ok(actor) => actor,
-                        Err(error) if required_layers => return Err(error),
-                        Err(error) => {
-                            eprintln!("KSV driver {} appearance unavailable: {error}", index + 1);
-                            uploader
-                                .renderer
-                                .map_ghost_driver_actor(
-                                    view,
-                                    &kart,
-                                    &character,
-                                    &clip_refs,
-                                    &motions,
-                                    [toon, kart_tex, suit_tex, face_tex],
-                                    &options,
-                                )
-                                .map_err(msg)?
-                        }
-                    };
+                    let (appearance, paint, required_layers) =
+                        load_driver(&mut uploader, player, recorded, story_uniform, None);
+                    let tint = paint.map(|p| p.rank);
+                    let ghost_actor =
+                        install_ghost(index, appearance, required_layers, |prepared| {
+                            if let Some(driver) = prepared {
+                                let driver = driver.upload(&mut uploader)?;
+                                mount_driver(&mut uploader, &driver, false)
+                            } else {
+                                uploader
+                                    .renderer
+                                    .map_ghost_driver_actor(
+                                        view,
+                                        &kart,
+                                        &character,
+                                        &clip_refs,
+                                        &motions,
+                                        [toon, kart_tex, suit_tex, face_tex],
+                                        &options,
+                                    )
+                                    .map_err(msg)
+                            }
+                        })?;
                     let progress = ReplayProgress::new(
                         uploader.renderer,
                         boot.session,
@@ -3885,6 +4223,19 @@ impl TextureUploader<'_, '_> {
         fixed_plate: Option<&([u32; 2], Vec<u8>)>,
         secondary: Option<[u32; 2]>,
     ) -> Result<(u32, String), String> {
+        self.prepare_layered_actor(mask, detail, alternate, paint, fixed_plate, secondary)?
+            .upload(self)
+    }
+
+    fn prepare_layered_actor(
+        &mut self,
+        mask: &str,
+        detail: &[String],
+        alternate: Option<&str>,
+        paint: Option<ActorPaint>,
+        fixed_plate: Option<&([u32; 2], Vec<u8>)>,
+        secondary: Option<[u32; 2]>,
+    ) -> Result<PreparedTexture, String> {
         if !self.plate_loaded {
             self.plate_loaded = true;
             self.plate = load_common_plate(self.client);
@@ -3899,10 +4250,13 @@ impl TextureUploader<'_, '_> {
             secondary,
         )?;
         let sampler = TextureSampler::repeat_linear();
-        let id = self.upload_rgba(size, &rgba, sampler)?;
-        self.resident
-            .insert((path.to_ascii_lowercase(), sampler), id);
-        Ok((id, path))
+        let layout = pack_rgba_texture(size, &rgba, sampler);
+        Ok(PreparedTexture::Pixels {
+            path,
+            sampler,
+            layout,
+            rgba,
+        })
     }
 
     fn required(
@@ -3919,9 +4273,19 @@ impl TextureUploader<'_, '_> {
         candidates: &[String],
         sampler: TextureSampler,
     ) -> Result<Option<(u32, String)>, String> {
+        self.prepare_first(candidates, sampler)?
+            .map(|t| t.upload(self))
+            .transpose()
+    }
+
+    fn prepare_first(
+        &mut self,
+        candidates: &[String],
+        sampler: TextureSampler,
+    ) -> Result<Option<PreparedTexture>, String> {
         for path in candidates {
             if let Some(id) = self.resident.get(&(path.to_ascii_lowercase(), sampler)) {
-                return Ok(Some((*id, path.clone())));
+                return Ok(Some(PreparedTexture::Resident(*id, path.clone())));
             }
         }
         let Some((path, bytes)) = self.client.find_first(candidates)? else {
@@ -3929,13 +4293,12 @@ impl TextureUploader<'_, '_> {
         };
         let decoded = decode_texture(&path, &bytes).map_err(|err| format!("{path}: {err}"))?;
         let (layout, payload) = pack_texture(&decoded, sampler);
-        let id = self
-            .renderer
-            .map_texture(self.view, &layout, &payload)
-            .map_err(msg)?;
-        self.resident
-            .insert((path.to_ascii_lowercase(), sampler), id);
-        Ok(Some((id, path)))
+        Ok(Some(PreparedTexture::Pixels {
+            path,
+            sampler,
+            layout,
+            rgba: payload,
+        }))
     }
 }
 
