@@ -25,6 +25,10 @@ impl Vec3 {
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
         Self { x, y, z }
     }
+
+    fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -33,6 +37,12 @@ pub struct Quat {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+}
+
+impl Quat {
+    fn is_finite(self) -> bool {
+        self.w.is_finite() && self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -279,14 +289,14 @@ pub fn interpolate_quaternion(a: Quat, b: Quat, t: f64) -> Quat {
 }
 
 pub fn marker_scale(distance: f64, marker_factor: f64) -> Result<f64, String> {
-    if !distance.is_finite()
-        || distance <= 0.0
-        || !marker_factor.is_finite()
-        || marker_factor <= 0.0
+    let scale = f(f(distance / f(96.0)) * f(marker_factor));
+    if ![distance, marker_factor, scale]
+        .into_iter()
+        .all(|v| v.is_finite() && v > 0.0)
     {
         return Err("Minimap marker scale must be positive".into());
     }
-    Ok(f(f(distance / f(96.0)) * f(marker_factor)))
+    Ok(scale)
 }
 
 pub fn marker_depth(participant_index: usize) -> Result<f64, String> {
@@ -312,13 +322,7 @@ pub fn update_minimap_frame(
     body: &MinimapBody,
     depth: f64,
 ) -> Result<MinimapFrame, String> {
-    if !time_ms.is_finite()
-        || time_ms < 0.0
-        || !source.canvas_width.is_finite()
-        || !source.canvas_height.is_finite()
-        || !source.scale.is_finite()
-        || source.scale <= 0.0
-    {
+    if !time_ms.is_finite() || time_ms < 0.0 {
         return Err("Invalid minimap frame input".into());
     }
     let tick = time_ms.trunc() as u32;
@@ -342,6 +346,19 @@ pub fn update_client_frame(
     basis: [Vec3; 3],
     depth: f64,
 ) -> Result<MinimapFrame, String> {
+    if !source.canvas_width.is_finite()
+        || !source.canvas_height.is_finite()
+        || !source.center_x.is_finite()
+        || !source.center_y.is_finite()
+        || !source.scale.is_finite()
+        || source.scale <= 0.0
+        || !position.is_finite()
+        || !basis.into_iter().all(Vec3::is_finite)
+        || !depth.is_finite()
+        || previous.is_some_and(|p| !p.orientation.is_finite())
+    {
+        return Err("Invalid minimap frame input".into());
+    }
     let target = follow_quaternion(&basis);
     let mut orientation = previous.map_or(target, |p| p.orientation);
     if let Some(prev) = previous {
@@ -411,6 +428,9 @@ pub fn update_client_frame(
         neg(view_back.z),
         dot(view_back, eye),
     ];
+    if !orientation.is_finite() || !marker_matrix.iter().chain(&view).all(|v| v.is_finite()) {
+        return Err("Non-finite minimap frame".into());
+    }
     Ok(MinimapFrame {
         smoothing: MinimapSmoothing {
             orientation,
@@ -492,15 +512,96 @@ mod tests {
         assert!(marker_scale(0.0, 1.0).is_err());
     }
 
+    const SOURCE: MinimapSource = MinimapSource {
+        canvas_width: 192.0,
+        canvas_height: 192.0,
+        center_x: 96.0,
+        center_y: 96.0,
+        scale: 1.54,
+    };
+
+    #[test]
+    fn marker_scale_rejects_overflow_and_underflow_after_rounding() {
+        let tiny = f64::from(f32::from_bits(1));
+        assert!(marker_scale(192.0, f32::MAX.into()).is_err());
+        assert!(marker_scale(48.0, tiny).is_err());
+        assert!(marker_scale(f64::MAX, 1.0).is_err());
+        assert_eq!(marker_scale(96.0, tiny).unwrap(), tiny);
+    }
+
+    #[test]
+    fn both_frame_entries_reject_invalid_inputs() {
+        let reject = |source: MinimapSource, body: MinimapBody, depth, previous| {
+            assert!(update_minimap_frame(previous, 1.0, &source, &body, depth).is_err());
+            let position = to_client(body.position);
+            let basis = follow_body_basis(&body);
+            assert!(update_client_frame(previous, 1, &source, position, basis, depth).is_err());
+        };
+        let mut source = SOURCE;
+        source.scale = -0.0;
+        reject(source, body(), 1.0, None);
+        source = SOURCE;
+        source.center_y = f64::INFINITY;
+        reject(source, body(), 1.0, None);
+        reject(SOURCE, body(), f64::NAN, None);
+        let mut pose = body();
+        pose.position.y = f64::NAN; // Client z is unused by the planar projection.
+        reject(SOURCE, pose, 1.0, None);
+        pose = body();
+        pose.up.x = f64::NEG_INFINITY;
+        reject(SOURCE, pose, 1.0, None);
+        let mut prev = update_minimap_frame(None, 0.0, &SOURCE, &body(), 1.0)
+            .unwrap()
+            .smoothing;
+        prev.orientation.w = f64::NAN;
+        reject(SOURCE, body(), 1.0, Some(prev));
+        prev.orientation.w = f64::from(f32::MAX);
+        reject(SOURCE, body(), 1.0, Some(prev));
+    }
+
+    #[test]
+    fn finite_inputs_can_overflow_marker_or_view_translation() {
+        let max = f64::from(f32::MAX);
+        let mut source = SOURCE;
+        source.center_x = -max;
+        let position = Vec3::new(max, -max, 0.0);
+        let basis = follow_body_basis(&body());
+        assert!(update_client_frame(None, 0, &source, position, basis, 1.0).is_err());
+
+        // Both map coordinates fit, but their projection onto the diagonal does not.
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        let diagonal = [Vec3::new(c, -c, 0.0), Vec3::new(c, c, 0.0), basis[2]];
+        assert!(update_client_frame(None, 0, &SOURCE, position, diagonal, 1.0).is_err());
+    }
+
+    #[test]
+    fn degenerate_basis_preserves_signed_depth() {
+        let zero = Vec3::default();
+        let frame = update_client_frame(None, 0, &SOURCE, zero, [zero; 3], -0.0).unwrap();
+        assert_eq!(frame.marker_matrix[14].to_bits(), (-0.0_f64).to_bits());
+    }
+
+    #[test]
+    fn retry_after_tick_wrap_matches_unwrapped_smoothing() {
+        let turned = MinimapBody {
+            right: Vec3::new(0.0, 0.0, -1.0),
+            forward: Vec3::new(1.0, 0.0, 0.0),
+            ..body()
+        };
+        let first = update_minimap_frame(None, 100.0, &SOURCE, &body(), 10.0).unwrap();
+        let mut prev = first.smoothing;
+        let expected = update_minimap_frame(Some(prev), 400.0, &SOURCE, &turned, 10.0).unwrap();
+        prev.tick_ms = u32::MAX - 99;
+        assert!(update_minimap_frame(Some(prev), 200.0, &SOURCE, &turned, f64::NAN).is_err());
+        let retry = update_minimap_frame(Some(prev), 200.0, &SOURCE, &turned, 10.0).unwrap();
+        assert_eq!(retry.smoothing.tick_ms, 200);
+        assert_eq!(retry.smoothing.orientation, expected.smoothing.orientation);
+        assert_eq!(retry.view, expected.view);
+    }
+
     #[test]
     fn smoothing_keeps_orientation_length_and_tick() {
-        let source = MinimapSource {
-            canvas_width: 192.0,
-            canvas_height: 192.0,
-            center_x: 96.0,
-            center_y: 96.0,
-            scale: 1.54,
-        };
+        let source = SOURCE;
         let first = update_minimap_frame(None, 100.0, &source, &body(), 10.0).unwrap();
         let second = update_minimap_frame(
             Some(first.smoothing),
