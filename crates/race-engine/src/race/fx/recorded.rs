@@ -11,6 +11,7 @@ struct Edge {
     drifting: bool,
 }
 
+#[cfg(any(test, not(target_arch = "wasm32")))]
 fn edges(stamps: &[f64], offset: f64) -> Vec<Edge> {
     let mut edges = Vec::new();
     let mut previous = 0;
@@ -105,6 +106,7 @@ pub(crate) struct RecordedFx {
 }
 
 impl RecordedFx {
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn bind(
         model: &mut ModelParts<'_, impl AssetAccess>,
         actor: usize,
@@ -253,6 +255,28 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn duplicate_binding_preserves_the_first_recording() {
+        let mut model = crate::world_scene::ModelMut {
+            session: 1,
+            assets: &mut Default::default(),
+            instance: &mut Default::default(),
+            view: &mut Default::default(),
+        };
+        model.instance.actors = vec![bevy::prelude::Entity::PLACEHOLDER];
+        model.instance.sources = vec![crate::world_scene::test_source()];
+        let mut row = vec![0., 1., 0., 0., 0.];
+        row.extend(crate::views::IDENTITY.map(f64::from));
+        let data = stamps(&[0, 2]);
+        RecordedFx::bind(&mut model, 0, 1, &row, None, &data, 0.).unwrap();
+        assert_eq!(
+            RecordedFx::bind(&mut model, 0, 1, &row, None, &[], 0.),
+            Err("Duplicate replay effects")
+        );
+        assert_eq!(model.instance.recorded_fx.len(), 1);
+        assert!(model.instance.recorded_fx[0].edges[0].team);
     }
 
     #[test]

@@ -592,6 +592,7 @@ fn append_boosters(
 
 impl RaceVehiclePlan {
     /// Bind per-actor visual effects without requiring a live race or physics owner.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn bind_replay(
         &self,
         renderer: &mut BevyRenderer,
