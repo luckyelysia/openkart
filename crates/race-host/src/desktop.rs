@@ -1444,6 +1444,9 @@ impl Desktop {
     }
 
     fn restart_race(&mut self) -> Result<(), String> {
+        // Dynamic track transforms use the host clock directly. Start the new
+        // grid at zero, including any time still queued from the last frame.
+        self.clock = SimulationClock::with_max_frame_advance(self.clock.max_frame_advance_ms());
         if let Some(lesson) = &mut self.lesson {
             lesson.retry(self.clock.sim_ms())?;
         }
@@ -3066,16 +3069,23 @@ mod tests {
         app.pause_input(PauseIntent::Resume)?;
         draw(&mut app, 5)?;
         assert_eq!(app.clock.sim_ms(), before + 6.);
+        let budget = app.clock.max_frame_advance_ms();
+        app.clock.accumulate(1.);
         app.restart_race()?;
         let restarted = snapshot(&mut app);
         assert_eq!(f64::from_bits(restarted[0]), 0.);
         app.send_display(RaceDisplayEvent::RaceRestarted);
         draw(&mut app, 0)?;
         let primed = snapshot(&mut app);
-        assert_eq!(f64::from_bits(primed[0]), app.clock.sim_ms());
+        assert_eq!(f64::from_bits(primed[0]), 0.);
+        assert!(primed == prime);
+        assert_eq!(app.clock.accumulator_ms(), 0.);
+        assert_eq!(app.clock.max_frame_advance_ms(), budget);
         app.send_display(RaceDisplayEvent::SurfaceRetry);
         draw(&mut app, 19)?;
         assert!(snapshot(&mut app) == primed);
+        draw(&mut app, 23)?;
+        assert!(snapshot(&mut app) == running);
         app.release_candidate();
         Ok(())
     }
