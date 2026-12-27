@@ -1568,7 +1568,6 @@ impl<'a> Client<'a> {
                 }
             }
         }
-        drop(add);
         if kind == AssetKind::Character
             && self.is_p2626()
             && matches("invisible")

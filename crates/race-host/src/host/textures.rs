@@ -314,7 +314,9 @@ pub(crate) fn decode_image(path: &str, bytes: &[u8]) -> Result<([u32; 2], Vec<u8
     Ok(([width, height], packet[8..].to_vec()))
 }
 
-pub(crate) fn load_common_plate(client: &mut Client<'_>) -> Option<([u32; 2], Vec<u8>)> {
+type PlateImage = ([u32; 2], Vec<u8>);
+
+pub(crate) fn load_common_plate(client: &mut Client<'_>) -> Option<PlateImage> {
     let candidates = [
         "kart_/common/commonPlate@zz.png",
         "kart/common/commonPlate@zz.png",
@@ -330,7 +332,7 @@ pub(crate) fn load_common_plate(client: &mut Client<'_>) -> Option<([u32; 2], Ve
 pub(crate) fn load_fixed_plate(
     client: &mut Client<'_>,
     model: &str,
-) -> Result<Option<([u32; 2], Vec<u8>)>, String> {
+) -> Result<Option<PlateImage>, String> {
     let roots: &[&str] = match client.legacy_time_attack().map(|pack| pack.era) {
         Some(crate::Era::Classic | crate::Era::Peak) => &["stuff"],
         _ => &["stuff2_", "stuff2"],
@@ -349,11 +351,12 @@ pub(crate) fn stamp_plate(
     rgba: &mut [u8],
     size: [u32; 2],
     primary: u32,
-    plate: Option<&([u32; 2], Vec<u8>)>,
+    plate: Option<&PlateImage>,
 ) {
-    if !rgba
-        .chunks_exact(4)
-        .any(|pixel| pixel == [0, 0, 255, 255] || pixel == [0, 255, 255, 255])
+    let (pixels, _) = rgba.as_chunks::<4>();
+    if !pixels
+        .iter()
+        .any(|&pixel| pixel == [0, 0, 255, 255] || pixel == [0, 255, 255, 255])
     {
         return;
     }
@@ -387,10 +390,8 @@ pub(crate) fn stamp_plate(
                 for row in 0..20usize.min(height - y) {
                     let copy_width = 45usize.min(width - x);
                     let destination = (y + row) * stride + x * 4;
-                    for pixel in rgba[destination..destination + copy_width * 4].chunks_exact_mut(4)
-                    {
-                        pixel.copy_from_slice(&[0, 0, 0, 255]);
-                    }
+                    let row = &mut rgba[destination..destination + copy_width * 4];
+                    row.as_chunks_mut::<4>().0.fill([0, 0, 0, 255]);
                 }
                 x += 45;
                 continue;
@@ -410,7 +411,7 @@ pub(crate) fn compose_layered_actor(
     detail_candidates: &[String],
     alternate_path: Option<&str>,
     paint: Option<ActorPaint>,
-    plate: Option<&([u32; 2], Vec<u8>)>,
+    plate: Option<&PlateImage>,
     secondary: Option<[u32; 2]>,
 ) -> Result<([u32; 2], Vec<u8>, String), String> {
     const FALLBACK_PRIMARY: u32 = 0xffffba00;
@@ -471,6 +472,37 @@ pub(crate) fn compose_layered_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aq_plate_clips_right_and_bottom_with_original_row_stride() {
+        let mut pixels = [[0; 4]; 9];
+        pixels[4] = [0, 0, 255, 255];
+        let plate = ([3, 3], (1..=36).collect());
+        stamp_plate(pixels.as_flattened_mut(), [3, 3], 0, Some(&plate));
+        assert_eq!(pixels[..4], [[0; 4]; 4]);
+        assert_eq!(pixels[4..6], [[1, 2, 3, 4], [5, 6, 7, 8]]);
+        assert_eq!(pixels[6..], [[0; 4], [13, 14, 15, 16], [17, 18, 19, 20]]);
+    }
+
+    #[test]
+    fn aq_plate_only_recolors_opaque_cyan_in_rgb_order() {
+        let mut pixels = [[0, 255, 255, 255], [0, 255, 255, 254], [0, 0, 255, 254]];
+        stamp_plate(pixels.as_flattened_mut(), [3, 1], 0x80123456, None);
+        assert_eq!(pixels[0], [0x12, 0x34, 0x56, 255]);
+        assert_eq!(pixels[1..], [[0, 255, 255, 254], [0, 0, 255, 254]]);
+    }
+
+    #[test]
+    fn aq_plate_blue_defaults_to_45_by_20_opaque_black() {
+        let mut pixels = [[0; 4]; 46 * 21];
+        pixels[0] = [0, 0, 255, 255];
+        stamp_plate(pixels.as_flattened_mut(), [46, 21], 0, None);
+        for row in &pixels.as_chunks::<46>().0[..20] {
+            assert_eq!(row[..45], [[0, 0, 0, 255]; 45]);
+            assert_eq!(row[45], [0; 4]);
+        }
+        assert_eq!(pixels[46 * 20..], [[0; 4]; 46]);
+    }
 
     #[test]
     fn authored_sampler_preserves_address_filter_anisotropy_mip_and_srgb() {

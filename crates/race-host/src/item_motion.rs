@@ -44,10 +44,12 @@ pub(crate) struct Reactions {
     after_boost_ms: Option<u32>,
 }
 
+type MotionFingerprint = (Option<u32>, Vec<(&'static str, u32, [u8; 32])>);
+
 impl Reactions {
     // A scene handle is local to a simulation. Hash its source and selected
     // controller instead, in phase order, before or after installation.
-    pub(crate) fn fingerprint(&self) -> (Option<u32>, Vec<(&'static str, u32, [u8; 32])>) {
+    pub(crate) fn fingerprint(&self) -> MotionFingerprint {
         use sha2::{Digest, Sha256};
         (
             self.after_boost_ms,
