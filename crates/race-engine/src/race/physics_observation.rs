@@ -1,8 +1,11 @@
 //! Native read-only physics access. The cached SystemParam declares exactly
 //! Kart/Step read dependencies and does not move either authoritative component.
 use bevy::prelude::*;
-use openkart_simulation::app_runtime::{number_word, physics, Result};
+#[cfg(feature = "desktop")]
+use openkart_simulation::app_runtime::number_word;
+use openkart_simulation::app_runtime::{physics, Result};
 
+#[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HudObservation {
     pub speed_kmh: f64,
@@ -28,10 +31,12 @@ pub(crate) fn read<R>(
     world.resource_scope(|world, mut access: Mut<Access>| access.0.read(world, run))
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn snapshot(world: &mut World) -> Result<([f64; 512], [u8; 36])> {
     read(world, |physics| Ok((*physics.numbers(), *physics.flags())))
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn charger(world: &mut World) -> Result<(bool, f64)> {
     read(world, |physics| {
         physics
@@ -40,6 +45,7 @@ pub(crate) fn charger(world: &mut World) -> Result<(bool, f64)> {
     })
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn slots(world: &mut World) -> Result<Vec<f64>> {
     read(world, |physics| {
         let slots = physics.slots()?;
@@ -58,6 +64,7 @@ pub(crate) fn slots(world: &mut World) -> Result<Vec<f64>> {
     })
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn hud(world: &mut World) -> Result<HudObservation> {
     read(world, |physics| {
         let a = physics.numbers();

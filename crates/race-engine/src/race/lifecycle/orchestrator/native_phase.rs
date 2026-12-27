@@ -113,6 +113,7 @@ impl SimulationParams<'_, '_> {
             advance_multiplayer(&mut life, &mut self.kernel, input, None).map_err(error)
         }
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn command_multiplayer(
         &mut self,
         session: u32,

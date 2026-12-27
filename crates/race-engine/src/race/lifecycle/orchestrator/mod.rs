@@ -163,6 +163,7 @@ impl RiderPose {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub struct Presentation {
     pub mode: u32,
     pub ordinary_solo: bool,
@@ -171,6 +172,7 @@ pub struct Presentation {
     pub fairy_fov: Option<f64>,
     pub follow_reset: bool,
 }
+#[cfg(feature = "desktop")]
 pub fn placements(
     world: &mut World,
     session: u32,
@@ -182,12 +184,14 @@ pub fn placements(
         Ok(vec![])
     }
 }
+#[cfg(feature = "desktop")]
 pub fn camera_surface(world: &mut World, session: u32) -> Result<String, RuntimeError> {
     let id = find_race(world, session, Lifecycle::has_driver)
         .ok_or_else(|| error("Native camera Driver missing"))?;
     with_driver(world, session, id, |driver| driver.route_surface())
 }
 /// Read only the validated lifecycle generation; never advance or mutate it.
+#[cfg(feature = "desktop")]
 pub(crate) fn practice_best_lap(
     world: &World,
     session: u32,
@@ -212,12 +216,14 @@ pub(crate) fn reset_visible(reset_phase: f64, reset_start: f64, simulation_time:
         || (((simulation_time as f64 - reset_start).max(0.) / 100.).floor() as u64) % 2 == 0
 }
 
+#[cfg(feature = "desktop")]
 pub fn presentation(world: &mut World, session: u32, simulation_time: u32) -> Option<Presentation> {
     let id = find_race(world, session, Lifecycle::has_driver)?;
     let mut life = read_mut(world, session, id)?;
     driver_presentation(&mut life, simulation_time)
 }
 
+#[cfg(feature = "desktop")]
 fn driver_presentation(life: &mut Lifecycle, simulation_time: u32) -> Option<Presentation> {
     let ordinary_solo = life.is_ordinary_solo();
     let paused = life.state[0] == 5.;
@@ -255,6 +261,7 @@ fn driver_presentation(life: &mut Lifecycle, simulation_time: u32) -> Option<Pre
     Some(result)
 }
 
+#[cfg(feature = "desktop")]
 pub fn advance(
     world: &mut World,
     session: u32,
@@ -269,6 +276,7 @@ pub fn advance(
     )?;
     complete_wire(world, frame)
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn advance_typed(
     world: &mut World,
     session: u32,
@@ -279,6 +287,7 @@ pub(crate) fn advance_typed(
 }
 
 /// Rare synchronous controls preserve immediate pause/cancel/reset timing.
+#[cfg(feature = "desktop")]
 pub fn control(
     world: &mut World,
     session: u32,
@@ -293,6 +302,7 @@ pub fn control(
     )?;
     complete_wire(world, frame)
 }
+#[cfg(feature = "desktop")]
 fn complete_wire(world: &mut World, frame: FrameResult) -> Result<Vec<f64>, RuntimeError> {
     crate::physics_observation::read(world, |physics| {
         Ok(frame
@@ -311,6 +321,7 @@ pub(crate) fn control_typed(
 }
 
 /// Read at the HUD's original update phase; no FrameView projection or ack.
+#[cfg(feature = "desktop")]
 pub fn hud_slots(world: &mut World, session: u32) -> Result<Vec<f64>, RuntimeError> {
     crate::simulation::validate(world, session)?;
     if find_race(world, session, Lifecycle::has_driver).is_none() {
@@ -320,6 +331,7 @@ pub fn hud_slots(world: &mut World, session: u32) -> Result<Vec<f64>, RuntimeErr
 }
 
 /// Same-World HUD observation for live gauges, nitro and tachometer bindings.
+#[cfg(feature = "desktop")]
 pub(crate) fn hud_observation(
     world: &mut World,
     session: u32,
@@ -333,6 +345,7 @@ pub(crate) fn hud_observation(
 
 /// Typed cold construction; values=[actor,obstacle,poseRevision,checkFramerate,
 /// packetLength,packet...,mapDescriptors...]. No numerical facade is installed.
+#[cfg(feature = "desktop")]
 pub fn configure_multiplayer(
     world: &mut World,
     session: u32,
@@ -390,6 +403,7 @@ pub(crate) struct MultiplayerReply {
     pub(crate) result: serde_json::Value,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub fn command_multiplayer(
     world: &mut World,
     session: u32,
@@ -435,6 +449,7 @@ pub fn command_multiplayer(
         !crate::race_frame::read_only_command(&c),
     )
 }
+#[cfg(feature = "desktop")]
 pub fn advance_multiplayer(
     world: &mut World,
     session: u32,
@@ -445,6 +460,7 @@ pub fn advance_multiplayer(
     let reply = simulate_multiplayer(world, session, id, &input)?;
     observe_multiplayer(world, session, id, reply, input.now)
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn observe_multiplayer(
     world: &mut World,
     session: u32,
@@ -454,6 +470,7 @@ pub(crate) fn observe_multiplayer(
 ) -> Result<String, RuntimeError> {
     project_multiplayer_reply(world, session, id, reply, time, true)
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn simulate_multiplayer(
     world: &mut World,
     session: u32,
@@ -463,6 +480,7 @@ pub(crate) fn simulate_multiplayer(
     native_phase::run(world, |params| params.multiplayer(session, id, input_frame))
 }
 
+#[cfg(any(test, feature = "desktop"))]
 fn project_multiplayer_reply(
     world: &mut World,
     session: u32,

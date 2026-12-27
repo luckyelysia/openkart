@@ -10,6 +10,7 @@ pub struct SessionWarp {
     hidden: bool,
 }
 impl SessionWarp {
+    #[cfg(feature = "desktop")]
     pub(super) fn new(state: Warp, config: Option<WarpSettings>, has_camera: bool) -> Self {
         Self {
             state,
@@ -85,6 +86,7 @@ impl SessionWarp {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn validate_embedded_warp(
     world: &World,
     session: u32,
@@ -98,6 +100,7 @@ pub(crate) fn validate_embedded_warp(
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn configure_embedded_warp(
     world: &mut World,
     session: u32,
