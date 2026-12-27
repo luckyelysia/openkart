@@ -2076,6 +2076,62 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires P3563 and isolated ghost storage"]
+    fn item_grid_preserves_nonzero_receiver_profiles_on_prepared_drivers() -> Outcome<()> {
+        use openkart_race_host::Era;
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        // Exercise the grid boundary with explicit policies. Ordinary room
+        // invitations select standard speed and therefore the late profile.
+        for team in [false, true] {
+            let rules = Rules {
+                teams: team.then(|| vec![1, 2]),
+                items: Some(ItemRules {
+                    seed: 1,
+                    boxes: vec![[1e5; 3]],
+                }),
+                ..Default::default()
+            };
+            let load = |kart, era| {
+                PreparedRace::load_room_driver(
+                    &data,
+                    "village_I01",
+                    kart,
+                    "bazzi",
+                    RaceOptions {
+                        era,
+                        ..rules.options()
+                    },
+                    REGION,
+                    None,
+                )
+            };
+            let mut primary = load("dragonSaberX", Era::Dual)?;
+            let mut peer = load("waveX", Era::Wide)?;
+            let mut digests = Vec::new();
+            for (driver, profiles) in [(&mut primary, [2., 4.]), (&mut peer, [1., 3.])] {
+                let mut session = driver.session()?;
+                let words = session
+                    .engine
+                    .simulation_read(session.session, 1, 0, 0, 0, 357)?;
+                assert!(profiles.contains(&words[356]));
+                let before = driver.authority(rules.roster(2, RaceId(42))?, POLICY, LIMITS)?;
+                digests.push(before.manifest().vehicle);
+            }
+            let room = configure_grid(
+                &mut primary,
+                rules.roster(2, RaceId(42))?,
+                &rules,
+                std::iter::once(Ok(peer)),
+            )?;
+            let manifest = room.manifest();
+            assert!(manifest.rules.items.is_some());
+            assert_eq!(manifest.vehicle, digests[0]);
+            assert_eq!(manifest.rules.peers[0].vehicle, digests[1]);
+        }
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires P2626 and isolated ghost storage"]
     fn item_rooms_bind_the_selected_vehicle_before_enabling_items() -> Outcome<()> {
         let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
@@ -2120,7 +2176,11 @@ mod tests {
                     .engine
                     .simulation_read(session.session, 1, 0, 0, 0, 357)?;
                 assert_eq!((words[267], words[312]), (2300., 1000.));
-                assert!(words[269] > 0. && words[356] > 0.);
+                // This pack only admits standard Modern rooms.
+                assert_eq!(
+                    [words[269], words[355], words[356]],
+                    [f64::from(1.494_f32), 0., 0.]
+                );
                 eprintln!(
                     "{:?} {karts:?} {:?} {hashes:02x?}",
                     m.rules.mode,
