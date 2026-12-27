@@ -73,16 +73,16 @@ pub fn sample_time(
     if state[9] != 0. {
         return Ok(state[5]);
     }
-    state[6] = start;
-    state[7] = stop;
-    if !authored_age && state[0] == 0. && time != 0 {
-        state[0] = time as f64;
-    }
-    let shifted = word(state[0] + base[0]);
+    let epoch = if !authored_age && state[0] == 0. && time != 0 {
+        time as f64
+    } else {
+        state[0]
+    };
+    let shifted = word(epoch + base[0]);
     let mut elapsed = if time < shifted {
         0
     } else {
-        word(time as f64 + base[0] - state[0])
+        word(time as f64 + base[0] - epoch)
     };
     let frequency = if (state[3] as f32).to_bits() == 0x3f800000 {
         base[1]
@@ -93,6 +93,9 @@ pub fn sample_time(
         elapsed = uint(f(f(elapsed as f64) * frequency))?;
     }
     let span = uint(f(f(word(stop - start) as f64) * frequency))?;
+    state[0] = epoch;
+    state[6] = start;
+    state[7] = stop;
     if span == 0 {
         return Ok(elapsed as f64);
     }
@@ -223,9 +226,13 @@ pub fn evaluate(
     time: u32,
     fallback: &[f64],
 ) -> Result<M, i32> {
-    evaluate_with_clock(prs, keys, fallback, |start, stop| {
-        sample_time(prs, state, time, start, stop, false)
-    })
+    // Tracks share cycle transitions, but a later track can still reject the sample.
+    let mut pending: [f64; 10] = state[..10].try_into().unwrap();
+    let matrix = evaluate_with_clock(prs, keys, fallback, |start, stop| {
+        sample_time(prs, &mut pending, time, start, stop, false)
+    })?;
+    state[..10].copy_from_slice(&pending);
+    Ok(matrix)
 }
 
 #[cfg(feature = "app-world")]
@@ -302,6 +309,79 @@ fn evaluate_with_clock(
         position[2],
         1.,
     ])
+}
+
+#[cfg(test)]
+fn at04_check_clock_retry(phase: f64, stop: f64) {
+    let initial = [-0., 3., 1., 1., 0., -0., 11., 22., 0., 0.];
+    let mut state = initial;
+    assert_eq!(
+        sample_time(&[phase, 2., 0.], &mut state, 100, 0., stop, false),
+        Err(-10)
+    );
+    assert_eq!(state.map(f64::to_bits), initial.map(f64::to_bits));
+
+    let mut clean = initial;
+    let retry = |s: &mut [f64]| sample_time(&[0., 2., 0.], s, 100, 7., 7., false).unwrap();
+    assert_eq!(retry(&mut state).to_bits(), retry(&mut clean).to_bits());
+    assert_eq!(state.map(f64::to_bits), clean.map(f64::to_bits));
+    assert_eq!([state[0], state[6], state[7]], [100., 7., 7.]);
+}
+
+#[test]
+fn at04_elapsed_overflow_preserves_clock() {
+    at04_check_clock_retry(u32::MAX as f64, 10.);
+}
+
+#[test]
+fn at04_span_overflow_preserves_clock() {
+    at04_check_clock_retry(0., 3_000_000_000.);
+}
+
+#[test]
+fn at04_rotation_overflow_rolls_back_position_clock() {
+    for keys in [
+        Keys::Wide(vec![0., 1., 0., 0., 0., 0.]),
+        Keys::Compact(vec![0, 1f32.to_bits(), 0, 0, 0]),
+    ] {
+        let mut prs = [0.; 32];
+        prs[..3].copy_from_slice(&[0., 2., 1.]);
+        prs[3..8].copy_from_slice(&[1., 0., 1., 0., 60.]);
+        prs[8..13].copy_from_slice(&[2., 0., 1., 0., 3_000_000_000.]);
+        prs[13] = -1.;
+        let mut fallback = [0.; 15];
+        fallback[12..].fill(1.);
+        let initial = [10., 0., 0., 1., 0., -0., 11., 22., 0., 0.];
+        let mut state = initial;
+        assert_eq!(evaluate(&prs, &keys, &mut state, 100, &fallback), Err(-10));
+        assert_eq!(state.map(f64::to_bits), initial.map(f64::to_bits));
+
+        prs[12] = 40.;
+        let mut clean = initial;
+        let actual = evaluate(&prs, &keys, &mut state, 100, &fallback).unwrap();
+        let expected = evaluate(&prs, &keys, &mut clean, 100, &fallback).unwrap();
+        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        assert_eq!(&actual[12..15], &[1., 0., 0.]);
+        assert_eq!(state.map(f64::to_bits), clean.map(f64::to_bits));
+        // Position enters cycle 1, then rotation enters cycle 2 and reverses again.
+        assert_eq!(&state[1..3], &[2., 0.]);
+        assert_eq!(&state[6..8], &[0., 40.]);
+    }
+}
+
+#[test]
+fn at04_authored_age_and_frozen_time_keep_their_clock_rules() {
+    let mut state = [0., 0., 0., 1., 0., -0., 11., 22., 0., 0.];
+    let base = [0., 1., 1.];
+    assert_eq!(sample_time(&base, &mut state, 23, 0., 10., true), Ok(3.));
+    assert_eq!(&state[..3], &[0., 2., 0.]);
+    assert_eq!(sample_time(&base, &mut state, 33, 0., 10., true), Ok(7.));
+    assert_eq!(&state[..3], &[0., 3., 1.]);
+    state[9] = 1.;
+    let frozen = state;
+    let result = sample_time(&base, &mut state, 100, 1., 2., false).unwrap();
+    assert_eq!(result.to_bits(), (-0f64).to_bits());
+    assert_eq!(state.map(f64::to_bits), frozen.map(f64::to_bits));
 }
 
 #[test]
