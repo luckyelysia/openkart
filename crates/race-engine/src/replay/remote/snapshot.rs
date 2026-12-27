@@ -13,14 +13,14 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 #[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(in crate::replay) struct Snapshot {
-    pub(super) position: Vec<f64>,
+    pub(super) position: [f64; 3],
     pub(super) quaternion: [f64; 4],
-    pub(super) linear_velocity: Vec<f64>,
-    pub(super) angular_velocity: Vec<f64>,
+    pub(super) linear_velocity: [f64; 3],
+    pub(super) angular_velocity: [f64; 3],
     #[serde(rename = "vector5C")]
-    pub(super) vector_5c: Vec<f64>,
+    pub(super) vector_5c: [f64; 3],
     #[serde(rename = "vector68")]
-    pub(super) vector_68: Vec<f64>,
+    pub(super) vector_68: [f64; 3],
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,12 +95,12 @@ impl Snapshot {
                     return Err(error("Special remote motion is not supported"));
                 }
                 Self {
-                    position: p.position.to_vec(),
+                    position: p.position,
                     quaternion: p.quaternion,
-                    linear_velocity: p.linear_velocity.to_vec(),
-                    angular_velocity: p.angular_velocity.to_vec(),
-                    vector_5c: p.vector_5c.to_vec(),
-                    vector_68: p.vector_68.to_vec(),
+                    linear_velocity: p.linear_velocity,
+                    angular_velocity: p.angular_velocity,
+                    vector_5c: p.vector_5c,
+                    vector_68: p.vector_68,
                     tick: Some(p.tick.into()),
                     flags: Some(p.flags.to_vec()),
                     secondary_quaternion: p.secondary_quaternion.map(|value| value.to_vec()),
@@ -121,12 +121,12 @@ impl Snapshot {
                 }
             }
             MotionPayload::Kinematic(p) => Self {
-                position: p.position.to_vec(),
+                position: p.position,
                 quaternion: p.quaternion,
-                linear_velocity: p.linear_velocity.to_vec(),
-                angular_velocity: p.angular_velocity.to_vec(),
-                vector_5c: p.vector_5c.to_vec(),
-                vector_68: p.vector_68.to_vec(),
+                linear_velocity: p.linear_velocity,
+                angular_velocity: p.angular_velocity,
+                vector_5c: p.vector_5c,
+                vector_68: p.vector_68,
                 kind: Some(p.kind.to_owned()),
                 tick: Some(p.tick.into()),
                 collision: p.collision.as_ref().map(|collision| MotionCollision {

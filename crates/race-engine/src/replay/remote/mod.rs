@@ -376,9 +376,6 @@ impl Remote {
             return Err(error("Invalid remote clock"));
         }
         let mut payload = payload?;
-        let signed = ((received - tick) as i64 as u32) as i32;
-        self.future = signed < -2000;
-        self.eligible = payload.eligible();
         let limited = tick.min(received);
         if self.snapshot.is_some() && limited <= self.tick {
             return Ok(false);
@@ -391,13 +388,14 @@ impl Remote {
             });
             relay.received_at = Some(received);
             relay.pending = true;
-            payload.vector_5c.clear();
-            payload.vector_5c.resize(3, 0.);
-            payload.vector_68.clear();
-            payload.vector_68.resize(3, 0.);
+            payload.vector_5c = [0.; 3];
+            payload.vector_68 = [0.; 3];
         }
         self.quality.receive(tick, received);
         self.anchor += 1;
+        let signed = ((received - tick) as i64 as u32) as i32;
+        self.future = signed < -2000;
+        self.eligible = payload.eligible();
         self.snapshot = Some(payload);
         self.tick = limited;
         self.age = 0.;
@@ -467,18 +465,18 @@ impl Remote {
             }
             let reanchored = self.previous.is_none();
             if reanchored {
-                self.position = vector(&snapshot.position)?;
-                self.velocity = vector(&snapshot.linear_velocity)?;
-                self.angular = vector(&snapshot.angular_velocity)?;
+                self.position = snapshot.position;
+                self.velocity = snapshot.linear_velocity;
+                self.angular = snapshot.angular_velocity;
                 self.rotation = basis(snapshot.quaternion);
                 self.previous = Some(self.tick);
             }
             if locked {
-                self.position = vector(&snapshot.position)?;
+                self.position = snapshot.position;
                 self.rotation = basis(snapshot.quaternion);
             } else {
-                let force = vector(&snapshot.vector_5c)?;
-                let torque = vector(&snapshot.vector_68)?;
+                let force = snapshot.vector_5c;
+                let torque = snapshot.vector_68;
                 let mut remaining = (time - self.previous.unwrap())
                     .min(if reanchored {
                         self.max_extrapolation
@@ -716,11 +714,91 @@ mod deferral {
         assert_eq!(applied["rotation"][1], json!({"x":0.,"y":0.,"z":0.}));
     }
 
+    fn active_packet() -> Value {
+        json!({"kind":"kinematic","collision":{"active":true},
+            "position":[1.,2.,3.],"quaternion":[1.,0.,0.,0.],"linearVelocity":[0.,0.,0.],
+            "angularVelocity":[0.,0.,0.],"vector5C":[0.,0.,0.],"vector68":[0.,0.,0.]})
+    }
+
+    fn active_remote(relay: bool) -> Remote {
+        let mut remote = Remote::new(&[120.]).unwrap();
+        if relay {
+            remote.command(9, &[], "").unwrap();
+        }
+        assert!(remote.receive(active_packet(), 1000., 1000.).unwrap());
+        remote.advance_frame(1050., false, false).unwrap();
+        remote
+    }
+
+    fn contact_state(remote: &Remote) -> Value {
+        assert!(remote.eligible());
+        assert!(remote.contact(1050., remote.relay.is_some()).is_some());
+        json!({
+            "motion": remote.state(),
+            "quality": remote.quality.report(),
+            "anchor": remote.anchor,
+            "relayWeight": remote.collision_weight(1750.),
+        })
+    }
+
+    #[test]
+    fn at12_stale_and_equal_inactive_snapshots_preserve_contact() {
+        for relay in [false, true] {
+            let mut remote = active_remote(relay);
+            let before = contact_state(&remote);
+            for tick in [999., 1000.] {
+                let mut packet = active_packet();
+                packet["collision"]["active"] = json!(false);
+                assert!(!remote.receive(packet, tick, 1050.).unwrap());
+                assert_eq!(contact_state(&remote), before);
+            }
+        }
+    }
+
+    #[test]
+    fn at12_future_snapshot_clamped_to_an_old_tick_preserves_contact() {
+        for relay in [false, true] {
+            let mut remote = active_remote(relay);
+            let before = contact_state(&remote);
+            assert!(!remote.receive(active_packet(), 5000., 999.).unwrap());
+            assert_eq!(contact_state(&remote), before);
+            remote.advance_frame(1060., false, false).unwrap();
+            assert!(remote.eligible());
+        }
+    }
+
+    #[test]
+    fn at12_invalid_vector_lengths_are_rejected_and_allow_same_tick_retry() {
+        for relay in [false, true] {
+            for field in [
+                "position",
+                "linearVelocity",
+                "angularVelocity",
+                "vector5C",
+                "vector68",
+            ] {
+                for len in [0, 2, 4] {
+                    let mut remote = active_remote(relay);
+                    let before = contact_state(&remote);
+                    let mut packet = active_packet();
+                    packet[field] = json!(vec![1.; len]);
+                    assert_eq!(
+                        remote.receive(packet, 1060., 1060.),
+                        Err("Invalid remote motion snapshot".to_owned()),
+                        "{field} length {len}, relay {relay}"
+                    );
+                    assert_eq!(contact_state(&remote), before);
+                    assert!(remote.receive(active_packet(), 1060., 1060.).unwrap());
+                    remote.advance_frame(1060., false, false).unwrap();
+                    assert!(remote.contact(1060., relay).is_some());
+                }
+            }
+        }
+    }
+
     #[test]
     fn native_display_steps_keep_remote_command_replies_and_clocks() {
-        let packet = json!({"kind":"kinematic","collision":{"active":true},
-            "position":[1.,2.,3.],"quaternion":[1.,0.,0.,0.],"linearVelocity":[0.,0.,0.],
-            "angularVelocity":[0.,0.,0.],"vector5C":[0.,0.,0.],"vector68":[0.,0.,0.]});
+        let packet = active_packet();
         let mut native = Remote::new(&[120.]).unwrap();
         let mut bridge = Remote::new(&[120.]).unwrap();
         let initial = [1000., 0., 0., 2.];
