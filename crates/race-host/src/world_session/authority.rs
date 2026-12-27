@@ -167,6 +167,92 @@ pub struct Authority {
     fault: Option<String>,
 }
 
+/// The roster already orders its slots. Before admission the display knows
+/// only their ranks and omits the mounted car from its peer stream.
+pub(crate) struct GridAssembly {
+    slots: Vec<u8>,
+    focus: usize,
+}
+
+impl GridAssembly {
+    pub(super) fn world(roster: &Roster) -> Self {
+        Self {
+            slots: roster.entries().iter().map(|e| e.slot).collect(),
+            focus: 0,
+        }
+    }
+
+    pub(crate) fn slots(&self) -> &[u8] {
+        &self.slots
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn display(count: usize, slot: Option<usize>) -> Self {
+        Self {
+            slots: (0..count as u8).collect(),
+            focus: slot.unwrap_or(0),
+        }
+    }
+
+    /// Resolve one vehicle at a time. A shared selection has no peer rows.
+    /// Independent choices need all rows, including identical karts.
+    pub(crate) fn resolve_peers(
+        &self,
+        track: &str,
+        peers: impl Iterator<Item = Result<PreparedRace, String>>,
+        (invalid, incomplete): (&str, &str),
+        mut resolve: impl FnMut(u8, &mut crate::Race) -> Result<(), String>,
+    ) -> Result<Vec<openkart_content::VehicleData>, String> {
+        let mut footprints = Vec::new();
+        let mut slots = self.slots[..self.focus]
+            .iter()
+            .chain(&self.slots[self.focus + 1..]);
+        let mut shared = true;
+        for peer in peers {
+            let mut race = peer?.0;
+            let &slot = slots
+                .next()
+                .filter(|_| race.ids[0] == track)
+                .ok_or(invalid)?;
+            resolve(slot, &mut race)?;
+            if let crate::RaceSource::Content(row) = race.source {
+                footprints.push(row.inputs.vehicle);
+            }
+            shared = false;
+        }
+        if !shared && slots.next().is_some() {
+            return Err(incomplete.into());
+        }
+        Ok(footprints)
+    }
+
+    pub(crate) fn positions(
+        &self,
+        course: &crate::content::StaticRace,
+        peers: &[openkart_content::VehicleData],
+    ) -> Result<Vec<[f64; 3]>, String> {
+        course.grid_positions(&self.slots, self.focus, peers)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn bind_display(
+        &self,
+        focus: GridBinding,
+        mut peers: Vec<GridBinding>,
+    ) -> Result<GridBinding, String> {
+        if peers.is_empty() {
+            return Ok(focus);
+        }
+        peers.insert(self.focus, focus);
+        let mut rows = peers.into_iter();
+        let mut grid = rows.next().unwrap();
+        for row in rows {
+            grid.push(row)?;
+        }
+        Ok(grid)
+    }
+}
+
 /// Immutable starting order resolved locally. Shared-vehicle rooms carry a
 /// single row. Neither the renderer nor the worker supplies missing rows
 /// from the remote manifest.

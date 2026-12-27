@@ -114,17 +114,19 @@ impl PreparedRace {
         {
             return Err("Race mode does not match the shared grid".into());
         }
-        let entries = roster.entries();
+        let assembly = authority::GridAssembly::world(&roster);
         // Keep the course once. Defer clearance checks on authored slots until
         // the actual footprints have been resolved in start order.
         let mut peers = peers.peekable();
         let mixed_slots = self.0.content().is_some() && peers.peek().is_some();
         let (session, extra) = if mixed_slots {
-            (self.session_for_grid(entries[0].slot, &mut [])?, Vec::new())
+            (
+                self.session_for_grid(assembly.slots()[0], &mut [])?,
+                Vec::new(),
+            )
         } else {
             self.start_roster(&roster)?
         };
-        let mut footprints = Vec::new();
         let scene = (session.step_track_scene && session.track_scene_nodes > 0).then(|| {
             (
                 session.track_scene,
@@ -143,52 +145,49 @@ impl PreparedRace {
         let mut header = self.input_header(roster.clone(), policy, build)?;
         let mut vehicles = Vec::new();
         let mut peer_sources = Vec::new();
-        // Extend the recorded primary rules in slot order. Even an identical
-        // independently selected kart must retain its own row.
-        if peers.peek().is_some() {
+        let footprints = if peers.peek().is_some() {
             let mut binding = self.0.bind_grid_rules(header.rules)?;
             let road = openkart_race_engine::SharedRoad::default();
-            for peer in peers {
-                let mut peer = peer?;
-                if vehicles.len() >= entries.len() - 1
-                    || peer.0.ids[0] != self.0.ids[0]
-                    || peer.0.laps != self.0.laps
-                    || peer.0.speed != self.0.speed
-                    || peer.0.mode != self.0.mode
-                    || peer.0.story.is_some()
-                {
-                    return Err("Incompatible grid vehicle".into());
-                }
-                peer.0.request_digests();
-                let other = peer.0.headless_grid(
-                    entries[vehicles.len() + 1].slot,
-                    &mut [],
-                    true,
-                    crate::HeadlessRaceHost::for_grid(&road),
-                )?;
-                binding.push(peer.0.frozen_grid()?)?;
-                if let Some(source) = peer.0.item_source(&other) {
-                    peer_sources.push(source);
-                }
-                if let crate::RaceSource::Content(row) = peer.0.source {
-                    footprints.push(row.inputs.vehicle);
-                }
-                vehicles.push(
-                    other
-                        .engine
-                        .into_grid_vehicle(other.session, other.race)
-                        .map_err(|e| e.to_string())?,
-                );
-            }
-            if vehicles.len() + 1 != entries.len() {
-                return Err("Incomplete grid vehicles".into());
-            }
+            let footprints = assembly.resolve_peers(
+                &self.0.ids[0],
+                peers,
+                ("Incompatible grid vehicle", "Incomplete grid vehicles"),
+                |slot, peer| {
+                    if peer.laps != self.0.laps
+                        || peer.speed != self.0.speed
+                        || peer.mode != self.0.mode
+                        || peer.story.is_some()
+                    {
+                        return Err("Incompatible grid vehicle".into());
+                    }
+                    peer.request_digests();
+                    let other = peer.headless_grid(
+                        slot,
+                        &mut [],
+                        true,
+                        crate::HeadlessRaceHost::for_grid(&road),
+                    )?;
+                    binding.push(peer.frozen_grid()?)?;
+                    if let Some(source) = peer.item_source(&other) {
+                        peer_sources.push(source);
+                    }
+                    vehicles.push(
+                        other
+                            .engine
+                            .into_grid_vehicle(other.session, other.race)
+                            .map_err(|e| e.to_string())?,
+                    );
+                    Ok(())
+                },
+            )?;
             header.rules = binding.rules;
-        }
-        let slots: Vec<_> = entries.iter().map(|e| e.slot).collect();
+            footprints
+        } else {
+            Vec::new()
+        };
         let positions = if let Some(course) = self.0.content().filter(|_| mixed_slots) {
-            course
-                .grid_positions(&slots, 0, &footprints)?
+            assembly
+                .positions(course, &footprints)?
                 .into_iter()
                 .skip(1)
                 .collect::<Vec<_>>()
@@ -202,7 +201,7 @@ impl PreparedRace {
                 session.session,
                 session.race,
                 &positions,
-                &slots,
+                assembly.slots(),
                 scene,
                 vehicles,
             )

@@ -144,85 +144,74 @@ impl Race {
                 "Expected a fresh field with valid seats and local records disabled".into(),
             );
         }
+        let assembly = crate::authority::GridAssembly::display(count, slot);
         let mut visuals = Vec::new();
         let mut selections = Vec::new();
         let mut rigid = Vec::new();
-        let mut vehicles = Vec::new();
         let road = openkart_race_engine::SharedRoad::default();
-        for peer in peers {
-            let mut race = peer?.0;
-            if race.ids[0] != self.ids[0] || selections.len() >= count - 1 {
-                return Err("Invalid display peer".into());
-            }
-            race.grid_digests(&road)?;
-            selections.push(race.frozen_grid()?);
-            if let crate::RaceSource::Content(c) = race.source {
-                let data = c.scene.ok_or("Missing peer scene")?;
-                data.check_generation(&c.inputs)
-                    .map_err(|e| e.to_string())?;
-                vehicles.push(c.inputs.vehicle);
-                rigid.push(data);
-                continue;
-            }
-            let mut assets = race
-                .legacy_mut()?
-                .visuals
-                .take()
-                .ok_or("Missing peer models")?;
-            // Keep only one copy of the course graph for device recreation.
-            if let Some(focus) = self.legacy()?.visuals.as_ref() {
-                assets.track.graph = focus.track.graph.clone();
-            }
-            let display = crate::host::bootstrap::peer_kart(&mut race)?;
-            let (pet, flying) = race
-                .equipment
-                .map(|e| (e.pet, e.flying_pet))
-                .unwrap_or_default();
-            visuals.push(PeerVisual {
-                display,
-                assets,
-                pet,
-                flying,
-                kart: race.loadout.kart_item_id,
-            });
-        }
-        if !selections.is_empty()
-            && (selections.len() + 1 != count
-                || (if self.content().is_some() {
-                    rigid.len()
-                } else {
-                    visuals.len()
-                }) != selections.len())
-        {
+        let footprints = assembly.resolve_peers(
+            &self.ids[0],
+            peers,
+            ("Invalid display peer", "Incomplete display grid"),
+            |_, race| {
+                race.grid_digests(&road)?;
+                selections.push(race.frozen_grid()?);
+                if let crate::RaceSource::Content(c) = &mut race.source {
+                    let data = c.scene.take().ok_or("Missing peer scene")?;
+                    data.check_generation(&c.inputs)
+                        .map_err(|e| e.to_string())?;
+                    rigid.push(data);
+                    return Ok(());
+                }
+                let mut assets = race
+                    .legacy_mut()?
+                    .visuals
+                    .take()
+                    .ok_or("Missing peer models")?;
+                // Keep only one copy of the course graph for device recreation.
+                if let Some(focus) = self.legacy()?.visuals.as_ref() {
+                    assets.track.graph = focus.track.graph.clone();
+                }
+                let display = crate::host::bootstrap::peer_kart(race)?;
+                let (pet, flying) = race
+                    .equipment
+                    .take()
+                    .map(|e| (e.pet, e.flying_pet))
+                    .unwrap_or_default();
+                visuals.push(PeerVisual {
+                    display,
+                    assets,
+                    pet,
+                    flying,
+                    kart: race.loadout.kart_item_id,
+                });
+                Ok(())
+            },
+        )?;
+        let models = if self.content().is_some() {
+            rigid.len()
+        } else {
+            visuals.len()
+        };
+        if models != selections.len() {
             return Err("Incomplete display grid".into());
         }
-        let focus = if selections.is_empty() {
-            0
-        } else {
-            slot.unwrap_or(0)
-        };
         self.grid_digests(&road)?;
-        selections.insert(focus, self.frozen_grid()?);
-        let mut rows = selections.into_iter();
-        let mut grid = rows.next().unwrap();
-        for row in rows {
-            grid.push(row)?;
-        }
+        let grid = assembly.bind_display(self.frozen_grid()?, selections)?;
         if item_race && visuals.iter().any(|peer| peer.kart.is_none()) {
             return Err("missing peer kart identity".into());
         }
         // Shared vehicles have no peer rows, but still occupy every grid slot.
         // Independent vehicles must be checked in starting order, not focus order.
         let positions = if let Some(c) = self.content() {
-            let slots = (0..count as u8).collect::<Vec<_>>();
-            if vehicles.is_empty() {
+            if footprints.is_empty() {
                 c.inputs
                     .course
-                    .grid(&c.inputs.vehicle, &slots)
+                    .grid(&c.inputs.vehicle, assembly.slots())
                     .map_err(|e| e.to_string())?;
                 None
             } else {
-                Some(c.grid_positions(&slots, focus, &vehicles)?)
+                Some(assembly.positions(c, &footprints)?)
             }
         } else {
             None
