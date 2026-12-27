@@ -1456,13 +1456,15 @@ impl ExportOutcome {
     }
 }
 
+fn export_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn export_new(path: &Path, bytes: &[u8]) -> ExportOutcome {
     let write = || -> io::Result<()> {
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(export_parent(path))?;
         file.write_all(bytes)?;
         file.as_file().sync_all()?;
         file.persist_noclobber(path)?;
@@ -1480,28 +1482,38 @@ fn export_recording_new(
     path: &Path,
     best_time_ms: i64,
     stamps: &[f64],
+    reserved: bool,
 ) -> Result<ExportOutcome, String> {
     validate_export_timestamps(stamps)?;
     let bytes = recorder.encoded(best_time_ms, stamps)?;
+    if reserved {
+        return Ok(if path.symlink_metadata().is_ok() {
+            ExportOutcome::Exists
+        } else {
+            ExportOutcome::WriteFailed(io::ErrorKind::InvalidInput)
+        });
+    }
     Ok(export_new(path, &bytes))
 }
 
 // PB recovery can move or replace existing files. Never let it bypass
 // exclusive export creation, even if the parent directory is aliased.
 fn conflicts_with_best(target: &Path, best: &Path) -> bool {
-    let resolved = target.canonicalize().ok();
+    fn resolve(path: &Path) -> Option<PathBuf> {
+        // Before publication the leaf may not exist, even under an aliased parent.
+        path.canonicalize().ok().or_else(|| {
+            let parent = export_parent(path).canonicalize().ok()?;
+            Some(parent.join(path.file_name()?))
+        })
+    }
+    let resolved = resolve(target);
     [
         best,
         &best.with_extension("json"),
         &best.with_extension("lock"),
     ]
     .into_iter()
-    .any(|managed| {
-        target == managed
-            || resolved
-                .as_ref()
-                .is_some_and(|path| managed.canonicalize().as_ref().ok() == Some(path))
-    })
+    .any(|managed| target == managed || (resolved.is_some() && resolve(managed) == resolved))
 }
 
 fn validate_export_timestamps(stamps: &[f64]) -> Result<(), String> {
@@ -1558,6 +1570,17 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
     use ExportOutcome::*;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Target {
+        Existing,
+        Absent,
+        NoSamples,
+        #[cfg(unix)]
+        AliasedParent,
+        #[cfg(unix)]
+        AliasedFile,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Case {
         Command11,
         InvalidFinish,
@@ -1569,7 +1592,7 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
         ExistingFile,
         MissingParent,
         BrokenBestRoot,
-        BestTarget,
+        BestTarget(&'static str, Target),
         Success,
     }
 
@@ -1579,6 +1602,23 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
         ..Default::default()
     };
     for pb in [false, true] {
+        let (vacant, vacant_status) = if pb {
+            (WriteFailed(io::ErrorKind::InvalidInput), "writeFailed")
+        } else {
+            (Saved, "saved")
+        };
+        let managed = ["ksv", "json", "lock"].into_iter().flat_map(|ext| {
+            let target = |kind| Case::BestTarget(ext, kind);
+            [
+                (target(Target::Existing), Exists, "exists"),
+                (target(Target::Absent), vacant, vacant_status),
+                (target(Target::NoSamples), NoSamples, "noSamples"),
+                #[cfg(unix)]
+                (target(Target::AliasedParent), vacant, vacant_status),
+                #[cfg(unix)]
+                (target(Target::AliasedFile), Exists, "exists"),
+            ]
+        });
         for (case, expected, status) in [
             (Case::Command11, FinishFailed, "encodeFailed"),
             (Case::InvalidFinish, FinishFailed, "encodeFailed"),
@@ -1594,9 +1634,11 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
                 "writeFailed",
             ),
             (Case::BrokenBestRoot, Saved, "saved"),
-            (Case::BestTarget, Exists, "exists"),
             (Case::Success, Saved, "saved"),
-        ] {
+        ]
+        .into_iter()
+        .chain(managed)
+        {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("pb");
             let identity = export_test_competition().with_root(Some(root.clone()));
@@ -1605,10 +1647,27 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
                 Case::ExistingFile => fs::write(&path, b"original").unwrap(),
                 Case::MissingParent => path = temp.path().join("missing/out.ksv"),
                 Case::BrokenBestRoot => fs::write(&root, b"blocked").unwrap(),
-                Case::BestTarget => {
-                    path = identity.path().unwrap();
-                    fs::create_dir_all(path.parent().unwrap()).unwrap();
-                    fs::write(&path, b"original").unwrap();
+                Case::BestTarget(ext, kind) => {
+                    let target = identity.path().unwrap().with_extension(ext);
+                    let parent = target.parent().unwrap();
+                    fs::create_dir_all(parent).unwrap();
+                    path = target.clone();
+                    match kind {
+                        Target::Existing => fs::write(&target, b"original").unwrap(),
+                        Target::Absent | Target::NoSamples => {}
+                        #[cfg(unix)]
+                        Target::AliasedParent => {
+                            let alias = temp.path().join("alias");
+                            std::os::unix::fs::symlink(parent, &alias).unwrap();
+                            path = alias.join(target.file_name().unwrap());
+                        }
+                        #[cfg(unix)]
+                        Target::AliasedFile => {
+                            fs::write(&target, b"original").unwrap();
+                            path = temp.path().join("alias.ksv");
+                            std::os::unix::fs::symlink(&target, &path).unwrap();
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -1624,7 +1683,7 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
                     }
                     (11, Case::InvalidFinish) => Ok(vec![1., f64::NAN]),
                     (11, Case::Status0) => Ok(vec![0.]),
-                    (11, Case::Status2) => Ok(vec![2.]),
+                    (11, Case::Status2 | Case::BestTarget(_, Target::NoSamples)) => Ok(vec![2.]),
                     (11, _) => Ok(vec![1., 400.]),
                     (5, Case::Short) => Ok(vec![0.; 17]),
                     (5, Case::BadStamp) => Ok(vec![-1.; 18]),
@@ -1636,7 +1695,11 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
             let context = format!("{case:?}, pb={pb}");
             assert!(!recorder.is_recording(), "{context}");
             let calls: &[u32] = match case {
-                Case::Command11 | Case::InvalidFinish | Case::Status0 | Case::Status2 => &[11, 8],
+                Case::Command11
+                | Case::InvalidFinish
+                | Case::Status0
+                | Case::Status2
+                | Case::BestTarget(_, Target::NoSamples) => &[11, 8],
                 _ => &[11, 5, 8],
             };
             assert_eq!(commands, calls, "{context}");
@@ -1651,15 +1714,24 @@ fn explicit_export_finish_matrix_with_and_without_personal_bests() {
                 _ => assert!(!path.exists(), "{context}"),
             }
             assert!(!format!("{:?}", result.best).contains("private/engine/path"));
-            if !pb || case == Case::Status0 {
+            if let Case::BestTarget(..) = case {
+                if pb {
+                    assert!(result.best.is_err(), "{context}");
+                } else {
+                    assert_eq!(result.best.unwrap(), None, "{context}");
+                }
+                let best = identity.path().unwrap();
+                assert_eq!(
+                    fs::read_dir(best.parent().unwrap()).unwrap().count(),
+                    usize::from(matches!(expected, Exists | Saved)),
+                    "{context}"
+                );
+            } else if !pb || case == Case::Status0 {
                 assert_eq!(result.best.unwrap(), None, "{context}");
                 assert!(
                     !identity.path().unwrap().with_extension("lock").exists(),
                     "{context}"
                 );
-            } else if case == Case::BestTarget {
-                assert!(result.best.is_err(), "{context}");
-                assert!(!path.with_extension("json").exists());
             } else if matches!(
                 case,
                 Case::Command11 | Case::InvalidFinish | Case::BrokenBestRoot
@@ -1739,7 +1811,7 @@ fn long_export_last_nonnegative_i16_timestamp_round_trips() {
     let stamps = export_stamps(i16::MAX as usize);
 
     assert_eq!(
-        export_recording_new(&recorder, &path, 3_276_700, &stamps).unwrap(),
+        export_recording_new(&recorder, &path, 3_276_700, &stamps, false).unwrap(),
         ExportOutcome::Saved
     );
     let playback = GhostPlayback::from_file(&path).unwrap();
@@ -1755,13 +1827,13 @@ fn long_export_rejects_first_unreadable_timestamp_without_creating_file() {
     let path = root.path().join("overflow.ksv");
     let stamps = export_stamps(i16::MAX as usize + 1);
 
-    let error = export_recording_new(&recorder, &path, 3_276_800, &stamps).unwrap_err();
+    let error = export_recording_new(&recorder, &path, 3_276_800, &stamps, false).unwrap_err();
     assert!(error.contains("non-negative i16 range"), "{error}");
     assert!(!path.exists());
 
     let existing = root.path().join("existing.ksv");
     fs::write(&existing, b"prior valid file").unwrap();
-    let error = export_recording_new(&recorder, &existing, 3_276_800, &stamps).unwrap_err();
+    let error = export_recording_new(&recorder, &existing, 3_276_800, &stamps, false).unwrap_err();
     assert!(error.contains("non-negative i16 range"), "{error}");
     assert_eq!(fs::read(existing).unwrap(), b"prior valid file");
 }
@@ -1775,13 +1847,13 @@ fn explicit_export_preserves_bytes_order_and_existing_file() {
     let expected = recorder.encoded(400, &stamps).unwrap();
 
     assert_eq!(
-        export_recording_new(&recorder, &path, 400, &stamps).unwrap(),
+        export_recording_new(&recorder, &path, 400, &stamps, false).unwrap(),
         ExportOutcome::Saved
     );
     assert_eq!(fs::read(&path).unwrap(), expected);
     GhostPlayback::from_file(&path).unwrap();
     assert_eq!(
-        export_recording_new(&recorder, &path, 400, &stamps).unwrap(),
+        export_recording_new(&recorder, &path, 400, &stamps, false).unwrap(),
         ExportOutcome::Exists
     );
     assert_eq!(fs::read(&path).unwrap(), expected);
@@ -1795,6 +1867,7 @@ fn explicit_export_preserves_bytes_order_and_existing_file() {
         &root.path().join("descending.ksv"),
         400,
         &descending,
+        false,
     )
     .unwrap_err();
     assert!(error.contains("playback order"), "{error}");
@@ -1952,27 +2025,32 @@ impl BestRecorder {
         })();
         let _ = command(recorder, 8);
 
-        // Settle the requested file once, before any fallible PB operations.
+        // Reserve PB names before publishing, but defer storage errors to PB settlement.
+        let best_root = pb.then(|| self.competition.root());
+        let reserved = match (&best_root, output) {
+            (Some(Ok(root)), Some(target)) => self
+                .competition
+                .path_in(root)
+                .is_ok_and(|best| conflicts_with_best(target, &best)),
+            _ => false,
+        };
         let export = output.map(|path| match &recorded {
             Err(_) => ExportOutcome::FinishFailed,
             Ok(None) => ExportOutcome::Unfinished,
             Ok(Some((_, Err(_)))) => ExportOutcome::ExportFailed,
             Ok(Some((_, Ok(words)))) if words.len() < 18 => ExportOutcome::NoSamples,
-            Ok(Some((time, Ok(words)))) => export_recording_new(self, path, *time, words)
+            Ok(Some((time, Ok(words)))) => export_recording_new(self, path, *time, words, reserved)
                 .unwrap_or(ExportOutcome::EncodeFailed),
         });
-        let best = if pb {
+        let best = if let Some(root) = best_root {
             recorded.and_then(|completed| {
                 let Some((time, stamps)) = completed else {
                     return Ok(None);
                 };
-                let root = self.competition.root()?;
-                if let Some(target) = output {
-                    if conflicts_with_best(target, &self.competition.path_in(&root)?) {
-                        return Err("recording target conflicts with local best storage".into());
-                    }
+                if reserved {
+                    return Err("recording target conflicts with local best storage".into());
                 }
-                self.save_in(&root, time, stamps).map(Some)
+                self.save_in(&root?, time, stamps).map(Some)
             })
         } else {
             Ok(None)
