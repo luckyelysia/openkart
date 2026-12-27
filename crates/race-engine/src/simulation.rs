@@ -58,6 +58,7 @@ pub fn release_driving(world: &mut World, session: u32) -> Result<(), RuntimeErr
     crate::presentation_rules::clear(world);
     Ok(())
 }
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub fn end_headless(world: &mut World, session: u32) -> Result<(), RuntimeError> {
     end_session(world, session, |_, _| Ok(()), |_| {})
 }

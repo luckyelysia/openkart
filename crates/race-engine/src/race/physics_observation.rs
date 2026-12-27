@@ -81,6 +81,7 @@ pub(crate) fn hud(world: &mut World) -> Result<HudObservation> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn driving_events(world: &mut World) -> Result<(bool, u32)> {
     read(world, |physics| Ok(physics.driving_events()))
 }

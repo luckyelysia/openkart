@@ -9,7 +9,9 @@ pub use life::orchestrator::RiderPose;
 #[cfg(not(target_arch = "wasm32"))]
 pub use life::practice::RolloutCheckpoint;
 use openkart_rules::slipstream::Output as DraftOutput;
-use openkart_simulation::app_runtime::{physics::PhysicsRead, DriftSurface};
+#[cfg(not(target_arch = "wasm32"))]
+use openkart_simulation::app_runtime::physics::PhysicsRead;
+use openkart_simulation::app_runtime::DriftSurface;
 #[cfg(any(test, feature = "desktop"))]
 use openkart_simulation::app_runtime::{DriftPose, DriftTimeline};
 
@@ -46,6 +48,7 @@ pub struct KartMotion {
 }
 
 impl KartMotion {
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn capture(values: &[f64; 512], flags: &[u8; 36]) -> Self {
         Self {
             values: MOTION_VALUES.map(|i| values[i]),
@@ -281,6 +284,7 @@ impl RolloutFrame {
                 .is_none_or(|m| m.values.into_iter().all(f64::is_finite))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn project(
         frame: &crate::race_protocol::FrameResult,
         physics: PhysicsRead<'_>,

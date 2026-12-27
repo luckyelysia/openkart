@@ -703,6 +703,7 @@ pub(crate) fn acknowledge(
         .unwrap_or(false)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn training_slots(
     world: &World,
     session: u32,

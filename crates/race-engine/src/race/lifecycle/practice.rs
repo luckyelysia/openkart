@@ -314,8 +314,8 @@ pub fn command(
 
 /// Unlike a user-controlled practice rewind, a training branch restores
 /// device state and the exact clock, including a partial countdown.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct RolloutCheckpoint {
-    #[cfg(not(target_arch = "wasm32"))]
     progress: closed::grid::FieldProgress,
     frame: crate::engine_frame::Frame,
     owner: Entity,
@@ -323,6 +323,7 @@ pub struct RolloutCheckpoint {
     driving: DrivingState,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(super) struct DrivingState {
     clock: Clock,
@@ -330,6 +331,7 @@ pub(super) struct DrivingState {
     warp: Option<closed::SessionWarp>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl DrivingState {
     pub(super) fn capture(life: &Lifecycle) -> core::Result<Self> {
         if !life.is_ordinary_solo() || life.recording.is_some() {
@@ -352,6 +354,7 @@ impl DrivingState {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl RolloutCheckpoint {
     pub(crate) fn capture(world: &World, session: u32, race: u32) -> Result<Self, RuntimeError> {
         let owner = race_entity(world, session, race).ok_or("Stale training race")?;
@@ -361,7 +364,6 @@ impl RolloutCheckpoint {
         let driving = DrivingState::capture(life)?;
         Ok(Self {
             owner,
-            #[cfg(not(target_arch = "wasm32"))]
             progress: closed::grid::FieldProgress::capture(world, owner)?,
             frame: world
                 .get::<crate::engine_frame::Frame>(owner)
@@ -389,7 +391,6 @@ impl RolloutCheckpoint {
         }
         // Also validates world identity and all configuration generations.
         core::restore_practice(world, &self.core)?;
-        #[cfg(not(target_arch = "wasm32"))]
         self.progress.restore(world, self.owner);
         world
             .get_mut::<crate::engine_frame::Frame>(self.owner)

@@ -277,6 +277,7 @@ pub fn release(world: &mut World, session: u32, race: u32) {
 
 /// CPU adapters borrow a single race owner for the full step. Presentation
 /// adapters finish the same transaction after optional view preparation.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn rollout<T>(
     world: &mut World,
     session: u32,
