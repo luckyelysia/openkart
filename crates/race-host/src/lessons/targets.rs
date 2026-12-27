@@ -112,13 +112,13 @@ pub(super) fn classic(id: u8, row: &Value) -> Option<Drill> {
     .then_some(drill)
 }
 
-struct Target {
+pub(super) struct Target {
     pos: game::Point,
     anchor: [f64; 16],
 }
 
 impl Target {
-    fn read(row: &Value) -> Result<Self, String> {
+    pub(super) fn read(row: &Value) -> Result<Self, String> {
         #[derive(serde::Deserialize)]
         struct Pose {
             position: [f64; 3],
@@ -141,7 +141,7 @@ impl Target {
         })
     }
 
-    fn racer(&self, index: usize, active: bool) -> Racer {
+    pub(super) fn racer(&self, index: usize, active: bool) -> Racer {
         Racer {
             slot: (index + 1) as u8,
             team: None,

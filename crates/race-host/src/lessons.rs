@@ -6,6 +6,7 @@ mod items;
 pub mod outrun;
 mod progress;
 pub(crate) mod ranked;
+mod school_items;
 mod swap;
 mod targets;
 use crate::{
@@ -135,6 +136,7 @@ enum Simulation {
         opponent: Option<Box<outrun::Attempt>>,
     },
     Items(Box<items::Field>),
+    SchoolItems(Box<school_items::Field>),
     Swap(Box<swap::Field>),
     Targets(Box<targets::Field>),
     Ranked(Box<ranked::Field>),
@@ -260,6 +262,9 @@ impl Session {
             });
         }
         let simulation = match course.kind {
+            Kind::Swap | Kind::ChangeItem | Kind::Devil if course.p2626 => Simulation::SchoolItems(
+                Box::new(school_items::Field::load(&mut race, data, &course)?),
+            ),
             Kind::Items(exercise) => Simulation::Items(Box::new(items::Field::load(
                 &mut race, data, &course, exercise,
             )?)),
@@ -304,14 +309,15 @@ impl Session {
                 }
             }
         };
-        let hints = if matches!(
-            course.kind,
-            Kind::Driving
-                | Kind::Timed
-                | Kind::SpeedBoosterUse
-                | Kind::ChangeItem
-                | Kind::Items(Exercise::Pickup)
-        ) {
+        let hints = if !matches!(simulation, Simulation::SchoolItems(_))
+            && matches!(
+                course.kind,
+                Kind::Driving
+                    | Kind::Timed
+                    | Kind::SpeedBoosterUse
+                    | Kind::ChangeItem
+                    | Kind::Items(Exercise::Pickup)
+            ) {
             race.0
                 .legacy()?
                 .preparation
@@ -352,11 +358,15 @@ impl Session {
     pub fn cards(&self) -> Option<u8> {
         match &self.simulation {
             Simulation::Swap(field) => field.cards(),
+            Simulation::SchoolItems(field) => field.cards(),
             _ => None,
         }
     }
     /// Single active slot and remaining replacement cards for the change lesson.
     pub fn inventory(&self) -> Option<(&'static str, u8)> {
+        if let Simulation::SchoolItems(field) = &self.simulation {
+            return field.inventory();
+        }
         (self.course.kind == Kind::ChangeItem).then_some(if self.attempt.changed {
             ("magnet", 0)
         } else {
@@ -377,6 +387,7 @@ impl Session {
                 }
             }
             Simulation::Items(field) => field.retry()?,
+            Simulation::SchoolItems(field) => field.retry()?,
             Simulation::Swap(field) => field.retry()?,
             Simulation::Targets(field) => field.retry()?,
             Simulation::Ranked(field) => field.retry()?,
@@ -413,6 +424,7 @@ impl Session {
         match &self.simulation {
             Simulation::Solo { world, .. } => world.roster(),
             Simulation::Items(field) => &field.roster,
+            Simulation::SchoolItems(field) => &field.roster,
             Simulation::Swap(field) => &field.roster,
             Simulation::Targets(field) => &field.roster,
             Simulation::Ranked(field) => &field.roster,
@@ -426,6 +438,7 @@ impl Session {
         match &mut self.simulation {
             Simulation::Solo { world, .. } => world.observe(participant),
             Simulation::Items(field) => field.observe(participant),
+            Simulation::SchoolItems(field) => field.observe(participant),
             Simulation::Swap(field) => field.observe(participant),
             Simulation::Targets(field) => field.observe(participant),
             Simulation::Ranked(field) => field.observe(participant),
@@ -452,6 +465,7 @@ impl Session {
         };
         let mut frame = match &mut self.simulation {
             Simulation::Items(field) => field.advance(action, left_course)?,
+            Simulation::SchoolItems(field) => field.advance(action, change_pressed, left_course)?,
             Simulation::Swap(field) => field.advance(action, left_course)?,
             Simulation::Targets(field) => field.advance(action, left_course)?,
             Simulation::Ranked(field) => field.advance(action, left_course)?,

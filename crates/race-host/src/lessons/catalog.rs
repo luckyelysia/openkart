@@ -330,7 +330,7 @@ fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> 
         } else if booster && (track, time, laps) == ("village_L03_03_short", 24000, 1) {
             Kind::SpeedBoosterUse
         } else {
-            Kind::Unsupported
+            super::school_items::select(key, row)
         };
         let speed = if kind != Kind::Unsupported {
             Some(match attr(row, "speed") {
