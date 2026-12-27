@@ -1,12 +1,12 @@
-//! High-frequency item presentation ECS module.
+//! Shared item presentation primitives and a standalone effect owner.
 //!
-//! Owns per-frame projectile trajectory interpolation (rocket, waterFly,
-//! waterBomb, movingUfo), shield/aura attachment lifecycle timers & anchors,
-//! one-shot hit-SFX visibility gating, slot readiness & infected post-lock
-//! gating, and same-World aim reticle state/projection.
+//! Live races store [`ItemFlightState`] on [`crate::race_items::Cast`]. The host
+//! calls [`project_reticle`] and [`place_world_matrix`] directly, and replay
+//! uses [`ItemPoseRow`]. These paths work without an [`ItemPresentation`].
 //!
-//! All world animations/effects share the race clock and clean up cleanly on
-//! scene switch, next race, or dispose.
+//! [`ItemPresentation`] and its frame systems remain public library APIs.
+//! Only unit tests instantiate this owner in the workspace. Live inventory,
+//! effect timing and event history belong to [`crate::race_items::ItemState`].
 
 pub mod lifecycle;
 pub mod projectile;
@@ -32,7 +32,8 @@ const IDENTITY_MAT4: Mat4 = [
     1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
 ];
 
-/// Per-race state for item effects, projectiles and participant poses.
+/// Standalone owner of effect records, projectile updates and participant poses.
+/// Callers supply the clock and pose snapshots and call [`Self::dispose`] on teardown.
 pub struct ItemPresentation {
     now_ms: f64,
     poses: ParticipantPoseCache,
@@ -69,12 +70,12 @@ impl ItemPresentation {
     }
 
     #[cfg(test)]
-    pub fn active_effect_count(&self) -> usize {
+    fn active_effect_count(&self) -> usize {
         self.effects.len()
     }
 
     #[cfg(test)]
-    pub fn active_ufo_count(&self) -> usize {
+    fn active_ufo_count(&self) -> usize {
         self.ufos.len()
     }
 

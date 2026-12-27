@@ -1,5 +1,7 @@
 use super::*;
 use crate::item_vectors::{check_draws, group, Draw, RULES};
+use crate::race_items::test_fixtures::{field, fixed_destination, racer, test_rules, NoCourse};
+use crate::race_items::{roll, Draws, Item, ItemState};
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -127,4 +129,95 @@ fn ineligible_effects_skip_draws_and_eligible_extremes_still_roll() {
         );
         assert_eq!(draws.next(), None);
     }
+}
+
+#[test]
+fn acquisition_tune_changes_the_reference_only() -> Result<(), String> {
+    let mut rules = test_rules(Item::Banana);
+    rules.cubes.push([0.; 3]);
+    rules.draws = Draws::list(&["banana".into()]);
+    let mut live = ItemState::new(1, 1, 42);
+    let mut rng = live.rng;
+    roll(&mut rng, 1);
+    // With no kart transform the reference spends its next roll on the
+    // tune. Live spends the same roll on conversion and has no tune slot.
+    let tunes = Tunes::read(&json!([{"groupId":115,"tier":1}]));
+    let gain = synthetic_rules().gain(
+        tunes,
+        GainHook::Acquire,
+        8,
+        EnchantContext {
+            item_game: true,
+            ..Default::default()
+        },
+        |limit| Ok(roll(&mut rng, limit)),
+    );
+    live.tick_on_course(&rules, &[racer(0, 0.)], 0, 0, 0, &mut NoCourse)?;
+    assert_eq!(gain, Ok(Some(37)));
+    assert_eq!(live.cars[0].slot, Some(Item::Banana));
+    assert_eq!(live.rng, rng);
+    Ok(())
+}
+
+#[test]
+fn fired_gain_matches_a_kart_gift_that_rolls_even_at_capacity() -> Result<(), String> {
+    let reference = synthetic_rules();
+    let tunes = Tunes::read(&json!([{"groupId":109,"tier":3}]));
+    let mut rules = test_rules(Item::Banana);
+    rules.karts[0] = 1;
+    let bonus = rules.bonuses.entry(1).or_default();
+    bonus.chance.insert("banana".into(), 100);
+    bonus.fired.insert("banana".into(), ("booster".into(), 30));
+    for full in [false, true] {
+        let mut cars = field();
+        let mut live = ItemState::new(3, 0, 8);
+        live.cars[1].slot = Some(Item::Banana);
+        cars[1].pressed = true;
+        live.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        cars[0] = racer(0, -2.);
+        cars[0].parameters.capacity = 1;
+        live.cars[0].slot = full.then_some(Item::Shield);
+
+        let mut rng = live.rng;
+        roll(&mut rng, 100); // Banana resistance precedes the recipient gift.
+        let gain = reference.gain(tunes, GainHook::Fired, 8, Default::default(), |limit| {
+            Ok(roll(&mut rng, limit))
+        });
+        live.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        assert_eq!(gain, Ok(Some(6)));
+        assert_eq!(live.rng, rng);
+        assert_eq!(live.awards, u32::from(!full));
+        assert_eq!(
+            live.cars[0].slot,
+            Some(if full { Item::Shield } else { Item::Booster })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn paired_rockets_use_tune_presence_in_reference_and_kart_presence_in_race() -> Result<(), String> {
+    let reference = synthetic_rules();
+    let tunes = Tunes::read(&json!([{"groupId":117,"tier":3}]));
+    assert!(reference.two_rocket(tunes));
+    let mut rules = test_rules(Item::Rocket);
+    let mut cars = field();
+    cars[1].pressed = true;
+    for enabled in [false, true] {
+        if enabled {
+            rules
+                .bonuses
+                .entry(0)
+                .or_default()
+                .chance
+                .insert("useTwoRocket".into(), 0);
+        }
+        let mut live = ItemState::new(3, 0, 42);
+        live.cars[1].slot = Some(Item::Rocket);
+        live.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+        assert_eq!(live.casts.len(), if enabled { 2 } else { 1 });
+        assert_eq!(live.rng, 42);
+    }
+    Ok(())
 }

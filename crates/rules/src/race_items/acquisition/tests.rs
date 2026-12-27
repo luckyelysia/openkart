@@ -1,5 +1,7 @@
 use super::*;
 use crate::item_vectors::{check_draws, group, Draw, RULES};
+use crate::race_items::test_fixtures::{racer, test_rules, NoCourse};
+use crate::race_items::{roll, steps, Draws, Item, ItemState, Outcome};
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -157,4 +159,135 @@ fn matching_course_theme_shadows_level_even_on_miss() {
         );
         assert!(draws.is_none());
     }
+}
+
+#[test]
+fn ordinary_pickups_match_one_kart_rule_in_cube_order() -> Result<(), String> {
+    // Equal distances, reversed roster. The lower seat wins the first cube
+    // and cannot claim the second. Each selected base has one positive rule.
+    let cars = [racer(1, 0.), racer(0, 0.)];
+    let mut rules = test_rules(Item::Banana);
+    rules.cubes = vec![[0.; 3]; 2];
+    rules.draws = Draws::list(&["banana".into(), "waterBomb".into()]);
+    rules.bonuses.entry(0).or_default().transforms.extend([
+        ("banana".into(), ("mine".into(), 9)),
+        ("waterBomb".into(), ("infectedBomb".into(), 22)),
+    ]);
+    let reference = Acquisition::from(json!({"transforms":{"karts":{
+        "8":{"0":{"item":17,"probability":9}},
+        "9":{"0":{"item":27,"probability":22}}
+    }}}));
+    let mut rng = 42;
+    let mut live = ItemState::new(2, 2, rng);
+    live.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+    assert_eq!(live.events.len(), 2);
+    for (cube, event) in live.events.iter().enumerate() {
+        // Selection then conversion: index 0, 8 < 9, then index 1, 22 == 22.
+        let source = [8, 9][roll(&mut rng, 2) as usize];
+        let id = reference
+            .resolve(
+                source,
+                Pickup::default(),
+                &EnchantRules::default(),
+                |limit| Ok(roll(&mut rng, limit)),
+            )
+            .unwrap();
+        let expected = [(17, Item::Mine), (9, Item::WaterBomb)][cube];
+        assert_eq!((id, event.item), expected);
+        assert_eq!(event.owner, cube as u8);
+        assert_eq!(event.outcome, Outcome::Pickup(cube as u32));
+        assert_eq!(live.cars[1 - cube].slot, Some(event.item));
+    }
+    assert_eq!(live.rng, rng);
+    Ok(())
+}
+
+#[test]
+fn missing_chained_and_fixed_rules_have_distinct_draw_budgets() -> Result<(), String> {
+    // The level rule converts 13 to 9, then kart 10042 converts 9 to 20.
+    // Live pickups only consult the original name, even for a fixed prize.
+    let fixture: Fixture = serde_json::from_str(RULES).unwrap();
+    let mut rules = test_rules(Item::TimeBomb);
+    rules.cubes.push([0.; 3]);
+    rules.karts[0] = 10042;
+    rules.bonuses.entry(10042).or_default().transforms.extend([
+        ("timeBomb".into(), ("waterBomb".into(), 100)),
+        ("waterBomb".into(), ("cokeBomb".into(), 100)),
+    ]);
+    for (source, base, fixed, reference_id, conversions, live_item) in [
+        (8, Item::Banana, false, 8, 0, Item::Banana),
+        (13, Item::TimeBomb, false, 20, 2, Item::WaterBomb),
+        (13, Item::TimeBomb, true, 13, 0, Item::WaterBomb),
+    ] {
+        let pickup = Pickup {
+            kart: 10042,
+            level: 1,
+            fixed,
+            ..Default::default()
+        };
+        let mut live = ItemState::new(1, 1, 42);
+        let mut rng = live.rng;
+        if fixed {
+            live.assign_fixed_prizes(&[base])?;
+        } else {
+            rules.draws = Draws::list(&[base.name().into()]);
+            roll(&mut rng, 1);
+        }
+        let mut after_live = rng;
+        roll(&mut after_live, 100);
+        let mut draws = 0;
+        let result = fixture
+            .acquisition
+            .resolve(source, pickup, &fixture.enchant, |limit| {
+                draws += 1;
+                Ok(roll(&mut rng, limit))
+            });
+        live.tick_on_course(&rules, &[racer(0, 0.)], 0, 0, 0, &mut NoCourse)?;
+        assert_eq!((result, draws), (Ok(reference_id), conversions));
+        assert_eq!(live.cars[0].slot, Some(live_item));
+        assert_eq!(live.rng, after_live);
+        assert_ne!(live.rng, rng);
+    }
+    Ok(())
+}
+
+#[test]
+fn full_inventory_matches_the_no_draw_cube_vector_across_respawn() -> Result<(), String> {
+    // Capacity is a caller gate, outside Acquisition::resolve. Use the
+    // complete collection vector so the reference includes that gate.
+    let case = group::<Value>("cubeCollect")
+        .into_iter()
+        .find(|case| case["id"] == "collect-full-inventory-eats-cube-without-drawing")
+        .unwrap();
+    let mut rules = test_rules(Item::Banana);
+    rules.cubes.push([0.; 3]);
+    rules.cube_ms = 2000;
+    rules.karts[0] = case["kart"].as_u64().unwrap() as u16;
+    rules.draws = Draws::list(&["banana".into()]);
+    let mut live = ItemState::new(1, 1, 42);
+    assert_eq!(case["initialSlots"], json!([7, 10]));
+    for item in [Item::Rocket, Item::Shield] {
+        assert!(live.cars[0].insert(item, 2, 0));
+    }
+    let before = live.cars[0];
+    for row in case["steps"].as_array().unwrap() {
+        let now = row["time"].as_u64().unwrap() as u32;
+        let expected = &row["expected"];
+        live.tick_on_course(&rules, &[racer(0, 0.)], now, steps(now), 0, &mut NoCourse)?;
+        assert_eq!(row["draws"], json!([]));
+        assert_eq!(live.rng, 42);
+        assert_eq!(expected["slots"], case["initialSlots"]);
+        assert_eq!(live.cars[0], before);
+        assert!(live.events.is_empty());
+        let cue = live.history.events.last().unwrap();
+        assert_eq!(
+            (cue.time, cue.phase.as_str(), cue.item),
+            (now, "eaten", None)
+        );
+        assert_eq!(
+            live.ready,
+            [steps(expected["cubeReadyAt"].as_u64().unwrap() as u32)]
+        );
+    }
+    Ok(())
 }

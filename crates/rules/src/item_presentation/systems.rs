@@ -1,4 +1,6 @@
-//! In-place updates for race-owned item presentation on the shared race clock.
+//! [`place_world_matrix`] is shared by live race rules and host rendering.
+//! The pose cache, frame output and in-place updates support the standalone
+//! [`super::ItemPresentation`] API. They run only in tests in this workspace.
 
 use super::lifecycle::{AnchorMode, EffectRecord};
 use super::projectile::{mat4_position, mat4_set_position, FlightKind, Mat4, MovingUfoState, Vec3};

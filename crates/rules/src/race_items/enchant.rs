@@ -1,6 +1,9 @@
-//! Item enchantments on the original numeric item IDs. The caller supplies
-//! equipped tunes, mode gates and draws. Competition loadouts do not equip
-//! these from physical kart tuning codes.
+//! Test-only reference for numeric enchantment effects, mode gates and draws.
+//! Live races do not equip these tunes from physical kart tuning codes.
+//! Pickup conversion, firing and recipient gifts, and paired rockets consult
+//! kart `Bonus` rows independently of these hooks. For positive capacity,
+//! `ItemState::reward` rolls a configured gift before attempting insertion,
+//! even if the inventory is full. Cube pickups check space first.
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;

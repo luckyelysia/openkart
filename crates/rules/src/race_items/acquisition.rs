@@ -1,5 +1,12 @@
-//! Ordered pickup conversions for numeric item tables. Ordinary grid pickups
-//! use a pre-drawn roll in Bonus::convert and do not consume this sequence.
+//! Test-only reference for numeric pickup conversions, gated by `race_items`.
+//! The caller checks capacity and selects the base item. Each positive
+//! conversion rule reached here draws separately, then acquisition can enchant.
+//! Fixed prizes skip conversion but still reach that hook.
+//!
+//! Live `resolve_pickups` consumes a cube at capacity without any draw. With
+//! space it draws once for selection (unless fixed), then draws one percentage
+//! for a single `Bonus::convert` lookup, even on a missing row. Substituting
+//! this model would shift later race draws.
 use super::enchant::{EnchantContext, EnchantRules, GainHook, Tunes};
 use crate::wire::by_id;
 use serde::Deserialize;

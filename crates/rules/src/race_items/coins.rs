@@ -1,5 +1,7 @@
-//! Amounts and draw order for numeric item reward tables. The caller owns
-//! contact responses, inventory writes, gear cooldowns and event publication.
+//! Test-only reference for numeric reward amounts and draw order.
+//! Live contacts have their own kart and character gates. `ItemState::awards`
+//! counts successful awards, not currency amounts. Live cube pickups run
+//! neither the kart coin roll nor the additive enchantment in `Coins::cube`.
 use super::enchant::{EnchantContext, EnchantRules, Tunes};
 use crate::wire::by_id;
 use serde::Deserialize;

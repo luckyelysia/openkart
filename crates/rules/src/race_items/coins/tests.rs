@@ -1,5 +1,7 @@
 use super::*;
 use crate::item_vectors::{check_draws, group, Draw, RULES};
+use crate::race_items::test_fixtures::{field, fixed_destination, racer, test_rules, NoCourse};
+use crate::race_items::{roll, Draws, Item, ItemState, Outcome};
 use serde_json::json;
 
 #[derive(Deserialize)]
@@ -179,4 +181,78 @@ fn balloon_amount_distinguishes_no_pop_from_zero() {
             balloon_amount(effect, success, draw)
         });
     }
+}
+
+#[test]
+fn mine_gates_match_but_live_counts_awards_instead_of_amounts() -> Result<(), String> {
+    let coins = Coins::from(json!({
+        "amounts":{"mine":6}, "character":{"1":{"lucciMine":58}}
+    }));
+    let mut rules = test_rules(Item::Mine);
+    rules.karts[0] = 1;
+    rules
+        .bonuses
+        .entry(1)
+        .or_default()
+        .chance
+        .insert("eatMine".into(), 9);
+    rules.gear[0].lucci_mine = 58;
+    let mut cars = field();
+    let mut live = ItemState::new(3, 0, 42);
+    live.cars[1].slot = Some(Item::Mine);
+    cars[1].pressed = true;
+    live.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+
+    // Start at contact, after the launch roll. Swapping the kart (8 < 9)
+    // and character (57 < 58) checks would fail the kart gate.
+    let mut rng = live.rng;
+    let kart = KartCoins::read(&json!({"eatMine":9}));
+    let amount = coins.trap(17, false, kart, 1, false, |limit| Ok(roll(&mut rng, limit)));
+    cars[1].pressed = false;
+    cars[0] = racer(0, -2.);
+    live.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    assert_eq!(live.events[0].outcome, Outcome::Blocked);
+    assert_eq!((amount, live.awards), (Ok(6.), 1));
+    assert_eq!(live.rng, rng);
+    Ok(())
+}
+
+#[test]
+fn ordinary_cube_stops_before_reference_coin_and_tune_rolls() -> Result<(), String> {
+    let fixture: Fixture = serde_json::from_str(RULES).unwrap();
+    let mut rules = test_rules(Item::Cloud);
+    rules.karts[0] = 10273;
+    rules.cubes.push([0.; 3]);
+    rules.draws = Draws::list(&["cloud".into()]);
+    rules
+        .bonuses
+        .entry(10273)
+        .or_default()
+        .transforms
+        .insert("cloud".into(), ("rainbowCloud".into(), 100));
+    let mut live = ItemState::new(1, 1, 12);
+    let mut rng = live.rng;
+    live.tick_on_course(&rules, &[racer(0, 0.)], 0, 0, 0, &mut NoCourse)?;
+    roll(&mut rng, 1);
+    roll(&mut rng, 100);
+    assert_eq!(live.cars[0].slot, Some(Item::RainbowCloud));
+    assert_eq!((live.rng, live.awards), (rng, 0));
+
+    // After the same selection and conversion, the reference pays 11 + 20.
+    let tunes = Tunes::read(&json!([{"groupId":103,"tier":2}]));
+    let mut rolls = Vec::new();
+    let amount = fixture.coins.cube(
+        fixture.kart(10273),
+        &fixture.enchant,
+        tunes,
+        Default::default(),
+        |limit| {
+            let value = roll(&mut rng, limit);
+            rolls.push((limit, value));
+            Ok(value)
+        },
+    );
+    assert_eq!(amount, Ok(31.));
+    assert_eq!(rolls, [(100, 3), (100, 11)]);
+    Ok(())
 }
