@@ -12,6 +12,7 @@ use tokio::sync::watch;
 /// Frames are in immutable grid order. Only the local pose may be forecast.
 /// A receipt is published once, after it matches the authority's result.
 #[derive(Clone, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 pub struct NativeFrame {
     pub frames: Vec<RolloutFrame>,
     pub step: u32,
@@ -589,9 +590,9 @@ impl FrameSink {
         Ok(())
     }
     pub fn receipt(&mut self, result: Finish) -> Outcome<()> {
-        let mut frame = self
+        let frame = self
             .accepted
-            .take()
+            .as_ref()
             .ok_or("missing final display baseline")?;
         if frame.step != result.steps {
             return Err("stale final display baseline".into());
@@ -602,6 +603,7 @@ impl FrameSink {
             return Err("final team scores disagree with the receipt".into());
         }
         result.validate_details(frame.frames.len())?;
+        let mut frame = self.accepted.take().expect("baseline checked above");
         frame.status.finish_count_ms = None;
         frame.status.perfect = result.perfect;
         frame

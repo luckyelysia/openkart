@@ -520,6 +520,90 @@ fn native_rank_feed_preserves_the_live_grid_retirement_mask() -> Outcome<()> {
 }
 
 #[test]
+fn receipt_retries_preserve_the_authoritative_frame_until_publication() -> Outcome<()> {
+    let rules: Rules = serde_json::from_str(r#"{"teams":[1,2]}"#)?;
+    let roster = rules.roster(2, RaceId(1))?;
+    let scores = TeamScore::from_ranked_slots(&roster, false, [(0, 1)])?;
+    let (tx, mut rx) = watch::channel(None);
+    let mut sink = FrameSink::new(tx, 2, None, rules.teams);
+    let car = RolloutFrame {
+        phase: 2,
+        ..Default::default()
+    };
+    let baseline = |step| NativeFrame {
+        step,
+        frames: vec![car; 2],
+        receipt: None,
+        status: FieldStatus {
+            scores: scores.clone(),
+            finish_count_ms: Some(16),
+            ..Default::default()
+        },
+    };
+    sink.accepted = Some(baseline(5));
+    let mut predicted = car;
+    predicted.position = [1., 2., 3.];
+    sink.forecast(2, 13, &[predicted]);
+    sink.flush()?;
+    {
+        let shown = rx.borrow_and_update();
+        let shown = shown.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(shown.frames[1].position, predicted.position);
+    }
+    let at = Instant::now();
+    sink.previous = Some((at, baseline(4)));
+    let forecast = sink.forecast.unwrap();
+    let result = Finish {
+        steps: 5,
+        ranked: vec![Event {
+            id: 1,
+            step: 3,
+            slot: 0,
+            gate: 0,
+            lap: 1,
+            time_ms: 64.,
+            rank: 1,
+        }],
+        dnf: vec![2],
+        teams: scores.clone(),
+        winning_team: Some(1),
+        perfect: Some(true),
+        details_by_seat: vec![Default::default(); 2],
+    };
+    let mut stale = result.clone();
+    stale.steps -= 1;
+    let mut wrong_scores = result.clone();
+    wrong_scores.teams[0].points -= 1;
+    let mut wrong_winner = result.clone();
+    wrong_winner.winning_team = Some(2);
+    let mut short_details = result.clone();
+    short_details.details_by_seat.pop();
+    for invalid in [stale, wrong_scores, wrong_winner, short_details] {
+        assert!(sink.receipt(invalid).is_err());
+        assert_eq!(sink.accepted, Some(baseline(5)));
+        assert_eq!(sink.previous, Some((at, baseline(4))));
+        assert_eq!(sink.forecast, Some(forecast));
+        assert!(!sink.changed);
+        assert!(!rx.has_changed()?);
+    }
+    sink.receipt(result.clone())?;
+    assert!(rx.has_changed()?);
+    let mut expected = baseline(5);
+    expected.status.finish_count_ms = None;
+    expected.status.perfect = result.perfect;
+    expected.status.details_by_seat = result.details_by_seat.clone();
+    expected.receipt = Some(result.clone());
+    assert_eq!(*rx.borrow_and_update(), Some(Ok(expected)));
+    assert_eq!(
+        sink.receipt(result).unwrap_err().to_string(),
+        "missing final display baseline"
+    );
+    sink.flush()?;
+    assert!(!rx.has_changed()?);
+    Ok(())
+}
+
+#[test]
 fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Outcome<()> {
     let (tx, rx) = watch::channel(None);
     let mut sink = FrameSink::new(tx, 2, None, None);
