@@ -1,8 +1,40 @@
 //! Project the lesson grid's committed driver into the race window.
 //! The desktop scene owns rendering only. Never advance a second driver.
 use super::*;
+use crate::item_media::{kart_pose, ItemMedia, Purpose, RaceItems};
 use crate::{host::ghost::outrun, lessons, session::Action, TICK_MS};
 use openkart_rules::lesson::LessonAction;
+use openkart_rules::race_items::{Draws, Item, ItemView};
+
+fn project_devil(media: &mut ItemMedia, mut view: ItemView, driver: &crate::RolloutFrame) {
+    media.positions[0] = driver.position;
+    media.poses[0] = kart_pose(driver.position, driver.right, driver.forward, driver.up);
+    // The school caster stays on the starting grid. It has a Use anchor,
+    // but no driver, listener or place in the race.
+    if media.poses.len() > 1 && media.view.now == 0 {
+        media.positions[1] = driver.position;
+        media.poses[1] = media.poses[0];
+    }
+    view.active.retain(|row| row.item == Item::Devil);
+    view.cues.retain(|cue| cue.item == Some(Item::Devil));
+    // Gates insert casts directly, without launch history. Only the rider's
+    // warning is local, even on courses that use the rider as the owner.
+    for row in &view.active {
+        if row.phase == "pre"
+            && row.target == media.focus
+            && !media
+                .view
+                .active
+                .iter()
+                .any(|old| old.cast == row.cast && old.phase == "pre")
+            && media.sounds.contains_key("devil-pre:target")
+        {
+            media.cues.push("devil-pre:target".into());
+        }
+    }
+    let now = view.now;
+    media.accept_view(view, now);
+}
 
 // Mount the lesson's recording in the normal scene. ReplayProgress already
 // samples the projected driver's elapsed time and resets with the scene.
@@ -57,6 +89,7 @@ impl Desktop {
 
 pub(super) struct Run {
     session: Box<lessons::Session>,
+    pub(super) items: Option<ItemMedia>,
     held: Action,
     change_at: Option<f64>,
     hint: Option<&'static str>,
@@ -67,6 +100,7 @@ impl Run {
     fn new(session: Box<lessons::Session>) -> Self {
         Self {
             session,
+            items: None,
             held: Action::default(),
             change_at: None,
             hint: None,
@@ -74,8 +108,45 @@ impl Run {
         }
     }
 
+    pub(super) fn load_items(
+        &mut self,
+        client: &mut Client<'_>,
+        race: &Race,
+    ) -> Result<(), String> {
+        let course = self.session.course();
+        if course.kind != lessons::Kind::Devil || self.items.is_some() {
+            return Ok(());
+        }
+        let mut karts = vec![race
+            .loadout
+            .kart_item_id
+            .ok_or("Missing lesson kart identity")?];
+        if client.is_p2626() {
+            karts.push(0);
+        }
+        let tables = crate::item_tables::ItemTables::load(client, &course.track, "ItemIndi", None)?;
+        let pool = vec![Item::Devil.name().to_owned()];
+        let (mut bank, _) = RaceItems::from_tables(
+            client,
+            &course.track,
+            karts,
+            false,
+            Purpose::Display,
+            tables,
+            (pool.clone(), Draws::list(&[])),
+        )?;
+        bank.load_items(client, pool)?;
+        bank.media.models.retain(|key, _| key.starts_with("devil"));
+        bank.media.sounds.retain(|key, _| key.starts_with("devil"));
+        self.items = Some(bank.media);
+        Ok(())
+    }
+
     pub(super) fn retry(&mut self, now: f64) -> Result<(), String> {
         self.session.retry()?;
+        if let Some(items) = &mut self.items {
+            items.reset();
+        }
         self.clear();
         self.hint = None;
         self.next_ms = now + f64::from(TICK_MS);
@@ -143,6 +214,9 @@ impl Run {
             }
             let change = self.change_at.take_if(|at| *at <= self.next_ms).is_some();
             let frame = self.session.advance_local(self.held, change)?;
+            if let (Some(items), Some(view)) = (self.items.as_mut(), self.session.devil_view()) {
+                project_devil(items, view, &frame.driver);
+            }
             for cue in frame.cues {
                 match cue {
                     LessonAction::ShowAction { name, .. } => self.hint = Some(name),
@@ -364,6 +438,79 @@ mod tests {
                 Some(result.elapsed_ms)
             );
             eprintln!("P{version} timeout={timeout:?} retry={result:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CN P2626 and P3563 school packs"]
+    fn reversal_media_follows_the_grid_across_skipped_draws_and_retry() -> Result<(), String> {
+        for version in [2626, 3563] {
+            let dir = tempfile::tempdir().unwrap();
+            let data =
+                PathBuf::from(std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap());
+            let session = lessons::Session::enter(
+                &data,
+                dir.path(),
+                lessons::Id::School(14),
+                "monster10",
+                "dao",
+            )?;
+            let course = session.course();
+            let (pack, _) = crate::RacePack::discover(&data, crate::Region::Cn, &mut |_| {})?;
+            let mut race = Race::load_from_pack(
+                pack.with_records(crate::Records::Disabled),
+                &course.track,
+                "monster10",
+                "dao",
+                crate::RaceOptions::new(course.laps),
+                None,
+                None,
+                &mut |_| {},
+            )?;
+            let mut client = race.scene_client()?.unwrap();
+            let mut run = Run::new(Box::new(session));
+            run.load_items(&mut client, &race)?;
+            let mut input = DesktopInput::new(Default::default());
+            input.press(KeyCode::ArrowUp, false, 3008.);
+            let mut ticks = 0;
+            let mut phases = Vec::new();
+            let mut warnings = 0;
+            let mut last = None;
+            for tick in 1..=660 {
+                let frame = run
+                    .drive(&mut input, f64::from(tick * 16), &mut ticks)?
+                    .unwrap();
+                let items = run.items.as_mut().unwrap();
+                let stage = items.view.active.iter().find(|row| row.target == 0);
+                if let Some(row) = stage {
+                    let key = format!("devil-{}", row.phase);
+                    assert!(items.placement(&key, 0, items.view.now).is_some());
+                    assert_eq!(
+                        items.poses[0],
+                        kart_pose(frame.position, frame.right, frame.forward, frame.up)
+                    );
+                    if phases.last() != Some(&row.phase) {
+                        phases.push(row.phase.clone());
+                    }
+                }
+                for cue in items.cues.drain(..) {
+                    assert_eq!(cue, "devil-pre:target");
+                    assert_eq!(stage.unwrap().at, items.view.now);
+                    warnings += 1;
+                }
+                last = Some(frame);
+            }
+            assert_eq!(phases, ["pre", "hit"]);
+            assert_eq!(warnings, 1);
+            assert!(run.items.as_ref().unwrap().view.active.is_empty());
+            run.retry(0.)?;
+            let mut input = DesktopInput::new(Default::default());
+            input.press(KeyCode::ArrowUp, false, 3008.);
+            assert_eq!(run.drive(&mut input, 10560., &mut ticks)?, last);
+            let items = run.items.unwrap();
+            assert_eq!(items.cues, ["devil-pre:target"]);
+            assert!(items.view.active.is_empty());
         }
         Ok(())
     }

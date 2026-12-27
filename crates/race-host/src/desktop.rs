@@ -1034,6 +1034,9 @@ impl Desktop {
                     feed.items = Some(items);
                 }
             }
+            if let Some(lesson) = &mut self.lesson {
+                lesson.load_items(client, race)?;
+            }
             WorldScene::load(
                 renderer,
                 client,
@@ -1050,7 +1053,10 @@ impl Desktop {
                 ),
                 race.feed.as_ref().map_or(&[], |f| f.peers.as_slice()),
                 race.story.as_ref(),
-                race.feed.as_ref().and_then(|f| f.items.as_ref()),
+                race.feed
+                    .as_ref()
+                    .and_then(|f| f.items.as_ref())
+                    .or_else(|| self.lesson.as_ref()?.items.as_ref()),
                 &track_textures,
             )
         })?;
@@ -1183,6 +1189,7 @@ impl Desktop {
                 .race
                 .as_ref()
                 .and_then(|r| r.feed.as_ref()?.items.as_ref())
+                .or_else(|| self.lesson.as_ref()?.items.as_ref())
             {
                 audio.load_item_cues(&mut client, items);
             }
@@ -2024,11 +2031,15 @@ impl Desktop {
             )?;
         }
         if let Some(race) = &mut self.race {
-            let mut field = race.feed.as_mut().and_then(|feed| {
-                let items = feed.items.as_mut()?;
-                feed.opening_cue.observe(items, &session.last);
-                Some(items)
-            });
+            let mut field = race
+                .feed
+                .as_mut()
+                .and_then(|feed| {
+                    let items = feed.items.as_mut()?;
+                    feed.opening_cue.observe(items, &session.last);
+                    Some(items)
+                })
+                .or_else(|| self.lesson.as_mut()?.items.as_mut());
             if let Some(items) = field.as_deref_mut() {
                 world.legacy()?.update_items(
                     &mut session.engine,

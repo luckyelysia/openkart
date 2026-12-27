@@ -235,6 +235,7 @@ pub(crate) struct NpcAppearance {
 enum NpcVisuals {
     Disabled,
     Rider,
+    RiderAndEx,
     RiderAndBalloon,
 }
 
@@ -246,7 +247,9 @@ impl NpcVisuals {
         }
         if client.is_p2626() {
             Self::RiderAndBalloon
-        } else if client.is_p872() || client.legacy_time_attack().is_some() || client.is_p3563() {
+        } else if client.is_p3563() {
+            Self::RiderAndEx
+        } else if client.is_p872() || client.legacy_time_attack().is_some() {
             Self::Rider
         } else {
             Self::Disabled
@@ -261,10 +264,12 @@ fn npc_appearances(
     mode: &Value,
     level: &Value,
 ) -> Vec<NpcAppearance> {
-    if visuals == NpcVisuals::Disabled
-        || attr(step, "type") != Some("34")
-        || mode["name"] != "AiKart"
-    {
+    let supported = match attr(step, "type") {
+        Some("34") => visuals != NpcVisuals::Disabled,
+        Some("35") => visuals == NpcVisuals::RiderAndEx,
+        _ => false,
+    };
+    if !supported || mode["name"] != "AiKart" {
         return Vec::new();
     }
     let mini = attr(mode, "miniNpc") == Some("true");
@@ -1176,7 +1181,7 @@ mod tests {
 
     #[cfg(feature = "desktop")]
     #[test]
-    fn story_appearance_uses_only_the_selected_ordinary_roster() {
+    fn story_appearance_uses_only_the_selected_roster() {
         let step = |kind: &str| json!({"attributes":[{"name":"type","value":kind}]});
         let mode = json!({"name":"AiKart","attributes":[
             {"name":"miniNpc","value":"true"},
@@ -1224,6 +1229,13 @@ mod tests {
         assert!(
             npc_appearances(NpcVisuals::RiderAndBalloon, &step("35"), &mode, &level).is_empty()
         );
+        assert!(npc_appearances(NpcVisuals::Rider, &step("35"), &mode, &level).is_empty());
+        for kind in ["34", "35"] {
+            assert_eq!(
+                npc_appearances(NpcVisuals::RiderAndEx, &step(kind), &mode, &level),
+                riders
+            );
+        }
         assert!(npc_appearances(
             NpcVisuals::RiderAndBalloon,
             &step("34"),
