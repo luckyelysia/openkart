@@ -291,3 +291,128 @@ impl Drop for Owners {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{
+        dynamic_configure, dynamic_dispose, dynamic_ecs_stat, empty_arena, obstacle_word,
+        obstacle_world_commit, obstacle_world_configure, obstacle_world_pair,
+        obstacle_world_prepare, obstacle_world_update, with_dynamic, ObstacleWorld, DYNAMIC,
+    };
+    use super::*;
+
+    fn assert_released() {
+        with_world(|world| {
+            assert_eq!(world.query::<&Geometry>().iter(world).count(), 0);
+            assert_eq!(world.query::<&ObstacleActor>().iter(world).count(), 0);
+            assert!(!world.contains_resource::<Snapshot>());
+            assert!(!world.contains_resource::<Order>());
+            assert!(!world.contains_resource::<Command>());
+        });
+    }
+
+    fn configure(press: f64) {
+        assert_released();
+        DYNAMIC.with(|arena| arena.borrow_mut().capacities[..2].fill(1));
+        assert_eq!(dynamic_configure(2), 0);
+        with_dynamic(0, (), |d| d.active = 0);
+        with_dynamic(1, (), |d| {
+            d.source[..9].copy_from_slice(&[-1., 0., -1., 1., 0., -1., 0., 0., 1.]);
+            for diagonal in [0, 5, 10, 15] {
+                d.source[9 + diagonal] = 1.;
+            }
+            d.obstacle[obstacle_word::BOUNDS].copy_from_slice(&[-1., -1., -1., 1., 1., 1.]);
+            d.obstacle[obstacle_word::PRESS_MODE] = press;
+        });
+        assert_eq!(obstacle_world_configure(0, 1, 1), 0);
+        assert_eq!(dynamic_ecs_stat(0), 2);
+        assert_eq!(dynamic_ecs_stat(1), 1);
+        assert_eq!(phases(), [0; 4]);
+    }
+
+    fn teardown() {
+        DYNAMIC.with(|arena| *arena.borrow_mut() = empty_arena());
+        assert_released();
+        assert_eq!(dynamic_ecs_stat(0), 0);
+        assert_eq!(phases(), [0; 4]);
+    }
+
+    fn phases() -> [u32; 4] {
+        [2, 3, 4, 5].map(|kind| dynamic_ecs_stat(kind))
+    }
+
+    fn published() -> (usize, f64) {
+        with_dynamic(0, None, |d| Some((d.active, d.properties[1]))).unwrap()
+    }
+
+    fn staged() -> (usize, f64) {
+        with_world(|world| {
+            let state = world.resource::<Snapshot>().0.try_read().unwrap();
+            (state.pending_count, state.io[ObstacleWorld::SELECTED_COUNT])
+        })
+    }
+
+    #[test]
+    fn schedules_only_publish_staged_actor_properties_at_commit() {
+        configure(7.);
+        for (frame, press, previous) in [(1, 7., (0, 0.)), (2, 9., (1, 7.))] {
+            let prev = frame - 1;
+            with_dynamic(1, (), |d| d.obstacle[obstacle_word::PRESS_MODE] = press);
+            assert_eq!(obstacle_world_prepare(frame * 17, 0), 1);
+            assert_eq!(phases(), [frame, prev, prev, prev]);
+            assert_eq!(staged(), (0, 0.));
+            assert_eq!(obstacle_world_update(frame * 17), 0);
+            assert_eq!(phases(), [frame, frame, prev, prev]);
+            assert_eq!(staged(), (0, 0.));
+            assert_eq!(obstacle_world_pair(), 1);
+            assert_eq!(phases(), [frame, frame, frame, prev]);
+            assert_eq!(staged(), (1, 1.));
+            assert_eq!(published(), previous);
+            with_dynamic(1, (), |d| d.properties[1] = -1.);
+            assert_eq!(obstacle_world_commit(), 1);
+            assert_eq!(phases(), [frame; 4]);
+            assert_eq!(staged(), (0, 1.));
+            assert_eq!(published(), (1, press));
+        }
+        teardown();
+    }
+
+    #[test]
+    fn separate_thread_registry_can_drop_owners_while_a_pair_is_pending() {
+        configure(3.);
+        assert_eq!(obstacle_world_prepare(100, 0), 1);
+        assert_eq!(obstacle_world_update(100), 0);
+        assert_eq!(obstacle_world_pair(), 1);
+        std::thread::spawn(|| {
+            configure(5.);
+            assert_eq!(obstacle_world_prepare(200, 0), 1);
+            assert_eq!(obstacle_world_update(200), 0);
+            assert_eq!(obstacle_world_pair(), 1);
+            assert_eq!(obstacle_world_commit(), 1);
+            assert_eq!(published(), (1, 5.));
+            teardown();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(phases(), [1, 1, 1, 0]);
+        assert_eq!(staged(), (1, 1.));
+        assert_eq!(obstacle_world_commit(), 1);
+        assert_eq!(published(), (1, 3.));
+        teardown();
+    }
+
+    #[test]
+    fn disposed_rows_fail_without_counting_successful_phases() {
+        configure(3.);
+        assert_eq!(dynamic_dispose(1), 0);
+        assert_eq!(dynamic_dispose(1), -1);
+        assert_eq!(dynamic_ecs_stat(0), 1);
+        assert_eq!(obstacle_world_prepare(100, 0), -1);
+        assert_eq!(obstacle_world_update(100), -1);
+        assert_eq!(obstacle_world_pair(), -1);
+        assert_eq!(dynamic_dispose(0), 0);
+        assert_eq!(obstacle_world_commit(), -1);
+        assert_eq!(phases(), [0; 4]);
+        teardown();
+    }
+}

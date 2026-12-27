@@ -523,6 +523,125 @@ mod tests {
             b.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
         );
     }
+
+    fn snapshot(count: usize) -> Dynamic {
+        Dynamic {
+            geometry: vec![0.; count * 18],
+            properties: vec![0.; count * 2],
+            ready: vec![false; count],
+            ..Default::default()
+        }
+    }
+
+    fn scratch(count: usize) -> Box<ObstacleWorld> {
+        Box::new(ObstacleWorld {
+            io: [0.; 32],
+            pending: vec![0.; count * 18],
+            properties: vec![0.; count * 2],
+            pending_count: 0,
+        })
+    }
+
+    fn configured(world: &mut World) -> (Owners, SnapshotHandle) {
+        world.init_resource::<SceneIndex>();
+        let mut owners = Owners::install(world, [Some(snapshot(1)), Some(actor(1))]);
+        let handle = owners
+            .configure_actors_in(world, 0, 1, 1, scratch(1))
+            .unwrap();
+        (owners, handle)
+    }
+
+    fn assert_released(world: &mut World) {
+        assert_eq!(world.query::<&Geometry>().iter(world).count(), 0);
+        assert_eq!(world.query::<&ObstacleActor>().iter(world).count(), 0);
+        assert!(!world.contains_resource::<GeometryIndex>());
+        assert!(!world.contains_resource::<Snapshot>());
+        assert!(!world.contains_resource::<Order>());
+        assert!(!world.contains_resource::<Command>());
+        assert!(world.contains_resource::<SceneIndex>());
+    }
+
+    #[test]
+    fn matching_entity_ids_in_separate_worlds_cannot_share_geometry_or_pending_pairs() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let (mut a, mut b) = (World::new(), World::new());
+        let (mut left, handle) = configured(&mut a);
+        let (mut right, other) = configured(&mut b);
+        assert_eq!(left.handles, right.handles);
+        assert!(catch_unwind(AssertUnwindSafe(|| left.capacity_in(&b, 1))).is_err());
+        assert!(catch_unwind(AssertUnwindSafe(|| handle.with_mut_in(&mut b, |_| ()))).is_err());
+
+        assert_eq!(left.prepare_in(&mut a, 100, 0), 1);
+        assert_eq!(left.update_in(&mut a, 100), 0);
+        assert_eq!(left.pair_in(&mut a), 1);
+        assert_eq!(right.stat_in(&b, 4), 0);
+        other.with_mut_in(&mut b, |s| {
+            assert_eq!(s.pending_count, 0);
+            s.set_position([1000.; 3]);
+        });
+        assert_eq!(right.prepare_in(&mut b, 200, 0), 1);
+        assert_eq!(right.update_in(&mut b, 200), 0);
+        assert_eq!(right.pair_in(&mut b), 0);
+        assert_eq!(right.commit_in(&mut b), 0);
+        right.release_in_world(&mut b);
+        assert_released(&mut b);
+
+        handle.with_mut_in(&mut a, |s| assert_eq!(s.pending_count, 1));
+        assert_eq!(left.commit_in(&mut a), 1);
+        assert_eq!(
+            left.with_mut_in(&mut a, 0, None, |d| Some(d.placements[0])),
+            Some((1, 1))
+        );
+        left.release_in_world(&mut a);
+        left.release_in_world(&mut a);
+        assert_released(&mut a);
+    }
+
+    fn phases(owners: &Owners) -> [u32; 4] {
+        [2, 3, 4, 5].map(|kind| owners.stat(kind))
+    }
+
+    #[test]
+    fn cached_native_queries_lose_pending_work_on_release_and_read_fresh_resources() {
+        let mut world = World::new();
+        let (mut owners, _) = configured(&mut world);
+        let mut state = bevy_ecs::system::SystemState::<DynamicParams>::new(&mut world);
+        let counts = |o: &Owners, w: &World| [2, 3, 4, 5].map(|kind| o.stat_in(w, kind));
+        assert_eq!(state.get_mut(&mut world).prepare(100, 0), 1);
+        assert_eq!(counts(&owners, &world), [1, 0, 0, 0]);
+        assert_eq!(state.get_mut(&mut world).update(100), 0);
+        assert_eq!(counts(&owners, &world), [1, 1, 0, 0]);
+        assert_eq!(state.get_mut(&mut world).pair(), 1);
+        assert_eq!(counts(&owners, &world), [1, 1, 1, 0]);
+
+        owners.release_in_world(&mut world);
+        assert_released(&mut world);
+        {
+            let mut params = state.get_mut(&mut world);
+            assert_eq!(params.prepare(117, 0), -1);
+            assert_eq!(params.update(117), -1);
+            assert_eq!(params.pair(), -1);
+            assert_eq!(params.commit(), -1);
+        }
+
+        let (mut fresh, handle) = configured(&mut world);
+        handle.with_mut_in(&mut world, |s| assert_eq!(s.pending_count, 0));
+        assert_eq!(counts(&fresh, &world), [0; 4]);
+        {
+            let mut params = state.get_mut(&mut world);
+            assert_eq!(params.prepare(134, 0), 1);
+            assert_eq!(params.update(134), 0);
+            assert_eq!(params.pair(), 1);
+            assert_eq!(params.placement(0, 0), None);
+            assert_eq!(params.commit(), 1);
+            assert_eq!(params.placement(0, 0), Some(1));
+        }
+        assert_eq!(counts(&fresh, &world), [1; 4]);
+        fresh.release_in_world(&mut world);
+        assert_released(&mut world);
+    }
+
     #[test]
     fn direct_queries_match_ordered_kernel_and_keep_authored_pair_cap_and_box_addresses() {
         let mut world = World::new();
@@ -532,33 +651,16 @@ mod tests {
             });
             let references = (1..=10).map(actor).collect::<Vec<_>>();
             let mut refs = references.clone();
-            let mut snapshot = Dynamic {
-                geometry: vec![0.; 10 * 18],
-                properties: vec![0.; 10 * 2],
-                ready: vec![false; 10],
-                ..Default::default()
-            };
-            snapshot.active = 0;
-            let mut owners: Owners = std::iter::once(Some(snapshot))
+            let mut owners: Owners = std::iter::once(Some(snapshot(10)))
                 .chain(references.into_iter().map(Some))
                 .collect();
             let addresses = (1..=10)
                 .map(|id| owners.with_mut(id, 0, |d| d.geometry.as_ptr() as usize))
                 .collect::<Vec<_>>();
-            let handle = owners
-                .configure_actors(
-                    0,
-                    1,
-                    10,
-                    Box::new(ObstacleWorld {
-                        io: [0.; 32],
-                        pending: vec![0.; 180],
-                        properties: vec![0.; 20],
-                        pending_count: 0,
-                    }),
-                )
-                .unwrap();
-            for time in [100u32, 117, 134] {
+            let handle = owners.configure_actors(0, 1, 10, scratch(10)).unwrap();
+            assert_eq!(phases(&owners), [0; 4]);
+            for (frame, time) in [(1, 100), (2, 117), (3, 134)] {
+                let prev = frame - 1;
                 let position = [-0., 0., 0.];
                 handle.with_mut(|s| s.set_position(position));
                 for d in &mut refs {
@@ -566,7 +668,10 @@ mod tests {
                     super::super::update_actor(d, time);
                 }
                 assert_eq!(owners.prepare(time, 0), 10);
+                assert_eq!(phases(&owners), [frame, prev, prev, prev]);
+                handle.with_mut(|s| assert_eq!(s.io[ObstacleWorld::SELECTED_COUNT], 0.));
                 assert_eq!(owners.update(time), 0);
+                assert_eq!(phases(&owners), [frame, frame, prev, prev]);
                 for (index, expected) in refs.iter().enumerate() {
                     owners.with_mut(index + 1, (), |actual| {
                         bits(&actual.obstacle, &expected.obstacle);
@@ -577,11 +682,18 @@ mod tests {
                     });
                 }
                 assert_eq!(owners.pair(), 8);
+                assert_eq!(phases(&owners), [frame, frame, frame, prev]);
                 handle.with_mut(|s| {
                     assert_eq!(&s.io[4..12], &[1., 2., 3., 4., 5., 6., 7., 8.]);
                     assert_eq!(s.pending_count, 8);
                 });
+                assert_eq!(
+                    owners.with_mut(0, None, |d| Some(d.active)),
+                    Some(if frame == 1 { 0 } else { 8 })
+                );
                 assert_eq!(owners.commit(), 8);
+                assert_eq!(phases(&owners), [frame; 4]);
+                handle.with_mut(|s| assert_eq!(s.pending_count, 0));
                 owners.with_mut(0, (), |d| {
                     assert_eq!(d.active, 8);
                     for (index, expected) in refs.iter().take(8).enumerate() {
@@ -600,10 +712,7 @@ mod tests {
             assert!(owners.despawn(1));
             assert_eq!(owners.with_mut(1, -77, |_| 0), -77);
             drop(owners);
-            with_world(|w| {
-                assert_eq!(w.query::<&Geometry>().iter(w).count(), 0);
-                assert!(!w.contains_resource::<Snapshot>());
-            });
+            with_world(assert_released);
         });
     }
 }
