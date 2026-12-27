@@ -55,11 +55,18 @@ impl Reticle {
             Profile::Other
         };
         for (image, suffix) in self.images.iter_mut().zip(['a', 'b', 'c']) {
-            let path = format!("item/common/crosshair{suffix}.png");
+            let mut path = format!("item/common/crosshair{suffix}.png");
             let mut load = || {
-                let file = client
-                    .find_exact(&path)?
-                    .ok_or_else(|| format!("missing {path}"))?;
+                let file = match client.find_exact(&path)? {
+                    Some(file) => file,
+                    None => {
+                        // Before the common directory, rocket and magnet each shipped this set.
+                        path = format!("item/rocket/crosshair{suffix}.png");
+                        client
+                            .find_exact(&path)?
+                            .ok_or_else(|| format!("missing {path}"))?
+                    }
+                };
                 let ([width, height], pixels) = decode_image(&path, &file.bytes)?;
                 renderer
                     .port_image(width, height, &[1001, 1001, 1006, 1006], &pixels, false)
@@ -531,8 +538,12 @@ mod tests {
         for (key, profile) in [
             ("OPENKART_TEST_P872_DATA", Profile::P872),
             ("OPENKART_TEST_P3563_DATA", Profile::P3563),
+            ("OPENKART_TEST_P219_DATA", Profile::Other),
         ] {
-            let data = std::env::var_os(key).ok_or(key)?;
+            let Some(data) = std::env::var_os(key) else {
+                assert!(profile == Profile::Other, "missing {key}");
+                continue;
+            };
             let mut client =
                 Client::open_with_region(std::path::Path::new(&data), crate::Region::Cn)?;
             let mut reticle = Reticle::default();

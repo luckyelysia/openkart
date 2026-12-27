@@ -229,13 +229,16 @@ impl Window {
             self.last = Some(frame.now);
         }
         // Shared scenes must also share their panel, even when the item changes.
-        let split = !mirror && frame.client.is_p2626();
+        let split = !mirror && (frame.client.is_p2626() || !frame.client.modern_layout()?);
         let key = if mirror || split { key } else { CUT[index] };
         let panel = if let Some(i) = self.panels.iter().position(|(p, _)| *p == key) {
             &self.panels[i].1
         } else {
-            let path = if split {
+            let path = if split && frame.client.is_p2626() {
                 Some(play_cut(frame.client, PLAY_CUT[index], key)?)
+            } else if split {
+                // Classic packs store the named scenes without a PlayCutList.
+                Some(format!("stage_/common/cut/{key}.1s"))
             } else {
                 None
             };

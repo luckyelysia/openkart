@@ -3794,8 +3794,17 @@ impl TextureUploader<'_, '_> {
                 .find(|n| n["parent"] == label["node"])
                 .and_then(|n| n["node"].as_u64())
                 .ok_or("missing LUCCI+ mesh")?;
-            let candidates = [self.client.region(), "zz"]
-                .map(|region| format!("item/lucci/plus{amount}@{region}.png"));
+            // Early UFO scenes carry their reward next to the model.
+            let amounts = |root: &str| {
+                [self.client.region(), "zz"]
+                    .map(|region| format!("{root}/plus{amount}@{region}.png"))
+            };
+            let mut candidates = Vec::from(amounts("item/lucci"));
+            if let Some(root @ ("item/ufo" | "item/areaUfo")) =
+                directories.first().map(String::as_str)
+            {
+                candidates.extend(amounts(root));
+            }
             Some((mesh, candidates))
         } else {
             None

@@ -76,13 +76,22 @@ fn cut_panels_offscreen() -> Result<(), String> {
     let target = gpu
         .port_image(800, 600, &[1001, 1001, 1006, 1006], &[], true)
         .map_err(err)?;
-    for (pack, split) in [
-        ("OPENKART_TEST_P2626_DATA", true),
-        ("OPENKART_TEST_P3563_DATA", false),
+    for (pack, panels) in [
+        ("OPENKART_TEST_P2626_DATA", 8),
+        ("OPENKART_TEST_P3563_DATA", 1),
+        ("OPENKART_TEST_P219_DATA", 7),
+        ("OPENKART_TEST_P872_DATA", 7),
+        ("OPENKART_TEST_P1141_DATA", 7),
+        ("OPENKART_TEST_P1243_DATA", 7),
+        ("OPENKART_TEST_P1616_DATA", 7),
     ] {
-        let data = std::env::var(pack).unwrap();
+        let classic = panels == 7;
+        let Some(data) = std::env::var_os(pack) else {
+            assert!(classic, "missing {pack}");
+            continue;
+        };
         let mut client = Client::open(Path::new(&data))?;
-        assert_eq!(client.is_p2626(), split);
+        assert_eq!(client.is_p2626(), panels == 8);
         let mut frame = Frame {
             renderer: &mut gpu,
             client: &mut client,
@@ -109,6 +118,9 @@ fn cut_panels_offscreen() -> Result<(), String> {
             (LEFT, "barricade"),
             (LEFT, "banana"),
         ] {
+            if classic && key == "barricade" {
+                continue;
+            }
             let w = &mut windows[index];
             w.prepare(&mut frame, index, key, 8, None).map_err(err)?;
             w.prepare(&mut frame, index, key, 508, None).map_err(err)?;
@@ -132,7 +144,7 @@ fn cut_panels_offscreen() -> Result<(), String> {
             assert!(lit > 0);
         }
         assert_eq!(seen.first(), seen.last());
-        assert_eq!(windows[LEFT].panels.len(), if split { 8 } else { 1 });
+        assert_eq!(windows[LEFT].panels.len(), panels);
         assert_eq!(windows[RIGHT].panels.len(), 1);
         assert_ne!(windows[LEFT].image, windows[RIGHT].image);
         let image = windows[LEFT].image.unwrap();
@@ -142,7 +154,7 @@ fn cut_panels_offscreen() -> Result<(), String> {
         ] {
             assert!(InsetPanel::load(frame.renderer, frame.client, session, path, image).is_err());
         }
-        if split {
+        if frame.client.is_p2626() {
             assert!(play_cut(frame.client, "stage_/common/cut/missing.bml", "water").is_err());
             assert!(play_cut(frame.client, PLAY_CUT[LEFT], "rollingBomb").is_err());
             assert!(play_cut(frame.client, PLAY_CUT[RIGHT], "ufo").is_err());
