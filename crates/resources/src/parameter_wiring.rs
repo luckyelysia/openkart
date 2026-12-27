@@ -4,7 +4,12 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldDisposition {
+    /// Covered by the host's driving sensitivity scenarios.
     Parsed,
+    /// Consumed by the named item-race endpoint, ignored in speed modes.
+    ItemOnly(&'static str),
+    /// Decoded into the spec with no verified gameplay consumer.
+    ParsedOnly,
     Ignored(&'static str),
     RepairPending(&'static str),
 }
@@ -19,56 +24,206 @@ pub struct FieldCoverage {
 /// Entries outside the seven stock tables are included when the
 /// audit report found a related desktop driving parameter.
 pub const BODY_PARAM_FIELD_COVERAGE: &[FieldCoverage] = &[
-    FieldCoverage { name: "airFriction", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "animalBoosterTime", disposition: FieldDisposition::Ignored("animal booster only runs in item races; this suite covers Time Attack and Infinite Boost") },
-    FieldCoverage { name: "antiCollideBalance", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "backwardAccel", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "boostAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "boostAccelFactorOnlyItem", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "chargeBoostBySpeed", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "cornerDrawFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "draftMulAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "draftTick", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "dragFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftBoostMulAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftBoostTick", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftEscapeForce", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftGaguePreservePercent", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftLeanFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftMaxGauge", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftSlipFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftTrigFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "driftTrigTime", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "dualBoosterTickMax", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "dualBoosterSetAuto", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "dualBoosterTickMin", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "dualMulAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "dualTransLowSpeed", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "forwardAccel", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "frontGripFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "gripBrake", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "itemBoosterTime", disposition: FieldDisposition::Ignored("item booster timing is not used in Time Attack or Infinite Boost") },
-    FieldCoverage { name: "itemSlotCapacity", disposition: FieldDisposition::Ignored("item slots are outside the supported solo modes") },
-    FieldCoverage { name: "mass", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "maxSteerDeg", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "motorcycleType", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "normalBoosterTime", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "rearGripFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "slipBrake", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "specialSlotCapacity", disposition: FieldDisposition::Ignored("special/item slots are outside the supported solo modes") },
-    FieldCoverage { name: "speedSlotCapacity", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "startBoosterTimeItem", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "startBoosterTimeSpeed", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "startForwardAccelItem", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "startForwardAccelSpeed", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "steerConstraint", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "steerLeanFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "superBoosterTime", disposition: FieldDisposition::Ignored("super-item boost timing is outside the supported solo modes") },
-    FieldCoverage { name: "teamBoosterTime", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "transAccelFactor", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "useExtendedAfterBooster", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "useTransformBooster", disposition: FieldDisposition::Parsed },
-    FieldCoverage { name: "chargeAntiCollideBalance", disposition: FieldDisposition::Parsed },
+    FieldCoverage {
+        name: "airFriction",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "animalBoosterTime",
+        disposition: FieldDisposition::ItemOnly("ItemParameters::animal_ms"),
+    },
+    FieldCoverage {
+        name: "antiCollideBalance",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "backwardAccel",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "boostAccelFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "boostAccelFactorOnlyItem",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "chargeBoostBySpeed",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "cornerDrawFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "draftMulAccelFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "draftTick",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "dragFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftBoostMulAccelFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftBoostTick",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftEscapeForce",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftGaguePreservePercent",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftLeanFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftMaxGauge",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftSlipFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftTrigFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "driftTrigTime",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "dualBoosterTickMax",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "dualBoosterSetAuto",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "dualBoosterTickMin",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "dualMulAccelFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "dualTransLowSpeed",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "forwardAccel",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "frontGripFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "gripBrake",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "itemBoosterTime",
+        disposition: FieldDisposition::ItemOnly("ItemParameters::boost_ms"),
+    },
+    FieldCoverage {
+        name: "itemSlotCapacity",
+        disposition: FieldDisposition::ItemOnly("ItemParameters::capacity"),
+    },
+    FieldCoverage {
+        name: "mass",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "maxSteerDeg",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "motorcycleType",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "normalBoosterTime",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "rearGripFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "slipBrake",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "specialSlotCapacity",
+        disposition: FieldDisposition::ParsedOnly,
+    },
+    FieldCoverage {
+        name: "speedSlotCapacity",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "startBoosterTimeItem",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "startBoosterTimeSpeed",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "startForwardAccelItem",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "startForwardAccelSpeed",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "steerConstraint",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "steerLeanFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "superBoosterTime",
+        disposition: FieldDisposition::ParsedOnly,
+    },
+    FieldCoverage {
+        name: "teamBoosterTime",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "transAccelFactor",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "useExtendedAfterBooster",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "useTransformBooster",
+        disposition: FieldDisposition::Parsed,
+    },
+    FieldCoverage {
+        name: "chargeAntiCollideBalance",
+        disposition: FieldDisposition::Parsed,
+    },
 ];
 
 /// Driving inputs in the audit report that are outside the checked-in
@@ -240,7 +395,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_original_body_fields_have_a_parsed_ignored_or_pending_owner() {
+    fn checked_in_original_body_fields_have_a_disposition() {
         let mut observed = BTreeSet::new();
         for &(version, source, pointer, width) in ORIGINAL_PARAMETER_SNAPSHOTS {
             let file: Value = serde_json::from_str(source).unwrap();
@@ -281,14 +436,41 @@ mod tests {
                 .iter()
                 .filter(|entry| matches!(entry.disposition, FieldDisposition::RepairPending(_)))
                 .count();
-        assert_eq!(
-            pending, 0,
-            "all known peer driving fields have runtime consumers"
-        );
+        assert_eq!(pending, 0, "unexpected pending driving field repairs");
+    }
+
+    #[test]
+    fn item_race_endpoints_are_distinct_from_parsed_only_fields() {
+        let owners = dispositions(BODY_PARAM_FIELD_COVERAGE).collect::<BTreeMap<_, _>>();
+        for (field, endpoint) in [
+            ("animalBoosterTime", "ItemParameters::animal_ms"),
+            ("itemBoosterTime", "ItemParameters::boost_ms"),
+            ("itemSlotCapacity", "ItemParameters::capacity"),
+        ] {
+            assert_eq!(
+                owners[field],
+                FieldDisposition::ItemOnly(endpoint),
+                "{field}"
+            );
+        }
+        for field in ["specialSlotCapacity", "superBoosterTime"] {
+            assert_eq!(owners[field], FieldDisposition::ParsedOnly, "{field}");
+        }
+        assert_eq!(owners["speedSlotCapacity"], FieldDisposition::Parsed);
     }
 
     #[test]
     fn speed_baseline_columns_are_known_or_reasoned_exclusions() {
+        let excluded = dispositions(IGNORED_SPEED_BASELINE_FIELDS).collect::<BTreeMap<_, _>>();
+        for field in [
+            "addDriftEscapeForce",
+            "addSteerConstraint",
+            "addTransAccelFactor",
+        ] {
+            assert!(
+                matches!(excluded[field], FieldDisposition::Ignored(reason) if !reason.is_empty())
+            );
+        }
         let actual = crate::static_tables::speed_baselines::field_names()
             .into_iter()
             .collect::<BTreeSet<_>>();

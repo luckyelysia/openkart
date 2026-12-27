@@ -44,6 +44,24 @@ pub(crate) fn launcher_body_spec(
     assemble_body_spec(attributes, fields, speed_only, false, Some(body_missing))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BooleanAttribute {
+    Missing,
+    Invalid,
+    Value(bool),
+}
+
+fn parse_boolean(value: Option<&Value>) -> BooleanAttribute {
+    let Some(value) = value else {
+        return BooleanAttribute::Missing;
+    };
+    match value.as_str().map(str::trim) {
+        Some(text) if text.eq_ignore_ascii_case("true") => BooleanAttribute::Value(true),
+        Some(text) if text.eq_ignore_ascii_case("false") => BooleanAttribute::Value(false),
+        _ => BooleanAttribute::Invalid,
+    }
+}
+
 fn assemble_body_spec(
     attributes: &Value,
     fields: &Value,
@@ -54,7 +72,8 @@ fn assemble_body_spec(
     let attrs = attributes
         .as_array()
         .ok_or("invalid BodyParam attributes")?;
-    let attr = |name: &str| {
+    // Aliases differing only by case use the first entry in source order.
+    let raw_attr = |name: &str| {
         attrs
             .iter()
             .find(|a| {
@@ -62,8 +81,9 @@ fn assemble_body_spec(
                     .as_str()
                     .is_some_and(|key| key.eq_ignore_ascii_case(name))
             })
-            .and_then(|a| a["value"].as_str())
+            .map(|a| &a["value"])
     };
+    let attr = |name: &str| raw_attr(name).and_then(Value::as_str);
     let constructor = launcher == Some(true);
     let default = |name: &str, regular| {
         if constructor {
@@ -92,13 +112,9 @@ fn assemble_body_spec(
             .ok_or_else(|| format!("BodyParam {name} is not finite"))?;
         Ok(n)
     };
-    let boolean = |name: &str, fallback: f64| match attr(name)
-        .map(|value| value.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("true") => 1.,
-        Some("false") => 0.,
-        _ => default(name, fallback),
+    let boolean = |name: &str, fallback: f64| match parse_boolean(raw_attr(name)) {
+        BooleanAttribute::Value(value) => f64::from(value),
+        BooleanAttribute::Missing | BooleanAttribute::Invalid => default(name, fallback),
     };
     let boolean_or_number = |name: &str, fallback: f64| -> Result<f64> {
         let fallback = default(name, fallback);
@@ -148,16 +164,7 @@ fn assemble_body_spec(
         ("driftGaugeFactor", 0.),
         ("chargeAntiCollideBalance", 1.),
     ] {
-        // The authored BodyParam spells the first letter of this field in
-        // uppercase, while the checked-in stock tables use the normalized
-        // lower-case JSON key. Accept both forms and prefer the authored name.
-        let value =
-            if name == "driftGaguePreservePercent" && attr("DriftGaguePreservePercent").is_some() {
-                number("DriftGaguePreservePercent", fallback)?
-            } else {
-                number(name, fallback)?
-            };
-        out.insert(name.into(), rounded(value).into());
+        out.insert(name.into(), rounded(number(name, fallback)?).into());
     }
     // Keep an absent override distinct from an authored 1.5. The normal
     // multiplier still has to be composed with the selected channel.
@@ -454,6 +461,56 @@ fn launcher_constructor_default(name: &str) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::static_tables::speed_baselines;
+
+    #[test]
+    fn drift_preserve_uses_first_case_insensitive_match_even_when_lowercase_comes_first() {
+        let fields = speed_baselines::require_json("cn", 7).unwrap()["fields"].clone();
+        let attrs = json!([
+            {"name":"driftGaguePreservePercent", "value":"0.25"},
+            {"name":"DriftGaguePreservePercent", "value":"0.5"},
+        ]);
+        let spec = body_spec(&attrs, &fields, false, false).unwrap();
+        assert_eq!(spec["driftGaguePreservePercent"], 0.25);
+    }
+
+    #[test]
+    fn boolean_attributes_distinguish_missing_invalid_and_explicit_values() {
+        assert_eq!(parse_boolean(None), BooleanAttribute::Missing);
+        for invalid in [
+            json!(" "),
+            json!("1"),
+            json!("maybe"),
+            json!(true),
+            Value::Null,
+        ] {
+            assert_eq!(parse_boolean(Some(&invalid)), BooleanAttribute::Invalid);
+        }
+        assert_eq!(
+            parse_boolean(Some(&json!(" TrUe "))),
+            BooleanAttribute::Value(true)
+        );
+        assert_eq!(
+            parse_boolean(Some(&json!("FALSE"))),
+            BooleanAttribute::Value(false)
+        );
+    }
+
+    #[test]
+    fn invalid_booleans_keep_defaults_and_numeric_selector_errors() {
+        let fields = speed_baselines::require_json("cn", 7).unwrap()["fields"].clone();
+        let attrs = json!([{"name":"UseTransformBooster", "value":"maybe"}]);
+        for (missing_body, expected) in [(false, 0.), (true, 1.)] {
+            for input in [json!([]), attrs.clone()] {
+                let spec = launcher_body_spec(&input, &fields, false, missing_body).unwrap();
+                assert_eq!(spec["useTransformBooster"], expected);
+            }
+        }
+        let selector = json!([{"name":"BikeRearWheel", "value":"maybe"}]);
+        assert_eq!(
+            body_spec(&selector, &fields, false, false).unwrap_err(),
+            "BodyParam BikeRearWheel is not finite"
+        );
+    }
 
     #[test]
     fn wall_gauge_and_rear_wheel_use_authored_body_values() {
