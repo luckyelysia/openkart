@@ -601,7 +601,7 @@ impl TextureUploader<'_, '_> {
         let (kp, kb) = self.client.read_kart(&kart)?;
         let (cp, cb) = self.client.read_character(&character)?;
         let root = parent(&kp)?;
-        let (options, mut presentation, grade) =
+        let (mut options, mut presentation, grade) =
             crate::host::bootstrap::ghost_driver(self.client, root, catalog.modern_pack())?;
         let audio = ReplayEngine::Archive {
             engine: presentation["engineSound"]
@@ -664,9 +664,13 @@ impl TextureUploader<'_, '_> {
             crate::host::cosmetics::resolve_decorations(self.client, &character, &selection)?;
         let decorations =
             self.driver_decorations(mounts.iter(), kart_paint, &mut BTreeSet::new())?;
+        let character_id = item("character").or_else(|| recorded.and_then(|m| m.character_item_id));
+        options.disable_character_root = self.client.disable_character_root(character_id);
+        let layers =
+            CharacterLayers::read(self.client, parent(&cp)?, options.disable_character_root)?;
         let appearance = self.driver_appearance(
             root,
-            parent(&cp)?,
+            layers,
             kart_paint,
             paint("characterColor", AssetKind::Character, &character),
             None,
@@ -745,6 +749,46 @@ mod tests {
         let (size, pixels) = decode_image("preview.png", &bytes)?;
         assert_eq!(size, [96, 96]);
         assert!(pixels.chunks_exact(4).any(|p| p[3] != 0), "{id}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P2626_DATA and an offscreen GPU"]
+    fn replay_riders_keep_their_own_character_layers() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;
+        let (mut pack, catalog) =
+            RacePack::discover(Path::new(&data), crate::Region::Cn, &mut |_| {})?;
+        let mut client = pack.take_client()?;
+        let mut gpu = pollster::block_on(BevyRenderer::offscreen([64, 64], false)).map_err(msg)?;
+        let session = gpu.simulation_begin().map_err(msg)?;
+        let view = gpu.create_view().map_err(msg)?;
+        gpu.map_create(view, session, false).map_err(msg)?;
+        let mut uploader = TextureUploader {
+            client: &mut client,
+            renderer: &mut gpu,
+            view,
+            resident: HashMap::new(),
+            plate_loaded: false,
+            plate: None,
+        };
+        let (toon, _) = uploader.required(
+            &["etc_/toon.png".into(), "etc/toon.png".into()],
+            TextureSampler::clamp_linear(),
+        )?;
+        for (id, hidden) in [(84, true), (274, false)] {
+            let player = serde_json::json!({"equipment": {"kart": 849, "character": id}});
+            let (driver, _) = uploader.replay_driver(&catalog, &player, None, toon, &[0.; 9])?;
+            assert_eq!(driver.options.disable_character_root, hidden);
+            if !hidden {
+                let faces = driver
+                    .options
+                    .face_textures
+                    .iter()
+                    .map(|row| row[0])
+                    .collect::<Vec<_>>();
+                assert_eq!(faces, [1, 2, 3]);
+            }
+        }
         Ok(())
     }
 }
