@@ -869,6 +869,103 @@ impl Timeline {
 mod constructor_tests {
     use super::*;
 
+    fn seek_source(zero: f64) -> Value {
+        json!({
+            "inputTape": {"version": 1, "events": [
+                {"timeMs": 10., "mask": 5.},
+                {"timeMs": 10., "mask": 9.},
+                {"timeMs": 15., "mask": zero},
+                {"timeMs": 21., "mask": 4.}
+            ]},
+            "telemetry": [
+                {"timeMs": 10., "mainRatio": zero, "instantRatio": 0.5,
+                 "flags": 0., "dualMode": 0, "slots": [],
+                 "charger": {"capacity": 2., "durationMs": 5., "count": 1.,
+                             "remainingMs": 1., "active": true}},
+                {"timeMs": 20., "mainRatio": 0., "instantRatio": 0.5,
+                 "flags": 0., "dualMode": 0, "slots": [],
+                 "charger": {"capacity": 2., "durationMs": 5., "count": 1.,
+                             "remainingMs": 4., "active": true}}
+            ]
+        })
+    }
+
+    #[test]
+    fn seeks_select_last_mask_and_restart_charger_from_each_frame() {
+        let plain = seek_source(-0.);
+        let wrapped = json!({
+            "$replayNetworkValue": true, "value": plain, "negativeZeros": []
+        });
+        let overlay = json!({
+            "$replayNetworkValue": true, "value": seek_source(0.),
+            "negativeZeros": [
+                ["value", "inputTape", "events", "2", "mask"],
+                ["value", "telemetry", "0", "mainRatio"]
+            ]
+        });
+        let neg = (-0.0_f64).to_bits();
+        let pos = 0.0_f64.to_bits();
+        // Seek time, input mask, then frame time, main ratio bits and charger state.
+        let seeks = [
+            (9.999, 0.0_f64, None),
+            (10., 9., Some((10., neg, 1., true))),
+            (10.999, 9., Some((10., neg, 1., true))),
+            (11., 9., Some((10., neg, 0., false))),
+            (19.999, -0., Some((10., neg, 0., false))),
+            (20., -0., Some((20., pos, 4., true))),
+            (21., 4., Some((20., pos, 3., true))),
+            (25., 4., Some((20., pos, 0., false))),
+            (21., 4., Some((20., pos, 3., true))),
+            (21., 4., Some((20., pos, 3., true))),
+            (15., -0., Some((10., neg, 0., false))),
+            (10.999, 9., Some((10., neg, 1., true))),
+            (0., 0., None),
+            (20., -0., Some((20., pos, 4., true))),
+        ];
+        for (name, source, direct) in [
+            ("plain", plain, true),
+            ("wrapped", wrapped, true),
+            ("overlay", overlay, false),
+        ] {
+            let text = source.to_string();
+            assert_eq!(Timeline::read_direct(&text).unwrap().is_some(), direct);
+            let timeline = Timeline::new(&text).unwrap();
+            let original = serde_json::to_string(&timeline.frames).unwrap();
+            for (time, mask, expected) in seeks {
+                let sample = timeline.sample(time).unwrap();
+                let actual = sample.input_mask.unwrap().to_bits();
+                assert_eq!(actual, mask.to_bits(), "{name} mask at {time}");
+                let frame = sample.telemetry.map(|frame| {
+                    let charger = frame.charger.unwrap();
+                    (
+                        frame.time_ms,
+                        frame.main_ratio.to_bits(),
+                        charger.remaining_ms,
+                        charger.active,
+                    )
+                });
+                assert_eq!(frame, expected, "{name} telemetry at {time}");
+            }
+            assert_eq!(serde_json::to_string(&timeline.frames).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn validation_allows_duplicate_times_only_for_input_events() {
+        let source = seek_source(0.);
+        let mut duplicate = source["telemetry"].clone();
+        duplicate[1]["timeMs"] = json!(10.);
+        let mut timeline = Timeline::default();
+        for (op, value, expected) in [
+            (1, &source["inputTape"], Ok(source["inputTape"].clone())),
+            (2, &source["telemetry"], Ok(source["telemetry"].clone())),
+            (2, &duplicate, Err("INVALID_REPLAY_TELEMETRY".to_owned())),
+        ] {
+            let result = timeline.command(op, &[], &value.to_string());
+            assert_eq!(result, expected, "op {op} for {value}");
+        }
+    }
+
     #[test]
     fn direct_timeline_reads_host_envelope_and_signed_words() {
         let text = r#"{"value":{
