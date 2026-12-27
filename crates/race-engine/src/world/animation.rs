@@ -132,19 +132,22 @@ impl Controller {
         if length != 0 && mode == 2 && start > stop {
             return Err("Reversed color controller clamp bounds");
         }
-        if self.state[0] == 0. {
-            self.state[0] = now as f64;
-        }
-        let anchor = (self.base[0] as u32).wrapping_add(self.state[0] as u32);
+        let epoch = if self.state[0] == 0. {
+            now as f64
+        } else {
+            self.state[0]
+        };
+        let phase = self.base[0] as u32;
+        let anchor = phase.wrapping_add(epoch as u32);
         let mut elapsed = 0u32;
         if now >= anchor {
-            elapsed = now
-                .wrapping_add(self.base[0] as u32)
-                .wrapping_sub(self.state[0] as u32);
+            elapsed = now.wrapping_add(phase).wrapping_sub(epoch as u32);
             if frequency != 1. {
                 elapsed = word(f(f(elapsed as f64) * frequency))?;
             }
         }
+        // Start the clock only after the elapsed time converts successfully.
+        self.state[0] = epoch;
         let sampled = if length == 0 {
             elapsed
         } else {
@@ -239,6 +242,47 @@ mod tests {
         }
         v
     }
+
+    #[test]
+    fn at02_failed_first_color_sample_preserves_clock_and_retries_like_new() {
+        for kind in [10., 11., 13.] {
+            let mut values = wire(&[0, 1]);
+            values[..4].copy_from_slice(&[u32::MAX as f64, 2., 1., kind]);
+            values[22] = 200.;
+            let mut controller = Controller::parse(&values).unwrap();
+            let before = (controller.state, controller.cursor);
+            assert_eq!(
+                controller.update(100),
+                Err("Color controller time conversion")
+            );
+            assert_eq!((controller.state, controller.cursor), before, "kind {kind}");
+
+            controller.base[0] = 0.;
+            values[0] = 0.;
+            let mut fresh = Controller::parse(&values).unwrap();
+            for now in [101, 102, 103] {
+                assert_eq!(controller.update(now).unwrap(), fresh.update(now).unwrap());
+                assert_eq!(controller.state, fresh.state);
+                assert_eq!(controller.cursor, fresh.cursor);
+            }
+        }
+    }
+
+    #[test]
+    fn at02_color_zero_epoch_and_wrapped_ping_pong_keep_their_timing() {
+        let mut values = wire(&[0, 2]);
+        values[..4].copy_from_slice(&[u32::MAX as f64, 1., 1., 11.]);
+        values[18] = 0.;
+        values[22] = 200.;
+        let mut controller = Controller::parse(&values).unwrap();
+        assert_eq!(controller.update(0).unwrap(), 0.);
+        assert_eq!(controller.state[0], 0.);
+        assert_eq!(controller.update(100).unwrap(), 100.);
+        assert_eq!(controller.state[..3], [100., (u32::MAX / 2) as f64, 1.]);
+        assert_eq!(controller.update(101).unwrap(), 0.);
+        assert_eq!(controller.state[..3], [100., 0., 0.]);
+    }
+
     #[test]
     fn as01_reversed_color_clamp_rejects_before_starting_clock() {
         let mut values = wire(&[1000, 0]);
