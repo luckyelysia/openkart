@@ -494,29 +494,7 @@ pub(super) fn dispatch(o: &mut Owner, command: Command<'_>, d: &[u8]) -> Result<
             pipeline_flags,
             decompressed_size,
         } => {
-            let md = md5;
-            let key = payload_key(&md, seed, path)?;
-            let mut out = d.to_vec();
-            let flags = pipeline_flags;
-            if flags & 4 != 0 {
-                let len = out.len().min(1024);
-                let p = rho5(&out[..len], &key)?;
-                out[..len].copy_from_slice(&p);
-            }
-            if flags & 2 != 0 {
-                out = rho5(&out, &key)?;
-            }
-            if flags & 1 != 0 {
-                out = inflate(&out, decompressed_size, "RHO5_ZLIB")?;
-            }
-            if out.len() != decompressed_size {
-                return Err(err("RHO5_DECODED_SIZE"));
-            }
-            let digest = md5::compute(&out);
-            if digest.0.as_slice() != md.as_slice() {
-                return Err(err("RHO5_MD5"));
-            }
-            o.output = out;
+            o.output = decode_rho5_payload(d, &md5, seed, path, pipeline_flags, decompressed_size)?;
             encode_reply(())
         }
         Command::Deflate { level } => {

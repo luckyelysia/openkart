@@ -419,44 +419,110 @@ impl Rho5Archive {
             .index
             .get(&path.to_lowercase())
             .ok_or_else(|| format!("archive entry missing: {path}"))?;
-        let (payload_start, compressed_size, flags, decompressed_size, md5, entry_path, seed) = {
-            let part = &self.parts[part_index];
-            let entry = &part.entries[entry_index];
-            (
-                entry.payload_start,
-                entry.compressed_size as usize,
-                entry.pipeline_flags,
-                entry.decompressed_size as usize,
-                entry.md5,
-                entry.path.clone(),
-                part.seed,
-            )
-        };
-        let file = &mut self.parts[part_index].file;
-        let mut data = vec![0u8; compressed_size];
-        file.seek(SeekFrom::Start(payload_start))
-            .and_then(|_| file.read_exact(&mut data))
+        let part = &mut self.parts[part_index];
+        let entry = &part.entries[entry_index];
+        let mut data = vec![0u8; entry.compressed_size as usize];
+        part.file
+            .seek(SeekFrom::Start(entry.payload_start))
+            .and_then(|_| part.file.read_exact(&mut data))
             .map_err(|error| error.to_string())?;
-        let key = payload_key(&md5, seed, &entry_path)?;
-        if flags & 4 != 0 {
-            let length = data.len().min(1024);
-            let decoded = rho5(&data[..length], &key)?;
-            data[..length].copy_from_slice(&decoded);
-        }
-        if flags & 2 != 0 {
-            data = rho5(&data, &key)?;
-        }
-        if flags & 1 != 0 {
-            data = inflate(&data, decompressed_size, "RHO5_ZLIB")?;
-        }
-        if data.len() != decompressed_size {
-            return Err(err("RHO5_DECODED_SIZE"));
-        }
-        let digest = md5::compute(&data);
-        if digest.0.as_slice() != md5.as_slice() {
-            return Err(err("RHO5_MD5"));
-        }
-        Ok(data)
+        decode_rho5_payload(
+            data,
+            &entry.md5,
+            part.seed,
+            &entry.path,
+            entry.pipeline_flags,
+            entry.decompressed_size as usize,
+        )
+    }
+}
+
+pub(super) fn decode_rho5_payload(
+    input: impl Into<Vec<u8>>,
+    md5: &[u8],
+    seed: &str,
+    path: &str,
+    flags: u32,
+    decompressed_size: usize,
+) -> Result<Vec<u8>> {
+    let key = payload_key(md5, seed, path)?;
+    let mut data = input.into();
+    if flags & 4 != 0 {
+        let length = data.len().min(1024);
+        let decoded = rho5(&data[..length], &key)?;
+        data[..length].copy_from_slice(&decoded);
+    }
+    if flags & 2 != 0 {
+        data = rho5(&data, &key)?;
+    }
+    if flags & 1 != 0 {
+        data = inflate(&data, decompressed_size, "RHO5_ZLIB")?;
+    }
+    if data.len() != decompressed_size {
+        return Err(err("RHO5_DECODED_SIZE"));
+    }
+    if md5::compute(&data).0.as_slice() != md5 {
+        return Err(err("RHO5_MD5"));
+    }
+    Ok(data)
+}
+
+#[cfg(test)]
+#[test]
+fn rho5_payload_command_and_file_agree_on_bytes_and_first_error() {
+    let path = "test.bin";
+    let seed = seed("CN").unwrap();
+    let plain = b"Rho5 payload";
+    let compressed = deflate(plain, 6).unwrap();
+    let digest = md5::compute(plain).0;
+    let size = plain.len();
+    let len = compressed.len();
+
+    let temp = std::env::temp_dir().join(format!("openkart-rho5-{}", std::process::id()));
+    let mut file = std::fs::File::create_new(&temp).unwrap();
+    file.write_all(&[0; 1024]).unwrap();
+    file.write_all(&compressed).unwrap();
+    std::fs::remove_file(temp).unwrap();
+
+    for (compressed_size, decoded_size, md5, expected) in [
+        (len, size, digest, Ok(plain.to_vec())),
+        (len, size + 1, [0; 16], Err(err("RHO5_DECODED_SIZE"))),
+        (len, size, [0; 16], Err(err("RHO5_MD5"))),
+        // Both paths receive a short zlib stream within a readable file range.
+        (len - 1, size + 1, [0; 16], Err(err("RHO5_ZLIB"))),
+    ] {
+        let mut owner = Owner::default();
+        let command = json!({
+            "op": "rho5Payload", "path": path, "seed": seed, "md5": md5,
+            "pipelineFlags": 1, "decompressedSize": decoded_size,
+        });
+        let result =
+            round_trip(&mut owner, &command, &compressed[..compressed_size]).map(|value| {
+                assert_eq!(value, Value::Null);
+                owner.output
+            });
+        assert_eq!(result, expected);
+
+        let entry = Rho5File {
+            path: path.into(),
+            record_checksum: 0,
+            pipeline_flags: 1,
+            offset_blocks: 0,
+            decompressed_size: decoded_size as u32,
+            compressed_size: compressed_size as u32,
+            md5,
+            payload_start: 1024,
+        };
+        let mut archive = Rho5Archive {
+            parts: vec![Rho5Part {
+                name: "test.rho5".into(),
+                file: file.try_clone().unwrap(),
+                seed,
+                entries: vec![entry],
+            }],
+            index: HashMap::from([(path.into(), (0, 0))]),
+        };
+        assert_eq!(archive.read(path), expected);
     }
 }
 
