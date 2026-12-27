@@ -1121,36 +1121,121 @@ pub(crate) enum SourceInput {
     Compiled(Box<CompiledSource>),
 }
 
-pub(crate) fn compile(
-    world: &World,
-    mut row: Value,
+fn compile_panel(node: &Node, m: &mut Map<String, Value>) -> Result<Option<Arc<PanelScale>>> {
+    let Some(animation) = m.get("panelAnimation").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    if !matches!(node.kind.as_str(), "TonPanel" | "TonCharPanel")
+        || node.a("panelAnimPack").is_none()
+    {
+        return Err("Unexpected UI panel scale animation".into());
+    }
+    let panel = Arc::new(PanelScale::from_pack(animation)?);
+    m.remove("panelPhase");
+    Ok(Some(panel))
+}
+
+fn compile_combo_frames(
+    node: &Node,
     resources: &SourceResources,
     defaults: &LayoutDefaults,
-) -> Result<SourceInput> {
-    if !yes(&row["meta"]["sourceBindings"]) {
-        return Ok(SourceInput::RawJson(row));
-    }
-    let parsed = Node::parse(&row)?;
-    let attrs = Node::authored_attrs(&row);
-    let a = &parsed.attrs;
-    let kind = parsed.kind.as_str();
-    let get = |key: &str| a.get(key).map(String::as_str);
-    let Value::Object(mut metadata) = std::mem::take(&mut row["meta"]) else {
-        return Err("Invalid UI source bindings".into());
-    };
-    let m = &mut metadata;
-    let panel =
-        if let Some(panel_animation) = m.get("panelAnimation").filter(|value| !value.is_null()) {
-            if !matches!(kind, "TonPanel" | "TonCharPanel") || get("panelAnimPack").is_none() {
-                return Err("Unexpected UI panel scale animation".into());
-            }
-            let panel = Arc::new(PanelScale::from_pack(panel_animation)?);
-            m.remove("panelPhase");
-            Some(panel)
+    controls: &SourceControls,
+) -> Result<Vec<Option<FrameSource>>> {
+    let kind = node.kind.as_str();
+    let skin = &resources.skin;
+    let combo = if !controls.choice {
+        None
+    } else if kind == "ComboBox" {
+        if skin.combo_respects_show_flag && node.a("showDropDownButton") == Some("false") {
+            Some("NoFrame")
         } else {
-            None
+            Some(
+                node.a("dropDownButtonFrame")
+                    .or_else(|| {
+                        skin.widget_frames
+                            .get("comboDropDownButton")
+                            .map(String::as_str)
+                    })
+                    .unwrap_or("ComboInnerDropDownButton"),
+            )
+        }
+    } else if kind != "MacComboBox" {
+        Some(
+            node.a("dropDownButtonFrame")
+                .unwrap_or("DropDownBulletButtonScale"),
+        )
+    } else if node.a("useDropDownButton") == Some("true") {
+        Some(
+            node.a("dropDownButtonFrame")
+                .unwrap_or(&defaults.combo_box.frame),
+        )
+    } else {
+        None
+    };
+    let Some(name) = combo else {
+        return Ok(vec![]);
+    };
+    (0..4)
+        .map(|state| frame(resources, Some(name), state))
+        .collect()
+}
+
+fn compile_scroll_frames(
+    node: &Node,
+    resources: &SourceResources,
+) -> Result<Option<ScrollFrameBindings>> {
+    if node.kind != "ScrollBar" {
+        return Ok(None);
+    }
+    let skin = &resources.skin;
+    let vertical = node.a("scrollType") == Some("vertical");
+    let prefix = if vertical {
+        "DefaultVertical"
+    } else {
+        "DefaultHorizon"
+    };
+    let scroll_frame = |attr, vertical_key, horizontal_key, suffix| {
+        let skin_key = if vertical {
+            vertical_key
+        } else {
+            horizontal_key
         };
-    let name = active_frame(&parsed, resources);
+        let fallback = skin
+            .widget_frames
+            .get(skin_key)
+            .cloned()
+            .unwrap_or_else(|| format!("{prefix}{suffix}"));
+        frame(resources, Some(node.a(attr).unwrap_or(&fallback)), 0)
+    };
+    Ok(Some(ScrollFrameBindings {
+        previous: scroll_frame(
+            "upButton",
+            "scrollVerticalUp",
+            "scrollHorizontalUp",
+            "ScrollUpButton",
+        )?,
+        next: scroll_frame(
+            "downButton",
+            "scrollVerticalDown",
+            "scrollHorizontalDown",
+            "ScrollDownButton",
+        )?,
+        thumb: scroll_frame(
+            "scrollButton",
+            "scrollVerticalThumb",
+            "scrollHorizontalThumb",
+            "ScrollButton",
+        )?,
+    }))
+}
+
+fn compile_frames(
+    node: &Node,
+    resources: &SourceResources,
+    defaults: &LayoutDefaults,
+    m: &mut Map<String, Value>,
+) -> Result<(FrameBindings, SourceControls)> {
+    let name = active_frame(node, resources);
     let frames = (0..4)
         .map(|state| frame(resources, name, state))
         .collect::<Result<Vec<_>>>()?;
@@ -1160,20 +1245,20 @@ pub(crate) fn compile(
     };
     let caption = frame(
         resources,
-        if get("useCaptionLabel") == Some("true") {
+        if node.a("useCaptionLabel") == Some("true") {
             Some("CaptionBg")
         } else {
             None
         },
         0,
     )?;
-    let leg_name = if kind == "ToolTipWindow"
-        && get("regStyle").is_some()
+    let leg_name = if node.kind == "ToolTipWindow"
+        && node.a("regStyle").is_some()
         && frames[0]
             .as_ref()
             .is_some_and(|frame| !frame.texture.is_empty())
     {
-        let style = get("regStyle").unwrap();
+        let style = node.a("regStyle").unwrap();
         let mut chars = style.chars();
         Some(format!(
             "{}Leg{}{}",
@@ -1185,81 +1270,71 @@ pub(crate) fn compile(
         None
     };
     let leg = frame(resources, leg_name.as_deref(), 0)?;
-    let skin = &resources.skin;
     let controls = SourceControls::from_wire(m);
-    let combo = if !controls.choice {
-        None
-    } else if kind == "ComboBox" {
-        if skin.combo_respects_show_flag && get("showDropDownButton") == Some("false") {
-            Some("NoFrame")
-        } else {
-            Some(
-                get("dropDownButtonFrame")
-                    .or_else(|| {
-                        skin.widget_frames
-                            .get("comboDropDownButton")
-                            .map(String::as_str)
-                    })
-                    .unwrap_or("ComboInnerDropDownButton"),
-            )
+    let combo_frames = compile_combo_frames(node, resources, defaults, &controls)?;
+    let scroll_frames = compile_scroll_frames(node, resources)?;
+    let bindings = FrameBindings {
+        frame: frames[0].clone(),
+        frames,
+        backing,
+        caption_bg: caption,
+        leg,
+        combo_frames,
+        scroll_frames,
+    };
+    Ok((bindings, controls))
+}
+
+fn collect_state_tokens<'a>(
+    node: &'a Node,
+    tokens: &mut BTreeSet<String>,
+    board_states: Option<&str>,
+) -> Option<&'a str> {
+    let kind = node.kind.as_str();
+    for state in 0..5 {
+        if let Some(token) = icon(&node.attrs, state) {
+            tokens.insert(token);
         }
-    } else if kind != "MacComboBox" {
-        Some(get("dropDownButtonFrame").unwrap_or("DropDownBulletButtonScale"))
-    } else if get("useDropDownButton") == Some("true") {
-        Some(get("dropDownButtonFrame").unwrap_or(&defaults.combo_box.frame))
-    } else {
-        None
-    };
-    let combo_frames = if combo.is_some() {
-        (0..4)
-            .map(|state| frame(resources, combo, state))
-            .collect::<Result<Vec<_>>>()?
-    } else {
-        vec![]
-    };
-    let scroll_frames = if kind == "ScrollBar" {
-        let vertical = get("scrollType") == Some("vertical");
-        let prefix = if vertical {
-            "DefaultVertical"
-        } else {
-            "DefaultHorizon"
-        };
-        let scroll_frame = |attr, vertical_key, horizontal_key, suffix| {
-            let skin_key = if vertical {
-                vertical_key
-            } else {
-                horizontal_key
-            };
-            let fallback = skin
-                .widget_frames
-                .get(skin_key)
-                .cloned()
-                .unwrap_or_else(|| format!("{prefix}{suffix}"));
-            frame(resources, Some(get(attr).unwrap_or(&fallback)), 0)
-        };
-        Some(ScrollFrameBindings {
-            previous: scroll_frame(
-                "upButton",
-                "scrollVerticalUp",
-                "scrollHorizontalUp",
-                "ScrollUpButton",
-            )?,
-            next: scroll_frame(
-                "downButton",
-                "scrollVerticalDown",
-                "scrollHorizontalDown",
-                "ScrollDownButton",
-            )?,
-            thumb: scroll_frame(
-                "scrollButton",
-                "scrollVerticalThumb",
-                "scrollHorizontalThumb",
-                "ScrollButton",
-            )?,
-        })
-    } else {
-        None
-    };
+    }
+    let button_images = node.a("autoLoadImage").or(node.a("autoLoadNoDisable"));
+    for auto in [button_images, board_states].into_iter().flatten() {
+        let last_state = if kind == "BlinkButton" { 5 } else { 4 };
+        for state in 1..=last_state {
+            tokens.insert(image_state(auto, state));
+        }
+    }
+    if kind == "ImageButton" {
+        if let Some(dir) = node.a("arrowDir").filter(|dir| !dir.is_empty()) {
+            tokens.insert(format!("common_icon_{dir}"));
+        }
+    }
+    if let Some(stem) = node.a("autoMultiTexture").filter(|_| kind == "RiderCard") {
+        for state in 1..=5 {
+            tokens.insert(image_state(stem, state));
+        }
+    }
+    if let Some(stem) = node.dialect.image_check.as_deref() {
+        for state in 3..=5 {
+            tokens.insert(image_state(stem, state));
+        }
+    }
+    button_images
+}
+
+struct WidgetImageLayout {
+    adapt_board: Option<bool>,
+    dimensions: Option<[f64; 2]>,
+    is_character: bool,
+    override_image: Option<LayoutImageOverride>,
+}
+
+fn compile_images(
+    node: &Node,
+    resources: &SourceResources,
+    frames: &FrameBindings,
+    m: &mut Map<String, Value>,
+) -> Result<(ImageBindings, WidgetImageLayout)> {
+    let kind = node.kind.as_str();
     let mut tokens = BTreeSet::new();
     for key in [
         "texture",
@@ -1267,19 +1342,19 @@ pub(crate) fn compile(
         "focusedTexture",
         "activeButtonImage",
     ] {
-        if let Some(value) = get(key) {
+        if let Some(value) = node.a(key) {
             tokens.insert(value.to_owned());
         }
     }
     let board_image = (kind == "ImageBoard")
-        .then(|| get("image").filter(|image| !image.is_empty()))
+        .then(|| node.a("image").filter(|image| !image.is_empty()))
         .flatten();
     let board_states = (kind == "ImageBoardButton")
-        .then(|| get("autoLoadImageBoard").filter(|name| !name.is_empty()))
+        .then(|| node.a("autoLoadImageBoard").filter(|name| !name.is_empty()))
         .flatten();
     let adapt_board = if matches!(kind, "ImageBoard" | "ImageBoardButton") {
         if (board_image.is_some() || board_states.is_some())
-            && !matches!(get("textureOp"), None | Some("modulate"))
+            && !matches!(node.a("textureOp"), None | Some("modulate"))
         {
             return Err("Unsupported ImageBoard texture operation".into());
         }
@@ -1287,14 +1362,15 @@ pub(crate) fn compile(
             tokens.insert(image.into());
         }
         m.remove("adaptBoard");
-        Some(boolean(a, "adaptWindowSize")?)
+        Some(boolean(&node.attrs, "adaptWindowSize")?)
     } else {
         None
     };
     for frame in frames
+        .frames
         .iter()
-        .chain([&backing, &caption, &leg])
-        .chain(combo_frames.iter())
+        .chain([&frames.backing, &frames.caption_bg, &frames.leg])
+        .chain(frames.combo_frames.iter())
         .flatten()
     {
         tokens.insert(frame.texture.clone());
@@ -1304,33 +1380,7 @@ pub(crate) fn compile(
         slot_tokens,
     } = ImageSources::take(m);
     tokens.extend(slot_tokens);
-    for state in 0..5 {
-        if let Some(token) = icon(a, state) {
-            tokens.insert(token);
-        }
-    }
-    let button_images = get("autoLoadImage").or(get("autoLoadNoDisable"));
-    for auto in [button_images, board_states].into_iter().flatten() {
-        let last_state = if kind == "BlinkButton" { 5 } else { 4 };
-        for state in 1..=last_state {
-            tokens.insert(image_state(auto, state));
-        }
-    }
-    if kind == "ImageButton" {
-        if let Some(dir) = get("arrowDir").filter(|dir| !dir.is_empty()) {
-            tokens.insert(format!("common_icon_{dir}"));
-        }
-    }
-    if let Some(stem) = get("autoMultiTexture").filter(|_| kind == "RiderCard") {
-        for state in 1..=5 {
-            tokens.insert(image_state(stem, state));
-        }
-    }
-    if let Some(stem) = parsed.dialect.image_check.as_deref() {
-        for state in 3..=5 {
-            tokens.insert(image_state(stem, state));
-        }
-    }
+    let button_images = collect_state_tokens(node, &mut tokens, board_states);
     tokens.extend(aliases.keys().cloned());
     let mut images = BTreeMap::new();
     let mut sizes = BTreeMap::new();
@@ -1351,18 +1401,18 @@ pub(crate) fn compile(
         .map(|stem| image_state(stem, 1));
     // Some native callers keep the ImageButton::read extent. Custom widgets
     // such as TrackThumb set their own extent after loading the same states.
-    let button_image_size = if kind == "ImageButton" && get("nativeImageButtonSize") == Some("true")
-    {
-        normal
-            .as_deref()
-            .and_then(|token| sizes.get(token))
-            .cloned()
-    } else {
-        None
-    };
+    let button_image_size =
+        if kind == "ImageButton" && node.a("nativeImageButtonSize") == Some("true") {
+            normal
+                .as_deref()
+                .and_then(|token| sizes.get(token))
+                .cloned()
+        } else {
+            None
+        };
     let texture = board_image
-        .or_else(|| get("texture"))
-        .or_else(|| normal.as_deref().filter(|_| get("leftTopTex").is_some()))
+        .or_else(|| node.a("texture"))
+        .or_else(|| normal.as_deref().filter(|_| node.a("leftTopTex").is_some()))
         .and_then(|token| sizes.get(token))
         .cloned();
     let is_character = crate::tree_animation::character_panel(kind);
@@ -1371,22 +1421,47 @@ pub(crate) fn compile(
         .as_ref()
         .map(|image| image.size)
         .or_else(|| texture.as_ref().map(ImageSize::layout));
-    let fonts = compile_text_fonts(
-        world,
-        kind,
-        a,
-        parsed.dialect.themed_text_button,
-        resources,
-        m,
-    )?;
-    let overridden = override_image.is_some();
+    let bindings = ImageBindings {
+        images,
+        image_sizes: sizes,
+        image: override_image.is_none().then_some(texture),
+        button_image_size,
+    };
+    let layout = WidgetImageLayout {
+        adapt_board,
+        dimensions,
+        is_character,
+        override_image,
+    };
+    Ok((bindings, layout))
+}
+
+fn compile_widgets(
+    node: &Node,
+    controls: &SourceControls,
+    images: &ImageBindings,
+    layout: WidgetImageLayout,
+    m: &mut Map<String, Value>,
+) -> Result<CompiledWidgets> {
+    let kind = node.kind.as_str();
+    let a = &node.attrs;
+    let WidgetImageLayout {
+        adapt_board,
+        dimensions,
+        is_character,
+        override_image,
+    } = layout;
     let character = dimensions
         .filter(|_| is_character)
         .map(|dimensions| {
             let texture_fields = override_image
                 .and_then(|image| image.character_texture)
                 .unwrap_or_else(|| {
-                    let image = texture.as_ref().expect("generated image dimensions");
+                    let image = images
+                        .image
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .expect("generated image dimensions");
                     std::array::from_fn(|axis| SourceField::read(&image.0[axis]))
                 });
             widget_layout::character(a, dimensions, texture_fields)
@@ -1419,44 +1494,56 @@ pub(crate) fn compile(
     ]
     .contains(&kind);
     m.remove("button");
-    let enabled = get("enable") != Some("false");
-    let hit = controls.hit_mask(kind, button, enabled, get("scrollType"));
+    let enabled = node.a("enable") != Some("false");
+    let hit = controls.hit_mask(kind, button, enabled, node.a("scrollType"));
     m.remove("hit");
-    let widgets = CompiledWidgets {
+    Ok(CompiledWidgets {
         character: Some(character),
         graduation: Some(graduation),
         adapt_board,
         button: Some(button),
         hit: Some(hit),
+    })
+}
+
+pub(crate) fn compile(
+    world: &World,
+    mut row: Value,
+    resources: &SourceResources,
+    defaults: &LayoutDefaults,
+) -> Result<SourceInput> {
+    if !yes(&row["meta"]["sourceBindings"]) {
+        return Ok(SourceInput::RawJson(row));
+    }
+    let parsed = Node::parse(&row)?;
+    let attrs = Node::authored_attrs(&row);
+    let Value::Object(mut metadata) = std::mem::take(&mut row["meta"]) else {
+        return Err("Invalid UI source bindings".into());
     };
+    let panel = compile_panel(&parsed, &mut metadata)?;
+    let (frames, controls) = compile_frames(&parsed, resources, defaults, &mut metadata)?;
+    let (images, layout) = compile_images(&parsed, resources, &frames, &mut metadata)?;
+    let fonts = compile_text_fonts(
+        world,
+        &parsed.kind,
+        &parsed.attrs,
+        parsed.dialect.themed_text_button,
+        resources,
+        &mut metadata,
+    )?;
+    let widgets = compile_widgets(&parsed, &controls, &images, layout, &mut metadata)?;
     for key in [
         "sourceBindings",
         "sourceHidden",
         "controlOwner",
         "pageActions",
     ] {
-        m.remove(key);
+        metadata.remove(key);
     }
-    let presentation = PresentationBindings {
-        frames: FrameBindings {
-            frame: frames[0].clone(),
-            frames,
-            backing,
-            caption_bg: caption,
-            leg,
-            combo_frames,
-            scroll_frames,
-        },
-        images: ImageBindings {
-            images,
-            image_sizes: sizes,
-            image: (!overridden).then_some(texture),
-            button_image_size,
-        },
-    };
+    let presentation = PresentationBindings { frames, images };
     for field in PresentationField::ALL {
         if field.produced(&presentation) {
-            m.remove(field.key());
+            metadata.remove(field.key());
         }
     }
     Ok(SourceInput::Compiled(Box::new(CompiledSource {
