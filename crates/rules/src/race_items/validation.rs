@@ -87,6 +87,103 @@ impl Definition {
 mod tests {
     use super::*;
 
+    fn definition(phases: &[&'static str], small_ms: Option<u32>) -> Definition {
+        Definition {
+            use_ms: 1000,
+            affect_ms: if phases.contains(&"hit") { 500 } else { 0 },
+            small_ms,
+            duration: std::iter::once(("use", 1000))
+                .chain(phases.iter().map(|&phase| (phase, 500)))
+                .collect(),
+            radius: 2.,
+            blast: 5.,
+            ..Default::default()
+        }
+    }
+
+    fn assert_required_phases(item: Item, phases: &[&'static str], small_ms: Option<u32>) {
+        let complete = || definition(phases, small_ms);
+        assert_eq!(complete().validate(item), Ok(()), "{item:?} complete");
+
+        // Keep the scalar timings intact so only the duration table can explain the error.
+        for phase in std::iter::once("use").chain(phases.iter().copied()) {
+            let expected = format!("{}: missing or zero {phase} duration", item.name());
+            let mut missing = complete();
+            assert!(missing.duration.remove(phase).is_some());
+            assert_eq!(missing.life(phase), 0);
+            assert_eq!(
+                missing.validate(item),
+                Err(expected.clone()),
+                "{item:?} missing {phase}"
+            );
+
+            let mut zero = complete();
+            assert!(zero.duration.insert(phase, 0).is_some());
+            assert_eq!(zero.life(phase), 0);
+            assert_eq!(zero.validate(item), Err(expected), "{item:?} zero {phase}");
+        }
+    }
+
+    #[test]
+    fn ufo_variants_require_their_own_phases() {
+        assert_required_phases(
+            Item::AreaUfo,
+            &["hit", "bonus", "post", "area", "guard"],
+            None,
+        );
+        assert_required_phases(Item::Ufo, &["hit", "headband", "bonus"], None);
+    }
+
+    #[test]
+    fn both_lockdown_rockets_require_every_field_phase() {
+        for item in [Item::LockdownRocket, Item::BlockRocket] {
+            assert_required_phases(
+                item,
+                &[
+                    "hit",
+                    "set",
+                    "countdown",
+                    "sub",
+                    "empIgnore",
+                    "rocketSpecial",
+                    "empSpecial",
+                    "small",
+                ],
+                None,
+            );
+        }
+    }
+
+    #[test]
+    fn thunderbolt_requires_pre_and_warn() {
+        assert_required_phases(Item::Thunderbolt, &["hit", "pre", "warn"], None);
+    }
+
+    #[test]
+    fn only_super_magnet_requires_shield() {
+        assert_required_phases(Item::SuperMagnet, &["shield"], None);
+        definition(&[], None).validate(Item::Magnet).unwrap();
+    }
+
+    #[test]
+    fn balloon_rockets_or_present_small_ms_require_small() {
+        assert_required_phases(Item::Rocket, &["hit", "small"], None);
+        definition(&["hit"], None).validate(Item::WaterFly).unwrap();
+        for small_ms in [Some(0), Some(500)] {
+            assert_required_phases(Item::WaterFly, &["hit", "small"], small_ms);
+        }
+    }
+
+    #[test]
+    fn ordinary_shield_needs_only_use_without_hit_or_special_phases() {
+        let shield = definition(&[], None);
+        for phase in ["hit", "small", "shield", "guard", "post", "countdown"] {
+            assert!(!shield.duration.contains_key(phase));
+            assert_eq!(shield.life(phase), 0);
+        }
+        shield.validate(Item::Shield).unwrap();
+    }
+
     #[test]
     fn flight_and_required_stages_are_checked_at_load() {
         let mut d = Definition {
