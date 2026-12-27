@@ -1164,45 +1164,43 @@ fn compare_and_replace(
     replace_ghost_if_faster(identity, root, bytes, replace)
 }
 
-fn replace_ghost_if_faster(
-    identity: &CompetitionIdentity,
-    root: &Path,
-    bytes: &[u8],
-    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> Result<bool, String> {
-    let path = &identity.path_in(root)?;
-    let candidate = GhostPlayback::from_ksv_bytes(bytes)
-        .map_err(|err| format!("{}: invalid candidate: {err}", path.display()))?;
-    identity.admit(path, &candidate, true)?;
+// Capture the sync boundary before creating directories. The caller decides
+// whether an unchanged best still requires a directory sync.
+fn prepare_best_parent<'a>(
+    _root: &'a Path,
+    path: &'a Path,
+    kind: &str,
+) -> Result<impl FnOnce() -> Result<(), String> + 'a, String> {
     let parent = path
         .parent()
-        .ok_or_else(|| format!("{}: missing ghost directory", path.display()))?;
-    let with_path = |err: io::Error| format!("{}: {err}", path.display());
+        .ok_or_else(|| format!("{}: missing {kind} directory", path.display()))?;
+    let with_path = move |err: io::Error| format!("{}: {err}", path.display());
     #[cfg(unix)]
-    let directory_boundary = directory_sync_boundary(root).map_err(with_path)?;
+    let boundary = directory_sync_boundary(_root).map_err(with_path)?;
     fs::create_dir_all(parent).map_err(with_path)?;
-    let sync_directories = || {
+    Ok(move || {
         #[cfg(unix)]
-        sync_directory_chain(parent, directory_boundary, |dir| {
-            fs::File::open(dir)?.sync_all()
-        })
-        .map_err(with_path)?;
-        Ok::<(), String>(())
-    };
-    let incumbent = identity.load_at(path)?;
-    if incumbent.is_some_and(|best| best.best_time_ms() <= candidate.best_time_ms()) {
-        sync_directories()?;
-        return Ok(false);
-    }
+        sync_directory_chain(parent, boundary, |dir| fs::File::open(dir)?.sync_all())
+            .map_err(with_path)?;
+        Ok(())
+    })
+}
 
+fn durable_replace(
+    path: &Path,
+    prefix: &str,
+    bytes: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
+    let with_path = |err: io::Error| format!("{}: {err}", path.display());
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let (temporary, mut file) = loop {
         let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let temporary = parent.join(format!(
-            ".best.{}.{nonce}.{sequence}.tmp",
+        let temporary = path.with_file_name(format!(
+            "{prefix}.{}.{nonce}.{sequence}.tmp",
             std::process::id()
         ));
         match fs::OpenOptions::new()
@@ -1221,6 +1219,26 @@ fn replace_ghost_if_faster(
         let _ = fs::remove_file(&temporary);
         return Err(with_path(err));
     }
+    Ok(())
+}
+
+fn replace_ghost_if_faster(
+    identity: &CompetitionIdentity,
+    root: &Path,
+    bytes: &[u8],
+    replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<bool, String> {
+    let path = &identity.path_in(root)?;
+    let candidate = GhostPlayback::from_ksv_bytes(bytes)
+        .map_err(|err| format!("{}: invalid candidate: {err}", path.display()))?;
+    identity.admit(path, &candidate, true)?;
+    let sync_directories = prepare_best_parent(root, path, "ghost")?;
+    let incumbent = identity.load_at(path)?;
+    if incumbent.is_some_and(|best| best.best_time_ms() <= candidate.best_time_ms()) {
+        sync_directories()?;
+        return Ok(false);
+    }
+    durable_replace(path, ".best", bytes, replace)?;
     sync_directories()?;
     Ok(true)
 }
@@ -1231,52 +1249,16 @@ fn compare_record_and_replace(
     record: &StoredRecord,
 ) -> Result<bool, String> {
     validate_record(record)?;
-    let ghost_path = identity.path_in(root)?;
-    let path = ghost_path.with_extension("json");
-    let parent = path
-        .parent()
-        .ok_or_else(|| format!("{}: missing record directory", path.display()))?;
-    let with_path = |err: io::Error| format!("{}: {err}", path.display());
-    #[cfg(unix)]
-    let directory_boundary = directory_sync_boundary(root).map_err(with_path)?;
-    fs::create_dir_all(parent).map_err(with_path)?;
+    let path = identity.path_in(root)?.with_extension("json");
+    let sync_directories = prepare_best_parent(root, &path, "record")?;
     let incumbent = identity.load_json_at(&path).map_err(|err| err.message)?;
     if incumbent.is_some_and(|best| best.best_time_ms <= record.best_time_ms) {
         return Ok(false);
     }
     let mut bytes = serde_json::to_vec_pretty(record).map_err(|err| err.to_string())?;
     bytes.push(b'\n');
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let (temporary, mut file) = loop {
-        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-        let temporary = parent.join(format!(
-            ".best-record.{}.{nonce}.{sequence}.tmp",
-            std::process::id()
-        ));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => break (temporary, file),
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(with_path(err)),
-        }
-    };
-    let prepared = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(err) = prepared.and_then(|()| fs::rename(&temporary, &path)) {
-        let _ = fs::remove_file(&temporary);
-        return Err(with_path(err));
-    }
-    #[cfg(unix)]
-    sync_directory_chain(parent, directory_boundary, |dir| {
-        fs::File::open(dir)?.sync_all()
-    })
-    .map_err(with_path)?;
+    durable_replace(&path, ".best-record", &bytes, |a, b| fs::rename(a, b))?;
+    sync_directories()?;
     Ok(true)
 }
 
@@ -2475,6 +2457,9 @@ mod tests {
         assert!(healed.ghost_saved);
         let tie = recorder.save_in(temp.path(), 1000, stamp_stream()).unwrap();
         assert!(tie.ghost_saved && !tie.new_record);
+        let slower = recorder.save_in(temp.path(), 1100, stamp_stream()).unwrap();
+        assert!(!slower.record_written && !slower.ghost_saved);
+        assert!(slower.ghost_error.is_none());
         let path = identity.path_in(temp.path()).unwrap();
         fs::remove_file(path.with_extension("json")).unwrap();
         assert_eq!(
@@ -2875,13 +2860,19 @@ mod tests {
         assert!(
             compare_and_replace(&identity, temp.path(), &old, |a, b| fs::rename(a, b)).unwrap()
         );
-        let failure = compare_and_replace(
-            &identity,
-            temp.path(),
-            &candidate(&identity, 1200),
-            |_, _| Err(io::Error::other("injected failure")),
-        )
+        let faster = candidate(&identity, 1200);
+        let mut temporary = None;
+        let failure = compare_and_replace(&identity, temp.path(), &faster, |src, dst| {
+            assert_eq!(dst, path);
+            assert_eq!(src.parent(), dst.parent());
+            let name = src.file_name().unwrap().to_string_lossy();
+            assert!(name.starts_with(".best.") && name.ends_with(".tmp"));
+            assert_eq!(fs::read(src).unwrap(), faster);
+            temporary = Some(src.to_owned());
+            Err(io::Error::other("injected failure"))
+        })
         .unwrap_err();
+        assert!(!temporary.unwrap().try_exists().unwrap());
         assert!(failure.contains("injected failure"));
         assert_eq!(fs::read(&path).unwrap(), old);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
