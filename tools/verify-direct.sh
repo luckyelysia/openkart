@@ -57,20 +57,52 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 
+# libtest succeeds on zero matches and combines filters with OR. Check each
+# against its own package's test names, excluding benchmarks and summaries.
+names="$OPENKART_GHOST_DIR/tests"
+list_tests() {
+    cargo test --locked --release "$@" --list | sed -En 's/^([^[:space:]]+): test$/\1/p' > "$names"
+    if [[ ! -s $names ]]; then
+        echo "No Direct acceptance tests found for $*" >&2
+        return 1
+    fi
+}
+
+require_filters() {
+    local package=$1 match=$2 filter
+    shift 2
+    for filter in "$@"; do
+        if ! grep "$match" -- "$filter" "$names"; then
+            echo "Missing Direct acceptance test for $package filter $filter" >&2
+            return 1
+        fi
+    done
+}
+
 python3 -B crates/direct/tests/test_examples.py
 cargo build --locked --release -p openkart-direct --bins
-cargo test --locked --release -p openkart-rl --test pack -- --ignored --test-threads=1
+pack=(-p openkart-rl --test pack -- --ignored)
+list_tests "${pack[@]}"
+cargo test --locked --release "${pack[@]}" --test-threads=1
+
+direct=(room::m6:: room::display:: room::record:: room::native:: room::soak::room_deadlines
+        m5_wal_restart room::tests::spectator_never_inherits_a_driver_input_stream
+        room::tests::m5_spectator_cannot_drive m5_room_isolation m5_100_races)
+host=(world_session:: host::session::inputs:: performance_build_completes)
 cargo test --locked --release -p openkart-direct -p openkart-race-host --lib --no-run
-cargo test --locked --release -p openkart-direct -p openkart-race-host --lib -- --list --ignored
+list_tests -p openkart-direct --lib -- --include-ignored
+require_filters openkart-direct -Fq "${direct[@]}"
+list_tests -p openkart-race-host --lib -- --include-ignored
+require_filters openkart-race-host -Fq "${host[@]}"
 cargo test --locked --release -p openkart-direct -p openkart-race-host --lib -- \
-  world_session:: host::session::inputs:: room::m6:: room::display:: room::record:: room::native:: room::soak::room_deadlines m5_wal_restart \
-  room::tests::spectator_never_inherits_a_driver_input_stream room::tests::m5_spectator_cannot_drive \
-  performance_build_completes m5_room_isolation m5_100_races --include-ignored --test-threads=1 --nocapture
+    "${direct[@]}" "${host[@]}" --include-ignored --test-threads=1 --nocapture
 # Only the desktop build resolves display media. Keep the room tests headless.
-cargo test --locked --release -p openkart-race-host --features desktop --lib -- \
-  --exact world_session::authority::m2_authority::display_resolves_course_markers_before_comparing_layout \
-  world_session::m2_checkpoint::direct_results_keep_each_drivers_fastest_completed_lap \
-  --ignored --test-threads=1 --nocapture
+desktop=(-p openkart-race-host --features desktop --lib -- --ignored --exact)
+exact=(world_session::authority::m2_authority::display_resolves_course_markers_before_comparing_layout
+       world_session::m2_checkpoint::direct_results_keep_each_drivers_fastest_completed_lap)
+list_tests "${desktop[@]}" "${exact[@]}"
+require_filters openkart-race-host -Fxq "${exact[@]}"
+cargo test --locked --release "${desktop[@]}" "${exact[@]}" --test-threads=1 --nocapture
 for rtt in 50 100 200; do
     for loss in 0 5; do
         python3 crates/direct/tests/desktop.py "$rtt" "$loss"
