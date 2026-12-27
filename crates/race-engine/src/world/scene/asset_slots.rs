@@ -355,13 +355,17 @@ pub fn shared_texture(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn borrow_immutable_texture(
-    world: &mut World, view: u32, source_view: u32, slot: u32,
+    world: &mut World,
+    view: u32,
+    source_view: u32,
+    slot: u32,
 ) -> Result<u32, RuntimeError> {
     let source = model(world, source_view)?;
     if source.session != model(world, view)?.session {
         return Err(error("Foreign actor texture session"));
     }
-    let texture = texture_owner_candidate(source, slot as usize).map_err(error)?
+    let texture = texture_owner_candidate(source, slot as usize)
+        .map_err(error)?
         .ok_or_else(|| error("Actor texture is not immutable"))?;
     edit(world, view, |model| {
         texture_with_candidate(model, &texture.layout, &texture.data, Some(texture.clone()))

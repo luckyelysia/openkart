@@ -242,7 +242,8 @@ pub(super) fn after_actors(
             }
             model.instance.sources[row.source].visible =
                 scenes.actor(model.instance.actors[row.actor])?.visible[row.node];
-            if let Some(start) = scenes.actor(model.instance.actors[row.actor])?
+            if let Some(start) = scenes
+                .actor(model.instance.actors[row.actor])?
                 .flying_pet_effect(row.node)
             {
                 model.instance.sources[row.source].visible &= start.is_some();

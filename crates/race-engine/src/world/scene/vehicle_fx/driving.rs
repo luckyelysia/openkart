@@ -129,7 +129,10 @@ impl Driving {
             draws.push(("exhaust", exhaust.mesh.draw));
         }
         if let Some(crash) = &self.crash {
-            draws.extend([("crashSpark", crash.spark.draw), ("crashCloud", crash.cloud.draw)]);
+            draws.extend([
+                ("crashSpark", crash.spark.draw),
+                ("crashCloud", crash.cloud.draw),
+            ]);
         }
     }
 
@@ -630,12 +633,19 @@ mod tests {
     #[test]
     fn landing_edge_keeps_the_impact_position_until_the_authored_lifetime_ends() {
         let config = Driving {
-            landing: Some(SceneBinding { source: 7, local: ident() }),
+            landing: Some(SceneBinding {
+                source: 7,
+                local: ident(),
+            }),
             ..Default::default()
         };
         let actor = crate::actor_model::actor_component_tests::actor();
         let camera = ViewCamera {
-            projection: ident(), view: ident(), world: ident(), frustum: [0.; 4], occlusion: 0.,
+            projection: ident(),
+            view: ident(),
+            world: ident(),
+            frustum: [0.; 4],
+            occlusion: 0.,
         };
         let mut state = State::default();
         let mut owners = crate::process_fx::FxOwners::default();
@@ -649,14 +659,36 @@ mod tests {
             let mut root = ident();
             root[12] = x;
             let physics = core::physics::DrivingFxInput {
-                body: [0.; 18], grounded: true, triangle: 0, crash: false, landing,
+                body: [0.; 18],
+                grounded: true,
+                triangle: 0,
+                crash: false,
+                landing,
             };
-            prepare(&config, &mut state, &actor, Frame {
-                tick, paused: false, active: true, visible: true, root,
-                input: [0.; 64], status: None, camera: &camera, physics: Some(&physics), draft: (false, false),
-            }, &mut owners).unwrap();
+            prepare(
+                &config,
+                &mut state,
+                &actor,
+                Frame {
+                    tick,
+                    paused: false,
+                    active: true,
+                    visible: true,
+                    root,
+                    input: [0.; 64],
+                    status: None,
+                    camera: &camera,
+                    physics: Some(&physics),
+                    draft: (false, false),
+                },
+                &mut owners,
+            )
+            .unwrap();
             let row = &state.scenes[0];
-            assert_eq!((row.source, row.visible, row.restart, row.parent[12]), (7, shown, restart, position));
+            assert_eq!(
+                (row.source, row.visible, row.restart, row.parent[12]),
+                (7, shown, restart, position)
+            );
         }
     }
 }

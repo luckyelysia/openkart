@@ -29,11 +29,19 @@ impl Events {
         }
     }
 }
-pub(crate) fn event_evidence(instance: &SceneInstance, submitted: impl Fn(usize) -> u32) -> Option<[usize; 3]> {
+pub(crate) fn event_evidence(
+    instance: &SceneInstance,
+    submitted: impl Fn(usize) -> u32,
+) -> Option<[usize; 3]> {
     let events = instance.events.as_ref()?;
-    let indices = instance.draws.iter().enumerate().filter_map(|(index, draw)| {
-        matches!(draw.source, DrawSource::Event { .. }).then(|| submitted(index) as usize)
-    }).sum();
+    let indices = instance
+        .draws
+        .iter()
+        .enumerate()
+        .filter_map(|(index, draw)| {
+            matches!(draw.source, DrawSource::Event { .. }).then(|| submitted(index) as usize)
+        })
+        .sum();
     Some([events.templates.len(), events.order.len(), indices])
 }
 

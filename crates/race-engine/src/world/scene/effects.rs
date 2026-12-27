@@ -40,8 +40,8 @@ impl Effects {
 
 pub(super) fn reset(world: &mut World, view: u32, time: u32) -> Result<(), RuntimeError> {
     let (ids, session, environment) = {
-        let model = crate::world_scene::get_model(world, view)
-            .ok_or_else(|| error("Stale effect view"))?;
+        let model =
+            crate::world_scene::get_model(world, view).ok_or_else(|| error("Stale effect view"))?;
         let Some(config) = model.instance.effects.as_ref() else {
             return Ok(());
         };
@@ -79,7 +79,9 @@ pub(crate) fn environment_evidence(
     submitted: impl Fn(usize) -> u32,
 ) -> [Option<u32>; 3] {
     instance.effects.as_ref().map_or([None; 3], |config| {
-        config.draws.map(|binding| binding.map(|(_, draw)| submitted(draw)))
+        config
+            .draws
+            .map(|binding| binding.map(|(_, draw)| submitted(draw)))
     })
 }
 
@@ -97,9 +99,15 @@ pub(crate) fn environment_factors(
     }))
 }
 
-pub(super) fn local_charger_sources(instance: &super::SceneInstance) -> impl Iterator<Item = usize> + '_ {
-    instance.effects.iter().flat_map(|config| &config.chargers)
-        .filter(|row| row.actor == 0 && row.pose == 0).map(|row| row.source)
+pub(super) fn local_charger_sources(
+    instance: &super::SceneInstance,
+) -> impl Iterator<Item = usize> + '_ {
+    instance
+        .effects
+        .iter()
+        .flat_map(|config| &config.chargers)
+        .filter(|row| row.actor == 0 && row.pose == 0)
+        .map(|row| row.source)
 }
 
 pub fn effects(
@@ -120,12 +128,18 @@ pub(crate) fn race_environment(
     observed_route: Option<u32>,
     seed: u32,
 ) -> Result<(), RuntimeError> {
-    configure_effects(world, view, ids, bindings, Some(EnvironmentState {
-        rain_on_start,
-        observed_route,
-        seed,
-        ..Default::default()
-    }))
+    configure_effects(
+        world,
+        view,
+        ids,
+        bindings,
+        Some(EnvironmentState {
+            rain_on_start,
+            observed_route,
+            seed,
+            ..Default::default()
+        }),
+    )
 }
 
 pub(crate) fn observed_environment_subject(
@@ -134,15 +148,23 @@ pub(crate) fn observed_environment_subject(
     subject: u32,
     route: u32,
 ) -> Result<(), RuntimeError> {
-    let model = crate::world_scene::get_model(world, view).ok_or_else(|| error("Stale observed environment view"))?;
+    let model = crate::world_scene::get_model(world, view)
+        .ok_or_else(|| error("Stale observed environment view"))?;
     if subject == 0 {
         return Err(error("Observed environment subject missing"));
     }
     crate::replay_runtime::validate_environment_route(world, model.session, route)?;
     let model = crate::world_scene::get_native_model_mut(world, view).unwrap();
-    let config = model.instance.effects.as_mut().filter(|config| config.replay)
+    let config = model
+        .instance
+        .effects
+        .as_mut()
+        .filter(|config| config.replay)
         .ok_or_else(|| error("Observed environment not configured"))?;
-    let environment = config.environment.as_mut().filter(|state| state.observed_route.is_some())
+    let environment = config
+        .environment
+        .as_mut()
+        .filter(|state| state.observed_route.is_some())
         .ok_or_else(|| error("Observed environment route not configured"))?;
     if config.subject != subject || environment.observed_route != Some(route) {
         environment.observed_route = Some(route);
@@ -152,9 +174,19 @@ pub(crate) fn observed_environment_subject(
     Ok(())
 }
 
-pub(crate) fn validate_race_environment_view(world: &World, view: u32) -> Result<u32, RuntimeError> {
-    let model = crate::world_scene::get_model(world, view).ok_or_else(|| error("Stale race environment view"))?;
-    if model.view.sealed || model.instance.effects.as_ref().is_some_and(|old| old.ids != [0; 8]) {
+pub(crate) fn validate_race_environment_view(
+    world: &World,
+    view: u32,
+) -> Result<u32, RuntimeError> {
+    let model = crate::world_scene::get_model(world, view)
+        .ok_or_else(|| error("Stale race environment view"))?;
+    if model.view.sealed
+        || model
+            .instance
+            .effects
+            .as_ref()
+            .is_some_and(|old| old.ids != [0; 8])
+    {
         return Err(error("Race environment already configured or view sealed"));
     }
     crate::simulation::validate(world, model.session)?;
@@ -243,7 +275,10 @@ fn configure_effects(
     if let Some(old) = &model.instance.effects {
         if environment.is_none()
             && (old.chargers.len() != chargers.len()
-                || old.chargers.iter().zip(&chargers)
+                || old
+                    .chargers
+                    .iter()
+                    .zip(&chargers)
                     .any(|(a, b)| a.actor != b.actor || a.source != b.source || a.pose != b.pose))
         {
             return Err(error("Charger topology changed"));
@@ -295,7 +330,12 @@ fn configure_effects(
     });
     Ok(())
 }
-fn wave_axis_gate(ordinary_solo: bool, profile: f64, shared_environment: bool, legacy: bool) -> bool {
+fn wave_axis_gate(
+    ordinary_solo: bool,
+    profile: f64,
+    shared_environment: bool,
+    legacy: bool,
+) -> bool {
     use openkart_simulation::driving_camera::DrivingLens;
     legacy
         || ordinary_solo && DrivingLens::from_code(profile).is_some()
@@ -309,7 +349,10 @@ fn ordinary_wave_axes_use_every_admitted_camera_profile() {
         assert!(wave_axis_gate(true, profile, false, false));
         assert!(!wave_axis_gate(false, profile, false, false));
         assert!(wave_axis_gate(false, profile, false, true));
-        assert_eq!(wave_axis_gate(false, profile, true, false), matches!(profile, 0. | 3.));
+        assert_eq!(
+            wave_axis_gate(false, profile, true, false),
+            matches!(profile, 0. | 3.)
+        );
     }
     assert!(!wave_axis_gate(true, -1., true, false));
 }
@@ -349,9 +392,23 @@ pub(crate) fn effects_camera(
     );
     if let Some(state) = &config.environment {
         if state.camera_surface != surface {
-            process_fx::camera_surface_transition(world, config.ids[2], config.ids[3], &state.camera_surface, surface)?;
-            crate::world_scene::get_native_model_mut(world, view).unwrap().instance.effects
-                .as_mut().unwrap().environment.as_mut().unwrap().camera_surface = surface.to_owned();
+            process_fx::camera_surface_transition(
+                world,
+                config.ids[2],
+                config.ids[3],
+                &state.camera_surface,
+                surface,
+            )?;
+            crate::world_scene::get_native_model_mut(world, view)
+                .unwrap()
+                .instance
+                .effects
+                .as_mut()
+                .unwrap()
+                .environment
+                .as_mut()
+                .unwrap()
+                .camera_surface = surface.to_owned();
         }
     }
     let shake = if config.ids[2] != 0 {
@@ -376,8 +433,16 @@ pub(crate) fn effects_camera(
     };
     if config.environment.is_some() {
         let model = crate::world_scene::get_native_model_mut(world, view).unwrap();
-        let environment = model.instance.effects.as_mut().unwrap().environment.as_mut().unwrap();
-        environment.camera_offset = std::array::from_fn(|axis| position[axis] - body.position[axis]);
+        let environment = model
+            .instance
+            .effects
+            .as_mut()
+            .unwrap()
+            .environment
+            .as_mut()
+            .unwrap();
+        environment.camera_offset =
+            std::array::from_fn(|axis| position[axis] - body.position[axis]);
     }
     Ok(position)
 }
@@ -513,7 +578,10 @@ impl EffectInputPreparation<'_, '_> {
                 charger.next_duration = duration.unwrap_or(charger.duration);
             }
         }
-        let observed_route = config.environment.as_ref().and_then(|state| state.observed_route);
+        let observed_route = config
+            .environment
+            .as_ref()
+            .and_then(|state| state.observed_route);
         let observed_reset = observed_route.is_some() && config.last.is_none_or(|last| time < last);
         let repeated = config.replay && config.last == Some(time);
         let advance = if config.replay {
@@ -524,14 +592,21 @@ impl EffectInputPreparation<'_, '_> {
         if let Some(environment) = config.environment.as_mut() {
             if advance {
                 let presentation = if let Some(route) = observed_route {
-                    let presentation = self.replay_routes.environment(identity.session, route, time)
+                    let presentation = self
+                        .replay_routes
+                        .environment(identity.session, route, time)
                         .ok_or_else(|| error("Observed weather route has no sampled state"))?;
                     if observed_reset {
-                        self.factors.reset_observed_environment(config.ids, environment.seed, environment.rain_on_start)?;
+                        self.factors.reset_observed_environment(
+                            config.ids,
+                            environment.seed,
+                            environment.rain_on_start,
+                        )?;
                     }
                     presentation
                 } else {
-                    self.drivers.route_presentation(identity.session)
+                    self.drivers
+                        .route_presentation(identity.session)
                         .ok_or_else(|| error("Native route presentation unavailable"))?
                 };
                 self.factors.route_environment(
@@ -544,7 +619,11 @@ impl EffectInputPreparation<'_, '_> {
             }
         }
         if config.ids[1] != 0
-            && if config.environment.is_some() { advance } else { !config.replay || !repeated }
+            && if config.environment.is_some() {
+                advance
+            } else {
+                !config.replay || !repeated
+            }
         {
             self.factors.light_update(config.ids[1])?;
         }
