@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -59,6 +60,18 @@ def check_navigation(pages):
         yield f"Unreachable from the documentation index: {page.relative_to(ROOT)}"
 
 
+def check_entries(label, expected, documented):
+    counts = Counter(documented)
+    for entry in sorted(counts):
+        if counts[entry] > 1:
+            yield f"Duplicate {label}: {entry} ({counts[entry]} occurrences)"
+    if expected is not None:
+        for entry in sorted(expected - counts.keys()):
+            yield f"Missing {label}: {entry}"
+        for entry in sorted(counts.keys() - expected):
+            yield f"Extra {label}: {entry}"
+
+
 def check_options(binary):
     for command, allowed in (
         (("run",), ROOM_FLAGS),
@@ -74,21 +87,21 @@ def check_options(binary):
                 yield f"Check {flag} visibility in {' '.join(command)} --help"
 
     reference = (ROOT / "docs/cli/commands.md").read_text(encoding="utf-8")
-    sections = reference.split("\n## ")[1:]
+    sections = re.split(r"^## ", reference, flags=re.MULTILINE)[1:]
     commands = json.loads(subprocess.check_output([binary, "schema"]))["commands"]
-    expected = {"openkart " + cmd["path"].replace(".", " ") for cmd in commands}
-    names = [section.splitlines()[0].strip("`") for section in sections]
-    if len(names) != len(expected) or set(names) != expected:
-        yield f"Check generated command headings: {expected ^ set(names)}"
-    for name, section in zip(names, sections):
-        if f"**Usage:** `{name} " not in section and f"**Usage:** `{name}`" not in section:
-            yield f"Incorrect usage for {name}"
-        path = ".".join(name.split()[1:])
-        schema = json.loads(subprocess.check_output([binary, "schema", "--command", path]))
-        flags = {flag["name"] for flag in schema["flags"] if flag["name"].startswith("--")}
-        documented = set(re.findall(r"^\* `(--[\w-]+)", section, re.MULTILINE))
-        if flags != documented:
-            yield f"Check generated options for {name}: {flags ^ documented}"
+    paths = {"openkart " + cmd["path"].replace(".", " "): cmd["path"] for cmd in commands}
+    names = [section.partition("\n")[0].strip("`") for section in sections]
+    yield from check_entries("command heading", paths.keys(), names)
+    for name, section in sorted(zip(names, sections)):
+        flags = None
+        if name in paths:
+            if f"**Usage:** `{name} " not in section and f"**Usage:** `{name}`" not in section:
+                yield f"Incorrect usage for {name}"
+            args = [binary, "schema", "--command", paths[name]]
+            schema = json.loads(subprocess.check_output(args))
+            flags = {flag["name"] for flag in schema["flags"] if flag["name"].startswith("--")}
+        documented = re.findall(r"^\* `(--[\w-]+)", section, re.MULTILINE)
+        yield from check_entries(f"option for {name}", flags, documented)
 
 
 def check_workspace():
@@ -123,7 +136,7 @@ def main(binary):
     pages = [ROOT / f"{name}{suffix}" for name in GUIDES for suffix in (".md", ".zh-CN.md")]
     docs = sorted((ROOT / "docs").rglob("*.md"))
     pages.extend(docs)
-    pages.extend((ROOT / "crates/cli/skills/openkart").rglob("*.md"))
+    pages.extend(sorted((ROOT / "crates/cli/skills/openkart").rglob("*.md")))
     errors = [error for page in pages for error in check_links(page)]
     errors.extend(check_navigation(docs))
     errors.extend(check_options(binary))
