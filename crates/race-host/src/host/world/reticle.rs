@@ -13,6 +13,9 @@ struct Target {
 #[derive(Clone, Copy, Default, PartialEq)]
 enum Profile {
     P872,
+    P1141Or1243,
+    P1616,
+    P2626,
     P3563,
     #[default]
     Other,
@@ -51,8 +54,14 @@ impl Reticle {
             Profile::P872
         } else if client.is_p3563() {
             Profile::P3563
+        } else if client.is_p2626() {
+            Profile::P2626
         } else {
-            Profile::Other
+            match client.legacy_time_attack().map(|pack| pack.era) {
+                Some(crate::Era::Classic | crate::Era::Peak) => Profile::P1141Or1243,
+                Some(crate::Era::Wide) => Profile::P1616,
+                _ => Profile::Other,
+            }
         };
         for (image, suffix) in self.images.iter_mut().zip(['a', 'b', 'c']) {
             let mut path = format!("item/common/crosshair{suffix}.png");
@@ -166,41 +175,84 @@ impl Reticle {
             })
         })
     }
+    // Fixed mission targets have no kart pose. Keep their previous draw
+    // clock and clipping rules when these packs switch to a mission.
+    fn draw_profile(&self) -> Profile {
+        match self.profile {
+            Profile::P1141Or1243 | Profile::P1616 | Profile::P2626 if !self.kart_aim => {
+                Profile::Other
+            }
+            profile => profile,
+        }
+    }
+
     fn angle(&self) -> f64 {
         let degrees = (self.now / 20) % 360;
         let half_turn = 3.141592025756836;
-        match self.profile {
-            Profile::P3563 => f64::from(degrees as f32 * half_turn as f32 / 180.),
-            Profile::P872 => f64::from((f64::from(degrees) * half_turn / 180.) as f32),
+        match self.draw_profile() {
+            Profile::P2626 | Profile::P3563 => f64::from(degrees as f32 * half_turn as f32 / 180.),
+            Profile::P872 | Profile::P1141Or1243 | Profile::P1616 => {
+                f64::from((f64::from(degrees) * half_turn / 180.) as f32)
+            }
             Profile::Other => f64::from(degrees) * half_turn / 180.,
         }
     }
     fn pulse(&self, base: f64) -> f64 {
         let elapsed = self.now % 200;
-        match self.profile {
-            Profile::P3563 => f64::from(base as f32 + elapsed as f32 * 64. / 200.),
-            Profile::P872 => f64::from((base + f64::from(elapsed) * 64. / 200.) as f32),
+        match self.draw_profile() {
+            Profile::P2626 | Profile::P3563 => f64::from(base as f32 + elapsed as f32 * 64. / 200.),
+            Profile::P872 | Profile::P1141Or1243 | Profile::P1616 => {
+                f64::from((base + f64::from(elapsed) * 64. / 200.) as f32)
+            }
             Profile::Other => base + f64::from(elapsed) * 64. / 200.,
         }
     }
+    fn center(
+        &self,
+        position: [f64; 3],
+        phase: i32,
+        (view, projection): &([f64; 16], [f64; 16]),
+        [width, height]: [f64; 2],
+    ) -> Option<[f64; 2]> {
+        let [x, y] = match self.draw_profile() {
+            Profile::P1141Or1243 | Profile::P1616 | Profile::P2626 => {
+                // HUD markers clip at the eye, independently of the near and
+                // far planes used for the 3D scene.
+                let transform = |m: &[f64; 16], [x, y, z, w]: [f64; 4]| -> [f64; 4] {
+                    std::array::from_fn(|i| m[i] * x + m[i + 4] * y + m[i + 8] * z + m[i + 12] * w)
+                };
+                let [x, y, z] = position;
+                let eye = transform(view, [x, y, z, 1.]);
+                let [x, y, _, w] = transform(projection, eye);
+                if !w.is_finite() || (w as f32) < 1e-5 {
+                    return None;
+                }
+                [x / w * width * 0.5, y / w * height * 0.5]
+            }
+            _ => {
+                let q = project_reticle(position, phase, view, projection, width, height);
+                if !q.visible {
+                    return None;
+                }
+                [q.position[0], q.position[1]]
+            }
+        };
+        (x.is_finite() && y.is_finite()).then_some([width * 0.5 + x, height * 0.5 - y])
+    }
+
     fn alert(
         &self,
         origin: [f64; 3],
-        (inverse, projection): ([f64; 16], [f64; 16]),
+        camera: ([f64; 16], [f64; 16]),
         size: [u32; 2],
     ) -> Option<Sprite> {
         let screen = size.map(f64::from);
-        let [w, h] = screen;
-        let q = project_reticle(origin, 2, &inverse, &projection, w, h);
-        if !q.visible || !q.position.iter().all(|v| v.is_finite()) {
-            return None;
-        }
         Some(Sprite {
             image: self.images[2]?,
-            center: [w * 0.5 + q.position[0], h * 0.5 - q.position[1]],
+            center: self.center(origin, 2, &camera, screen)?,
             size: self.pulse(192.),
             screen,
-            angle: if self.profile == Profile::Other {
+            angle: if self.draw_profile() == Profile::Other {
                 f64::from((self.now / 20) % 360).to_radians()
             } else {
                 self.angle()
@@ -211,16 +263,11 @@ impl Reticle {
         &self,
         origin: [f64; 3],
         target: Option<Target>,
-        (inverse, projection): ([f64; 16], [f64; 16]),
+        camera: ([f64; 16], [f64; 16]),
         size: [u32; 2],
     ) -> Option<Sprite> {
         let screen = size.map(f64::from);
-        let [width, height] = screen;
-        let point = |p, index| {
-            let q = project_reticle(p, index, &inverse, &projection, width, height);
-            (q.visible && q.position.iter().all(|v| v.is_finite()))
-                .then_some([width * 0.5 + q.position[0], height * 0.5 - q.position[1]])
-        };
+        let point = |p, index| self.center(p, index, &camera, screen);
         let start = point(origin, 0)?;
         let (index, center, size) = match target {
             None => (0, start, 256.),
@@ -229,18 +276,20 @@ impl Reticle {
                 score: Some(score),
             }) => {
                 let end = point(position, 1)?;
-                // P872 stores the ratio after division. P3563 rounds each
-                // operation, including the square root used by the diameter.
-                let (blend, diameter) = match self.profile {
-                    Profile::P872 => {
+                // P1616 rounds the square root but still carries the
+                // subtraction through division before storing the ratio.
+                let (blend, diameter) = match self.draw_profile() {
+                    Profile::P872 | Profile::P1141Or1243 | Profile::P1616 => {
                         let t =
                             ((f64::from(score) - f64::from(0.1_f32)) / f64::from(0.9_f32)) as f32;
-                        (
-                            f64::from(t),
-                            f64::from((128. + 128. * f64::from(t).sqrt()) as f32),
-                        )
+                        let root = if self.profile == Profile::P1616 {
+                            f64::from(t.sqrt())
+                        } else {
+                            f64::from(t).sqrt()
+                        };
+                        (f64::from(t), f64::from((128. + 128. * root) as f32))
                     }
-                    Profile::P3563 => {
+                    Profile::P2626 | Profile::P3563 => {
                         let t = (score - 0.1) / 0.9;
                         (f64::from(t), f64::from(128. + 128. * t.sqrt()))
                     }
@@ -291,6 +340,9 @@ impl Sprite {
         bytes.extend_from_slice(&quad);
     }
 }
+
+#[cfg(test)]
+mod kart_tests;
 
 #[cfg(test)]
 mod tests {
