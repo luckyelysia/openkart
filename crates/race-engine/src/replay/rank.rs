@@ -95,7 +95,7 @@ impl Rank {
             1 => RankState::Roster(RosterRank::from_wire(&config)),
             2 => RankState::WinnerMotion(WinnerMotion::default()),
             3 => RankState::Countdown(FinishCountdown::default()),
-            4 => RankState::Visibility(ReplayVisibility::from_wire(&config, a)),
+            4 => RankState::Visibility(ReplayVisibility::from_wire(&config, a)?),
             _ => RankState::Invalid,
         };
         Ok(Self(state))
@@ -326,17 +326,23 @@ struct ReplayVisibility {
 }
 
 impl ReplayVisibility {
-    fn from_wire(config: &Value, a: &[f64]) -> Self {
+    fn from_wire(config: &Value, a: &[f64]) -> Result<Self, String> {
+        // The KSV rider limit applies across all recordings in a replay selection.
+        const MAX_REPLAY_RIDERS: usize = 8;
         let visible = if a.first() == Some(&4.) {
             if let Some(values) = config["values"].as_array() {
                 values.iter().map(|v| v == true).collect()
             } else {
-                vec![true; a.get(1).copied().unwrap_or(0.).floor().max(0.) as usize]
+                let count = a.get(1).copied().unwrap_or(0.);
+                if !super::safe(count) || !(0. ..=MAX_REPLAY_RIDERS as f64).contains(&count) {
+                    return Err(error("Invalid replay visibility count"));
+                }
+                vec![true; count as usize]
             }
         } else {
             Vec::new()
         };
-        Self { visible }
+        Ok(Self { visible })
     }
 
     fn command(&mut self, op: u32, a: &[f64]) -> Answer {
@@ -380,8 +386,11 @@ pub(super) fn utility(config: &Value, op: u32, a: &[f64], text: &str) -> Answer 
 
 fn rank_utility(config: &RaceRankConfig, op: u32, a: &[f64], text: &str) -> Answer {
     if op == 3 {
+        let [now, start, ..] = a else {
+            return Err(error("Invalid ghost countdown times"));
+        };
         return Ok(json!(openkart_simulation::app_runtime::number_word(
-            a[0].trunc() - a[1].trunc() + 7000.
+            now.trunc() - start.trunc() + 7000.
         )));
     }
     if op == 4 {
@@ -753,6 +762,74 @@ fn order_samples(observations: impl IntoIterator<Item = RankObservation>) -> Liv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ghost_countdown_requires_both_times_and_keeps_word_arithmetic() {
+        let mut rank = Rank::new(&[0.], "{}").unwrap();
+        for short in [&[][..], &[1.]] {
+            assert_eq!(
+                rank.command(3, short, "").unwrap_err(),
+                "Invalid ghost countdown times"
+            );
+        }
+        for (now, start, expected) in [
+            (10.1, 3.9, 7007),
+            (-1.9, -0.1, 6999),
+            (0., 7001., u32::MAX),
+            (4294967296., 0., 7000),
+        ] {
+            assert_eq!(rank.command(3, &[now, start], "").unwrap(), json!(expected));
+        }
+    }
+
+    #[test]
+    fn visibility_rejects_invalid_numeric_counts_before_allocation() {
+        for count in [
+            -1.,
+            0.5,
+            9.,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ] {
+            assert_eq!(
+                Rank::new(&[4., count], "{}").err().as_deref(),
+                Some("Invalid replay visibility count")
+            );
+        }
+    }
+
+    #[test]
+    fn visibility_accepts_empty_and_full_replay_selections() {
+        for words in [&[4.][..], &[4., 0.]] {
+            let mut rank = Rank::new(words, "{}").unwrap();
+            assert_eq!(rank.command(1, &[], "").unwrap(), json!([]));
+        }
+        let mut rank = Rank::new(&[4., 8.], "{}").unwrap();
+        assert_eq!(rank.command(1, &[], "").unwrap(), json!(vec![true; 8]));
+        assert_eq!(rank.command(0, &[7.], "").unwrap(), true);
+        assert_eq!(rank.command(0, &[8.], "").unwrap(), false);
+    }
+
+    #[test]
+    fn visibility_restores_explicit_values_and_protects_the_last_rider() {
+        let mut empty = Rank::new(&[4., 8.], r#"{"values":[]}"#).unwrap();
+        assert_eq!(empty.command(1, &[], "").unwrap(), json!([]));
+        let mut rank = Rank::new(&[4., f64::MAX], r#"{"values":[false,true]}"#).unwrap();
+        rank.command(2, &[1.], "").unwrap();
+        assert_eq!(rank.command(1, &[], "").unwrap(), json!([false, true]));
+        rank.command(3, &[1.], "").unwrap();
+        assert_eq!(rank.command(1, &[], "").unwrap(), json!([true, true]));
+    }
+
+    #[test]
+    fn time_attack_keeps_the_ninth_starting_slot() {
+        let mut rank = Rank::new(&[0.], "{}").unwrap();
+        let slots = [0., 1., 2., 3., 4., 5., 6., 7., 8.];
+        assert_eq!(rank.command(4, &slots[..8], "").unwrap(), 8);
+        assert!(rank.command(4, &slots, "").is_err());
+    }
 
     fn native_samples(wire: &Value) -> Vec<RankSample<'_>> {
         wire["samples"]
