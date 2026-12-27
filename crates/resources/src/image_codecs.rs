@@ -39,13 +39,15 @@ pub fn decode_dxt(bytes: &[u8], width: usize, height: usize, format: &str) -> Re
             }
             let transparent = format == "DXT1" && a <= b;
             let divisor = if transparent { 2 } else { 3 };
-            for i in 0..3 {
-                colors[2][i] =
-                    (((divisor - 1) * colors[0][i] as u16 + colors[1][i] as u16) / divisor) as u8;
+            let [first, second, ..] = colors;
+            for (i, &channel) in first[..3].iter().enumerate() {
+                let left = channel as u16;
+                let right = second[i] as u16;
+                colors[2][i] = (((divisor - 1) * left + right) / divisor) as u8;
                 colors[3][i] = if transparent {
                     0
                 } else {
-                    ((colors[0][i] as u16 + 2 * colors[1][i] as u16) / 3) as u8
+                    ((left + 2 * right) / 3) as u8
                 }
             }
             colors[2][3] = 255;
@@ -292,9 +294,26 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     }
     if channels == 3 {
         pixels = pixels
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
             .collect()
     }
     Ok((width as u32, height as u32, pixels))
+}
+
+#[test]
+fn aq_pixel_dxt1_interpolation() {
+    // Select palette entries 2 and 3 with the same endpoints in both orders.
+    let transparent = [0x1f, 0, 0x20, 0xf8, 0x0e, 0, 0, 0];
+    let opaque = [0x20, 0xf8, 0x1f, 0, 0x0e, 0, 0, 0];
+    assert_eq!(
+        decode_dxt(&transparent, 2, 1, "DXT1").unwrap(),
+        [127, 2, 127, 255, 0, 0, 0, 0]
+    );
+    assert_eq!(
+        decode_dxt(&opaque, 2, 1, "DXT1").unwrap(),
+        [170, 2, 85, 255, 85, 1, 170, 255]
+    );
 }

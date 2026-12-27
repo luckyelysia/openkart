@@ -381,16 +381,18 @@ pub fn compose_character(
     primary: u32,
     highlight: u32,
 ) -> Result<Vec<u8>> {
-    if body.len() != high.len() || body.len() % 4 != 0 {
+    if body.len() != high.len() || !body.len().is_multiple_of(4) {
         return Err("Character RGBA size mismatch".into());
     }
     let primary = rgb(primary);
     let highlight = rgb(highlight);
     let mut out = vec![0; body.len()];
     for ((base, overlay), pixel) in body
-        .chunks_exact(4)
-        .zip(high.chunks_exact(4))
-        .zip(out.chunks_exact_mut(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(high.as_chunks::<4>().0)
+        .zip(out.as_chunks_mut::<4>().0)
     {
         if overlay[..3] == [255, 0, 255] {
             continue;
@@ -413,20 +415,22 @@ pub fn compose_kart(
     secondary: u32,
     secondary_high: u32,
 ) -> Result<Vec<u8>> {
-    if base.len() != first.len() || base.len() != second.len() || base.len() % 4 != 0 {
+    if base.len() != first.len() || base.len() != second.len() || !base.len().is_multiple_of(4) {
         return Err("Kart RGBA size mismatch".into());
     }
     let mut out = vec![0; base.len()];
     for (((base, first), second), pixel) in base
-        .chunks_exact(4)
-        .zip(first.chunks_exact(4))
-        .zip(second.chunks_exact(4))
-        .zip(out.chunks_exact_mut(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(first.as_chunks::<4>().0)
+        .zip(second.as_chunks::<4>().0)
+        .zip(out.as_chunks_mut::<4>().0)
     {
-        if first == [255, 0, 255, 255] {
+        if *first == [255, 0, 255, 255] {
             continue;
         }
-        let alternate = first == [0, 255, 255, 255];
+        let alternate = *first == [0, 255, 255, 255];
         let color = base_color(
             base,
             rgb(if alternate { secondary } else { primary }),
@@ -442,14 +446,15 @@ pub fn compose_kart(
 }
 
 pub fn prepare_effect(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
-    let mut pixels = bytes.to_vec();
-    if pixels.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("Effect texture requires RGBA8 pixels".into());
     }
-    let alpha = pixels.chunks_exact(4).any(|p| p[3] != 255);
-    let black = !alpha && pixels.chunks_exact(4).any(|p| p[..3] == [0, 0, 0]);
+    let mut pixels = bytes.to_vec();
+    let (rgba, _) = pixels.as_chunks_mut::<4>();
+    let alpha = rgba.iter().any(|p| p[3] != 255);
+    let black = !alpha && rgba.iter().any(|p| p[..3] == [0, 0, 0]);
     if black {
-        for p in pixels.chunks_exact_mut(4) {
+        for p in rgba {
             let value = p[..3].iter().copied().max().unwrap();
             p[3] = value;
             if value != 0 {
@@ -517,5 +522,50 @@ pub fn prepare_effect(bytes: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
 
 /// Original Decoration DataTexture alpha test; bytes remain a byte ABI.
 pub fn rgba_opaque(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && bytes.len() % 4 == 0 && bytes.iter().skip(3).step_by(4).all(|v| *v == 255)
+    let (pixels, tail) = bytes.as_chunks::<4>();
+    !pixels.is_empty() && tail.is_empty() && pixels.iter().all(|p| p[3] == 255)
+}
+
+#[cfg(test)]
+mod pixel_tests {
+    use super::{compose_character, compose_kart, prepare_effect, rgba_opaque};
+
+    #[test]
+    fn aq_pixel_lengths_and_opacity() {
+        let p = &[255; 4];
+        let tail = &[255; 5];
+        assert!(!rgba_opaque(&[]) && !rgba_opaque(tail) && rgba_opaque(p));
+        assert!(compose_character(&[], &[], 0, 0).unwrap().is_empty());
+        assert!(compose_kart(&[], &[], &[], 0, 0, 0, 0).unwrap().is_empty());
+        assert!(compose_character(tail, tail, 0, 0).is_err());
+        assert!(compose_character(p, &[], 0, 0).is_err());
+        assert!(compose_kart(tail, tail, tail, 0, 0, 0, 0).is_err());
+        assert!(compose_kart(p, &[], p, 0, 0, 0, 0).is_err());
+        assert!(compose_kart(p, p, &[], 0, 0, 0, 0).is_err());
+        assert!(prepare_effect(tail, 1, 1).is_err());
+    }
+
+    #[test]
+    fn aq_pixel_masks() {
+        let magenta = [255, 0, 255, 128];
+        assert_eq!(compose_character(&[0; 4], &magenta, 0, 0).unwrap(), [0; 4]);
+        let kart = |mask: &[u8]| compose_kart(&[0; 4], mask, &[0; 4], 0, 0, 0x123456, 0).unwrap();
+        assert_eq!(kart(&magenta), [128, 0, 128, 255]);
+        assert_eq!(kart(&[255, 0, 255, 255]), [0; 4]);
+        assert_eq!(kart(&[0, 255, 255, 128]), [0, 128, 128, 255]);
+        assert_eq!(kart(&[0, 255, 255, 255]), [0x12, 0x34, 0x56, 255]);
+    }
+
+    #[test]
+    fn aq_pixel_effect_alpha_and_bleed() {
+        let mixed = [0, 0, 0, 255, 10, 20, 30, 128];
+        assert!(!rgba_opaque(&mixed));
+        assert_eq!(prepare_effect(&mixed, 2, 1).unwrap(), mixed);
+        assert_eq!(prepare_effect(&[0, 0, 0, 255], 1, 1).unwrap(), [0; 4]);
+        let opaque = [10, 20, 0, 255, 0, 0, 0, 255, 0, 0, 40, 255];
+        assert_eq!(
+            prepare_effect(&opaque, 3, 1).unwrap(),
+            [128, 255, 0, 20, 128, 255, 0, 0, 0, 0, 255, 40]
+        );
+    }
 }
