@@ -32,6 +32,7 @@ pub struct PracticeRecording {
     length: usize,
     durable: Option<Vec<Stamp>>,
 }
+#[cfg(feature = "desktop")]
 pub fn practice_metadata(snapshot: &PracticeRecording) -> serde_json::Value {
     let s = &snapshot.state;
     serde_json::json!({"zCeiling":s.ceiling,"started":s.started,"stopped":s.stopped,"baseTime":s.base,"nextGrid":s.next,"previousTime":s.previous_time,"length":snapshot.length,"previous":s.previous.map(|p|serde_json::json!({"timeMs":p[0],"x":p[1],"y":p[2],"z":p[3],"w":p[4],"qx":p[5],"qy":p[6],"qz":p[7],"status":p[8]}))})

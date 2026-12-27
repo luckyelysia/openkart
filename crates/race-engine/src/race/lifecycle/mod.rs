@@ -3,6 +3,7 @@ use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use openkart_race_hud::finish::FinishOutcome;
+#[cfg(any(test, feature = "desktop"))]
 use openkart_race_hud::presentation::{CountdownDisplay, HudTiming};
 use openkart_simulation::app_runtime as core;
 use std::collections::BTreeMap;
@@ -43,10 +44,12 @@ impl Lifecycle {
         self.multiplayer.is_none()
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn menu_phases(&self) -> (u32, u32) {
         (self.clock.word(0), self.clock.resume_phase)
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn pause_command(
         &self,
         intent: openkart_race_hud::presentation::PauseIntent,
@@ -112,6 +115,7 @@ impl Lifecycle {
         Ok((FrameStage::from_phase(timing.phase)?, warp, timing))
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn historical_hud_timing(&self, time_ms: f64) -> Result<HudTiming, RuntimeError> {
         let clock = &self.clock;
         if !self.is_ordinary_solo()
@@ -140,6 +144,7 @@ impl Lifecycle {
         })
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn ordinary_finish_frame(&self) -> Option<openkart_race_hud::finish::FinishFrame> {
         use openkart_race_hud::{
             finish::{FinishFrame, FinishStage},
@@ -173,6 +178,7 @@ impl Lifecycle {
         })
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn ordinary_finish_outcome(&self) -> Option<FinishOutcome> {
         (self.is_ordinary_solo() && self.clock.word(3) != 0).then(|| self.clock.finish_outcome())
     }
@@ -424,6 +430,7 @@ impl Clock {
             (time - self.state[2]).max(0.)
         }
     }
+    #[cfg(any(test, feature = "desktop"))]
     fn hud_timing(&self, frame_time: u32, resetting: bool) -> HudTiming {
         let phase = self.word(0);
         let paused = phase == 5;
@@ -812,6 +819,7 @@ pub(crate) struct ObservationOwnerParams<'w, 's> {
 }
 pub(crate) type DriverParams<'w, 's> = ObservationOwnerParams<'w, 's>;
 impl ObservationOwnerParams<'_, '_> {
+    #[cfg(feature = "desktop")]
     pub(crate) fn has_driver(&self, session: u32) -> bool {
         self.sessions.entries.iter().any(|(race, handle)| {
             handle.session == session
@@ -820,6 +828,7 @@ impl ObservationOwnerParams<'_, '_> {
                 })
         })
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn route_presentation(
         &self,
         session: u32,
@@ -835,6 +844,7 @@ impl ObservationOwnerParams<'_, '_> {
             Some(life.driver.as_ref()?.route_presentation)
         })
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn giant_scale(&self, session: u32, race: u32) -> Option<[f64; 3]> {
         let entity = self.sessions.indexed_entity(session, race)?;
         let (identity, life) = self.rows.get(entity).ok()?;
@@ -862,6 +872,7 @@ impl ObservationOwnerParams<'_, '_> {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn validate(&self, session: u32) -> Result<(), RuntimeError> {
         if self.simulation.active && self.simulation.generation == session {
             Ok(())
@@ -949,6 +960,7 @@ impl ObservationOwnerParams<'_, '_> {
         };
         run(&mut driver.with_kernel(kernel)).map_err(error)
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn driving_effects_active(&self, session: u32) -> bool {
         self.sessions.entries.iter().any(|(race, handle)| {
             handle.session == session
@@ -957,6 +969,7 @@ impl ObservationOwnerParams<'_, '_> {
                 })
         })
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn lamp_inputs(&mut self, session: u32) -> Option<(bool, bool)> {
         for (race, handle) in &self.sessions.entries {
             if handle.session != session {
@@ -998,6 +1011,7 @@ pub fn race_entity(world: &World, session: u32, race: u32) -> Option<Entity> {
 pub fn read(world: &World, session: u32, race: u32) -> Option<&Lifecycle> {
     world.get::<Lifecycle>(race_entity(world, session, race)?)
 }
+#[cfg(any(test, feature = "desktop"))]
 fn read_mut(world: &mut World, session: u32, race: u32) -> Option<Mut<'_, Lifecycle>> {
     let entity = race_entity(world, session, race)?;
     world.get_mut::<Lifecycle>(entity)
@@ -1027,15 +1041,18 @@ fn iter(world: &World) -> impl Iterator<Item = (u32, u32, &Lifecycle)> {
             read(world, entry.session, *id).map(|life| (*id, entry.session, life))
         })
 }
+#[cfg(any(test, feature = "desktop"))]
 fn find_race(world: &World, session: u32, predicate: impl Fn(&Lifecycle) -> bool) -> Option<u32> {
     iter(world)
         .find(|(_, generation, life)| *generation == session && predicate(life))
         .map(|(id, _, _)| id)
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn has_native(world: &World, session: u32) -> bool {
     find_race(world, session, Lifecycle::has_driver).is_some()
 }
 
+#[cfg(feature = "desktop")]
 pub(crate) fn route_presentation(
     world: &World,
     session: u32,
@@ -1245,6 +1262,7 @@ pub fn input_command(
         .command(op, args)
         .map_err(error)
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn coordinator_command(
     world: &mut World,
     session: u32,

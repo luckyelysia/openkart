@@ -1,10 +1,24 @@
 //! Original coordinator ownership/order; host retains registered consumer callbacks.
 use std::collections::BTreeMap;
+#[cfg_attr(
+    not(any(test, feature = "desktop")),
+    expect(
+        dead_code,
+        reason = "Practice checkpoints retain object categories and removal flags for desktop dispatch"
+    )
+)]
 #[derive(Clone)]
 struct Object {
     category: f64,
     remove: bool,
 }
+#[cfg_attr(
+    not(any(test, feature = "desktop")),
+    expect(
+        dead_code,
+        reason = "Practice checkpoints preserve desktop registrations, queues and dispatch position"
+    )
+)]
 #[derive(Clone, Default)]
 pub struct Coordinator {
     owned: BTreeMap<u32, Object>,
@@ -13,6 +27,7 @@ pub struct Coordinator {
     cursor: usize,
 }
 impl Coordinator {
+    #[cfg(any(test, feature = "desktop"))]
     fn descriptors(args: &[f64]) -> Result<Vec<(u32, Object)>, &'static str> {
         if args.len() % 4 != 0 || args.len() > 256 * 4 {
             return Err("Coordinator metadata budget");
@@ -39,6 +54,7 @@ impl Coordinator {
         }
         Ok(rows)
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn command(&mut self, op: u32, args: &[f64]) -> Result<Vec<f64>, &'static str> {
         if op == 0 {
             let rows = Self::descriptors(args)?;

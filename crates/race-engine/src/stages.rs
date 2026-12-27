@@ -1,6 +1,8 @@
 //! Session-scoped prepared command stages. Descriptions stay resident; input and
 //! returned values are owned copies. A stage is one optional atomic buffer write
 //! followed by the existing batch; it is not a cross-command transaction.
+#![cfg(feature = "desktop")]
+
 use crate::simulation::{validate, Owner};
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;

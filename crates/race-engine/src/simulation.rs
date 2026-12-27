@@ -11,7 +11,9 @@ pub use view::*;
 pub struct Owner {
     pub generation: u32,
     pub active: bool,
+    #[cfg(feature = "desktop")]
     pub stages: std::collections::BTreeMap<u32, std::sync::Arc<crate::stages::Stage>>,
+    #[cfg(feature = "desktop")]
     pub next_stage: u32,
 }
 fn error(message: &str) -> RuntimeError {
@@ -43,6 +45,7 @@ pub fn begin(world: &mut World) -> Result<u32, RuntimeError> {
     owner.active = true;
     Ok(next)
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn release_driving(world: &mut World, session: u32) -> Result<(), RuntimeError> {
     validate(world, session)?;
     if crate::race_lifecycle::has_native(world, session) {
@@ -82,6 +85,7 @@ fn end_session(
     {
         let mut owner = world.resource_mut::<Owner>();
         owner.active = false;
+        #[cfg(feature = "desktop")]
         owner.stages.clear();
     }
     detach_bindings(world);
@@ -120,6 +124,7 @@ pub fn buffer(
     )
     .map_err(error)
 }
+#[cfg(feature = "desktop")]
 pub fn stats(world: &mut World, session: u32) -> Result<Vec<u32>, RuntimeError> {
     if session != 0 {
         validate(world, session)?;

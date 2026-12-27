@@ -90,6 +90,7 @@ fn insert(
         .insert(id, entity);
     Ok(id)
 }
+#[cfg(feature = "desktop")]
 pub fn describe(
     world: &World,
     session: u32,
@@ -398,4 +399,42 @@ impl RolloutCheckpoint {
         self.driving.restore(&mut life);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn practice_restore_resumes_coordinator_dispatch_and_pending_registrations() {
+    use crate::simulation;
+
+    let mut world = World::new();
+    world.init_resource::<Sessions>();
+    world.init_resource::<simulation::Owner>();
+    let session = simulation::begin(&mut world).unwrap();
+    // Configure a static road, substeps and a single route actor.
+    let args = [1., 4., 1., 1., 0., 1., 0., 1., 0., 0., 1.];
+    simulation::batch(&mut world, session, &[1, 46, 51, 43], &args).unwrap();
+    simulation::buffer(&mut world, session, 2, 0, 0, 14, 3, Some(&[-1.; 3])).unwrap();
+    let race = create(&mut world, session, &[], true).unwrap();
+    closed::configure(&mut world, session, race, &[0.; 43]).unwrap();
+    read_mut(&mut world, session, race).unwrap().clock.state[0] = 2.;
+
+    let dispatch = |world: &mut World, op, args: &[f64]| {
+        coordinator_command(world, session, race, op, args).unwrap()
+    };
+    dispatch(&mut world, 0, &[1., 2., 0., 0.]);
+    dispatch(&mut world, 0, &[2., 0., 0., 1.]);
+    dispatch(&mut world, 0, &[3., 1., 0., 1.]);
+    dispatch(&mut world, 1, &[]);
+    assert_eq!(dispatch(&mut world, 3, &[]), [2.]);
+    dispatch(&mut world, 0, &[4., 0., 0., 0.]);
+    let saved = command(&mut world, session, race, 15, &[13000., 0.]).unwrap()[0];
+    dispatch(&mut world, 5, &[]);
+    dispatch(&mut world, 6, &[3.]);
+    command(&mut world, session, race, 16, &[saved, 14000.]).unwrap();
+
+    assert_eq!(dispatch(&mut world, 2, &[]), [3., 1.]);
+    // Mark the first object for removal after the cursor has passed it.
+    assert_eq!(dispatch(&mut world, 3, &[1., 2., 0., 1.]), [3.]);
+    assert_eq!(dispatch(&mut world, 1, &[]), [1., 4.]);
+    simulation::end_headless(&mut world, session).unwrap();
 }
