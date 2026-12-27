@@ -73,6 +73,7 @@ impl Particle {
         self.opening_generation.map(|_| self.state[4])
     }
 
+    #[cfg(any(test, all(feature = "desktop", not(target_arch = "wasm32"))))]
     pub(crate) fn advance_opening(
         &mut self,
         generation: u32,

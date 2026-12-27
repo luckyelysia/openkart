@@ -127,7 +127,8 @@ impl BevyRenderer {
     pub fn map_rigid_grid(
         &mut self,
         view: u32,
-        race: u32,
+        #[cfg(not(target_arch = "wasm32"))] race: u32,
+        #[cfg(target_arch = "wasm32")] _race: u32,
         drivers: &[[u32; 2]],
         seats: &[[[f64; 4]; 4]],
     ) -> Result<(), RuntimeError> {
@@ -157,6 +158,7 @@ impl BevyRenderer {
             .entity_mut(entity)
             .insert(world_scene::view_prepare::RigidDriver {
                 roots: roots.into(),
+                #[cfg(not(target_arch = "wasm32"))]
                 race,
                 seats: seats
                     .iter()

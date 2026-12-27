@@ -5,6 +5,7 @@ use super::*;
 #[derive(Component, Clone)]
 pub(crate) struct RigidDriver {
     pub roots: std::sync::Arc<[[usize; 2]]>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub race: u32,
     pub seats: std::sync::Arc<[[f64; 16]]>,
 }
@@ -1283,6 +1284,7 @@ fn fill_rider_packet(packet: &mut [f64; 31], rider: &crate::RiderPose) {
     ]));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn driver_actor(
     physics: core::physics::PhysicsRead<'_>,
     p: &crate::race_lifecycle::closed::Presentation,

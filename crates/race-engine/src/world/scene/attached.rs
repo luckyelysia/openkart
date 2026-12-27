@@ -16,6 +16,7 @@ pub(super) struct Attachment {
 }
 /// A selector can own several attached sources. Restart each selector once,
 /// leaving static attachments and independently driven particles alone.
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) fn start_race_decorations(
     world: &mut World,
     view: u32,
@@ -197,6 +198,7 @@ pub(super) fn before_sources(
     }
     Ok(())
 }
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn update_opening(
     instance: &SceneInstance,
     generation: u32,
