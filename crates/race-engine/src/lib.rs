@@ -1,10 +1,8 @@
-// Both configurations share internal types. Their display-only methods and
-// fields are checked for unused code by the full desktop build.
-#![cfg_attr(not(feature = "desktop"), allow(dead_code))]
 //! Host-driven Bevy renderer; scoped Main World views and resident GPU assets.
 mod actor;
 #[cfg(all(feature = "desktop", feature = "test-fixtures"))]
 pub use actor::animation::finish_test_fixture;
+#[cfg(any(test, feature = "desktop"))]
 use actor::camera as actor_camera;
 mod asset;
 #[cfg(feature = "desktop")]
