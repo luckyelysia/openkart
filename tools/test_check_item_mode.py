@@ -110,5 +110,45 @@ class ItemCheck(unittest.TestCase):
             self.assertRaises(RuntimeError, checker.parse_test_output, invalid)
 
 
+class MatrixOracle(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = matrix.load()
+        cls.source = (Path(__file__).resolve().parents[1] / "crates/rules/src/race_items/identity.rs").read_text()
+
+    def verify(self, source):
+        return matrix.verify_oracle(self.doc, source, checker)
+
+    def test_as12_raw_example_cannot_supply_definitions(self):
+        with self.assertRaisesRegex(ValueError, "items! invocation must appear exactly once"):
+            self.verify('const EXAMPLE: &str = r###"' + self.source + '"###;')
+
+    def test_as12_label_does_not_duplicate_invocation(self):
+        self.assertEqual(self.verify('const LABEL: &str = "items! {";\n' + self.source),
+                         self.verify(self.source))
+
+    def test_as12_literals_and_comments_do_not_change_boundaries(self):
+        examples = r"""
+            const QUOTE: char = '"';
+            const ESCAPE: char = '\'';
+            const CLOSE: u8 = b'}';
+            const TEXT: &str = "\" pub fn parse(name: &str) //";
+            const BYTES: &[u8] = b"pub fn slot_icon(name: &str) /*";
+            const RAW: &[u8] = br##""# macro_rules! items {"##;
+            const MULTILINE: &str = r#"
+} pub const fn slot_id(self)"#;
+            /* } /* items! { */ } */ // items! {
+        """
+        source = self.source.replace("impl Item {", "impl Item {" + examples, 1)
+        source = source.replace('"shield"', '/* } */ "shield"').replace('"ghost" =>', '"ghost" /* { */ =>')
+        self.assertEqual(self.verify(source), self.verify(self.source))
+
+    def test_as12_real_duplicates_still_fail(self):
+        for duplicate in ("items! {}", "macro_rules! items {}", "pub fn parse(name: &str) {}",
+                          "pub const fn slot_id(self) {}", "pub fn slot_icon(name: &str) {}"):
+            with self.subTest(duplicate=duplicate), self.assertRaisesRegex(ValueError, "exactly once"):
+                self.verify(self.source + "\n" + duplicate)
+
+
 if __name__ == "__main__":
     unittest.main()

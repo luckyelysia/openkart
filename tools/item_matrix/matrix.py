@@ -55,52 +55,49 @@ def load():
     return doc
 
 
-def strip_rust_comments(text):
-    out=[]
-    i=0
-    state='code'
-    block_depth=0
-    raw_end=None
-    while i<len(text):
-        if state=='raw':
-            if text.startswith(raw_end,i):
-                out.extend(raw_end); i+=len(raw_end); state='code'
-            else: out.append(text[i]); i+=1
-            continue
-        if state=='string':
-            char=text[i]
-            out.append(char)
-            if char=='\\' and i+1<len(text):
-                out.append(text[i+1]); i+=2; continue
-            if char=='"': state='code'
-            i+=1; continue
-        if state=='line':
-            if text[i]=='\n': out.append('\n'); state='code'
-            else: out.append(' ')
-            i+=1; continue
-        if state=='block':
-            if text.startswith('/*',i): block_depth+=1; out.extend('  '); i+=2; continue
-            if text.startswith('*/',i):
-                block_depth-=1; out.extend('  '); i+=2
-                if block_depth==0: state='code'
-                continue
-            out.append('\n' if text[i]=='\n' else ' '); i+=1; continue
-        raw_start=i
-        byte_raw=text.startswith('br',i) and (i==0 or not(text[i-1].isalnum() or text[i-1]=='_'))
-        if byte_raw: raw_start=i+1
-        if text[raw_start]=='r' and (byte_raw or raw_start==0 or not(text[raw_start-1].isalnum() or text[raw_start-1]=='_')):
-            j=raw_start+1
-            while j<len(text) and text[j]=='#': j+=1
-            if j<len(text) and text[j]=='"':
-                raw_end='"'+'#'*(j-raw_start-1)
-                out.extend(text[i:j+1]); i=j+1; state='raw'; continue
-        if text.startswith('//',i): state='line'; out.extend('  '); i+=2; continue
-        if text.startswith('/*',i): state='block'; block_depth=1; out.extend('  '); i+=2; continue
-        if text[i]=='"': state='string'
-        out.append(text[i]); i+=1
-    if state=='block': raise ValueError('unterminated Rust block comment')
-    if state=='raw': raise ValueError('unterminated Rust raw string')
-    return ''.join(out)
+# Match only complete character literals so lifetimes such as &'static stay visible.
+RUST_TOKEN = re.compile(
+    r'//[^\n]*|/\*|\b[bc]?r(?P<hashes>#*)"|(?P<string>(?:\b[bc])?")'
+    r"|(?:\bb)?'(?:[^'\\\n\r]|\\(?:x[\da-fA-F]{2}|u\{[\da-fA-F_]+\}|.))'"
+)
+BLOCK_DELIMITER = re.compile(r'/\*|\*/')
+STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+
+
+def rust_source_views(text):
+    """Keep matching offsets in the comment-free source and the structural view."""
+    clean = list(text)
+    code = list(text)
+    end = 0
+    while token := RUST_TOKEN.search(text, end):
+        start, end = token.span()
+        is_comment = text[start] == '/'
+        if token[0] == '/*':
+            depth = 1
+            for delimiter in BLOCK_DELIMITER.finditer(text, end):
+                depth += 1 if delimiter[0] == '/*' else -1
+                if not depth:
+                    end = delimiter.end()
+                    break
+            else:
+                raise ValueError('unterminated Rust block comment')
+        elif token['hashes'] is not None:
+            closing = '"' + token['hashes']
+            close = text.find(closing, end)
+            if close < 0:
+                raise ValueError('unterminated Rust raw string')
+            end = close + len(closing)
+        elif token['string']:
+            body = STRING_BODY.match(text, end)
+            if body is None:
+                raise ValueError('unterminated Rust string')
+            end = body.end()
+
+        # Literals remain tokens, so an extra literal cannot pass as whitespace.
+        code[start:end] = re.sub(r'[^\n]', ' ' if is_comment else '@', text[start:end])
+        if is_comment:
+            clean[start:end] = code[start:end]
+    return ''.join(clean), ''.join(code)
 
 
 def require_unique_source_markers(source):
@@ -122,24 +119,18 @@ def require_unique_source_markers(source):
             raise ValueError(f'{marker} is disabled by an immediately preceding cfg attribute')
 
 
-def extract_braced(text, marker):
-    start=text.find(marker)
-    if start<0: raise ValueError(f'missing source marker: {marker}')
-    opening=text.find('{',start+len(marker))
-    if opening<0: raise ValueError(f'missing body for source marker: {marker}')
-    depth=0; in_string=False; escaped=False
-    for i in range(opening,len(text)):
-        char=text[i]
-        if in_string:
-            if escaped: escaped=False
-            elif char=='\\': escaped=True
-            elif char=='"': in_string=False
-            continue
-        if char=='"': in_string=True
-        elif char=='{': depth+=1
-        elif char=='}':
-            depth-=1
-            if depth==0: return text[opening+1:i],opening,i+1
+def braced_body(code, marker):
+    match = re.search(r'\b' + re.escape(marker) + r'\s*\{', code)
+    if match is None:
+        raise ValueError(f'missing body for source marker: {marker}')
+    depth = 1
+    for i in range(match.end(), len(code)):
+        if code[i] == '{':
+            depth += 1
+        elif code[i] == '}':
+            depth -= 1
+            if depth == 0:
+                return slice(match.end(), i)
     raise ValueError(f'unclosed body for source marker: {marker}')
 
 
@@ -182,30 +173,27 @@ def parse_slot_arms(body):
 
 def verify_oracle(doc, source=None, checker_module=None):
     if source is None: source=(Path(__file__).resolve().parents[2]/'crates/rules/src/race_items/identity.rs').read_text()
-    clean=strip_rust_comments(source)
-    require_unique_source_markers(clean)
-    invocation,_,_=extract_braced(clean,'items!')
-    entries=parse_item_macro(invocation)
+    clean, code = rust_source_views(source)
+    require_unique_source_markers(code)
+    entries = parse_item_macro(clean[braced_body(code, 'items!')])
     playable={name for _,name,_ in entries}
     matrix_names={item['name'] for item in doc['items']}
     if matrix_names!=playable:
         raise ValueError(f'matrix names differ from Item::parse registry: missing={sorted(playable-matrix_names)} extra={sorted(matrix_names-playable)}')
-    macro_pos=clean.find('macro_rules! items')
-    macro_end=clean.find('\n}',macro_pos)
-    if macro_pos<0 or macro_end<0: raise ValueError('items! macro definition is missing')
-    macro=clean[macro_pos:macro_end+2]
-    slot_id_body,_,_=extract_braced(macro,'pub const fn slot_id(self) -> u8')
+    macro = code[braced_body(code, 'macro_rules! items')]
+    slot_id_body = macro[braced_body(macro, 'pub const fn slot_id(self) -> u8')]
     if re.fullmatch(r'\s*match\s+self\s*\{\s*\$\(Self::\$kind\s*=>\s*\$slot\),\+\s*\}\s*',slot_id_body) is None:
         raise ValueError('slot_id macro must return the original $slot expression')
-    parse_body,_,_=extract_braced(macro,'pub fn parse(name: &str) -> Option<Self>')
+    parse_body = macro[braced_body(macro, 'pub fn parse(name: &str) -> Option<Self>')]
     if re.fullmatch(r'\s*match\s+name\s*\{\s*\$\(\$name\s*=>\s*Some\(Self::\$kind\),\)\+\s*_\s*=>\s*None\s*\}\s*',parse_body) is None:
         raise ValueError('Item::parse match arms or None fallback changed')
-    slot_body,_,_=extract_braced(clean,'pub fn slot_icon(name: &str) -> f64')
+    slot_range = braced_body(code, 'pub fn slot_icon(name: &str) -> f64')
+    slot_body = code[slot_range]
     shape=re.fullmatch(r'\s*if\s+let\s+Some\(item\)\s*=\s*Item::parse\(name\)\s*\{\s*return\s+f64::from\(item\.slot_id\(\)\)\s*;\s*\}\s*let\s+id\s*=\s*match\s+name\s*\{(?P<arms>.*)\}\s*;\s*(?P<tail>.*?)\s*',slot_body,re.S)
     if shape is None: raise ValueError('slot_icon function structure changed')
     item_ids={kind:int(slot_id) for kind,_,slot_id in entries}
     if item_ids.get('GoldRocket')!=32: raise ValueError('GoldRocket item slot ID must remain 32')
-    parse_slot_arms(shape.group('arms'))
+    parse_slot_arms(clean[slot_range][slice(*shape.span('arms'))])
     if re.fullmatch(r'f64::from\(id\)',shape.group('tail').strip()) is None:
         raise ValueError('slot_icon final return expression changed')
     base=requirements('single',validate=False)
