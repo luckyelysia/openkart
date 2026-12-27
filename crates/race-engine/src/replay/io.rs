@@ -367,8 +367,9 @@ mod tests {
         }
         assert_eq!(stats(&mut world), vec![0.; 21]);
     }
-    #[test]
-    fn routed_sender_preserves_extensions_and_the_one_shot_observation() {
+    const ROUTED_STATE: &str = r#"{"$replayNetworkValue":true,"negativeZeros":[["value","presentation","future","0"]],"value":{"observation":true,"presentation":{"animation":{},"future":[0,{"word":3}]},"progress":{"distance":2,"extension":null},"resetStartedAt":1}}"#;
+
+    fn prepared_routed_sender() -> (World, [u32; 5]) {
         let (mut world, race, clock, policy, original) = fixture();
         let cadence = create(
             &mut world,
@@ -393,15 +394,97 @@ mod tests {
                 .to_string(),
         )
         .unwrap();
-        let state = r#"{"$replayNetworkValue":true,"negativeZeros":[["value","presentation","future","0"]],"value":{"observation":true,"presentation":{"animation":{},"future":[0,{"word":3}]},"progress":{"distance":2,"extension":null},"resetStartedAt":1}}"#;
+        assert_eq!(
+            command(&mut world, sender, 0, &[64., 0.], ROUTED_STATE).unwrap(),
+            "true"
+        );
+        let ready = command(&mut world, sender, 1, &[0.], ROUTED_STATE).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&ready).unwrap(),
+            json!({"routing":true,"ready":true})
+        );
+        (world, [sender, cadence, original, policy, clock])
+    }
+    fn release_routed_sender(mut world: World, ids: [u32; 5]) {
+        for id in ids {
+            assert!(remove(&mut world, id));
+        }
+        assert_eq!(stats(&mut world), vec![0.; 21]);
+    }
+    fn assert_rejected_frame_preserves_sender(args: &[f64], text: &str, expected_error: &str) {
+        let (mut world, ids @ [sender, ..]) = prepared_routed_sender();
         let run = |world: &mut World, op, args: &[f64], text| -> Value {
             serde_json::from_str(&command(world, sender, op, args, text).unwrap()).unwrap()
         };
-        assert_eq!(run(&mut world, 0, &[64., 0.], state), json!(true));
+        let before = run(&mut world, 4, &[], "");
+        let observed = &before["pendingObservation"]["payload"];
+        assert_eq!(before["lastBucket"], 1.);
+        assert_eq!(observed["tick"], 164.);
+        let err = command(&mut world, sender, 0, args, text).unwrap_err();
+        assert_eq!(diagnostic_text(err), expected_error);
+        assert_eq!(run(&mut world, 4, &[], ""), before);
+
+        let mut payload = observed.clone();
+        payload["routing"] = json!({"motionMode":0.,"observedPlayerId":"local"});
         assert_eq!(
-            run(&mut world, 1, &[0.], state),
+            run(&mut world, 5, &[], "{}"),
+            json!({"payload":payload,"mask":2,"routing":false})
+        );
+        assert_eq!(run(&mut world, 5, &[], "{}"), Value::Null);
+        assert_eq!(&run(&mut world, 3, &[64., 1.], ""), observed);
+        assert_eq!(run(&mut world, 3, &[64., 1.], ""), Value::Null);
+        assert_eq!(
+            run(&mut world, 6, &[], ""),
             json!({"routing":true,"ready":true})
         );
+        assert_eq!(
+            run(&mut world, 5, &[], "{}"),
+            json!({"payload":payload,"mask":null,"routing":false})
+        );
+        release_routed_sender(world, ids);
+    }
+    #[test]
+    fn missing_time_preserves_prepared_frame() {
+        assert_rejected_frame_preserves_sender(&[], "{}", "Invalid outgoing motion clock");
+    }
+    #[test]
+    fn nan_time_preserves_prepared_frame() {
+        assert_rejected_frame_preserves_sender(&[f64::NAN], "{}", "Invalid outgoing motion clock");
+    }
+    #[test]
+    fn backwards_bucket_preserves_prepared_frame() {
+        assert_rejected_frame_preserves_sender(
+            &[0.],
+            "{}",
+            "Outgoing motion clock moved backwards",
+        );
+    }
+    #[test]
+    fn invalid_json_preserves_prepared_frame() {
+        assert_rejected_frame_preserves_sender(&[128.], "{", "invalid replay JSON");
+    }
+    #[test]
+    fn valid_same_bucket_frame_clears_both_payloads_and_refreshes_context() {
+        let (mut world, ids @ [sender, ..]) = prepared_routed_sender();
+        let mut run = |op, args: &[f64], text| -> Value {
+            serde_json::from_str(&command(&mut world, sender, op, args, text).unwrap()).unwrap()
+        };
+        let updated = r#"{"presentation":{"animation":{}},"progress":{"distance":7}}"#;
+        assert_eq!(run(0, &[95., 1.], updated), json!(false));
+        assert_eq!(run(5, &[], "{}"), Value::Null);
+        assert_eq!(run(3, &[64., 1.], ""), Value::Null);
+        assert_eq!(run(6, &[], ""), json!({"routing":true,"ready":true}));
+        let flushed = run(5, &[], "{}");
+        assert_eq!(flushed["payload"]["tick"], 195.);
+        assert_eq!(flushed["payload"]["raceProgress"]["distance"], 7);
+        release_routed_sender(world, ids);
+    }
+    #[test]
+    fn routed_sender_preserves_extensions_and_the_one_shot_observation() {
+        let (mut world, ids @ [sender, ..]) = prepared_routed_sender();
+        let run = |world: &mut World, op, args: &[f64], text| -> Value {
+            serde_json::from_str(&command(world, sender, op, args, text).unwrap()).unwrap()
+        };
         assert_eq!(run(&mut world, 2, &[64., 1.], ""), json!(true));
         let observed = run(&mut world, 4, &[], "")["pendingObservation"]["payload"].clone();
         let routed = run(&mut world, 5, &[], r#"{"observedPlayerId":null}"#);
@@ -422,7 +505,7 @@ mod tests {
         assert!(observed["collision"].is_object());
         assert_eq!(run(&mut world, 3, &[64., 1.], ""), observed);
         assert_eq!(run(&mut world, 3, &[64., 1.], ""), Value::Null);
-        assert_eq!(run(&mut world, 0, &[95., 1.], state), json!(false));
+        assert_eq!(run(&mut world, 0, &[95., 1.], ROUTED_STATE), json!(false));
         assert_eq!(
             run(&mut world, 6, &[], ""),
             json!({"routing":true,"ready":true})
@@ -438,10 +521,7 @@ mod tests {
         assert_eq!(flushed["payload"]["routing"]["observedPlayerId"], "remote");
         assert_eq!(flushed["payload"]["linearVelocity"], json!([0., 0., 0.]));
         assert_eq!(flushed["mask"], Value::Null);
-        for id in [sender, cadence, original, policy, clock] {
-            assert!(remove(&mut world, id));
-        }
-        assert_eq!(stats(&mut world), vec![0.; 21]);
+        release_routed_sender(world, ids);
     }
     #[test]
     fn network_io_keeps_registered_authority_and_observation_edges_on_original_phase() {

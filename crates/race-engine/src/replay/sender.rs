@@ -171,8 +171,6 @@ impl Sender {
     ) -> Answer {
         match op {
             0 => {
-                self.pending = None;
-                self.prepared = None;
                 let now = a.first().copied().unwrap_or(f64::NAN);
                 if !now.is_finite() || now < 0. {
                     return Err(error("Invalid outgoing motion clock"));
@@ -181,12 +179,21 @@ impl Sender {
                 if self.last.is_some_and(|last| bucket < last) {
                     return Err(error("Outgoing motion clock moved backwards"));
                 }
-                if !text.is_empty() {
-                    self.latest = Some(LatestFrame {
+                let latest = if text.is_empty() {
+                    None
+                } else {
+                    Some(LatestFrame {
                         now,
                         suspended: a.get(1) == Some(&1.),
                         values: FrameValues::from_wire(&input(text)?)?,
-                    });
+                    })
+                };
+
+                // Only accepted frames retire unsent data, even within the same bucket.
+                self.pending = None;
+                self.prepared = None;
+                if let Some(frame) = latest {
+                    self.latest = Some(frame);
                 }
                 if self.last == Some(bucket) {
                     return Ok(json!(false));
