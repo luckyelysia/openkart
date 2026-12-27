@@ -96,6 +96,9 @@ pub struct BoostGaugeFrame {
 }
 
 impl BoostGaugeFrame {
+    /// Draw the team gauge using the confirmed settlement tick, even if the
+    /// first frame arrives late. A zero timestamp means no settlement. At
+    /// 1000 ms the live ratio is visible again, including any new charge.
     pub fn from_team_settlement(tick: u32, settled_at: u32, ratio: f64) -> Self {
         let elapsed = tick.wrapping_sub(settled_at);
         if settled_at != 0 && elapsed < 1000 {
@@ -128,6 +131,9 @@ impl BoostGaugeController {
         self.full_anchor_ms = 0;
     }
 
+    /// Legacy trigger for callers without a settlement timestamp. The next
+    /// [`Self::team_frame`] starts the animation on the display clock.
+    /// Use [`BoostGaugeFrame::from_team_settlement`] for confirmed boosts.
     pub fn request_team_full(&mut self) {
         self.team_full_active = true;
         self.team_full_anchor_ms = 0;
@@ -173,6 +179,9 @@ impl BoostGaugeController {
         ))
     }
 
+    /// Legacy companion to [`Self::request_team_full`]. On expiry the gauge
+    /// reads zero for one frame. [`BoostGaugeFrame::from_team_settlement`]
+    /// resumes the live ratio immediately on expiry.
     pub fn team_frame(&mut self, tick: u32, ratio: f64) -> Result<BoostGaugeFrame, String> {
         if !ratio.is_finite() {
             return Err("Invalid team boost gauge ratio".into());
@@ -269,6 +278,37 @@ mod tests {
         assert!(!end.full_visible);
         assert_eq!(end.ratio, 0.0);
         assert_eq!(end.full_alpha, 255);
+    }
+
+    #[test]
+    fn team_gauge_uses_settlement_time_even_when_first_draw_is_late() {
+        let live = BoostGaugeFrame {
+            ratio: 0.25,
+            full_visible: false,
+            full_alpha: 255,
+        };
+        assert_eq!(BoostGaugeFrame::from_team_settlement(600, 0, 0.25), live);
+        assert_eq!(
+            BoostGaugeFrame::from_team_settlement(600, 100, 0.25),
+            BoostGaugeFrame {
+                ratio: 0.5,
+                full_visible: true,
+                full_alpha: 152,
+            }
+        );
+        assert!(BoostGaugeFrame::from_team_settlement(1099, 100, 0.25).full_visible);
+        assert_eq!(BoostGaugeFrame::from_team_settlement(1100, 100, 0.25), live);
+    }
+
+    #[test]
+    fn team_settlement_clock_survives_tick_wrap() {
+        let settled_at = u32::MAX - 249;
+        let frame = BoostGaugeFrame::from_team_settlement(250, settled_at, 0.125);
+        assert!(frame.full_visible);
+        assert_eq!(frame.ratio, 0.5);
+        let expired = BoostGaugeFrame::from_team_settlement(750, settled_at, 0.125);
+        assert!(!expired.full_visible);
+        assert_eq!(expired.ratio, 0.125);
     }
 
     #[test]

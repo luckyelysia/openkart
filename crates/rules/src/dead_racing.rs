@@ -68,7 +68,12 @@ pub fn crash_alpha(crash: f64, now: f64) -> u8 {
     (now as u32 % 255) as u8
 }
 
-/// Authoritative rows are already ranked. The first finished team wins.
+/// Legacy adapter for a single, already resolved first finisher.
+///
+/// A single row cannot reveal a tie. If opposing teams share the earliest
+/// finish time, pass `None` here. Taking the first ranked row would let grid
+/// order decide the winner. For a full field, the race host validates all
+/// finishers in `TeamScore::from_dead_racing_gates` and rejects split firsts.
 pub fn first_ranked_winner(first: Option<(u8, Option<u32>)>) -> Option<u8> {
     match first {
         Some((team @ 1..=2, Some(_))) => Some(team),
@@ -79,6 +84,28 @@ pub fn first_ranked_winner(first: Option<(u8, Option<u32>)>) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_team_tie_has_no_resolved_first_row() {
+        // Passing either tied row alone would award the race by row order.
+        // The host rejects this case in TeamScore::from_dead_racing_gates.
+        let tied = [(1, Some(500)), (2, Some(500))];
+        assert_eq!(
+            tied.map(|row| first_ranked_winner(Some(row))),
+            [Some(1), Some(2)]
+        );
+        assert_eq!(first_ranked_winner(None), None);
+    }
+
+    #[test]
+    fn legacy_winner_requires_a_finished_red_or_blue_driver() {
+        for team in [1, 2] {
+            assert_eq!(first_ranked_winner(Some((team, None))), None);
+        }
+        for team in [0, 3] {
+            assert_eq!(first_ranked_winner(Some((team, Some(500)))), None);
+        }
+    }
 
     #[test]
     fn only_balanced_red_and_blue_fields_can_start() {
