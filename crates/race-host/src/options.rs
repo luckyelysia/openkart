@@ -720,34 +720,136 @@ mod tests {
     }
 
     #[test]
-    fn race_modes_parse_and_report_unwired_modes() {
+    fn race_modes_parse_and_list_all_choices_on_error() {
         for mode in RaceMode::ALL {
             assert_eq!(RaceMode::parse(mode.as_str()).unwrap(), mode);
-            assert_eq!(
-                RaceMode::parse(&mode.as_str().replace('-', "_")).unwrap(),
-                mode
-            );
+            let alias = mode.as_str().replace('-', "_");
+            assert_eq!(RaceMode::parse(&alias), Ok(mode));
+            let padded = format!(" {} ", alias.to_ascii_uppercase());
+            assert_eq!(RaceMode::parse(&padded), Ok(mode));
         }
-        assert!(RaceMode::TimeAttack.ensure_supported().is_ok());
-        assert!(RaceMode::InfiniteBoost.ensure_supported().is_ok());
+        assert_eq!(
+            RaceMode::parse(" Battle ").unwrap_err(),
+            "invalid mode \"Battle\"; expected one of: time-attack, speed-solo, speed-team, \
+             infinite-boost, item-solo, item-team"
+        );
+    }
+
+    #[test]
+    fn native_mode_support_excludes_all_room_grids() {
         assert_eq!(
             RaceMode::SUPPORTED,
             [RaceMode::TimeAttack, RaceMode::InfiniteBoost]
         );
-        for mode in [
-            RaceMode::SpeedSolo,
-            RaceMode::SpeedTeam,
-            RaceMode::ItemSolo,
-            RaceMode::ItemTeam,
+        for mode in RaceMode::SUPPORTED {
+            assert!(mode.supported());
+            assert_eq!(mode.ensure_supported(), Ok(mode));
+        }
+        for (mode, name) in [
+            (RaceMode::SpeedSolo, "speed-solo"),
+            (RaceMode::SpeedTeam, "speed-team"),
+            (RaceMode::ItemSolo, "item-solo"),
+            (RaceMode::ItemTeam, "item-team"),
         ] {
             assert!(!mode.supported());
-            let error = mode.ensure_supported().unwrap_err();
-            assert!(error.contains(mode.as_str()), "{error}");
-            assert!(error.contains("supported modes: time-attack, infinite-boost"), "{error}");
+            assert_eq!(
+                mode.ensure_supported().unwrap_err(),
+                format!(
+                    "mode \"{name}\" is not yet wired in the native runtime; \
+                     supported modes: time-attack, infinite-boost"
+                )
+            );
         }
-        let error = RaceMode::parse("battle").unwrap_err();
-        assert!(error.contains("invalid mode \"battle\""), "{error}");
-        assert!(error.contains("item-team"), "{error}");
+    }
+
+    #[test]
+    fn rooms_admit_only_speed_and_item_grids_without_records_or_ghosts() {
+        use crate::RaceOptions;
+        use crate::Records::{Disabled, ReadOnly, ReadWrite};
+        use crate::SelectionPurpose::{Room, RoomGrid};
+        use GhostMode::{Best, Off};
+
+        let admit = |mode, purpose, records, ghost| {
+            RaceOptions {
+                mode,
+                ghost,
+                ..RaceOptions::new(1)
+            }
+            .normalize(purpose, &records)
+        };
+        for mode in RaceMode::SUPPORTED {
+            for purpose in [Room, RoomGrid] {
+                assert_eq!(
+                    admit(mode, purpose, Disabled, Off).unwrap_err(),
+                    "room drivers require a speed or item grid mode"
+                );
+            }
+        }
+        for (items, teams, mode) in [
+            (false, false, RaceMode::SpeedSolo),
+            (false, true, RaceMode::SpeedTeam),
+            (true, false, RaceMode::ItemSolo),
+            (true, true, RaceMode::ItemTeam),
+        ] {
+            assert_eq!(RaceMode::grid(items, teams), mode);
+            assert_eq!(mode.is_grid_speed(), !items);
+            assert_eq!(mode.is_item(), items);
+            let unwired = mode.ensure_supported().unwrap_err();
+            for purpose in [Room, RoomGrid] {
+                assert_eq!(admit(mode, purpose, Disabled, Off), Ok(()));
+                for records in [ReadOnly(None), ReadWrite(None)] {
+                    assert_eq!(admit(mode, purpose, records, Off).unwrap_err(), unwired);
+                }
+            }
+            assert_eq!(admit(mode, Room, Disabled, Best).unwrap_err(), unwired);
+            assert_eq!(
+                admit(mode, RoomGrid, Disabled, Best).unwrap_err(),
+                "training requires ghost mode off"
+            );
+        }
+    }
+
+    #[test]
+    fn audio_volume_bounds_are_inclusive_for_both_channels() {
+        for (bgm_volume, fx_volume) in [(0.0, 1.0), (0.5, 0.5), (1.0, 0.0)] {
+            let audio = AudioConfig {
+                bgm_volume,
+                fx_volume,
+                ..AudioConfig::default()
+            };
+            assert_eq!(audio.validate(), Ok(()));
+            assert_eq!(audio.ensure_supported(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn audio_reports_the_first_invalid_volume_even_when_muted() {
+        let check = |bgm_volume, fx_volume, error: &str| {
+            for enabled in [true, false] {
+                let audio = AudioConfig {
+                    bgm_enabled: enabled,
+                    fx_enabled: enabled,
+                    bgm_volume,
+                    fx_volume,
+                    ..AudioConfig::default()
+                };
+                assert_eq!(audio.validate().unwrap_err(), error, "{audio:?}");
+                assert_eq!(audio.ensure_supported().unwrap_err(), error, "{audio:?}");
+            }
+        };
+        let bgm = "audio.bgm_volume must be between 0.0 and 1.0";
+        let fx = "audio.fx_volume must be between 0.0 and 1.0";
+        for bad in [
+            -f64::EPSILON,
+            1.0 + f64::EPSILON,
+            f64::NAN,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+        ] {
+            check(bad, 1.0, bgm);
+            check(0.0, bad, fx);
+            check(bad, bad, bgm);
+        }
     }
 
     #[test]
