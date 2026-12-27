@@ -697,6 +697,8 @@ impl ViewMotion {
 /// Render-cadence motion history derived from ghost heading changes. It is
 /// independent of the simulation's integration velocity and of camera sampling.
 pub fn inferred_presentation_steer(previous: f64, heading: f64, seconds: f64) -> f64 {
+    use std::f64::consts::{PI, TAU};
+
     if seconds <= 0. || !seconds.is_finite() {
         return 0.;
     }
@@ -704,13 +706,21 @@ pub fn inferred_presentation_steer(previous: f64, heading: f64, seconds: f64) ->
     if !turn.is_finite() {
         return 0.;
     }
-    while turn > std::f64::consts::PI {
-        turn -= std::f64::consts::TAU;
+    // Preserve the original subtraction order for headings within ±4π.
+    // For huge deltas subtracting TAU may leave the float unchanged.
+    if turn.abs() > 4. * TAU {
+        turn %= TAU;
     }
-    while turn < -std::f64::consts::PI {
-        turn += std::f64::consts::TAU;
+    for _ in 0..4 {
+        if turn > PI {
+            turn -= TAU;
+        } else if turn < -PI {
+            turn += TAU;
+        } else {
+            break;
+        }
     }
-    if turn.abs() >= std::f64::consts::PI / 180. * seconds {
+    if turn.abs() >= PI / 180. * seconds {
         turn.signum()
     } else {
         0.
@@ -720,6 +730,41 @@ pub fn inferred_presentation_steer(previous: f64, heading: f64, seconds: f64) ->
 #[cfg(test)]
 mod inferred_motion_tests {
     use super::*;
+
+    #[test]
+    fn steering_wrap_handles_extreme_headings() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(inferred_presentation_steer(0., invalid, 1.), 0.);
+            assert_eq!(inferred_presentation_steer(invalid, 0., 1.), 0.);
+        }
+        for heading in [1e30_f64, -1e30] {
+            assert_eq!(
+                inferred_presentation_steer(0., heading, 1.),
+                heading.signum()
+            );
+            assert_eq!(inferred_presentation_steer(0., heading, 0.), 0.);
+        }
+    }
+
+    #[test]
+    fn steering_wrap_preserves_half_turn_direction_and_threshold() {
+        use std::f64::consts::PI;
+
+        for sign in [-1., 1.] {
+            for half_turns in [1., 3., 5., 7.] {
+                let heading = sign * half_turns * PI;
+                assert_eq!(inferred_presentation_steer(0., heading, 1.), sign);
+            }
+            let limit = sign * 4. * PI;
+            assert_eq!(inferred_presentation_steer(-limit, limit, 1.), 0.);
+            let degree = PI / 180.;
+            assert_eq!(inferred_presentation_steer(0., sign * degree, 1.), sign);
+            assert_eq!(
+                inferred_presentation_steer(0., sign * degree.next_down(), 1.),
+                0.
+            );
+        }
+    }
 
     #[test]
     fn cached_ghost_sample_keeps_public_rebase_and_render_state() {

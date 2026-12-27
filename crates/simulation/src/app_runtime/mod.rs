@@ -1307,6 +1307,7 @@ pub fn owned_roots() -> [u32; 7] {
     ]
 }
 
+pub use crate::scene::math::normal_matrix;
 /// Shared f64-order matrix and controller primitives for App render consumers.
 pub fn matrix_multiply(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
     super::scene_math::multiply(a, b)

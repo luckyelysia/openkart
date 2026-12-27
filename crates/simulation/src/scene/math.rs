@@ -421,6 +421,8 @@ mod camera_plane_tests {
         assert_ne!(classify(distant, &long), 0);
     }
 }
+/// Inverse transpose of the column-major linear transform, or zeros for an
+/// exactly singular matrix. Keep the cofactor order and shared reciprocal.
 pub fn normal_matrix(e: M) -> [f64; 9] {
     let (t, n, r, s, a, o, c, l, z) = (e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]);
     let h = z * a - o * l;
@@ -486,6 +488,34 @@ pub fn black_volume(input: &[f64], world: M, normal: [f64; 9], eye: V) -> ([Plan
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_matrix_preserves_cofactor_order_and_exact_singularity() {
+        // Negative determinant with off-diagonal terms and a signed zero.
+        let mirrored = [
+            2., 1., 3., 0., 4., 5., 6., 0., 7., 8., 10., 0., 11., 12., 13., 1.,
+        ];
+        let expected = [2., 2., -3., 14., -1., -9., -9., 0., 6.].map(|v| v * (-1. / 3.));
+        assert_eq!(
+            normal_matrix(mirrored).map(f64::to_bits),
+            expected.map(f64::to_bits)
+        );
+
+        let mut singular = mirrored;
+        singular.copy_within(0..3, 4);
+        assert_eq!(normal_matrix(singular).map(f64::to_bits), [0; 9]);
+
+        // A tiny nonzero determinant must still produce the inverse scale.
+        let mut scaled = IDENTITY;
+        scaled[0] = 2.;
+        scaled[5] = 4.;
+        scaled[10] = f64::MIN_POSITIVE;
+        let expected = [0.5, 0., 0., 0., 0.25, 0., 0., 0., 1. / f64::MIN_POSITIVE];
+        assert_eq!(
+            normal_matrix(scaled).map(f64::to_bits),
+            expected.map(f64::to_bits)
+        );
+    }
 
     #[test]
     fn matrix_product_preserves_column_order_and_signed_zero() {

@@ -3,7 +3,7 @@
 //! these same reducers directly with their owned matrices before rendering.
 use crate::process_fx::WeatherDraw;
 use crate::{RuntimeError, RuntimeErrorExt};
-use openkart_simulation::app_runtime::number_word as word;
+use openkart_simulation::app_runtime::{normal_matrix, number_word as word};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 type V = [f64; 3];
@@ -187,28 +187,6 @@ pub(crate) fn draw_matrix(mut matrix: [f64; 16], camera_world: &[f64; 16]) -> [f
     }
     matrix
 }
-fn normal_matrix(m: &[f64; 16]) -> [f64; 9] {
-    let (a, b, c, d, e, h, i, j, k) = (m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]);
-    let t11 = k * e - h * j;
-    let t12 = h * i - k * d;
-    let t13 = j * d - e * i;
-    let det = a * t11 + b * t12 + c * t13;
-    if det == 0. {
-        return [0.; 9];
-    }
-    let inv = 1. / det;
-    [
-        t11 * inv,
-        t12 * inv,
-        t13 * inv,
-        (c * j - k * b) * inv,
-        (k * a - c * i) * inv,
-        (b * i - j * a) * inv,
-        (h * b - c * e) * inv,
-        (c * d - h * a) * inv,
-        (e * a - b * d) * inv,
-    ]
-}
 fn facing(m: &[f64; 16], camera: V, back: bool, normals: &[V]) -> bool {
     let direction = [camera[0] - m[12], camera[1] - m[13], camera[2] - m[14]];
     if direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2] == 0.
@@ -216,7 +194,7 @@ fn facing(m: &[f64; 16], camera: V, back: bool, normals: &[V]) -> bool {
         return true;
     }
     let direction = normalized(direction);
-    let matrix = normal_matrix(m);
+    let matrix = normal_matrix(*m);
     let matches = |normal: V| {
         let normal = normalized([
             matrix[0] * normal[0] + matrix[3] * normal[1] + matrix[6] * normal[2],
