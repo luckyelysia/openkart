@@ -2,7 +2,7 @@
 //! XmlNode projections of `etc/itemTable*`, `zeta_/cn/enchant/*`,
 //! `zeta_/cn/content/config*` and `mixTable`; no bytes or external I/O here.
 
-use crate::Result;
+use crate::{xml_parser::attr, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,15 +17,6 @@ const WEIGHT_NAMES: [&str; 9] = [
     "DriftEscapeForce",
     "CornerDrawFactor",
 ];
-
-fn attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()?
-        .iter()
-        .find(|row| row["name"].as_str() == Some(name))?
-        .get("value")?
-        .as_str()
-}
 
 fn children<'a>(node: &'a Value, name: &str) -> Vec<&'a Value> {
     node["children"]

@@ -2,6 +2,12 @@ use crate::{decode_utf16, is_unicode_space, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+pub(crate) fn attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
+    let attributes = node["attributes"].as_array()?;
+    let first = attributes.iter().find(|row| row["name"] == name)?;
+    first["value"].as_str()
+}
+
 struct XmlParser<'a> {
     retain_child: &'a dyn Fn(&Value) -> bool,
     names_2009: bool,
@@ -372,6 +378,18 @@ fn xml_document_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attr_uses_the_first_exact_match() {
+        let node = json!({"attributes": [
+            {"name": "ID", "value": "upper"},
+            {"name": "id", "value": "first"},
+            {"name": "id", "value": "second"}
+        ]});
+        assert_eq!(attr(&node, "ID"), Some("upper"));
+        assert_eq!(attr(&node, "id"), Some("first"));
+        assert_eq!(attr(&node, "Id"), None);
+    }
 
     #[test]
     fn filtered_children_keep_subtrees_order_and_validation() {

@@ -1,18 +1,12 @@
 //! AI XML, frozen server packet and KAP resource numerics.
 use crate::{
-    is_unicode_space, parse_decimal_number, rounded as f, text_xml_root, ResourceFloat, Result,
+    is_unicode_space, parse_decimal_number, rounded as f, text_xml_root, xml_parser::attr,
+    ResourceFloat, Result,
 };
 use serde_json::{json, Value};
 
 fn val(v: f64) -> Value {
     ResourceFloat((v as f32).to_bits()).into()
-}
-fn attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()?
-        .iter()
-        .find(|a| a["name"] == name)?["value"]
-        .as_str()
 }
 fn children<'a>(node: &'a Value, name: &str) -> Vec<&'a Value> {
     node["children"]

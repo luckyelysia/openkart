@@ -1,5 +1,6 @@
 //! Parameter table interpretation for the XML/BML tree contract.
 use super::{bounded, is_unicode_space, parse_decimal_number, rounded, Result, SCORE_FIELDS};
+use crate::xml_parser::attr;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 fn children<'a>(node: &'a Value, name: &str) -> Vec<&'a Value> {
@@ -14,12 +15,6 @@ fn unique<'a>(nodes: Vec<&'a Value>, label: &str) -> Result<&'a Value> {
     } else {
         Ok(nodes[0])
     }
-}
-fn attr<'a>(node: &'a Value, name: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()
-        .and_then(|a| a.iter().find(|v| v["name"] == name))
-        .and_then(|v| v["value"].as_str())
 }
 pub(super) fn xun_part_delta(root: &Value, category: u16, item: u8) -> Result<f64> {
     let group = unique(children(root, "partsValue"), "xun parts values")?;

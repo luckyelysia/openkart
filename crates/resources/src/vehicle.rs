@@ -1,13 +1,9 @@
 //! Parameter-driven vehicle presentation and collision footprint arithmetic.
-use crate::{is_unicode_space, parse_decimal_number, rounded, ResourceFloat, Result};
+use crate::{
+    is_unicode_space, parse_decimal_number, rounded, xml_parser::attr, ResourceFloat, Result,
+};
 use serde_json::{json, Value};
 
-fn attr<'a>(node: &'a Value, key: &str) -> Option<&'a str> {
-    node["attributes"]
-        .as_array()
-        .and_then(|a| a.iter().find(|v| v["name"] == key))
-        .and_then(|a| a["value"].as_str())
-}
 fn decimal(text: &str) -> bool {
     let bytes = text.trim_matches(is_unicode_space).as_bytes();
     let mut at = 0;
