@@ -363,3 +363,50 @@ pub(super) fn p3563_ordinary_and_area_emp() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn ufo_impact_selects_one_victim_sound_before_the_headband_transition() -> Result<(), String> {
+    for (band, bonus) in [(0, 0), (100, 0), (0, 100), (100, 100)] {
+        let mut rules = test_rules(Item::Ufo);
+        let def = rules.defs.get_mut("ufo").unwrap();
+        def.affect_ms = 3000;
+        def.duration.extend([("bonus", 3000), ("headband", 1500)]);
+        rules.gear[0].headband = band;
+        rules.gear[0].lucci_ufo = bonus;
+        let mut state = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[2] = racer(2, 10.);
+        state.cars[1].slot = Some(Item::Ufo);
+        cars[1].pressed = true;
+        state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        cars[1].pressed = false;
+        state.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        let mut media = ItemMedia::default();
+        for phase in ["hit", "bonus", "headband"] {
+            media
+                .sounds
+                .insert(format!("ufo-{phase}:target"), format!("{phase}.ogg"));
+        }
+        media.accept_view(state.presentation(), 1504);
+        let mut expected = vec![];
+        if bonus != 0 {
+            expected.push("ufo-bonus:target");
+        }
+        expected.push(if band == 0 {
+            "ufo-hit:target"
+        } else {
+            "ufo-headband:target"
+        });
+        assert_eq!(media.cues, expected, "band={band}, bonus={bonus}");
+        media.cues.clear();
+        media.accept_view(state.presentation(), 1520);
+        assert!(media.cues.is_empty());
+        state.tick(&rules, &cars, 3216, 201, 0, fixed_destination)?;
+        if band != 0 {
+            assert_eq!(state.casts[0].phase, "headband");
+        }
+        media.accept_view(state.presentation(), 3216);
+        assert!(media.cues.is_empty());
+    }
+    Ok(())
+}

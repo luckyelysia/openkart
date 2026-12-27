@@ -1464,24 +1464,15 @@ impl AudioOutput {
         let state = frame.boost_state;
         let dual = frame.dual_boost;
         if state != self.boost_state || dual != self.dual_state {
-            if state != self.boost_state
-                && state != 10
-                && !(self.boost_state == 10 && matches!(state, 3 | 4) && dual == 4)
-            {
+            // Nitro variants share a single one-shot. A dual boost keeps an
+            // existing nitro slot (even after EOF), but cannot start one.
+            let keep_nitro = matches!(self.boost_state, 3..=11)
+                && matches!(state, 3..=11)
+                && self.boost.is_some();
+            if state != self.boost_state && !keep_nitro {
                 stop_player(&mut self.boost);
-                let clip = self
-                    .bank
-                    .clip(ClipKind::Boost(if state == 4 { 3 } else { state }));
-                self.boost = clip.map(|clip| {
-                    // Normal nitro has a sustained voice. The other states use their authored cues.
-                    let player = if matches!(state, 3 | 4) {
-                        new_loop_player(&self.mixer, clip)
-                    } else {
-                        new_clip_player(&self.mixer, clip, gain * BOOST_MIX)
-                    };
-                    player.set_volume(gain * BOOST_MIX);
-                    player
-                });
+                let cue = if matches!(state, 3..=9) { 3 } else { state };
+                self.boost = self.voice(ClipKind::Boost(cue), gain * BOOST_MIX);
             }
             if state == 10 && self.dual_mode != 3 {
                 stop_player(&mut self.dual);
@@ -3388,6 +3379,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn propulsion_mixer() -> (AudioOutput, impl Iterator<Item = f32>) {
+        let (mixer, samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        mixer.add(rodio::source::Zero::new(
+            samples.channels(),
+            samples.sample_rate(),
+        ));
+        let mut bank = AudioBank::default();
+        for state in [1, 3] {
+            bank.clips.insert(
+                ClipKind::Boost(state),
+                SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![0.5; 80]),
+            );
+        }
+        (AudioOutput::new(mixer, None, bank), samples)
+    }
+
+    #[test]
+    fn nitro_plays_once_until_the_slot_is_released() {
+        let (mut output, mut samples) = propulsion_mixer();
+        for state in 3..=9 {
+            let mut frame = AudioFrame {
+                boost_state: state,
+                ..Default::default()
+            };
+            output.update_propulsion(&frame, 1.);
+            // Ignore mixer startup latency and check the tail after the clip.
+            assert!(samples.by_ref().take(1024).any(|s| s > 0.), "state {state}");
+            assert!(
+                samples.by_ref().skip(320).take(160).all(|s| s == 0.),
+                "state {state}"
+            );
+            assert!(output.boost.as_ref().unwrap().empty());
+            frame.boost_state = 4;
+            output.update_propulsion(&frame, 1.);
+            assert!(samples.by_ref().take(160).all(|s| s == 0.));
+            output.update_propulsion(&AudioFrame::default(), 1.);
+            assert!(output.boost.is_none());
+        }
+    }
+
+    #[test]
+    fn nitro_keeps_its_voice_through_variants_and_dual_boost() {
+        let (mut output, _samples) = propulsion_mixer();
+        for (i, state) in [3, 4, 9, 10, 11, 3].into_iter().enumerate() {
+            output.update_propulsion(
+                &AudioFrame {
+                    boost_state: state,
+                    ..Default::default()
+                },
+                1.,
+            );
+            let voice = output.boost.as_ref().unwrap();
+            if i == 0 {
+                // Mark the original player so a fresh player cannot pass.
+                voice.pause();
+            }
+            assert!(voice.is_paused(), "state {state}");
+        }
+        output.update_propulsion(&AudioFrame::default(), 1.);
+        assert!(output.boost.is_none());
+    }
+
+    #[test]
+    fn dual_boost_preserves_only_an_existing_nitro_slot() {
+        let (mut output, mut samples) = propulsion_mixer();
+        let mut frame = AudioFrame {
+            boost_state: 1,
+            ..Default::default()
+        };
+        output.update_propulsion(&frame, 1.);
+        assert!(samples.by_ref().take(1024).any(|s| s > 0.));
+        frame.boost_state = 10;
+        output.update_propulsion(&frame, 1.);
+        assert!(output.boost.is_none());
+        assert!(samples.by_ref().skip(160).take(8).all(|s| s == 0.));
+        frame.boost_state = 4;
+        frame.dual_boost = 4;
+        output.update_propulsion(&frame, 1.);
+        assert!(samples.take(1024).any(|s| s > 0.));
     }
 
     #[test]

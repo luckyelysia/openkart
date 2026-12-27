@@ -152,6 +152,27 @@ fn has_phase(sounds: &Sounds, name: &str, phase: &str) -> bool {
         .any(|role| sounds.contains_key(&format!("{base}{role}")))
 }
 
+pub(super) fn ufo_impact(
+    view: &super::ItemView,
+    cue: &openkart_rules::race_items::PhaseEvent,
+) -> &'static str {
+    // apply_hit projects a shortened drag through the first millisecond
+    // past 1700. The history alone carries no headgear roll.
+    let shortened = view.active.iter().any(|row| {
+        Some(row.item) == cue.item
+            && row.phase == cue.phase
+            && row.owner == cue.owner
+            && row.target == cue.target
+            && row.at == cue.time
+            && row.until.checked_sub(row.at) == Some(1701)
+    });
+    if shortened {
+        "headband"
+    } else {
+        "hit"
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Listener {
     Driver(usize),

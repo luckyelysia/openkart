@@ -399,6 +399,27 @@ impl ItemMedia {
                 continue;
             }
             let Some(item) = c.item else { continue };
+            // The headband changes the victim's impact sound. Its later
+            // visual transition does not play a second sound.
+            if item == Item::Ufo && c.phase == "headband" {
+                continue;
+            }
+            let mut phase = c.phase.as_str();
+            if item == Item::Ufo && matches!(phase, "hit" | "bonus") {
+                if phase == "bonus" {
+                    // The reward is independent of the impact variant.
+                    audio::emit(
+                        &self.sounds,
+                        &mut self.cues,
+                        item.name(),
+                        phase,
+                        c.owner,
+                        c.target,
+                        listener,
+                    );
+                }
+                phase = audio::ufo_impact(&view, c);
+            }
             // These cues each represent a distinct event. In particular a bomb
             // emits one blast per payload, independent of how many karts it hits.
             // Only merge duplicate roles within that event.
@@ -420,7 +441,7 @@ impl ItemMedia {
                     &mut self.cues
                 },
                 item.name(),
-                &c.phase,
+                phase,
                 c.owner,
                 c.target,
                 listener,
