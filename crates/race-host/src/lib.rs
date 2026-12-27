@@ -33,6 +33,7 @@ pub mod lessons;
 mod loading_text;
 pub mod match_rules;
 pub mod options;
+mod selection_stock;
 pub mod session;
 pub use session::ResultDetail;
 pub mod story;
@@ -70,19 +71,12 @@ pub use openkart_race_engine::{RolloutFrame, TeamNitroFrame};
 
 pub type HeadlessSession = NativeSession<openkart_race_engine::HeadlessRaceHost>;
 use openkart_race_engine::HeadlessRaceHost;
-use openkart_resources::{
-    parameters::legacy_stock::P872Stock, parse_model, parse_track, AssetGraph,
-};
+use openkart_resources::{parse_model, parse_track, AssetGraph};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{
-    fs::File,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub use openkart_rules::{slipstream::Output as DraftOutput, TICK_MS};
-const MAX_STOCK_BYTES: u64 = 4 * 1024 * 1024;
 const P872_BASELINE_WARNING: &str = "This legacy pack is using local body settings and the shared speed baseline; exact stock values may differ. Ghosts and best records are disabled. Supply matching authorized JSON with --legacy-stock.";
 
 fn levenshtein(a: &str, b: &str) -> usize {
@@ -1125,8 +1119,8 @@ impl Race {
         progress(crate::loading_text::get("opening_race_pack"));
         let reuse = training || pack.prepared.is_some();
         let mut client = pack.take_client()?;
-        let series = client.legacy_time_attack();
-        let historical = series.zip(options.speed.historical_s_selector());
+        let registration = selection_stock::Registration::new(&client, kart, options.speed);
+        let historical = registration.historical;
         // Some registered editions have a space in the model ID. Allow it
         // only when the complete model must also match a stock registration.
         if !valid_token(kart_id) && !(historical.is_some() && kart_id.split(' ').all(valid_token)) {
@@ -1166,13 +1160,6 @@ impl Race {
             return Err("legacy S1–S3 stock is only available in time attack".into());
         }
         let mut selection = equipment.unwrap_or_default();
-        let stock_identity = |client: &mut assets::Client<'_>| {
-            if historical.is_some() {
-                discovery::unique_legacy_kart(client, kart_id).map(Some)
-            } else {
-                host::bootstrap::kart_item_identity(client, kart_id)
-            }
-        };
         // A shared grid selects its vehicle by model. Attach a pet to that
         // registered stock row without admitting garage overrides from a room.
         if training
@@ -1183,7 +1170,8 @@ impl Race {
             stock.pet_id = None;
             stock.flying_pet_id = None;
             if !stock.uses_explicit_build() {
-                selection.kart_item_id = stock_identity(&mut client)?.map(|(id, _)| id);
+                selection.kart_item_id =
+                    registration.stock_identity(&mut client)?.map(|(id, _)| id);
             }
         }
         let equipment = if explicit_build {
@@ -1199,103 +1187,20 @@ impl Race {
             }
             None
         };
-        let mut layout = client.resource_version()?.to_owned();
-        let selector = options.speed.speed_type();
-        let p872_stock_speed = matches!(options.era, Era::Peak | Era::Origin)
-            && layout == "p872"
-            && matches!(
-                options.speed,
-                SpeedGrade::Beginner | SpeedGrade::L3 | SpeedGrade::L2 | SpeedGrade::L1
-            );
-        if p872_stock_path.is_some() && !p872_stock_speed {
-            return Err(
-                "--legacy-stock requires peak or origin, a compatible legacy pack and beginner, l3, l2 or l1 speed".into(),
-            );
-        }
-        // Keep a validated ungraded ID even when cosmetics do not require a
-        // garage build. Re-selecting by name could choose a different row.
-        let item_identity = if p2626_room {
-            let tables = discovery::item_table_roots(&mut client);
-            let (id, model, _) = assets::registered_kart(tables.iter().map(AsRef::as_ref), kart_id)
-                .ok_or_else(|| format!("P2626 room vehicle {kart} has no stock registration"))?;
-            if selection
-                .kart_item_id
-                .is_some_and(|selected| selected != id)
-            {
-                return Err(format!(
-                    "P2626 room vehicle {kart} requires stock item {id}"
-                ));
-            }
-            host::race_equipment::validate_kart_id(&mut client, model, id)?;
-            Some((id, model.to_owned()))
-        } else if let Some(row) = &equipment {
-            Some((row.item_id, row.internal_id.clone()))
-        } else if let Some(id) = selection
-            .kart_item_id
-            .filter(|_| client.is_p3563() && client.region() == "cn")
-        {
-            Some(host::race_equipment::selected_kart_identity(
-                &mut client,
-                kart_id,
-                id,
-            )?)
-        } else if let Some(id) = selection.kart_item_id.filter(|_| series.is_some()) {
-            Some((id, kart_id.to_owned()))
-        } else {
-            stock_identity(&mut client)?
-        };
-        let identity = item_identity.as_ref().filter(|_| p872_stock_speed);
-        let mut external_p872_stock = None;
-        if let Some(path) = p872_stock_path {
-            let read =
-                |error: String| format!("cannot read --legacy-stock {}: {error}", path.display());
-            let file = File::open(path).map_err(|error| read(error.to_string()))?;
-            let mut bytes = Vec::new();
-            file.take(MAX_STOCK_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|error| read(error.to_string()))?;
-            if bytes.len() as u64 > MAX_STOCK_BYTES {
-                return Err(read("Legacy stock file exceeds 4 MiB".into()));
-            }
-            let table = P872Stock::parse(&bytes)
-                .map_err(|error| format!("invalid --legacy-stock {}: {error}", path.display()))?;
-            external_p872_stock =
-                identity.and_then(|(id, model)| table.fields_for(*id, model, selector));
-            if external_p872_stock.is_some() {
-                layout = format!(
-                    "p872-stock-{}-{:x}",
-                    client.region(),
-                    Sha256::digest(&bytes)
-                );
-            }
-        }
-        let embedded_p872_stock = identity
-            .map(|(id, model)| {
-                openkart_resources::parameters::legacy_stock::p872_fields(*id, model, selector)
-            })
-            .transpose()?
-            .flatten();
-        let stock_notice = p872_stock_path.map(|path| {
-            let source = match (
-                identity,
-                external_p872_stock.is_some(),
-                embedded_p872_stock.is_some(),
-            ) {
-                (None, _, _) => "no registered identity, using shared baseline",
-                (_, true, _) => "external match",
-                (_, false, true) => "external miss, using embedded match",
-                (_, false, false) => "external and embedded miss, using shared baseline",
-            };
-            let item = identity.map_or_else(
-                || kart_id.to_owned(),
-                |(id, model)| format!("{model} (item {id})"),
-            );
-            format!(
-                "--legacy-stock {}: {item}, selector {selector}: {source}",
-                path.display()
-            )
-        });
-        let mut legacy_stock = external_p872_stock.or(embedded_p872_stock);
+        let selection_stock::Stock {
+            mut layout,
+            item_identity,
+            p872_stock_speed,
+            mut legacy_stock,
+            stock_notice,
+        } = registration.resolve(
+            &mut client,
+            p2626_room,
+            selection.kart_item_id,
+            equipment.as_ref(),
+            &options,
+            p872_stock_path,
+        )?;
         if let LegacySelection::StoryS4(fixed) = purpose {
             let (id, model) = item_identity
                 .as_ref()
@@ -1307,8 +1212,16 @@ impl Race {
         let p872_baseline = p872_stock_speed && legacy_stock.is_none();
         if p872_baseline {
             if matches!(options.ghost, GhostMode::Path(_)) {
-                if let Some(notice) = stock_notice {
-                    return Err(format!("{notice}. {P872_BASELINE_WARNING}"));
+                if let (Some(path), Some(source)) = (p872_stock_path, stock_notice) {
+                    let item = item_identity.as_ref().map_or_else(
+                        || kart_id.to_owned(),
+                        |(id, model)| format!("{model} (item {id})"),
+                    );
+                    return Err(format!(
+                        "--legacy-stock {}: {item}, selector {}: {source}. {P872_BASELINE_WARNING}",
+                        path.display(),
+                        options.speed.speed_type()
+                    ));
                 }
                 return Err(P872_BASELINE_WARNING.into());
             }
@@ -1541,7 +1454,7 @@ impl Race {
             } else {
                 "disabled"
             };
-            eprintln!("{notice}. Personal best records: {access}");
+            eprintln!("--legacy-stock: {notice}. Personal best records: {access}");
         }
         Ok(race)
     }
