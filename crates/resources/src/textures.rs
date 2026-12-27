@@ -35,6 +35,7 @@ pub fn tga(bytes: &[u8]) -> Result<Vec<u8>> {
     let id = bytes[0] as usize;
     let cmap = bytes[1];
     let kind = bytes[2];
+    let palette_first = u16::from_le_bytes([bytes[3], bytes[4]]) as usize;
     let palette_len = u16::from_le_bytes([bytes[5], bytes[6]]) as usize;
     let palette_bits = bytes[7];
     let width = u16::from_le_bytes([bytes[12], bytes[13]]) as usize;
@@ -49,7 +50,12 @@ pub fn tga(bytes: &[u8]) -> Result<Vec<u8>> {
         return Err("Unsupported TGA type/pixel size".into());
     }
     if indexed {
-        if cmap != 1 || palette_len > 256 || palette_bits != 24 || bits != 8 {
+        if cmap != 1
+            || palette_len == 0
+            || palette_first + palette_len > 256
+            || palette_bits != 24
+            || bits != 8
+        {
             return Err("Unsupported indexed TGA palette".into());
         }
     } else if cmap != 0 {
@@ -66,7 +72,7 @@ pub fn tga(bytes: &[u8]) -> Result<Vec<u8>> {
         let n = palette_len * 3;
         let p = bytes.get(at..at + n).ok_or("TGA palette truncated")?;
         at += n;
-        p
+        p.as_chunks::<3>().0
     } else {
         &[]
     };
@@ -111,13 +117,11 @@ pub fn tga(bytes: &[u8]) -> Result<Vec<u8>> {
         };
         let target = (y * width + x) * 4;
         let color = if indexed {
-            let at = p[0] as usize * 3;
-            [
-                palette.get(at + 2).copied().unwrap_or(0),
-                palette.get(at + 1).copied().unwrap_or(0),
-                palette.get(at).copied().unwrap_or(0),
-                255,
-            ]
+            let &[b, g, r] = (p[0] as usize)
+                .checked_sub(palette_first)
+                .and_then(|index| palette.get(index))
+                .ok_or("TGA palette index out of range")?;
+            [r, g, b, 255]
         } else if grey {
             [p[0], p[0], p[0], if bits == 16 { p[1] } else { 255 }]
         } else {
@@ -139,6 +143,102 @@ pub fn tga(bytes: &[u8]) -> Result<Vec<u8>> {
         out[target..target + 4].copy_from_slice(&color)
     }
     Ok(rgba_packet(width, height, out))
+}
+
+#[cfg(test)]
+mod tga_tests {
+    use super::tga;
+
+    fn indexed(kind: u8, first: u16, palette: &[[u8; 3]], index: u8) -> Vec<u8> {
+        let mut bytes = vec![0; 18];
+        bytes[1] = 1;
+        bytes[2] = kind;
+        bytes[3..5].copy_from_slice(&first.to_le_bytes());
+        bytes[5..7].copy_from_slice(&(palette.len() as u16).to_le_bytes());
+        bytes[7] = 24;
+        bytes[12] = 1;
+        bytes[14] = 1;
+        bytes[16] = 8;
+        bytes.extend_from_slice(palette.as_flattened());
+        if kind == 9 {
+            bytes.push(0x80);
+        }
+        bytes.push(index);
+        bytes
+    }
+
+    #[test]
+    fn at06_single_entry_at_nonzero_first_index() {
+        for kind in [1, 9] {
+            for first in [1, 255] {
+                let bytes = indexed(kind, first, &[[0, 0, 255]], first as u8);
+                assert_eq!(
+                    tga(&bytes).unwrap(),
+                    [1, 0, 0, 0, 1, 0, 0, 0, 255, 0, 0, 255]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn at06_palette_endpoints() {
+        let palette = [[1, 2, 3], [4, 5, 6]];
+        for kind in [1, 9] {
+            for (index, rgba) in [(1, [3, 2, 1, 255]), (2, [6, 5, 4, 255])] {
+                let bytes = indexed(kind, 1, &palette, index);
+                assert_eq!(&tga(&bytes).unwrap()[8..], &rgba);
+            }
+        }
+    }
+
+    #[test]
+    fn at06_rejects_indices_outside_palette() {
+        for kind in [1, 9] {
+            for index in [0, 3] {
+                assert!(tga(&indexed(kind, 1, &[[1, 2, 3]; 2], index)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn at06_rejects_empty_or_unaddressable_palette() {
+        for kind in [1, 9] {
+            assert!(tga(&indexed(kind, 0, &[], 0)).is_err());
+            assert!(tga(&indexed(kind, 255, &[[1, 2, 3]; 2], 255)).is_err());
+            assert!(tga(&indexed(kind, 256, &[[1, 2, 3]], 0)).is_err());
+        }
+    }
+
+    #[test]
+    fn at06_rejects_truncated_palette_or_pixels() {
+        for kind in [1, 9] {
+            let bytes = indexed(kind, 1, &[[1, 2, 3]], 1);
+            for end in 18..bytes.len() {
+                assert!(tga(&bytes[..end]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn at06_zero_based_full_palette_respects_origin_bits() {
+        let mut palette = [[0; 3]; 256];
+        palette[255] = [1, 2, 3];
+        for kind in [1, 9] {
+            let mut bytes = indexed(kind, 0, &palette, 255);
+            bytes[12] = 2;
+            bytes[14] = 2;
+            if kind == 9 {
+                bytes[18 + 256 * 3] = 3; // Four raw indices.
+            }
+            bytes.extend_from_slice(&[0; 3]);
+            for (origin, corner) in [(0, 2), (16, 3), (32, 0), (48, 1)] {
+                bytes[17] = origin;
+                let mut expected = [[0, 0, 0, 255]; 4];
+                expected[corner] = [3, 2, 1, 255];
+                assert_eq!(&tga(&bytes).unwrap()[8..], expected.as_flattened());
+            }
+        }
+    }
 }
 
 fn dds_take<'a>(bytes: &'a [u8], at: &mut usize, len: usize) -> Result<&'a [u8]> {
