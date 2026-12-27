@@ -297,3 +297,183 @@ impl Lifecycle {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use TimingSignal::*;
+
+    #[derive(Default)]
+    struct Race {
+        typed: Lifecycle,
+        wire: Lifecycle,
+    }
+
+    impl Race {
+        fn step(&mut self, command: LifecycleCommand, input: Value) -> Value {
+            let actions = self.typed.apply(command).unwrap();
+            let decoded = LifecycleCommand::from_wire(&input).unwrap();
+            let relative = json!(self.wire.apply(decoded).unwrap());
+            assert_eq!(json!(actions), relative);
+            assert_eq!(json!(self.typed), json!(self.wire));
+            for mut action in actions {
+                let mut expected = json!(action);
+                for key in ["atMs", "startAtMs"] {
+                    if let Some(ms) = expected[key].as_u64() {
+                        expected[key] = json!(ms as f64 + 123.5);
+                    }
+                }
+                for _ in 0..2 {
+                    action.use_host_clock(123.5);
+                    assert_eq!(json!(action), expected);
+                }
+            }
+            relative
+        }
+
+        fn timing(&mut self, time: u32, signal: TimingSignal) -> Value {
+            let (kind, active) = match signal {
+                Start => (1, false),
+                Finish => (3, true),
+                RaceOver => (4, false),
+            };
+            self.step(
+                LifecycleCommand::Timing {
+                    time,
+                    signal,
+                    finish_window_active: active,
+                },
+                json!({"op":"timing","kind":kind,"atMs":time + 50,"offset":50,
+                       "finishWindowActive":active}),
+            )
+        }
+
+        fn update(&mut self, time: u32, ready: bool) -> Value {
+            self.step(
+                LifecycleCommand::Update {
+                    time,
+                    progress: 1.,
+                    total: 3.,
+                    result_roster_ready: ready,
+                },
+                json!({"op":"update","nowMs":time,"routeProgress":1,"routeTotal":3,
+                       "resultRosterReady":ready}),
+            )
+        }
+
+        fn reset(&mut self) {
+            let mut fresh = Lifecycle::default();
+            fresh.apply(LifecycleCommand::Reset).unwrap();
+            let actions = self.step(LifecycleCommand::Reset, json!({"op":"reset"}));
+            assert_eq!(actions, json!([]));
+            assert_eq!(json!(self.typed), json!(fresh));
+            assert_eq!(self.typed.last_announced_lap, 1);
+        }
+
+        fn started() -> Self {
+            let mut race = Self::default();
+            race.reset();
+            assert_eq!(race.timing(10000, Start), json!([]));
+            race
+        }
+    }
+
+    fn countdown() -> [(u32, Value); 4] {
+        let start = json!([{"kind":"start-effect","atMs":7000},
+                           {"kind":"switch-drive-camera"},{"kind":"countdown","step":1}]);
+        [
+            (4000, json!([{"kind":"prepare-countdown"}])),
+            (7000, start),
+            (8000, json!([{"kind":"countdown","step":2}])),
+            (9000, json!([{"kind":"countdown","step":3}])),
+        ]
+    }
+
+    #[test]
+    fn countdown_boundaries_release_saved_finish_once() {
+        let mut race = Race::started();
+        for (time, expected) in countdown() {
+            assert_eq!(race.update(time - 1, false), json!([]));
+            assert_eq!(race.update(time, false), expected);
+            assert_eq!(race.update(time, false), json!([]));
+        }
+        assert_eq!(race.timing(9500, Finish), json!([]));
+        race.wire = serde_json::from_value(json!(race.wire)).unwrap();
+        assert_eq!(race.update(9999, false), json!([]));
+        assert_eq!(
+            race.update(10000, false),
+            json!([{"kind":"release-race","startAtMs":10000},{"kind":"count-go"},
+                   {"kind":"finish-effect","atMs":9500}])
+        );
+        assert!(!race.typed.pending_finish_effect);
+        assert_eq!(race.update(10000, false), json!([]));
+        assert_eq!(race.update(10001, false), json!([]));
+        let late = race.timing(10002, Finish);
+        assert_eq!(late, json!([{"kind":"finish-effect","atMs":10002}]));
+        race.reset();
+    }
+
+    #[test]
+    fn legacy_snapshot_catches_up_one_step_per_update() {
+        let mut race = Race::started();
+        assert_eq!(race.timing(9500, Finish), json!([]));
+        let mut legacy = json!(race.typed);
+        let fields = legacy.as_object_mut().unwrap();
+        assert_eq!(fields.remove("pendingFinishEffect"), Some(json!(true)));
+        race.wire = serde_json::from_value(legacy).unwrap();
+        race.typed.pending_finish_effect = false;
+        for (_, expected) in countdown() {
+            assert_eq!(race.update(10001, false), expected);
+        }
+        assert_eq!(
+            race.update(10001, false),
+            json!([{"kind":"release-race","startAtMs":10000},{"kind":"count-go"}])
+        );
+        assert_eq!(race.update(10001, false), json!([]));
+    }
+
+    #[test]
+    fn race_over_cancels_finish_and_waits_for_delay_and_roster() {
+        for ready_at in [14000, 14002] {
+            let mut race = Race::started();
+            assert_eq!(race.timing(9500, Finish), json!([]));
+            assert!(race.typed.pending_finish_effect);
+            let forced = race.timing(11000, RaceOver);
+            assert_eq!(forced, json!([{"kind":"forced-finish"}]));
+            assert!(!race.typed.pending_finish_effect);
+            assert_eq!(race.update(10999, true), json!([]));
+            let shown = race.update(11000, true);
+            assert_eq!(shown, json!([{"kind":"raceover","atMs":11000}]));
+            assert_eq!(race.update(11000, true), json!([]));
+            assert_eq!(race.update(13999, true), json!([]));
+            for time in 14000..ready_at {
+                assert_eq!(race.update(time, false), json!([]));
+            }
+            let publish = json!([{"kind":"publish-result"}]);
+            assert_eq!(race.update(ready_at, true), publish);
+            assert_eq!(race.update(ready_at, false), publish);
+            race.reset();
+        }
+    }
+
+    #[test]
+    fn invalid_authoritative_times_leave_pending_finish_intact() {
+        let mut race = Race::started();
+        assert_eq!(race.timing(9500, Finish), json!([]));
+        let before = json!(race.typed);
+        for elapsed_ms in [-1., 0.5, u32::MAX as f64 + 1., f64::NAN, f64::INFINITY] {
+            let invalid = LifecycleCommand::Authoritative { elapsed_ms };
+            let error = Some("Invalid authoritative finish time.");
+            assert_eq!(race.typed.apply(invalid).err(), error);
+            assert_eq!(json!(race.typed), before);
+            if elapsed_ms.is_finite() {
+                let input = json!({"op":"authoritative","elapsedMs":elapsed_ms});
+                let decoded = LifecycleCommand::from_wire(&input).unwrap();
+                assert_eq!(race.wire.apply(decoded).err(), error);
+                assert_eq!(json!(race.wire), before);
+            }
+        }
+        race.reset();
+    }
+}
