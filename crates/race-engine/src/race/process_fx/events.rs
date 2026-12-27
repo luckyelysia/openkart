@@ -78,6 +78,83 @@ mod delivery_tests {
         assert_eq!(owner.driver_triggers, vec![(1, 1.)]);
         assert_eq!(owner.driver_expired, vec![1]);
     }
+
+    fn bind_driver_effects(owner: &mut State) {
+        for data in [
+            r#"{"model":"a","soundName":"one"}"#,
+            r#"{"model":"b","soundName":"two"}"#,
+        ] {
+            let effect = owner.command(0, &[], data).unwrap()[0];
+            let template = owner.command(1, &[1., effect], "").unwrap()[0];
+            owner.command(4, &[template], "").unwrap();
+        }
+        owner.command(29, &[1., 0., 2.], "").unwrap();
+    }
+
+    fn reject_invalid_rebind(owner: &mut State) {
+        let err = owner.command(29, &[2., 0., 99.], "").unwrap_err();
+        assert_eq!(err.into_message(), "Unknown event effect identity");
+    }
+
+    #[test]
+    fn failed_rebind_preserves_queued_and_future_driver_events() {
+        let mut owner = State::new();
+        bind_driver_effects(&mut owner);
+        owner.enqueue_driver(&[(2, 10.)], &[2]).unwrap();
+        reject_invalid_rebind(&mut owner);
+        assert_eq!(owner.driver_triggers, [(2, 10.)]);
+        assert_eq!(owner.driver_expired, [2]);
+        assert!(owner.scenes.is_empty());
+        assert!(owner.playing.is_empty());
+        owner.enqueue_driver(&[(0, 20.)], &[0]).unwrap();
+        assert_eq!(owner.driver_triggers, [(2, 10.), (1, 20.)]);
+        assert_eq!(owner.driver_expired, [2, 1]);
+        assert_eq!(owner.driver_effects, [1, 0, 2]);
+
+        owner.command(29, &[2.75, 0., 4_294_967_297.], "").unwrap();
+        assert_eq!(
+            owner.enqueue_driver_checked(&[(1, 30.)], &[]),
+            Err("Unknown Driver event effect")
+        );
+        owner
+            .enqueue_driver(&[(0, 30.), (2, 40.)], &[2, 0])
+            .unwrap();
+        assert_eq!(
+            owner.driver_triggers,
+            [(2, 10.), (1, 20.), (2, 30.), (1, 40.)]
+        );
+        assert_eq!(owner.driver_expired, [2, 1, 1, 2]);
+    }
+
+    #[test]
+    fn failed_rebind_preserves_resident_scenes_and_audio() {
+        let mut owner = State::resident();
+        bind_driver_effects(&mut owner);
+        let key = owner.resident_audio_bind(0).unwrap();
+        owner.enqueue_driver(&[(0, 10.)], &[]).unwrap();
+        reject_invalid_rebind(&mut owner);
+        assert_eq!(owner.scenes.len(), 1);
+        assert_eq!(owner.active_scenes().len(), 1);
+        assert_eq!(owner.resident_audio, [1]);
+        assert!(owner.playing.is_empty());
+        assert!(owner.driver_triggers.is_empty());
+        assert!(owner.driver_expired.is_empty());
+        assert_eq!(owner.resident_audio_bind(0).unwrap(), key);
+        owner.enqueue_driver(&[(0, 20.)], &[0]).unwrap();
+        let active = owner.active_scenes();
+        assert_eq!(active.len(), 1);
+        assert_eq!((active[0].template, active[0].at_ms), (1, 20));
+        assert_eq!(owner.resident_audio_frame().unwrap(), [(key, 1)]);
+        owner.enqueue_driver(&[], &[0]).unwrap();
+        assert!(owner.scenes.is_empty());
+
+        owner.command(29, &[2., 0., 1.], "").unwrap();
+        let next_key = owner.resident_audio_bind(0).unwrap();
+        assert_ne!(next_key, key);
+        owner.enqueue_driver(&[(0, 30.)], &[]).unwrap();
+        assert_eq!(owner.active_scenes()[0].template, 2);
+        assert_eq!(owner.resident_audio_frame().unwrap(), [(next_key, 2)]);
+    }
 }
 #[derive(Clone)]
 struct Effect {
@@ -944,12 +1021,15 @@ impl State {
                     .collect()
             }
             29 => {
-                self.driver_effects = values.iter().map(|id| uint(*id)).collect();
-                for id in &self.driver_effects {
-                    if *id != 0 {
-                        self.effect(*id)?;
+                let mut driver_effects = Vec::with_capacity(values.len());
+                for &value in values {
+                    let id = uint(value);
+                    if id != 0 {
+                        self.effect(id)?;
                     }
+                    driver_effects.push(id);
                 }
+                self.driver_effects = driver_effects;
                 vec![]
             }
             40 => return self.driver_plan(),
