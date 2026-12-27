@@ -203,8 +203,10 @@ impl Warp {
                             .as_ref()
                             .is_some_and(WarpAdjustment::enabled)
                         {
-                            self.fairy_fov_factor_value =
+                            let factor =
                                 (elapsed as f32 as f64 / config.out_fov_base.unwrap_or(0.)) as f32;
+                            self.fairy_fov_factor_value =
+                                if factor.is_finite() { factor } else { 1. };
                         }
                         if self.fairy_camera_reset_pending {
                             self.fairy_camera_reset_pending = false;
@@ -272,5 +274,107 @@ impl Warp {
             blocks: (1..=4).contains(&self.phase),
             fov: (self.phase == 6).then_some(self.fairy_fov_factor_value),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn wire(warp: &mut Warp, command: Value) -> Value {
+        let command = WarpCommand::from_wire(&command, warp.phase == 0).unwrap();
+        serde_json::to_value(warp.apply(command)).unwrap()
+    }
+
+    #[test]
+    fn fairy_wire_fov_falls_back_only_for_nonfinite_results() {
+        for (base, adjust, at_zero, at_400) in [
+            (None, true, 1., 1.),
+            (Some(0.), true, 1., 1.),
+            (Some(1e-37), true, 0., 1.),
+            (Some(800.), false, 1., 1.),
+            (Some(800.), true, 0., 0.5),
+            (Some(-800.), true, 0., -0.5),
+        ] {
+            let mut warp = Warp::default();
+            warp.reset();
+            let mut config = json!({
+                "inType":"fairy", "outType":"fairy", "outTime":1000, "outFovAdjust":adjust
+            });
+            if let Some(base) = base {
+                config["outFovBase"] = json!(base);
+            }
+            let enter = json!({
+                "op":"enter", "tag":"warpnext:in:next", "time":5000, "config":config,
+                "frame":{"position":{"x":1,"y":2,"z":3}, "forward":{"x":0,"y":1,"z":0},
+                         "up":{"x":0,"y":0,"z":1}}
+            });
+            let actions = wire(&mut warp, enter);
+            assert_eq!(actions[0]["kind"], "teleport");
+            assert_eq!(actions[0]["clearMotion"], false);
+            for (time, expected) in [(5000, at_zero), (5400, at_400)] {
+                wire(&mut warp, json!({"op":"tick", "time":time}));
+                assert_eq!(warp.fairy_fov_factor_value, expected);
+                let view = wire(&mut warp, json!({"op":"view", "time":time}));
+                assert_eq!(view["fov"], json!(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn fairy_resets_camera_once_per_entry_and_expires_after_out_time() {
+        let mut warp = Warp::default();
+        for (base, duration, end_fov) in [
+            (None, 1000, 1.),
+            (Some(800.), 1000, 1.25),
+            // Elapsed time rounds to f32 before division, unlike the base.
+            (Some(16_777_217.), 16_777_217, 0.99999994),
+        ] {
+            let end = 5000 + duration;
+            let config = WarpSettings {
+                in_type: Some("fairy".into()),
+                out_type: Some("fairy".into()),
+                out_time: Some(duration as f64),
+                out_fov_adjust: Some(WarpAdjustment::Number(1.)),
+                out_fov_base: base,
+            };
+            warp.enter(None, 5000, Some(config));
+            assert!(matches!(
+                warp.tick(5400).as_slice(),
+                [WarpAction::ResetDriveCamera]
+            ));
+            assert!(std::mem::take(&mut warp.follow_reset_pending));
+            assert!(warp.tick(end).is_empty());
+            assert!(!warp.follow_reset_pending);
+            assert_eq!(warp.view(end).fov, Some(end_fov));
+            assert!(warp.tick(end + 1).is_empty());
+            assert_eq!(warp.phase, 0);
+            assert_eq!(warp.view(end + 1).fov, None);
+            assert_eq!(warp.fairy_fov_factor_value, 1.);
+        }
+    }
+
+    #[test]
+    fn ordinary_warp_still_clears_motion_without_fairy_fov() {
+        let mut warp = Warp::default();
+        let start = warp.enter(Some(WarpFrame::default()), 0, None);
+        assert!(matches!(
+            start.as_slice(),
+            [WarpAction::StartWarpPresentation]
+        ));
+        let freeze = warp.tick(500);
+        assert!(matches!(freeze.as_slice(), [WarpAction::FreezeCamera]));
+        assert!(warp.tick(2500).is_empty());
+        let actions = warp.tick(3000);
+        assert!(matches!(
+            actions.as_slice(),
+            [WarpAction::Teleport {
+                frame: Some(_),
+                clear_motion: true
+            }]
+        ));
+        assert_eq!(warp.view(3000).fov, None);
+        assert!(!warp.follow_reset_pending);
     }
 }
