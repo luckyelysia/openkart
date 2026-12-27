@@ -1,4 +1,5 @@
 use super::*;
+use std::cmp::Ordering::{Equal, Greater};
 
 impl Kart {
     pub(super) fn state_timer(&mut self, milliseconds: f64) {
@@ -38,7 +39,7 @@ impl Kart {
                 if 0.0 < next { next } else { 0.0 },
             );
         }
-        if !(self.n(RuntimeField::DriftLifecycleB44) > 0.0)
+        if self.n(RuntimeField::DriftLifecycleB44).partial_cmp(&0.0) != Some(Greater)
             && self.n(RuntimeField::PhysicsState) != 2.0
         {
             return;
@@ -120,7 +121,7 @@ impl Kart {
     }
     pub(super) fn instant_gauge(&mut self, dt: f64) {
         let length = f(self.values[kart_word::INST_ACCEL_GAUGE_LENGTH]);
-        if !(length > 0.0) {
+        if length.partial_cmp(&0.0) != Some(Greater) {
             return;
         }
         // C+40 is instantWallChargeGradual. Slots 91/92 queue that compensation
@@ -155,7 +156,7 @@ impl Kart {
                 }),
             );
         }
-        if !(self.n(RuntimeField::InstantGauge) > 0.0) {
+        if self.n(RuntimeField::InstantGauge).partial_cmp(&0.0) != Some(Greater) {
             self.flags[Flag::InstantAccelerationActive as usize] = 0;
         }
         // C+55 is instantGaugeRechargeOnDepletion. A depleted instant boost may
@@ -166,9 +167,11 @@ impl Kart {
         {
             return;
         }
-        if !(f(self.n(RuntimeField::CachedDisplaySpeedKmh))
-            >= f(self.values[kart_word::AUTO_CHARGE_LOW_SPEED]))
-        {
+        if !matches!(
+            f(self.n(RuntimeField::CachedDisplaySpeedKmh))
+                .partial_cmp(&f(self.values[kart_word::AUTO_CHARGE_LOW_SPEED])),
+            Some(Greater | Equal)
+        ) {
             return;
         }
         let mut rate = if self.n(RuntimeField::PhysicsState) == 0.0 {
@@ -495,7 +498,7 @@ impl Kart {
     pub(super) fn instant_wall(&mut self, now: u32) {
         let cooldown = uint(self.values[kart_word::INST_ACCEL_GAUGE_COOLDOWN_TIME]);
         let length = f(self.values[kart_word::INST_ACCEL_GAUGE_LENGTH]);
-        if cooldown == 0 || !(length > 0.0) {
+        if cooldown == 0 || length.partial_cmp(&0.0) != Some(Greater) {
             return;
         }
         let anchor = uint(self.n(RuntimeField::InstantWallCollisionAnchorMs));
@@ -540,9 +543,12 @@ impl Kart {
     pub(super) fn begin_instant_wall(&mut self, now: u32) {
         let cooldown = uint(self.values[kart_word::INST_ACCEL_GAUGE_COOLDOWN_TIME]);
         if cooldown == 0
-            || !(self.values[kart_word::INST_ACCEL_GAUGE_LENGTH] > 0.0)
-            || !(f(self.n(RuntimeField::CachedDisplaySpeedKmh))
-                >= f(self.values[kart_word::INST_ACCEL_GAUGE_MIN_VEL_BOUND]))
+            || self.values[kart_word::INST_ACCEL_GAUGE_LENGTH].partial_cmp(&0.0) != Some(Greater)
+            || !matches!(
+                f(self.n(RuntimeField::CachedDisplaySpeedKmh))
+                    .partial_cmp(&f(self.values[kart_word::INST_ACCEL_GAUGE_MIN_VEL_BOUND])),
+                Some(Greater | Equal)
+            )
             || self.n(RuntimeField::InstantWallCollisionAnchorMs) != 0.0
         {
             return;
@@ -620,7 +626,9 @@ impl Kart {
     }
     pub(super) fn refill(&mut self, dt: f64, now: u32) {
         let cooldown = uint(self.values[kart_word::WALL_COLL_GAUGE_COOLDOWN_TIME]);
-        if cooldown == 0 || !(self.n(RuntimeField::ResetRefillRemaining) > 0.0) {
+        if cooldown == 0
+            || self.n(RuntimeField::ResetRefillRemaining).partial_cmp(&0.0) != Some(Greater)
+        {
             return;
         }
         let anchor = uint(self.n(RuntimeField::ResetRefillAnchorMs));
@@ -882,7 +890,7 @@ impl Kart {
                 self.set(RuntimeField::DualBoosterState, 6.0);
             }
             if self.n(RuntimeField::DualBoosterState) == 6.0
-                && !(self.values[kart_word::DUAL_REMAINING] > 0.0)
+                && self.values[kart_word::DUAL_REMAINING].partial_cmp(&0.0) != Some(Greater)
             {
                 self.flags[Flag::DualBoosterTeam as usize] =
                     if self.n(RuntimeField::PhysicsState) == 4.0 {

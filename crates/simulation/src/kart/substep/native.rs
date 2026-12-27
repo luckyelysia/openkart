@@ -2,6 +2,7 @@
 //! not a mirrored packet. The compatibility ABI remains outside this context.
 use super::*;
 use crate::app_runtime::Result;
+use std::cmp::Ordering::{Greater, Less};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Body {
@@ -130,7 +131,7 @@ impl PhysicsPhase<'_> {
         v(&self.kart.values, kart_word::POSITION)
     }
     pub(crate) fn rail_wheel_contact(&self) -> bool {
-        !(self.step.io[step_word::RAIL_WHEEL_TRIANGLE] < 0.)
+        self.step.io[step_word::RAIL_WHEEL_TRIANGLE].partial_cmp(&0.) != Some(Less)
     }
     /// Authored wheel contact is latched over every numerical substep. The
     /// existing low-height boundary also covers unmarked voids, not airtime.
@@ -386,7 +387,7 @@ impl PhysicsPhase<'_> {
     pub fn queue_ground_boost(&mut self, strength: f64, duration: f64) -> bool {
         let io = &mut self.step.io;
         if !strength.is_finite()
-            || !(f(strength) > 0.)
+            || f(strength).partial_cmp(&0.) != Some(Greater)
             || !duration.is_finite()
             || duration <= 0.
             || io[step_word::GROUND_BOOST_REQUEST] != 0.

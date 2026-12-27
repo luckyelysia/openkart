@@ -1,4 +1,5 @@
 use super::*;
+use std::cmp::Ordering::{Equal, Greater, Less};
 
 // Steering exponent scaling: the classic profile keeps the raw exponent scale,
 // while newer profiles narrow the scale to f32 before multiplying the angle.
@@ -361,7 +362,7 @@ impl Kart {
         let velocity = v(a, VELOCITY);
         let approaching = f(f(motion[0] * normal[0]) + f(motion[2] * normal[2])) < -0.7;
         let (normal_velocity, tangent_velocity) = if approaching {
-            if !(dot(normal, velocity) < 0.0) {
+            if dot(normal, velocity).partial_cmp(&0.0) != Some(Less) {
                 return 0;
             }
             let half = scale(velocity, 0.5);
@@ -369,7 +370,7 @@ impl Kart {
             (normal_velocity, sub(half, normal_velocity))
         } else {
             let relative = sub(velocity, scale(motion, 1.6180000305175781));
-            if !(dot(normal, relative) < 0.0) {
+            if dot(normal, relative).partial_cmp(&0.0) != Some(Less) {
                 return 0;
             }
             let normal_velocity = scale(normal, dot(normal, relative));
@@ -479,8 +480,8 @@ impl Kart {
             put_body(a, next);
             multiply(transpose(frame), next)
         };
-        for i in 0..3 {
-            put(a, kart_word::RAIL_RELATIVE_ORIENTATION + i * 3, relative[i]);
+        for (i, axis) in relative.into_iter().enumerate() {
+            put(a, kart_word::RAIL_RELATIVE_ORIENTATION + i * 3, axis);
         }
     }
     pub(super) fn commit_gauge(&mut self) {
@@ -501,7 +502,10 @@ impl Kart {
         self.set(RuntimeField::DriftGaugeElapsed, 0.0);
         if commit_pending
             && self.values[kart_word::TEAM_BOOSTER] != 0.0
-            && !(self.n(RuntimeField::PendingGauge) <= 0.0)
+            && !matches!(
+                self.n(RuntimeField::PendingGauge).partial_cmp(&0.0),
+                Some(Less | Equal)
+            )
         {
             let pending = self.n(RuntimeField::PendingGauge);
             self.set(
@@ -587,7 +591,7 @@ impl Kart {
             if surface > 0 && self.flag(Flag::ForwardOneShot) {
                 let threshold = f(0.6);
                 if lateral.abs() > threshold
-                    && !(self.n(RuntimeField::DriftLifecycleB44) > 0.0)
+                    && self.n(RuntimeField::DriftLifecycleB44).partial_cmp(&0.0) != Some(Greater)
                     && self.values[kart_word::GRIP_MODE] == 0.0
                 {
                     surface = 0;
@@ -621,7 +625,7 @@ impl Kart {
                         RuntimeField::TriggerTimer,
                         f(self.n(RuntimeField::TriggerTimer) - dt),
                     );
-                    if !(self.n(RuntimeField::TriggerTimer) > 0.0) {
+                    if self.n(RuntimeField::TriggerTimer).partial_cmp(&0.0) != Some(Greater) {
                         self.set(RuntimeField::TriggerTimer, 0.0);
                         self.flags[Flag::TriggerPhase as usize] = 0;
                         if !self.flag(Flag::DriftGaugeWindow) {
@@ -725,7 +729,7 @@ impl Kart {
                     rear = f(slip * rear);
                 }
                 lean = f(f(-f(front + rear)) * f(self.values[kart_word::DRIFT_LEAN_FACTOR]));
-                if !(self.n(RuntimeField::BodySpeed) > 10.0) {
+                if self.n(RuntimeField::BodySpeed).partial_cmp(&10.0) != Some(Greater) {
                     lean = f(lean * 0.5);
                 }
                 if motorcycle {
