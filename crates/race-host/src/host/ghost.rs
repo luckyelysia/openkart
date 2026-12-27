@@ -2654,6 +2654,24 @@ mod tests {
     }
 
     #[test]
+    fn malformed_tagged_identity_is_optional_for_display_but_never_a_legacy_challenge() {
+        let temp = TempDir::new("tagged");
+        let path = temp.path().join("rival.ksv");
+        let identity = competition();
+        let mut info = GhostPlayback::from_ksv_bytes(&candidate(&identity, 2000))
+            .unwrap()
+            .info;
+        info["opaqueBlob"] = json!([COMPETITION_TAG, b"{"].concat());
+        fs::write(&path, encode_ksv_bytes(&info, 1500.).unwrap()).unwrap();
+        let replay = GhostPlayback::from_file(&path).unwrap();
+        assert!(replay.recorded_metadata().is_none());
+        assert!(replay.qualified_selection().is_err());
+        let error = identity.import(&path).unwrap_err();
+        assert!(error.contains("rival.ksv") && error.contains("invalid competition identity"));
+        assert!(identity.admit(&path, &replay, true).is_err());
+    }
+
+    #[test]
     fn explicit_import_requires_available_competition_metadata() {
         let temp = TempDir::new("import-identity");
         let path = temp.path().join("rival.ksv");
@@ -2747,6 +2765,26 @@ mod tests {
     }
 
     #[test]
+    fn ghost_sampler_rewinds_with_the_legacy_countdown_intact() {
+        let replay = synthetic_ksv(
+            "village_R01",
+            1000,
+            &[(0, 0, 0, 0), (70, 100, 0, 0), (80, 200, 0, 0)],
+        )
+        .unwrap();
+        let mut sampler = replay.sampler().unwrap();
+        let first = sampler.sample(500.).unwrap();
+        assert_eq!((first.time_ms, first.position[0]), (7500., 15.));
+        sampler.sample(1000.).unwrap();
+        sampler.reset().unwrap();
+        assert_eq!(sampler.last_time_ms(), None);
+        let again = sampler.sample(500.).unwrap();
+        assert_eq!(again.position, first.position);
+        assert_eq!(again.velocity, first.velocity);
+        assert_eq!(sampler.last_time_ms(), Some(first.time_ms));
+    }
+
+    #[test]
     fn ghost_sampler_reset_clears_previous_race_sample_time() {
         let playback = synthetic_ksv(
             "village_R01",
@@ -2775,6 +2813,9 @@ mod tests {
         assert!(err.contains("KSV"), "{err}");
         let err = GhostPlayback::from_ksv_bytes(&[]).unwrap_err();
         assert!(err.contains("shorter than 4 bytes"), "{err}");
+        fs::write(&corrupt, [8, 0, 0, 0, 1]).unwrap();
+        let err = competition().import(&corrupt).unwrap_err();
+        assert!(err.contains("corrupt.ksv") && err.contains("KSV header length 8"));
     }
 
     #[test]
