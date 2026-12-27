@@ -1,4 +1,5 @@
 use super::{Action, Env, PreparedRace, Status, Step, WIDTH};
+use std::alloc::Layout;
 use std::sync::{
     mpsc::{sync_channel, Receiver, RecvError, SyncSender, TryRecvError},
     Arc, Mutex,
@@ -169,10 +170,22 @@ impl VecEnv {
         if count == 0 || threads == 0 || limit == 0 {
             return Err("count, threads and limit must be positive".into());
         }
+        let row_len = count.checked_mul(WIDTH).ok_or("batch too large")?;
+        Layout::array::<f32>(row_len).map_err(|_| "batch too large")?;
+        Layout::array::<Status>(count).map_err(|_| "batch too large")?;
+
+        let mut rows = Vec::new();
+        let mut statuses = Vec::new();
+        rows.try_reserve_exact(row_len)
+            .map_err(|_| "batch observation allocation failed")?;
+        statuses
+            .try_reserve_exact(count)
+            .map_err(|_| "batch status allocation failed")?;
+        rows.resize(row_len, 0.);
+        statuses.resize(count, Status::default());
+
         let race = Arc::new(Mutex::new(race));
         let mut workers = Vec::new();
-        let mut rows = vec![0.; count * WIDTH];
-        let mut statuses = vec![Status::default(); count];
         let threads = threads.min(count);
         let mut start = 0;
         for i in 0..threads {
@@ -299,6 +312,39 @@ impl VecEnv {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    fn fixture_batch(count: usize) -> Result<VecEnv, String> {
+        let (_tmp, src) = crate::training_fixture();
+        let race = PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2))?;
+        VecEnv::new(race, count, 10, 2)
+    }
+
+    #[test]
+    fn as11_rejects_oversized_observation_layout() {
+        let count = isize::MAX as usize / (WIDTH * std::mem::size_of::<f32>()) + 1;
+        assert_eq!(
+            fixture_batch(count).err().as_deref(),
+            Some("batch too large")
+        );
+    }
+
+    #[test]
+    fn as11_rejects_observation_count_overflow() {
+        assert_eq!(
+            fixture_batch(usize::MAX).err().as_deref(),
+            Some("batch too large")
+        );
+    }
+
+    #[test]
+    fn as11_three_rows_across_two_workers() -> Result<(), String> {
+        let mut batch = fixture_batch(3)?;
+        assert_eq!(batch.last().observations.len(), 3 * WIDTH);
+        assert_eq!(batch.last().statuses, &[Status::default(); 3]);
+        let rows = batch.step(&[Action::default(); 3])?;
+        assert!(rows.statuses.iter().all(|s| s.ticks == 1));
+        Ok(())
+    }
 
     #[test]
     fn second_chunk_failure_drains_replies_and_requires_rebuild() -> Result<(), String> {
