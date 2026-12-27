@@ -277,12 +277,14 @@ impl Live {
                 {
                     return Err(error("Invalid live replay snapshot"));
                 }
-                let sequences = v["sequences"]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|(id, value)| value.as_f64().map(|n| (id.clone(), n)))
-                    .collect();
+                let mut sequences = BTreeMap::new();
+                for (id, value) in v["sequences"].as_object().into_iter().flatten() {
+                    let sequence = value
+                        .as_f64()
+                        .filter(|&n| super::safe(n) && n >= 0.)
+                        .ok_or_else(|| error("Invalid live replay snapshot"))?;
+                    sequences.insert(id.clone(), sequence);
+                }
                 let mut pending = Vec::new();
                 for packet in v["magnets"].as_array().into_iter().flatten() {
                     if !packet.is_object() {
@@ -420,6 +422,47 @@ mod tests {
         let after = live.command(2, &[], "").unwrap();
         assert_eq!(after["sequences"]["b"], 7.);
         assert_eq!(after["pending"][1]["event"]["roomId"], "r");
+    }
+
+    #[test]
+    fn at13_invalid_snapshot_sequence_preserves_pending_and_next_sequence() {
+        let effect = json!({"kind":"scale-reset","atMs":1});
+        let packet = json!({"playerId":"b","effect":{"kind":"magnet","atMs":10}});
+        for bad in [
+            json!("2"),
+            Value::Null,
+            json!(-1),
+            json!(1.5),
+            json!(1_u64 << 53),
+        ] {
+            let mut live = live();
+            for sequence in 1..=2 {
+                assert_eq!(
+                    send(&mut live, "a", sequence, effect.clone()).unwrap(),
+                    true
+                );
+            }
+            let before = live.command(2, &[], "").unwrap();
+            let snapshot = json!({"sequences":{"a":7,"b":bad},"magnets":[packet]});
+            assert_eq!(
+                live.command(4, &[0.], &snapshot.to_string()),
+                Err(error("Invalid live replay snapshot")),
+                "{snapshot}"
+            );
+            assert_eq!(live.command(2, &[], "").unwrap(), before);
+            assert_eq!(send(&mut live, "a", 3, effect.clone()).unwrap(), true);
+        }
+    }
+
+    #[test]
+    fn at13_snapshot_accepts_safe_boundaries_and_missing_fields() {
+        let mut live = live();
+        let snapshot = json!({"sequences":{"a":0,"b":(1_u64 << 53) - 1}});
+        live.command(4, &[], &snapshot.to_string()).unwrap();
+        assert_eq!(live.sequences["a"], 0.);
+        assert_eq!(live.sequences["b"], 9_007_199_254_740_991.);
+        live.command(4, &[], "{}").unwrap();
+        assert!(live.sequences.is_empty());
     }
 
     #[test]
