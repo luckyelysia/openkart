@@ -2,11 +2,16 @@
 //!
 //! Classic P872–P3563 views never instantiate `DriftGpuExt` (`Option<Box<DriftGpuExt>> = None`),
 //! preserving 100% of original bind-group layouts, shaders, depth formats, and frame passes.
-use super::{asset_leases::ImageLease, bevy_assets, GeometryLease, GpuWorld, Layouts};
+use super::{asset_leases::ImageLease, GeometryLease, GpuWorld, Layouts};
 use crate::world_scene::{drift_pbr_owner::DriftPbrConfig, RenderScene};
 use bevy::render::{mesh::allocator::MeshAllocator, renderer::RenderDevice};
-use std::{collections::BTreeMap, num::NonZeroU64, ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 use wgpu::util::DeviceExt;
+
+mod material_pipelines;
+mod post_process;
+mod resources;
+mod shadow;
 
 const SHADOW_MAP_DIM: u32 = 2048;
 const BLOOM_MIPS: usize = 4;
@@ -252,30 +257,19 @@ pub struct DriftGpuExt {
     config: Arc<DriftPbrConfig>,
     globals_buffer: wgpu::Buffer,
     shadow_globals_buffer: wgpu::Buffer,
-    shadow_globals_group: wgpu::BindGroup,
+    shadow_bindings: shadow::ShadowBindings,
     _shadow_texture: wgpu::Texture,
     shadow_view: wgpu::TextureView,
     _fallback_textures: Vec<wgpu::Texture>,
     materials: MaterialBindings,
-    shadow_image_groups: Vec<bevy::render::render_resource::BindGroup>,
-    shadow_white_group: bevy::render::render_resource::BindGroup,
     draw_groups: Vec<u32>,
     material_alpha_masked: Vec<bool>,
     material_casts_shadow: Vec<bool>,
     unculled_shadow_indices: Option<ShadowMeshIndices>,
-    shadow_static_opaque: wgpu::RenderPipeline,
-    shadow_skinned_opaque: wgpu::RenderPipeline,
-    shadow_static_masked: wgpu::RenderPipeline,
-    shadow_skinned_masked: wgpu::RenderPipeline,
+    shadow_pipelines: shadow::ShadowPipelines,
     hdr_format: wgpu::TextureFormat,
     radiance_scale: f32,
-    bloom_layout: wgpu::BindGroupLayout,
-    bloom_sampler: wgpu::Sampler,
-    bloom_threshold_down: wgpu::RenderPipeline,
-    bloom_down: wgpu::RenderPipeline,
-    bloom_up: wgpu::RenderPipeline,
-    bloom_composite: wgpu::RenderPipeline,
-    bloom_composite_over: wgpu::RenderPipeline,
+    bloom: post_process::BloomPipelines,
     bloom_chain: std::sync::Mutex<Option<BloomChain>>,
     contact: Option<ContactOcclusion>,
 }
@@ -301,405 +295,53 @@ impl DriftGpuExt {
         &'static str,
     > {
         let device = render_device.wgpu_device();
+        let (hdr_format, radiance_scale) = post_process::hdr_target_format(float_features);
+        let layouts = material_pipelines::create_layouts(device, shared_layouts);
+        let material_pipelines::MaterialPipelines {
+            pipelines,
+            pipeline_fog_modes,
+            material_pipelines,
+        } = material_pipelines::create_pipelines(
+            render_device,
+            &layouts,
+            model,
+            config,
+            hdr_format,
+            gpu_generation,
+        )?;
 
-        let float_hdr = float_features.allowed_usages.contains(
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        ) && float_features.flags.contains(
-            wgpu::TextureFormatFeatureFlags::FILTERABLE
-                | wgpu::TextureFormatFeatureFlags::BLENDABLE,
-        );
-        // Keep the same linear resolve on GPU backend contexts without a blendable float target.
-        let (hdr_format, radiance_scale) = if float_hdr {
-            (wgpu::TextureFormat::Rgba16Float, 1.0)
-        } else {
-            (wgpu::TextureFormat::Rgba8Unorm, 0.25)
-        };
-
-        // 1. Build the Drift material layout, including the indirect and emissive textures.
-        let mut entries = Vec::with_capacity(15);
-        for (texture, sampler) in [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9), (13, 14)] {
-            entries.push(wgpu::BindGroupLayoutEntry {
-                binding: texture,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            });
-            entries.push(wgpu::BindGroupLayoutEntry {
-                binding: sampler,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            });
-        }
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 10,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        });
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 11,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-            count: None,
-        });
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: 12,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: NonZeroU64::new(std::mem::size_of::<DriftGlobalsUniform>() as u64),
-            },
-            count: None,
-        });
-
-        let drift_images_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Drift UE4 PBR material layout"),
-                entries: &entries,
-            });
-        let drift_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Drift UE4 PBR pipeline layout"),
-                bind_group_layouts: &[
-                    &drift_images_layout,
-                    &shared_layouts.uniforms,
-                    &shared_layouts.skin,
-                    &shared_layouts.viewport,
-                ],
-                push_constant_ranges: &[],
-            });
-
-        // 2. Build pipelines against drift_world_scene.wgsl (including hardware DepthBias on bit 256)
-        let base_variants = if model.instance.gpu_skin { 2 } else { 1 };
-        let variants = base_variants * 2;
-        let fog_variants = if model.instance.specialize_shaders && model.instance.specialize_fog {
-            2
-        } else {
-            1
-        };
-        let mut pipelines = Vec::new();
-        let mut pipeline_fog_modes = Vec::new();
-        let mut material_pipelines = Vec::new();
-        let mut keys: BTreeMap<[u32; 14], usize> = BTreeMap::new();
-        let mut shader_cache: BTreeMap<[u32; 3], Arc<super::asset_leases::ShaderLease>> =
-            BTreeMap::new();
-        // Dummy layouts wrapper only to satisfy PipelineLease ownership
-        let dummy_layouts = Arc::new(Layouts {
-            images: drift_images_layout.clone(),
-            uniforms: shared_layouts.uniforms.clone(),
-            skin: shared_layouts.skin.clone(),
-            viewport: shared_layouts.viewport.clone(),
-            pipeline: drift_pipeline_layout.clone(),
-        });
-
-        for (mat_idx, mat) in model.instance.materials.iter().enumerate() {
-            let depth_bias = config
-                .material_maps
-                .get(mat_idx)
-                .is_some_and(|slots| slots.depth_bias);
-            for flip in 0..2 {
-                for gpu in 0..variants {
-                    for _fog_profile in 0..fog_variants {
-                        let key = [
-                            mat.values[20] as u32,
-                            mat.values[21] as u32,
-                            mat.values[22] as u32,
-                            mat.values[23] as u32,
-                            mat.values[24] as u32,
-                            mat.values[25] as u32,
-                            flip,
-                            (gpu % base_variants) as u32,
-                            (gpu / base_variants) as u32,
-                            if model.instance.specialize_shaders {
-                                super::shader_kind(mat.values[26])
-                            } else {
-                                u32::MAX
-                            },
-                            if model.instance.specialize_shaders {
-                                (mat.values[4] != 0. && mat.values[5] != 8.) as u32
-                            } else {
-                                u32::MAX
-                            },
-                            (mat.values[31] as u32) | if depth_bias { 256 } else { 0 },
-                            u32::MAX,
-                            u32::from(model.instance.depth16),
-                        ];
-                        material_pipelines.push(super::material_pipelines_for_depth(
-                            key,
-                            mat.values[26],
-                            |key| {
-                                let id = if let Some(&existing) = keys.get(&key) {
-                                    existing
-                                } else {
-                                    let skey = [key[9], key[10], key[12]];
-                                    let shader = shader_cache
-                                        .entry(skey)
-                                        .or_insert_with(|| {
-                                            Arc::new(super::asset_leases::ShaderLease {
-                                                module: device.create_shader_module(
-                                                    wgpu::ShaderModuleDescriptor {
-                                                        label: Some("Drift UE4 world shader"),
-                                                        source: wgpu::ShaderSource::Wgsl(
-                                                            include_str!(
-                                                                "../../drift_world_scene.wgsl"
-                                                            )
-                                                            .into(),
-                                                        ),
-                                                    },
-                                                ),
-                                            })
-                                        })
-                                        .clone();
-                                    let raw_pipe = bevy_assets::prepare_material(
-                                        render_device,
-                                        &drift_pipeline_layout,
-                                        &shader.module,
-                                        key,
-                                        hdr_format,
-                                        true,
-                                    );
-                                    let lease =
-                                        Arc::new(super::asset_leases::PipelineLease::new_custom(
-                                            gpu_generation,
-                                            raw_pipe,
-                                            shader,
-                                            dummy_layouts.clone(),
-                                        ));
-                                    let id = pipelines.len();
-                                    pipelines.push(lease);
-                                    pipeline_fog_modes.push(None);
-                                    keys.insert(key, id);
-                                    id
-                                };
-                                Ok(id)
-                            },
-                        )?);
-                    }
-                }
-            }
-        }
-
-        // 3. Allocate 2048x2048 Depth32Float Local Sun Shadow Map + Comparison Sampler
-        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Drift 2048x2048 Local Sun Shadow Map"),
-            size: wgpu::Extent3d {
-                width: SHADOW_MAP_DIM,
-                height: SHADOW_MAP_DIM,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Drift PCF comparison sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
-
-        // 4. Create Neutral Fallback Textures (NormalORM, L1/Detail, Procedural 6-Mip Octahedral IBL)
-        let mut fallback_textures = Vec::new();
-        let (norm_tex, norm_view, norm_samp) = create_rgba_1x1(
-            device,
-            queue,
-            "Drift neutral NormalORM",
-            [199, 128, 255, 128],
-            wgpu::AddressMode::Repeat,
-        );
-        fallback_textures.push(norm_tex);
-
-        let (l1_tex, l1_view, l1_samp) = create_rgba_1x1(
-            device,
-            queue,
-            "Drift neutral L1/Detail",
-            [128, 128, 128, 0],
-            wgpu::AddressMode::Repeat,
-        );
-        fallback_textures.push(l1_tex);
-
-        let (proc_ibl_tex, proc_ibl_view, proc_ibl_samp) =
-            create_procedural_octahedral_ibl(device, queue, config.sun_direction);
-        fallback_textures.push(proc_ibl_tex);
-
-        let (ibl_view, ibl_samp) = if let Some(ibl_slot) = config.ibl_texture {
-            let img = loaded_images
-                .get(ibl_slot)
-                .ok_or("Drift IBL slot missing")?;
-            (&img.view, &img.sampler)
-        } else {
-            (&proc_ibl_view, &proc_ibl_samp)
-        };
-
-        // 5. Uniform buffers for Globals + Shadow Globals
-        let init_globals = DriftGlobalsUniform {
-            eye_to_sun_clip: identity_mat4(),
-            eye_to_world: identity_mat4(),
-            sun_dir_and_time: [
-                config.sun_direction[0],
-                config.sun_direction[1],
-                config.sun_direction[2],
-                0.0,
-            ],
-            sun_color_and_shadow_radius: [
-                config.sun_color[0],
-                config.sun_color[1],
-                config.sun_color[2],
-                config.shadow_radius,
-            ],
-            fog_color_and_density: config.fog_color_density,
-            fog_height_and_inscatter: config.fog_height_inscatter,
-            camera_pos_and_exposure: [0.0, 0.0, 0.0, config.exposure_bloom[0]],
-            water_and_wind: config.water_wind,
-            atmosphere_and_storage: [
-                config.fog_start_meters,
-                radiance_scale,
-                config.exposure_bloom[3],
-                0.0,
-            ],
-            sky_diffuse_sh: config.sky_diffuse_sh.unwrap_or_default(),
-        };
-        let globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Drift globals uniform"),
-            contents: bytemuck::bytes_of(&init_globals),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let init_shadow_globals = ShadowGlobalsUniform {
-            eye_to_sun_clip: identity_mat4(),
-        };
-        let shadow_globals_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Drift shadow globals uniform"),
-            contents: bytemuck::bytes_of(&init_shadow_globals),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let (shadow_texture, shadow_view, shadow_sampler) = shadow::create_shadow_map(device);
+        let neutral = resources::create_neutral_textures(device, queue, config, loaded_images)?;
+        let (globals_buffer, shadow_globals_buffer) =
+            resources::create_globals(device, config, radiance_scale);
 
         // Material bindings are prepared after texture inheritance and animation resolve.
         let materials = MaterialBindings {
             device: device.clone(),
-            layout: drift_images_layout,
+            layout: layouts.images.clone(),
             images: loaded_images.to_vec(),
             white: Arc::clone(white_image),
-            normal_orm: (norm_view, norm_samp),
-            l1_or_detail: (l1_view, l1_samp),
-            ibl: (ibl_view.clone(), ibl_samp.clone()),
+            normal_orm: neutral.normal_orm,
+            l1_or_detail: neutral.l1_or_detail,
+            ibl: neutral.ibl,
             shadow_sampler,
             indices: BTreeMap::new(),
             invalid_by_material: vec![InvalidSlots::default(); model.instance.materials.len()],
             groups: Vec::new(),
         };
 
-        // 7. Shadow Caster Pipelines + 2-entry Image BindGroups (no feedback loop with shadow_view!)
-        let shadow_img_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Drift shadow alpha-cutout image layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let shadow_globals_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Drift shadow globals layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<ShadowGlobalsUniform>() as u64,
-                        ),
-                    },
-                    count: None,
-                }],
-            });
-        let shadow_globals_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Drift shadow globals group"),
-            layout: &shadow_globals_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: shadow_globals_buffer.as_entire_binding(),
-            }],
-        });
-        let shadow_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Drift shadow pipeline layout"),
-            bind_group_layouts: &[
-                &shadow_img_layout,
-                &shared_layouts.uniforms,
-                &shared_layouts.skin,
-                &shadow_globals_layout,
-            ],
-            push_constant_ranges: &[],
-        });
-        let shadow_white_group = device
-            .create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Drift shadow white group"),
-                layout: &shadow_img_layout,
-                entries: &[
-                    tex_entry(0, &white_image.view),
-                    samp_entry(1, &white_image.sampler),
-                ],
-            })
-            .into();
-        let shadow_image_groups = loaded_images
-            .iter()
-            .map(|img| {
-                device
-                    .create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Drift shadow image group"),
-                        layout: &shadow_img_layout,
-                        entries: &[tex_entry(0, &img.view), samp_entry(1, &img.sampler)],
-                    })
-                    .into()
-            })
-            .collect();
-
+        let (shadow_bindings, shadow_pipe_layout) = shadow::create_bindings(
+            device,
+            shared_layouts,
+            &shadow_globals_buffer,
+            white_image,
+            loaded_images,
+        );
         let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Drift shadow & Kawase bloom shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../../drift_bloom.wgsl").into()),
         });
-
-        let shadow_static_opaque =
-            create_shadow_pipeline(device, &shadow_pipe_layout, &post_shader, false, false);
-        let shadow_skinned_opaque =
-            create_shadow_pipeline(device, &shadow_pipe_layout, &post_shader, true, false);
-        let shadow_static_masked =
-            create_shadow_pipeline(device, &shadow_pipe_layout, &post_shader, false, true);
-        let shadow_skinned_masked =
-            create_shadow_pipeline(device, &shadow_pipe_layout, &post_shader, true, true);
+        let shadow_pipelines = shadow::create_pipelines(device, &shadow_pipe_layout, &post_shader);
 
         let material_alpha_masked = model
             .instance
@@ -719,204 +361,28 @@ impl DriftGpuExt {
             None
         };
 
-        // 8. 4-Mip Dual-Kawase HDR Bloom Post-Process Pipelines
-        let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Drift Kawase bloom bind layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(16),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let bloom_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Drift Kawase bloom pipeline layout"),
-            bind_group_layouts: &[&bloom_layout],
-            push_constant_ranges: &[],
-        });
-        let bloom_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Drift Kawase bloom linear sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let bloom_threshold_down = create_bloom_pipeline(
-            device,
-            &bloom_pipe_layout,
-            &post_shader,
-            "bloom_threshold_downsample_fs",
-            hdr_format,
-            None,
-        );
-        let bloom_down = create_bloom_pipeline(
-            device,
-            &bloom_pipe_layout,
-            &post_shader,
-            "bloom_downsample_fs",
-            hdr_format,
-            None,
-        );
-        let bloom_up = create_bloom_pipeline(
-            device,
-            &bloom_pipe_layout,
-            &post_shader,
-            "bloom_upsample_fs",
-            hdr_format,
-            Some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent::REPLACE,
-            }),
-        );
-        let bloom_composite = create_bloom_pipeline(
-            device,
-            &bloom_pipe_layout,
-            &post_shader,
-            "bloom_composite_fs",
-            wgpu::TextureFormat::Rgba8Unorm,
-            None,
-        );
-        let bloom_composite_over = create_bloom_pipeline(
-            device,
-            &bloom_pipe_layout,
-            &post_shader,
-            "bloom_composite_fs",
-            wgpu::TextureFormat::Rgba8Unorm,
-            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-        );
-        let contact = (config.contact_occlusion > 0.0).then(|| {
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Drift contact occlusion depth"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 5,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 6,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: NonZeroU64::new(64),
-                        },
-                        count: None,
-                    },
-                ],
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Drift contact occlusion pipeline layout"),
-                bind_group_layouts: &[&layout],
-                push_constant_ranges: &[],
-            });
-            let pipeline = create_bloom_pipeline(
-                device,
-                &pipeline_layout,
-                &post_shader,
-                "contact_occlusion_fs",
-                hdr_format,
-                Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                }),
-            );
-            ContactOcclusion {
-                layout,
-                pipeline,
-                nearest: device.create_sampler(&wgpu::SamplerDescriptor::default()),
-                projection: None,
-            }
-        });
+        let bloom = post_process::create_bloom(device, &post_shader, hdr_format);
+        let contact = (config.contact_occlusion > 0.0)
+            .then(|| post_process::create_contact_occlusion(device, &post_shader, hdr_format));
 
         Ok((
             Self {
                 config: config.clone(),
                 globals_buffer,
                 shadow_globals_buffer,
-                shadow_globals_group,
+                shadow_bindings,
                 _shadow_texture: shadow_texture,
                 shadow_view,
-                _fallback_textures: fallback_textures,
+                _fallback_textures: neutral.textures,
                 materials,
-                shadow_image_groups,
-                shadow_white_group,
                 draw_groups: vec![0; model.instance.draws.len()],
                 material_alpha_masked,
                 material_casts_shadow,
                 unculled_shadow_indices,
-                shadow_static_opaque,
-                shadow_skinned_opaque,
-                shadow_static_masked,
-                shadow_skinned_masked,
+                shadow_pipelines,
                 hdr_format,
                 radiance_scale,
-                bloom_layout,
-                bloom_sampler,
-                bloom_threshold_down,
-                bloom_down,
-                bloom_up,
-                bloom_composite,
-                bloom_composite_over,
+                bloom,
                 bloom_chain: std::sync::Mutex::new(None),
                 contact,
             },
@@ -1045,7 +511,7 @@ impl DriftGpuExt {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_bind_group(3, &self.shadow_globals_group, &[]);
+        pass.set_bind_group(3, &self.shadow_bindings.globals, &[]);
 
         for &draw_idx in &scene.order {
             let mat_idx = scene.materials[draw_idx];
@@ -1079,18 +545,18 @@ impl DriftGpuExt {
                 .unwrap_or(false);
 
             let pipe = match (skinned, masked) {
-                (false, false) => &self.shadow_static_opaque,
-                (true, false) => &self.shadow_skinned_opaque,
-                (false, true) => &self.shadow_static_masked,
-                (true, true) => &self.shadow_skinned_masked,
+                (false, false) => &self.shadow_pipelines.static_opaque,
+                (true, false) => &self.shadow_pipelines.skinned_opaque,
+                (false, true) => &self.shadow_pipelines.static_masked,
+                (true, true) => &self.shadow_pipelines.skinned_masked,
             };
             pass.set_pipeline(pipe);
 
             let tex_idx = scene.resolved[draw_idx];
-            let img_grp = if masked && tex_idx < self.shadow_image_groups.len() {
-                &self.shadow_image_groups[tex_idx]
+            let img_grp = if masked && tex_idx < self.shadow_bindings.images.len() {
+                &self.shadow_bindings.images[tex_idx]
             } else {
-                &self.shadow_white_group
+                &self.shadow_bindings.white
             };
             pass.set_bind_group(0, &**img_grp, &[]);
             pass.set_bind_group(1, &**scene.parameters.group(), &offsets);
@@ -1238,9 +704,9 @@ impl DriftGpuExt {
                     occlusion_query_set: None,
                 });
                 pass.set_pipeline(if mip == 0 {
-                    &self.bloom_threshold_down
+                    &self.bloom.threshold_down
                 } else {
-                    &self.bloom_down
+                    &self.bloom.down
                 });
                 pass.set_bind_group(0, &chain.down_groups[mip], &[]);
                 pass.draw(0..3, 0..1);
@@ -1264,7 +730,7 @@ impl DriftGpuExt {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                pass.set_pipeline(&self.bloom_up);
+                pass.set_pipeline(&self.bloom.up);
                 pass.set_bind_group(0, &chain.up_groups[step], &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1293,9 +759,9 @@ impl DriftGpuExt {
             pass.set_scissor_rect(x, y, w, h);
         }
         pass.set_pipeline(if preserve_color {
-            &self.bloom_composite_over
+            &self.bloom.composite_over
         } else {
-            &self.bloom_composite
+            &self.bloom.composite
         });
         pass.set_bind_group(
             0,
@@ -1349,10 +815,10 @@ impl DriftGpuExt {
                 });
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Drift bloom group"),
-                    layout: &self.bloom_layout,
+                    layout: &self.bloom.layout,
                     entries: &[
                         tex_entry(0, src_view),
-                        samp_entry(1, &self.bloom_sampler),
+                        samp_entry(1, &self.bloom.sampler),
                         wgpu::BindGroupEntry {
                             binding: 2,
                             resource: ubuf.as_entire_binding(),
@@ -1423,271 +889,6 @@ fn samp_entry(binding: u32, sampler: &wgpu::Sampler) -> wgpu::BindGroupEntry<'_>
         binding,
         resource: wgpu::BindingResource::Sampler(sampler),
     }
-}
-
-fn create_rgba_1x1(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &'static str,
-    rgba: [u8; 4],
-    address: wgpu::AddressMode,
-) -> (wgpu::Texture, wgpu::TextureView, wgpu::Sampler) {
-    let tex = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some(label),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &rgba,
-    );
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some(label),
-        address_mode_u: address,
-        address_mode_v: address,
-        address_mode_w: address,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
-    (tex, view, sampler)
-}
-
-fn oct_decode(u: f32, v: f32) -> [f32; 3] {
-    let px = u * 2.0 - 1.0;
-    let pz = v * 2.0 - 1.0;
-    let mut y = 1.0 - px.abs() - pz.abs();
-    let mut x = px;
-    let mut z = pz;
-    if y < 0.0 {
-        let ox = x;
-        let oz = z;
-        x = (1.0 - oz.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
-        z = (1.0 - ox.abs()) * if oz >= 0.0 { 1.0 } else { -1.0 };
-        y = -y.abs();
-    }
-    normalize3([x, y, z], [0.0, 1.0, 0.0])
-}
-
-/// Generates a 6-mip (`64x64`..`2x2`) Octahedral RGBM prefiltered environment map
-/// with sky dome gradient, warm horizon bounce, sun specular lobe, and ground albedo.
-fn create_procedural_octahedral_ibl(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    sun_dir: [f32; 3],
-) -> (wgpu::Texture, wgpu::TextureView, wgpu::Sampler) {
-    let base_dim = 64u32;
-    let mips = 6u32;
-    let sun = normalize3(sun_dir, [0.449, 0.818, 0.359]);
-    let mut all_bytes = Vec::new();
-    for mip in 0..mips {
-        let dim = (base_dim >> mip).max(2);
-        let rough = mip as f32 / (mips - 1) as f32;
-        for py in 0..dim {
-            let v = (py as f32 + 0.5) / dim as f32;
-            for px in 0..dim {
-                let u = (px as f32 + 0.5) / dim as f32;
-                let dir = oct_decode(u, v);
-                let up = dir[1];
-                let (mut r, mut g, mut b) = if up >= 0.0 {
-                    let t = up.powf(0.65);
-                    (
-                        0.58 * (1.0 - t) + 0.19 * t,
-                        0.72 * (1.0 - t) + 0.44 * t,
-                        0.92 * (1.0 - t) + 0.84 * t,
-                    )
-                } else {
-                    let g_t = (-up).clamp(0.0, 1.0);
-                    (
-                        0.32 * (1.0 - g_t) + 0.21 * g_t,
-                        0.34 * (1.0 - g_t) + 0.20 * g_t,
-                        0.36 * (1.0 - g_t) + 0.19 * g_t,
-                    )
-                };
-                // Blur upper/lower hemisphere across high roughness mips
-                let avg = [0.34, 0.46, 0.62];
-                let blur = rough * rough * 0.72;
-                r = r * (1.0 - blur) + avg[0] * blur;
-                g = g * (1.0 - blur) + avg[1] * blur;
-                b = b * (1.0 - blur) + avg[2] * blur;
-
-                // Sun lobe prefiltered by roughness
-                let sun_dot = (dir[0] * sun[0] + dir[1] * sun[1] + dir[2] * sun[2]).max(0.0);
-                let exp = 2.0 + (1.0 - rough).powi(3) * 96.0;
-                let lobe = sun_dot.powf(exp) * (1.0 - rough * 0.78) * 1.45;
-                r += lobe * 1.35;
-                g += lobe * 1.22;
-                b += lobe * 1.02;
-
-                // Encode sqrt(hdr) / 6.0 into RGBM
-                let sr = r.max(0.0).sqrt();
-                let sg = g.max(0.0).sqrt();
-                let sb = b.max(0.0).sqrt();
-                let max_c = sr.max(sg).max(sb).max(1e-4);
-                let m = (max_c / 6.0).clamp(1.0 / 255.0, 1.0);
-                let denom = m * 6.0;
-                all_bytes.push(((sr / denom).clamp(0.0, 1.0) * 255.0).round() as u8);
-                all_bytes.push(((sg / denom).clamp(0.0, 1.0) * 255.0).round() as u8);
-                all_bytes.push(((sb / denom).clamp(0.0, 1.0) * 255.0).round() as u8);
-                all_bytes.push((m * 255.0).round() as u8);
-            }
-        }
-    }
-
-    let tex = device.create_texture_with_data(
-        queue,
-        &wgpu::TextureDescriptor {
-            label: Some("Drift procedural 6-mip Octahedral IBL"),
-            size: wgpu::Extent3d {
-                width: base_dim,
-                height: base_dim,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: mips,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        &all_bytes,
-    );
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Drift Octahedral IBL trilinear sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
-    (tex, view, sampler)
-}
-
-fn create_shadow_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    skinned: bool,
-    masked: bool,
-) -> wgpu::RenderPipeline {
-    let base_attrs = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32x4,3=>Float32x3];
-    let skin_attrs = wgpu::vertex_attr_array![4=>Float32x3,5=>Float32x3,6=>Float32x4];
-    let buffers = if skinned {
-        vec![
-            wgpu::VertexBufferLayout {
-                array_stride: 48,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &base_attrs,
-            },
-            wgpu::VertexBufferLayout {
-                array_stride: 40,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &skin_attrs,
-            },
-        ]
-    } else {
-        vec![wgpu::VertexBufferLayout {
-            array_stride: 48,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &base_attrs,
-        }]
-    };
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Drift local sun shadow pipeline"),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some(if skinned {
-                "shadow_vertex_gpu"
-            } else {
-                "shadow_vertex"
-            }),
-            compilation_options: Default::default(),
-            buffers: &buffers,
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(if masked {
-                "shadow_fragment_masked"
-            } else {
-                "shadow_fragment_opaque"
-            }),
-            compilation_options: Default::default(),
-            targets: &[],
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None,
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: true,
-            depth_compare: wgpu::CompareFunction::LessEqual,
-            stencil: Default::default(),
-            bias: wgpu::DepthBiasState {
-                constant: 2,
-                slope_scale: 1.0,
-                clamp: 0.0,
-            },
-        }),
-        multisample: Default::default(),
-        multiview: None,
-        cache: None,
-    })
-}
-
-fn create_bloom_pipeline(
-    device: &wgpu::Device,
-    layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    fs_entry: &'static str,
-    format: wgpu::TextureFormat,
-    blend_state: Option<wgpu::BlendState>,
-) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(fs_entry),
-        layout: Some(layout),
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("bloom_quad_vs"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(fs_entry),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: blend_state,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            ..Default::default()
-        },
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview: None,
-        cache: None,
-    })
 }
 
 fn identity_mat4() -> [f32; 16] {
