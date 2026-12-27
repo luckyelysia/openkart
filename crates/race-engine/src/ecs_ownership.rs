@@ -10,6 +10,7 @@ pub struct RaceOwned {
     pub session: u32,
     pub race: u32,
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn mark_session(world: &mut World, entity: Entity, generation: u32) {
     world.entity_mut(entity).insert(SessionOwned { generation });
 }

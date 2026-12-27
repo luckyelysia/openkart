@@ -9,9 +9,9 @@ pub use life::orchestrator::RiderPose;
 #[cfg(not(target_arch = "wasm32"))]
 pub use life::practice::RolloutCheckpoint;
 use openkart_rules::slipstream::Output as DraftOutput;
-use openkart_simulation::app_runtime::{
-    physics::PhysicsRead, DriftPose, DriftSurface, DriftTimeline,
-};
+use openkart_simulation::app_runtime::{physics::PhysicsRead, DriftSurface};
+#[cfg(any(test, feature = "desktop"))]
+use openkart_simulation::app_runtime::{DriftPose, DriftTimeline};
 
 // Only the live actor and camera's variable physics columns. Chassis tuning
 // stays on the admitted vehicle. Overlaying this read-only sample lets every
@@ -53,6 +53,7 @@ impl KartMotion {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn apply(&self, values: &mut [f64; 512], flags: &mut [u8; 36]) {
         for (i, value) in MOTION_VALUES.into_iter().zip(self.values) {
             values[i] = value;
@@ -204,6 +205,7 @@ impl RolloutFrame {
         openkart_rules::race_items::GridStanding::distance_progress(self.continuous_distance)
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn projected_fx(&self) -> (DriftTimeline, (DriftPose, DriftSurface)) {
         let mut v = [0.; 512];
         let mut flags = [0; 36];

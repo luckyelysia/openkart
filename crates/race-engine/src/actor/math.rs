@@ -1,9 +1,13 @@
 //! Legacy model affine, quaternion and two-weight skin arithmetic.
 #[cfg(feature = "desktop")]
 pub use openkart_resources::affine_math::authored_local;
-pub use openkart_resources::affine_math::{affine, f, mul, wide, ID, M};
+pub use openkart_resources::affine_math::{affine, f, mul, wide};
 pub use openkart_resources::affine_math::{interpolate_quaternion as quat, quaternion_dot as dot};
+#[cfg(any(test, feature = "desktop"))]
+pub use openkart_resources::affine_math::{ID, M};
+#[cfg(any(test, feature = "desktop"))]
 pub type Pose = [f64; 7];
+#[cfg(feature = "desktop")]
 pub fn direction(a: M, v: [f64; 3], point: bool) -> [f64; 3] {
     std::array::from_fn(|r| {
         let t = f(f(f(a[r * 4] * v[0]) + f(a[r * 4 + 1] * v[1])) + f(a[r * 4 + 2] * v[2]));
@@ -14,6 +18,7 @@ pub fn direction(a: M, v: [f64; 3], point: bool) -> [f64; 3] {
         }
     })
 }
+#[cfg(feature = "desktop")]
 pub fn blend(a: Pose, b: Pose, t: f64) -> Pose {
     let mut q: [f64; 4] = b[3..].try_into().unwrap();
     let p: [f64; 4] = a[3..].try_into().unwrap();
@@ -28,6 +33,7 @@ pub fn blend(a: Pose, b: Pose, t: f64) -> Pose {
     out[3..].copy_from_slice(&q);
     out
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn matrix(p: Pose) -> M {
     let [tx, ty, tz, x, y, z, w] = p;
     [
@@ -65,6 +71,7 @@ impl<'a> Reader<'a> {
         }
         Ok(v as usize)
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn row<const N: usize>(&mut self) -> Result<[f64; N], &'static str> {
         let mut o = [0.; N];
         for v in &mut o {
@@ -74,6 +81,7 @@ impl<'a> Reader<'a> {
     }
     /// Immutable authored mesh attributes retain source IEEE values. Counts,
     /// indices, weights and host state continue through the finite reader.
+    #[cfg(any(test, feature = "desktop"))]
     pub fn authored_row<const N: usize>(&mut self) -> Result<[f64; N], &'static str> {
         let end = self.at.checked_add(N).ok_or("Actor packet truncated")?;
         let row = self

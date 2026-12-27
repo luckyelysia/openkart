@@ -10,6 +10,7 @@ mod native {
     pub(crate) fn acos(value: f64) -> f64 {
         value.acos()
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn atan(value: f64) -> f64 {
         value.atan()
     }
@@ -22,6 +23,7 @@ mod native {
     pub(crate) fn exp(value: f64) -> f64 {
         value.exp()
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn hypot(x: f64, y: f64) -> f64 {
         x.hypot(y)
     }

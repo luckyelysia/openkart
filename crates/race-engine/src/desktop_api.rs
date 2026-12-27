@@ -56,6 +56,13 @@ pub struct DriverDecoration {
 }
 
 /// View-owned environment texture and authored extra coating mounts.
+#[cfg_attr(
+    not(any(test, feature = "desktop")),
+    expect(
+        dead_code,
+        reason = "Headless DriverActorOptions retains the coating fields read by desktop mounts"
+    )
+)]
 #[derive(Clone, Debug)]
 pub struct DriverCoating {
     pub(crate) environment: u32,
@@ -734,6 +741,24 @@ impl HeadlessRaceHost {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    #[test]
+    fn headless_actor_options_preserve_coating_mounts_on_clone() {
+        let mut options = crate::DriverActorOptions::default();
+        assert!(options.coating.is_none());
+        options.coating = Some(crate::DriverCoating {
+            environment: 1,
+            clock: 2,
+            atlas_lease: 3,
+            source_index: 4,
+            attachments: std::array::from_fn(|i| format!("mount{i}")),
+        });
+        let coating = options.clone().coating.unwrap();
+        assert_eq!(coating.environment, 1);
+        assert_eq!(coating.clock, 2);
+        assert_eq!(coating.atlas_lease, 3);
+        assert_eq!(coating.source_index, 4);
+        assert_eq!(coating.attachments, options.coating.unwrap().attachments);
+    }
 
     #[test]
     fn headless_sessions_can_fail_and_reopen_without_view_state() {

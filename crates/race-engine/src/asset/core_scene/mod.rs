@@ -3,12 +3,14 @@
 pub(crate) use openkart_race_core::scene::*;
 pub(crate) mod bank;
 pub(crate) mod callbacks;
+#[cfg(any(test, feature = "desktop"))]
 mod track_projection;
 #[derive(Resource, Default)]
 pub(crate) struct Banks(BTreeMap<(u32, u32), BankEntry>);
 
 struct BankEntry {
     owner: bank::Shared,
+    #[cfg(any(test, feature = "desktop"))]
     track: Option<track_projection::TrackScene>,
 }
 
@@ -19,11 +21,21 @@ impl Banks {
 
     #[cfg(test)]
     pub(crate) fn insert(&mut self, session: u32, scene: u32, owner: bank::Shared) {
-        self.insert_entry(session, scene, BankEntry { owner, track: None });
+        self.insert_entry(
+            session,
+            scene,
+            BankEntry {
+                owner,
+                #[cfg(any(test, feature = "desktop"))]
+                track: None,
+            },
+        );
     }
 
     pub(crate) fn get(&self, session: u32, scene: u32) -> Option<bank::Shared> {
-        self.0.get(&(session, scene)).map(|entry| entry.owner.clone())
+        self.0
+            .get(&(session, scene))
+            .map(|entry| entry.owner.clone())
     }
 }
 pub(crate) fn shared_bank(world: &World, session: u32, scene: u32) -> Option<bank::Shared> {
@@ -44,7 +56,9 @@ pub fn clear(world: &mut World, session: u32) {
     }
     bank::drain_retired(world);
 }
-use crate::asset_resources::{AssetGraph, ResourceAsset};
+#[cfg(any(test, feature = "desktop"))]
+use crate::asset_resources::AssetGraph;
+use crate::asset_resources::ResourceAsset;
 use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::{Resource, World};
 use openkart_simulation::app_runtime as core;
@@ -52,6 +66,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 type R<T> = Result<T, &'static str>;
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn sample_track_motion(
     world: &mut World,
     graph: &AssetGraph,
@@ -93,31 +108,41 @@ pub fn create(
     })
     .map_err(|_| RuntimeError::message("Raw scene manifest serialization"));
     if result.is_ok() {
-        use track_projection::{Role, TrackScene};
-        let role = if asset.graph.root["nativeTrackVisualOnly"] == true {
-            Some(Role::Visual)
-        } else {
-            asset.graph.root_course().map(|_| Role::Authority)
+        #[cfg(any(test, feature = "desktop"))]
+        let track = {
+            use track_projection::{Role, TrackScene};
+            let role = if asset.graph.root["nativeTrackVisualOnly"] == true {
+                Some(Role::Visual)
+            } else {
+                asset.graph.root_course().map(|_| Role::Authority)
+            };
+            role.map(|role| {
+                let nodes = compiled
+                    .objects
+                    .iter()
+                    .copied()
+                    .zip(compiled.nodes.iter().map(|node| node.parent));
+                TrackScene::new(role, nodes)
+            })
         };
-        let track = role.map(|role| {
-            let nodes = compiled
-                .objects
-                .iter()
-                .copied()
-                .zip(compiled.nodes.iter().map(|node| node.parent));
-            TrackScene::new(role, nodes)
-        });
         let owner = bank::create(world, bank);
         world.init_resource::<Banks>();
-        world
-            .resource_mut::<Banks>()
-            .insert_entry(session, scene, BankEntry { owner, track });
+        world.resource_mut::<Banks>().insert_entry(
+            session,
+            scene,
+            BankEntry {
+                owner,
+                #[cfg(any(test, feature = "desktop"))]
+                track,
+            },
+        );
     } else {
         core::scenes::dispose(world, scene);
     }
     result
 }
 /// Read projection identities from the scenes already installed in this session.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn track_projection_json(
     world: &World,
     session: u32,
@@ -137,18 +162,29 @@ pub(crate) fn track_projection_json(
         {
             return Err(RuntimeError::message(message));
         }
-        world.get_resource::<Banks>()
+        world
+            .get_resource::<Banks>()
             .and_then(|banks| banks.0.get(&(session, scene)))
             .and_then(|entry| entry.track.as_ref())
             .filter(|track| track.role == role)
             .ok_or_else(|| RuntimeError::message(message))
     };
     let authority = track(
-        authority, Role::Authority, "Track projection authority scene is unavailable.",
+        authority,
+        Role::Authority,
+        "Track projection authority scene is unavailable.",
     )?;
     let result = if let Some(visual) = visual {
-        let visual = track(visual, Role::Visual, "Track projection visual scene is unavailable.")?;
-        serde_json::to_string(&plan.bindings(authority, visual).map_err(RuntimeError::message)?)
+        let visual = track(
+            visual,
+            Role::Visual,
+            "Track projection visual scene is unavailable.",
+        )?;
+        serde_json::to_string(
+            &plan
+                .bindings(authority, visual)
+                .map_err(RuntimeError::message)?,
+        )
     } else {
         serde_json::to_string(&plan.roots(authority))
     };

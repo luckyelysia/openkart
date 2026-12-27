@@ -10,9 +10,11 @@ use crate::{
     asset_resources::AssetGraph,
     world_animation::Controller,
 };
+#[cfg(any(test, feature = "desktop"))]
+use bevy::prelude::{Commands, Mut, Query};
 use bevy::{
     ecs::world::WorldId,
-    prelude::{Commands, Component, Entity, FromWorld, Mut, Query, Resource, World},
+    prelude::{Component, Entity, FromWorld, Resource, World},
 };
 use openkart_simulation::app_runtime as core;
 use std::{
@@ -29,12 +31,14 @@ pub(crate) struct BankLease {
     entity: Entity,
     queue: Arc<RetirementQueue>,
     counts: [usize; 3],
+    #[cfg(feature = "desktop")]
     nodes: usize,
 }
 impl BankLease {
     pub(crate) fn counts(&self) -> [usize; 3] {
         self.counts
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn node_count(&self) -> usize {
         self.nodes
     }
@@ -114,6 +118,7 @@ pub(crate) fn create(world: &mut World, bank: Bank) -> Shared {
         entity,
         queue: registry.queue.clone(),
         counts: bank.counts(),
+        #[cfg(feature = "desktop")]
         nodes: bank.node_count(),
     });
     world.entity_mut(entity).insert(BankState {
@@ -144,10 +149,12 @@ pub(crate) fn drain_retired(world: &mut World) {
         }
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 enum BankBorrow<'a> {
     Live(Mut<'a, BankState>),
     Snapshot(&'a mut BankState),
 }
+#[cfg(any(test, feature = "desktop"))]
 impl std::ops::Deref for BankBorrow<'_> {
     type Target = BankState;
     fn deref(&self) -> &BankState {
@@ -157,6 +164,7 @@ impl std::ops::Deref for BankBorrow<'_> {
         }
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 impl std::ops::DerefMut for BankBorrow<'_> {
     fn deref_mut(&mut self) -> &mut BankState {
         match self {
@@ -165,12 +173,14 @@ impl std::ops::DerefMut for BankBorrow<'_> {
         }
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) struct BankContext<'a, 'w, 's> {
     rows: &'a mut Query<'w, 's, &'static mut BankState>,
     commands: &'a mut Commands<'w, 's>,
     registry: &'a Registry,
     snapshots: Option<BTreeMap<Entity, BankState>>,
 }
+#[cfg(any(test, feature = "desktop"))]
 impl<'a, 'w, 's> BankContext<'a, 'w, 's> {
     pub(crate) fn new(
         rows: &'a mut Query<'w, 's, &'static mut BankState>,
@@ -214,6 +224,7 @@ impl<'a, 'w, 's> BankContext<'a, 'w, 's> {
             entity,
             queue: self.registry.queue.clone(),
             counts: bank.counts(),
+            #[cfg(feature = "desktop")]
             nodes: bank.node_count(),
         });
         self.commands.entity(entity).insert(BankState {
@@ -257,6 +268,7 @@ pub(crate) fn cold_scope<T>(
 // into TLS. A fully typed cold SceneColumns+Bank query could remove take/restore
 // (NOT_MEASURED); preserve invalid-command partial effects, callback order,
 // reentry and release first.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn debug_stats(world: &mut World) -> [f64; 6] {
     let mut result = [0.; 6];
     let mut query = world.query::<&BankState>();
@@ -275,6 +287,7 @@ struct MaterialClock {
     controllers: [Option<Controller>; 10],
     colors: Option<[u32; 4]>,
     values: [f64; 32],
+    #[cfg(feature = "desktop")]
     mask: [bool; 32],
 }
 #[derive(Clone)]
@@ -285,6 +298,7 @@ struct MorphClock {
 #[derive(Clone)]
 pub(crate) struct Bank {
     parents: Vec<i32>,
+    #[cfg(feature = "desktop")]
     names: Vec<String>,
     pub(crate) presentation: crate::presentation_state::PresentationTree,
     base: Vec<f64>,
@@ -302,6 +316,7 @@ impl Bank {
     pub(crate) fn new(g: &AssetGraph, nodes: &[Node]) -> R<Self> {
         let mut bank = Self {
             parents: Vec::with_capacity(nodes.len()),
+            #[cfg(feature = "desktop")]
             names: nodes
                 .iter()
                 .map(|node| node.source.name().to_owned())
@@ -354,9 +369,11 @@ impl Bank {
                     None
                 };
                 let mut values = [0.; 32];
+                #[cfg(feature = "desktop")]
                 let mut mask = [false; 32];
                 // Constructor defaults remain observable before the first culling callback.
                 if controllers[..6].iter().any(Option::is_some) {
+                    #[cfg(feature = "desktop")]
                     for i in [7, 8, 14, 15, 16, 17, 18, 19] {
                         mask[i] = true;
                     }
@@ -370,6 +387,7 @@ impl Bank {
                     values[18] = 1.;
                 }
                 if let Some(c) = colors {
+                    #[cfg(feature = "desktop")]
                     for i in 10..14 {
                         mask[i] = true;
                     }
@@ -382,6 +400,7 @@ impl Bank {
                     controllers,
                     colors,
                     values,
+                    #[cfg(feature = "desktop")]
                     mask,
                 });
             }
@@ -543,6 +562,7 @@ impl Bank {
         }
         Ok(result)
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn node_count(&self) -> usize {
         self.base.len()
     }
@@ -770,7 +790,7 @@ mod tests {
     #[test]
     fn projection_bank_sampling_cannot_change_the_live_clock_or_invocation() {
         let mut world = World::new();
-        let owner = create(&mut world, fixture());
+        let owner = run(&mut world, |ctx| Ok(ctx.create(fixture()))).unwrap();
         let before = world
             .get::<BankState>(owner.entity)
             .unwrap()
@@ -795,11 +815,10 @@ mod tests {
         let controller = Controller::parse(&words).unwrap();
         let mut controllers: [Option<Controller>; 10] = std::array::from_fn(|_| None);
         controllers[0] = Some(controller.clone());
-        let mut mask = [false; 32];
-        mask[15] = true;
         Bank {
             presentation: crate::presentation_state::PresentationTree::new(vec![-1]),
             parents: vec![-1],
+            #[cfg(feature = "desktop")]
             names: vec!["root".into()],
             base: vec![1.],
             visibility: vec![Some(controller)],
@@ -807,7 +826,8 @@ mod tests {
                 controllers,
                 colors: None,
                 values: [0.; 32],
-                mask,
+                #[cfg(feature = "desktop")]
+                mask: std::array::from_fn(|i| i == 15),
             }))],
             groups: vec![0],
             group_values: vec![[0.; 32]],
