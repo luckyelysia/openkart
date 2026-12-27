@@ -416,6 +416,28 @@ fn mappings(path: &Path) -> Result<Mapping, String> {
     }
 }
 
+fn lock_mappings(path: &Path) -> io::Result<fs::File> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    // The mapping is replaced on each save. Keep the sidecar in place so
+    // waiting and newly arriving writers always lock the same file.
+    let lock = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_added_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn persist_mappings(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    tmp.write_all(bytes)?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
 type Mapping = BTreeMap<String, String>;
 
 struct Session<R> {
@@ -549,22 +571,25 @@ impl<R: BufRead> Session<R> {
         {
             return Err("run cancelled".into());
         }
-        if !self.pending.is_empty() {
-            let mut map = mappings(&self.path)?;
-            map.append(&mut self.pending);
-            let bytes = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
-            let save = || -> io::Result<()> {
-                if let Some(dir) = self.path.parent() {
-                    fs::create_dir_all(dir)?;
-                }
-                let mut tmp =
-                    tempfile::NamedTempFile::new_in(self.path.parent().unwrap_or(Path::new(".")))?;
-                tmp.write_all(&bytes)?;
-                tmp.persist(&self.path)?;
-                Ok(())
-            };
-            save().map_err(|e| format!("cannot save {}: {e}", self.path.display()))?;
+        self.save_pending(persist_mappings)
+    }
+
+    fn save_pending(
+        &mut self,
+        persist: impl FnOnce(&Path, &[u8]) -> io::Result<()>,
+    ) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
         }
+        let save_error = |e: io::Error| format!("cannot save {}: {e}", self.path.display());
+        let _lock = lock_mappings(&self.path).map_err(save_error)?;
+        let mut map = mappings(&self.path)?;
+        for (key, id) in &self.pending {
+            map.insert(key.clone(), id.clone());
+        }
+        let bytes = serde_json::to_vec_pretty(&map).map_err(|e| e.to_string())?;
+        persist(&self.path, &bytes).map_err(save_error)?;
+        self.pending.clear();
         Ok(())
     }
 }
@@ -877,13 +902,16 @@ mod tests {
 
     #[test]
     fn choose_save_reuse_and_reject_stale_or_unrelated_mappings() {
+        let dir = tempfile::tempdir().unwrap();
         let mut s = session("0\n3\n2\ny\n", "saved");
+        s.path = dir.path().join("config.params.json");
         assert_eq!(
             s.resolve("track", "森", &rows(), None).unwrap().as_deref(),
             Some("sky2")
         );
         s.finish(true).unwrap();
         let mut next = session("", "saved");
+        next.path = s.path;
         next.interactive = false;
         assert_eq!(
             next.resolve("track", "森", &rows(), None)
@@ -900,7 +928,60 @@ mod tests {
         assert!(next.resolve("track", "森", &changed, None).is_err());
         next.scope = "other".into();
         assert!(next.resolve("track", "森", &rows(), None).is_err());
-        fs::remove_file(next.path).unwrap();
+    }
+
+    #[test]
+    fn at15_concurrent_saves_merge_both_choices_with_existing_mappings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.params.json");
+        fs::write(&path, br#"{"old":"kept"}"#).unwrap();
+        let sessions = [("track", "1\ny\n"), ("kart", "2\ny\n")].map(|(flag, input)| {
+            let mut s = session(input, flag);
+            s.path = path.clone();
+            s.resolve(flag, "森", &rows(), None).unwrap();
+            s
+        });
+        let ready = std::sync::Barrier::new(sessions.len());
+        std::thread::scope(|scope| {
+            for mut s in sessions {
+                let ready = &ready;
+                scope.spawn(move || {
+                    ready.wait();
+                    s.finish(true).unwrap();
+                });
+            }
+        });
+        assert_eq!(
+            mappings(&path).unwrap(),
+            Mapping::from([
+                ("old".into(), "kept".into()),
+                ("test --track 森".into(), "sky".into()),
+                ("test --kart 森".into(), "sky2".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn at15_failed_persist_keeps_choices_for_retry_and_removes_tempfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session("2\ny\n", "retry");
+        s.path = dir.path().join("config.params.json");
+        s.resolve("track", "森", &rows(), None).unwrap();
+        let expected = Mapping::from([("test --track 森".into(), "sky2".into())]);
+        let error = s
+            .save_pending(|path, bytes| {
+                // A directory at the destination prevents the final rename.
+                fs::create_dir(path)?;
+                persist_mappings(path, bytes)
+            })
+            .unwrap_err();
+        assert!(error.contains("cannot save"));
+        fs::remove_dir(&s.path).unwrap();
+        s.finish(true).unwrap();
+        assert_eq!(mappings(&s.path).unwrap(), expected);
+        assert!(s.pending.is_empty());
+        assert!(s.path.with_added_extension("lock").is_file());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]
