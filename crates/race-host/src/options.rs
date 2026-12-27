@@ -297,7 +297,10 @@ impl SpeedGrade {
     }
 
     pub(crate) fn p2626_time_attack(self) -> bool {
-        matches!(self, Self::Standard | Self::S0 | Self::S1 | Self::S2 | Self::S3)
+        matches!(
+            self,
+            Self::Standard | Self::S0 | Self::S1 | Self::S2 | Self::S3
+        )
     }
 
     pub fn available_for_pack(modern: bool) -> Vec<SpeedGrade> {
@@ -370,27 +373,132 @@ impl SpeedGrade {
 /// ordered the same way as the regional offer tables: modern `cn` rows, then
 /// the `cn-retro` and `kr-retro` classic rows.
 pub const SPEED_CHANNEL_ROWS: [SpeedChannelRow; 21] = [
-    SpeedChannelRow { channel: "cn", speed_type: 7, grade: SpeedGrade::Standard, display_name: "standard" },
-    SpeedChannelRow { channel: "cn", speed_type: 6, grade: SpeedGrade::Infinite, display_name: "true-infinite" },
-    SpeedChannelRow { channel: "cn", speed_type: 3, grade: SpeedGrade::S0, display_name: "slow-s0" },
-    SpeedChannelRow { channel: "cn", speed_type: 0, grade: SpeedGrade::S1, display_name: "ordinary-s1" },
-    SpeedChannelRow { channel: "cn", speed_type: 1, grade: SpeedGrade::S2, display_name: "fast-s2" },
-    SpeedChannelRow { channel: "cn", speed_type: 2, grade: SpeedGrade::S3, display_name: "high-s3" },
-    SpeedChannelRow { channel: "cn", speed_type: 4, grade: SpeedGrade::S4, display_name: "infinite-mode" },
-    SpeedChannelRow { channel: "cn", speed_type: 5, grade: SpeedGrade::S5, display_name: "slow-handling" },
-    SpeedChannelRow { channel: "cn", speed_type: 8, grade: SpeedGrade::S8, display_name: "special" },
-    SpeedChannelRow { channel: "cn-retro", speed_type: 0, grade: SpeedGrade::Rookie, display_name: "rookie" },
-    SpeedChannelRow { channel: "cn-retro", speed_type: 1, grade: SpeedGrade::Beginner, display_name: "beginner" },
-    SpeedChannelRow { channel: "cn-retro", speed_type: 2, grade: SpeedGrade::L3, display_name: "l3" },
-    SpeedChannelRow { channel: "cn-retro", speed_type: 3, grade: SpeedGrade::L2, display_name: "l2" },
-    SpeedChannelRow { channel: "cn-retro", speed_type: 4, grade: SpeedGrade::L1, display_name: "l1" },
-    SpeedChannelRow { channel: "cn-retro", speed_type: 5, grade: SpeedGrade::Pro, display_name: "pro" },
-    SpeedChannelRow { channel: "kr-retro", speed_type: 0, grade: SpeedGrade::Rookie, display_name: "rookie" },
-    SpeedChannelRow { channel: "kr-retro", speed_type: 1, grade: SpeedGrade::Beginner, display_name: "beginner" },
-    SpeedChannelRow { channel: "kr-retro", speed_type: 2, grade: SpeedGrade::L3, display_name: "l3" },
-    SpeedChannelRow { channel: "kr-retro", speed_type: 3, grade: SpeedGrade::L2, display_name: "l3-alt" },
-    SpeedChannelRow { channel: "kr-retro", speed_type: 4, grade: SpeedGrade::L1, display_name: "l1" },
-    SpeedChannelRow { channel: "kr-retro", speed_type: 5, grade: SpeedGrade::Pro, display_name: "pro" },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 7,
+        grade: SpeedGrade::Standard,
+        display_name: "standard",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 6,
+        grade: SpeedGrade::Infinite,
+        display_name: "true-infinite",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 3,
+        grade: SpeedGrade::S0,
+        display_name: "slow-s0",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 0,
+        grade: SpeedGrade::S1,
+        display_name: "ordinary-s1",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 1,
+        grade: SpeedGrade::S2,
+        display_name: "fast-s2",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 2,
+        grade: SpeedGrade::S3,
+        display_name: "high-s3",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 4,
+        grade: SpeedGrade::S4,
+        display_name: "infinite-mode",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 5,
+        grade: SpeedGrade::S5,
+        display_name: "slow-handling",
+    },
+    SpeedChannelRow {
+        channel: "cn",
+        speed_type: 8,
+        grade: SpeedGrade::S8,
+        display_name: "special",
+    },
+    SpeedChannelRow {
+        channel: "cn-retro",
+        speed_type: 0,
+        grade: SpeedGrade::Rookie,
+        display_name: "rookie",
+    },
+    SpeedChannelRow {
+        channel: "cn-retro",
+        speed_type: 1,
+        grade: SpeedGrade::Beginner,
+        display_name: "beginner",
+    },
+    SpeedChannelRow {
+        channel: "cn-retro",
+        speed_type: 2,
+        grade: SpeedGrade::L3,
+        display_name: "l3",
+    },
+    SpeedChannelRow {
+        channel: "cn-retro",
+        speed_type: 3,
+        grade: SpeedGrade::L2,
+        display_name: "l2",
+    },
+    SpeedChannelRow {
+        channel: "cn-retro",
+        speed_type: 4,
+        grade: SpeedGrade::L1,
+        display_name: "l1",
+    },
+    SpeedChannelRow {
+        channel: "cn-retro",
+        speed_type: 5,
+        grade: SpeedGrade::Pro,
+        display_name: "pro",
+    },
+    SpeedChannelRow {
+        channel: "kr-retro",
+        speed_type: 0,
+        grade: SpeedGrade::Rookie,
+        display_name: "rookie",
+    },
+    SpeedChannelRow {
+        channel: "kr-retro",
+        speed_type: 1,
+        grade: SpeedGrade::Beginner,
+        display_name: "beginner",
+    },
+    SpeedChannelRow {
+        channel: "kr-retro",
+        speed_type: 2,
+        grade: SpeedGrade::L3,
+        display_name: "l3",
+    },
+    SpeedChannelRow {
+        channel: "kr-retro",
+        speed_type: 3,
+        grade: SpeedGrade::L2,
+        display_name: "l3-alt",
+    },
+    SpeedChannelRow {
+        channel: "kr-retro",
+        speed_type: 4,
+        grade: SpeedGrade::L1,
+        display_name: "l1",
+    },
+    SpeedChannelRow {
+        channel: "kr-retro",
+        speed_type: 5,
+        grade: SpeedGrade::Pro,
+        display_name: "pro",
+    },
 ];
 
 /// Channel rows for one clean-room channel key (`cn`, `cn-retro`, `kr-retro`).
@@ -677,7 +785,10 @@ mod tests {
         // Region-aware resolution keeps modern channels on cn and switches
         // classic packs between cn-retro and kr-retro.
         assert_eq!(SpeedGrade::L1.baseline_channel_in("kr"), ("kr-retro", 4));
-        assert_eq!(SpeedGrade::L1.baseline_channel_in("kr-retro"), ("kr-retro", 4));
+        assert_eq!(
+            SpeedGrade::L1.baseline_channel_in("kr-retro"),
+            ("kr-retro", 4)
+        );
         assert_eq!(SpeedGrade::L1.baseline_channel_in("cn"), ("cn-retro", 4));
         assert_eq!(SpeedGrade::Standard.baseline_channel_in("kr"), ("cn", 7));
         assert_eq!(
@@ -697,9 +808,11 @@ mod tests {
         assert_eq!(channel_rows_for_region("kr", true)[0].channel, "cn");
         // Every declared row must resolve in the clean-room static table.
         for row in SPEED_CHANNEL_ROWS {
-            let resolved =
-                openkart_resources::static_tables::speed_baselines::resolve(row.channel, row.speed_type)
-                    .unwrap();
+            let resolved = openkart_resources::static_tables::speed_baselines::resolve(
+                row.channel,
+                row.speed_type,
+            )
+            .unwrap();
             assert_eq!(resolved.display_name, row.display_name);
         }
     }

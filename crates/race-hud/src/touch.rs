@@ -137,7 +137,11 @@ impl TouchHud {
         self
     }
 
-    pub fn sample_start_artwork(&mut self, artwork: &crate::touch_start::StartArtwork, editing: bool) {
+    pub fn sample_start_artwork(
+        &mut self,
+        artwork: &crate::touch_start::StartArtwork,
+        editing: bool,
+    ) {
         if let Some(controls) = &mut self.controls {
             let start = &mut controls.start;
             let seconds = if editing { 3. } else { start.animation_seconds };

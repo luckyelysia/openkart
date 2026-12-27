@@ -96,11 +96,7 @@ pub fn overlay_layers(instruments: bool, finish: bool, start: bool) -> Vec<HudLa
         layers.push(HudLayer::ClassicStart);
     }
     if instruments {
-        layers.extend([
-            HudLayer::Minimap,
-            HudLayer::Boost,
-            HudLayer::Portrait,
-        ]);
+        layers.extend([HudLayer::Minimap, HudLayer::Boost, HudLayer::Portrait]);
     }
     layers
 }
@@ -162,7 +158,10 @@ pub fn retained_paint(
     let mut draw = None;
     if let Some((node, expected)) = overview {
         for (segment, pair) in pairs.enumerate().filter(|(_, pair)| pair[0] == node) {
-            let sample = expected.as_ref().cloned().ok_or("Unexpected rewind overview barrier on a live frame")?;
+            let sample = expected
+                .as_ref()
+                .cloned()
+                .ok_or("Unexpected rewind overview barrier on a live frame")?;
             if pair[1] != 0 || draw.is_some() {
                 return Err("Invalid rewind overview paint owner");
             }
@@ -256,26 +255,44 @@ mod tests {
             ]
         );
         assert_eq!(retained_layers(0).collect::<Vec<_>>(), [Ui { segment: 0 }]);
-        assert_eq!(overlay_layers(false, true, false), [HudLayer::ClassicFinish]);
+        assert_eq!(
+            overlay_layers(false, true, false),
+            [HudLayer::ClassicFinish]
+        );
         assert_eq!(overlay_layers(false, false, true), [HudLayer::ClassicStart]);
     }
 
     #[test]
     fn rewind_overview_stays_inside_its_actual_tree_seam() {
-        let sample = RewindOverviewDraw { world_time_ms: 4321.25, panel_time_ms: 8765, composition: None, enter: false };
+        let sample = RewindOverviewDraw {
+            world_time_ms: 4321.25,
+            panel_time_ms: 8765,
+            composition: None,
+            enter: false,
+        };
         let expected = Some((5, Some(sample)));
         let order = retained_paint(&[1, 0, 5, 0, 9, 0], expected.clone()).unwrap();
-        assert_eq!(order.iter().map(|step| step.layer).collect::<Vec<_>>(),
-            retained_layers(3).collect::<Vec<_>>());
-        assert_eq!(order.iter().position(|step| step.rewind_overview.is_some()), Some(3));
-        assert_eq!(serde_json::to_value(&order[3]).unwrap(), serde_json::json!({
-            "layer":"panel","segment":1,"rewindOverview":{"worldTimeMs":4321.25,"panelTimeMs":8765}
-        }));
+        assert_eq!(
+            order.iter().map(|step| step.layer).collect::<Vec<_>>(),
+            retained_layers(3).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            order.iter().position(|step| step.rewind_overview.is_some()),
+            Some(3)
+        );
+        assert_eq!(
+            serde_json::to_value(&order[3]).unwrap(),
+            serde_json::json!({
+                "layer":"panel","segment":1,"rewindOverview":{"worldTimeMs":4321.25,"panelTimeMs":8765}
+            })
+        );
         assert!(retained_paint(&[1, 0, 9, 0], expected.clone()).is_err());
         assert!(retained_paint(&[5, 1], expected.clone()).is_err());
         assert!(retained_paint(&[5, 0, 5, 0], expected).is_err());
         assert!(retained_paint(&[5, 0], Some((5, None))).is_err());
-        assert!(retained_paint(&[9, 0], Some((5, None))).unwrap()
-            .iter().all(|step| step.rewind_overview.is_none()));
+        assert!(retained_paint(&[9, 0], Some((5, None)))
+            .unwrap()
+            .iter()
+            .all(|step| step.rewind_overview.is_none()));
     }
 }

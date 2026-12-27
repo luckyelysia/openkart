@@ -1,8 +1,8 @@
 //! Reusable host-facing UI tree assembly, dialect include expansion, asset
 //! token collection, and logical-to-physical viewport projection helpers.
 
-use crate::{dialect, tree};
 pub use crate::tree::decode_geometry_bounds;
+use crate::{dialect, tree};
 use bevy_ecs::world::World;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};

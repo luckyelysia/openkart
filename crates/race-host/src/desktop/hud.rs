@@ -300,7 +300,10 @@ impl Hud {
             for (i, available) in slots.into_iter().take(input.slot_count).enumerate() {
                 ui.rect(
                     [w - 170. + i as f64 * 42., h - 60., 34., 16.],
-                    if obs.dashboard.team_booster && input.slots[i] == 14. && !input.slot_disabled[i] {
+                    if obs.dashboard.team_booster
+                        && input.slots[i] == 14.
+                        && !input.slot_disabled[i]
+                    {
                         CYAN
                     } else if available {
                         GOLD

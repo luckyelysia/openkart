@@ -443,15 +443,25 @@ impl ActorAttachments<'_> {
             if node.id == root {
                 return Some(offset.map(f64::from));
             }
-            node = self.nodes.iter().find(|parent| parent.children.iter().any(|child| child.id == node.id))?;
+            node = self
+                .nodes
+                .iter()
+                .find(|parent| parent.children.iter().any(|child| child.id == node.id))?;
         }
         None
     }
 
     pub fn simple_shadow(&self, root: u16) -> Option<[f64; 4]> {
-        let shadow = self.nodes.iter().find(|node| node.id == root)?.simple_shadow.as_ref()?;
+        let shadow = self
+            .nodes
+            .iter()
+            .find(|node| node.id == root)?
+            .simple_shadow
+            .as_ref()?;
         match shadow {
-            AttachmentField::Authored(words) => Some(words.map(|word| f64::from(f32::from_bits(word.0)))),
+            AttachmentField::Authored(words) => {
+                Some(words.map(|word| f64::from(f32::from_bits(word.0))))
+            }
             AttachmentField::Projected(value) => {
                 let mut rect = [0.; 4];
                 for (i, coord) in rect.iter_mut().enumerate() {
@@ -464,7 +474,13 @@ impl ActorAttachments<'_> {
 
     pub fn skid_geometry(&self) -> Option<(f64, Vec<[f64; 3]>)> {
         let skid = self.skid.as_ref()?;
-        Some((skid.width, skid.sources.iter().map(|p| [p.x, p.y, f64::from(p.z)]).collect()))
+        Some((
+            skid.width,
+            skid.sources
+                .iter()
+                .map(|p| [p.x, p.y, f64::from(p.z)])
+                .collect(),
+        ))
     }
 }
 

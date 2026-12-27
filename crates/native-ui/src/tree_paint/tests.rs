@@ -102,10 +102,16 @@ mod retained_paint_tests {
                 "hudFillX":fill.to_string(), "hudFillY":fill.to_string(),
                 "hudOffsetX":"2", "hudOpacity":"0.625"
             }}]});
-            let layout = crate::tree::get_mut(&mut world, id).unwrap().layouts.as_ptr();
+            let layout = crate::tree::get_mut(&mut world, id)
+                .unwrap()
+                .layouts
+                .as_ptr();
             crate::tree::patch(&mut world, id, &patch.to_string()).unwrap();
             assert_eq!(
-                crate::tree::get_mut(&mut world, id).unwrap().layouts.as_ptr(),
+                crate::tree::get_mut(&mut world, id)
+                    .unwrap()
+                    .layouts
+                    .as_ptr(),
                 layout,
                 "dashboard paint updates reuse the existing layout"
             );
@@ -2188,7 +2194,10 @@ mod hud_paint_tests {
             );
         }
         let frame = advance(&mut world, handle, 0., &FRAME, &[0; 3], &[]).unwrap();
-        assert_eq!(frame[2], 0., "BlinkButton requested a missing image: {frame:?}");
+        assert_eq!(
+            frame[2], 0.,
+            "BlinkButton requested a missing image: {frame:?}"
+        );
         let painted = snapshot(&world, handle, frame[1] as u32, 0).unwrap();
         assert_eq!(painted.batches().len(), 1);
         assert_eq!(painted.batches()[0].image, 5);
@@ -2201,28 +2210,48 @@ mod hud_paint_tests {
             &mut world,
             &json!({"root":1,"nodes":[{"id":1,"kind":"Panel",
                 "attrs":[["windowRect","0 0 100 100"],["texture","gauge"]],"children":[],
-                "meta":{"images":{"gauge":"gauge"},"imageSizes":{"gauge":[10,10]}}}]}).to_string(),
-        ).unwrap();
-        crate::tree::get_mut(&mut world, handle).unwrap().paint.sources.insert(
-            "gauge".into(),
-            Source {
-                allocation: 1,
-                image: 9,
-                premultiplied: 0,
-                top_down: true,
-                w: 10.,
-                h: 10.,
-                x: 0.,
-                y: 0.,
-                iw: 10.,
-                ih: 10.,
-                color: [1.; 4],
-            },
-        );
+                "meta":{"images":{"gauge":"gauge"},"imageSizes":{"gauge":[10,10]}}}]})
+            .to_string(),
+        )
+        .unwrap();
+        crate::tree::get_mut(&mut world, handle)
+            .unwrap()
+            .paint
+            .sources
+            .insert(
+                "gauge".into(),
+                Source {
+                    allocation: 1,
+                    image: 9,
+                    premultiplied: 0,
+                    top_down: true,
+                    w: 10.,
+                    h: 10.,
+                    x: 0.,
+                    y: 0.,
+                    iw: 10.,
+                    ih: 10.,
+                    color: [1.; 4],
+                },
+            );
         let frame = advance(&mut world, handle, 0., &FRAME, &[0; 3], &[]).unwrap();
-        assert_eq!(snapshot(&world, handle, frame[1] as u32, 0).unwrap().batches().len(), 1);
-        crate::tree::patch(&mut world, handle, &json!({"nodes":[{"id":1,"attrsPatch":{"hudSkipPaint":"true"}}]}).to_string()).unwrap();
+        assert_eq!(
+            snapshot(&world, handle, frame[1] as u32, 0)
+                .unwrap()
+                .batches()
+                .len(),
+            1
+        );
+        crate::tree::patch(
+            &mut world,
+            handle,
+            &json!({"nodes":[{"id":1,"attrsPatch":{"hudSkipPaint":"true"}}]}).to_string(),
+        )
+        .unwrap();
         let frame = advance(&mut world, handle, 1., &FRAME, &[0; 3], &[]).unwrap();
-        assert!(snapshot(&world, handle, frame[1] as u32, 0).unwrap().batches().is_empty());
+        assert!(snapshot(&world, handle, frame[1] as u32, 0)
+            .unwrap()
+            .batches()
+            .is_empty());
     }
 }

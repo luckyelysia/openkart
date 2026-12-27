@@ -78,9 +78,10 @@ fn finish_replaces_banner_with_result_time_and_best() {
     let finish = hud.plan(&input, &layout).unwrap();
     assert!(visible(&finish, 51, "true"));
     assert!(visible(&finish, 52, "false"));
-    assert!(finish.patches.iter().any(|patch| patch.node == 31
-        && patch.kind == AttributeKind::Text
-        && patch.value == "19"));
+    assert!(finish
+        .patches
+        .iter()
+        .any(|patch| patch.node == 31 && patch.kind == AttributeKind::Text && patch.value == "19"));
     input.phase = 4;
     let result = hud.plan(&input, &layout).unwrap();
     assert!(visible(&result, 51, "false"));

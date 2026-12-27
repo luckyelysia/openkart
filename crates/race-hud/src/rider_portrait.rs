@@ -43,9 +43,9 @@ impl FrameStamp {
     /// after interpolation can occur when the effective pause time takes over.
     pub fn sampled(mut self, previous: Option<Self>) -> Self {
         self.time_ms = self.time_ms.trunc();
-        if let Some(old) = previous.filter(|old| {
-            old.generation == self.generation && old.time_ms - self.time_ms == 1.
-        }) {
+        if let Some(old) = previous
+            .filter(|old| old.generation == self.generation && old.time_ms - self.time_ms == 1.)
+        {
             self.time_ms = old.time_ms;
         }
         self

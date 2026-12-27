@@ -22,11 +22,7 @@ pub fn locale<'a>(region: &'a str, pack_region: &'a str) -> &'a str {
     }
 }
 
-pub fn string_bag_text<'a>(
-    bag: &'a Value,
-    reference: &str,
-    locale: &str,
-) -> Option<&'a str> {
+pub fn string_bag_text<'a>(bag: &'a Value, reference: &str, locale: &str) -> Option<&'a str> {
     let key = reference.strip_prefix("#sb(")?.strip_suffix(')')?;
     let entry = bag["children"]
         .as_array()?

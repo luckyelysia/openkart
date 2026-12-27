@@ -1056,7 +1056,14 @@ mod tests {
     #[test]
     fn accepts_era_dialect_aliases() {
         let root = node("Window", &[("name", "ScreenUI")], vec![]);
-        for label in ["Classic", "Classic2009", "Standard", "Revolution2012", "Modern", "Monocoque"] {
+        for label in [
+            "Classic",
+            "Classic2009",
+            "Standard",
+            "Revolution2012",
+            "Modern",
+            "Monocoque",
+        ] {
             let out = compile(json!({"dialect": label, "root": root})).unwrap();
             assert_eq!(out["tree"]["name"], "Window");
         }
@@ -1080,10 +1087,7 @@ mod tests {
                 ),
                 node(
                     "StateButton",
-                    &[
-                        ("stateText", "#sb(gotoFactory)"),
-                        ("textRender", "outline"),
-                    ],
+                    &[("stateText", "#sb(gotoFactory)"), ("textRender", "outline")],
                     vec![],
                 ),
             ],

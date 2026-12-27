@@ -161,10 +161,12 @@ fn parse_alpha_channel(token: &str, original: &str) -> Result<f64, String> {
 }
 
 fn parse_finite_f64(token: &str, original: &str) -> Result<f64, String> {
-    let v = token
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| format!("invalid numeric channel in CSS color: \"{}\"", original.trim()))?;
+    let v = token.trim().parse::<f64>().map_err(|_| {
+        format!(
+            "invalid numeric channel in CSS color: \"{}\"",
+            original.trim()
+        )
+    })?;
     if !v.is_finite() {
         return Err(format!(
             "non-finite channel in CSS color: \"{}\"",
@@ -276,7 +278,10 @@ mod tests {
 
     #[test]
     fn parses_rgba_alpha_in_unit_range_not_255() {
-        assert_close(parse_css_color("rgba(255, 0, 0, 1)").unwrap(), [1.0, 0.0, 0.0, 1.0]);
+        assert_close(
+            parse_css_color("rgba(255, 0, 0, 1)").unwrap(),
+            [1.0, 0.0, 0.0, 1.0],
+        );
         assert_eq!(
             parse_css_color_rgba8("rgba(255, 0, 0, 1)").unwrap(),
             [255, 0, 0, 255]
@@ -291,7 +296,10 @@ mod tests {
             [255, 0, 0, 128]
         );
 
-        assert_close(parse_css_color("rgba(255, 0, 0, 0)").unwrap(), [1.0, 0.0, 0.0, 0.0]);
+        assert_close(
+            parse_css_color("rgba(255, 0, 0, 0)").unwrap(),
+            [1.0, 0.0, 0.0, 0.0],
+        );
         assert_eq!(
             parse_css_color_rgba8("rgba(255, 0, 0, 0)").unwrap(),
             [255, 0, 0, 0]
@@ -301,12 +309,18 @@ mod tests {
     #[test]
     fn parses_named_colors_case_insensitively() {
         assert_close(parse_css_color("white").unwrap(), [1.0, 1.0, 1.0, 1.0]);
-        assert_eq!(parse_css_color_rgba8("WHITE").unwrap(), [255, 255, 255, 255]);
+        assert_eq!(
+            parse_css_color_rgba8("WHITE").unwrap(),
+            [255, 255, 255, 255]
+        );
 
         assert_close(parse_css_color("black").unwrap(), [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(parse_css_color_rgba8("Black").unwrap(), [0, 0, 0, 255]);
 
-        assert_close(parse_css_color("transparent").unwrap(), [0.0, 0.0, 0.0, 0.0]);
+        assert_close(
+            parse_css_color("transparent").unwrap(),
+            [0.0, 0.0, 0.0, 0.0],
+        );
         assert_eq!(parse_css_color_rgba8("transparent").unwrap(), [0, 0, 0, 0]);
     }
 
@@ -314,12 +328,18 @@ mod tests {
     fn parses_hex_and_rgb_variants() {
         assert_eq!(parse_css_color_rgba8("#f08").unwrap(), [255, 0, 136, 255]);
         assert_eq!(parse_css_color_rgba8("#f08c").unwrap(), [255, 0, 136, 204]);
-        assert_eq!(parse_css_color_rgba8("#112233").unwrap(), [0x11, 0x22, 0x33, 255]);
+        assert_eq!(
+            parse_css_color_rgba8("#112233").unwrap(),
+            [0x11, 0x22, 0x33, 255]
+        );
         assert_eq!(
             parse_css_color_rgba8("#11223380").unwrap(),
             [0x11, 0x22, 0x33, 0x80]
         );
-        assert_eq!(parse_css_color_rgba8("rgb(12, 34, 56)").unwrap(), [12, 34, 56, 255]);
+        assert_eq!(
+            parse_css_color_rgba8("rgb(12, 34, 56)").unwrap(),
+            [12, 34, 56, 255]
+        );
         assert_eq!(
             parse_css_color_rgba8("rgb(255 0 128 / 0.5)").unwrap(),
             [255, 0, 128, 128]

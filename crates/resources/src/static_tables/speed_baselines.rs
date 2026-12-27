@@ -757,7 +757,11 @@ pub fn require_json(channel: &str, speed_type: u8) -> Result<Value> {
 pub const CHANNELS: [&str; 3] = ["cn", "cn-retro", "kr-retro"];
 
 pub fn default_channel(modern: bool) -> &'static str {
-    if modern { "cn" } else { "cn-retro" }
+    if modern {
+        "cn"
+    } else {
+        "cn-retro"
+    }
 }
 
 #[cfg(test)]
@@ -779,7 +783,10 @@ mod tests {
         assert_eq!(s0.fields_json()["driftMaxGauge"], json!(5050.0));
         let true_infinite = resolve("cn", 6).unwrap();
         assert_eq!(true_infinite.drift_only, true);
-        assert_eq!(true_infinite.fields_json()["normalBoosterTime"], json!(2000000.0));
+        assert_eq!(
+            true_infinite.fields_json()["normalBoosterTime"],
+            json!(2000000.0)
+        );
         let l1 = resolve("cn-retro", 4).unwrap();
         assert_eq!(l1.fields_json()["forwardAccel"], json!(2700.0));
         let kr = resolve("kr-retro", 5).unwrap();

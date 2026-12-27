@@ -88,8 +88,7 @@ impl Charger {
                 self.interpolating = false;
                 self.ratio = fraction(self.capacity)
             } else if self.capacity > 0 {
-                self.ratio =
-                    (self.previous as f32 + self.step as f32 / 10.) / self.capacity as f32
+                self.ratio = (self.previous as f32 + self.step as f32 / 10.) / self.capacity as f32
             } else {
                 self.ratio = 0.
             }

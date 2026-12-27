@@ -200,8 +200,8 @@ mod tests {
 
     #[test]
     fn solid_and_fill_encoders_preserve_css_rgba_alpha_and_named_colors() {
-        let solid = encode_solid_response("@solid:rgba(255,0,0,1)", 7, "rgba(255, 0, 0, 1)")
-            .unwrap();
+        let solid =
+            encode_solid_response("@solid:rgba(255,0,0,1)", 7, "rgba(255, 0, 0, 1)").unwrap();
         let color = json_f64_array::<4>(&solid["color"]).unwrap();
         assert!((color[0] - 1.0).abs() < 1e-6);
         assert!((color[1] - 0.0).abs() < 1e-6);

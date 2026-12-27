@@ -335,7 +335,10 @@ pub fn matrix_only_event_roots(events: &[EventTextureObservation]) -> Vec<u16> {
         .iter()
         .filter(|event| {
             !event.textures.is_empty()
-                && event.textures.iter().all(|status| *status == EventTextureStatus::Missing)
+                && event
+                    .textures
+                    .iter()
+                    .all(|status| *status == EventTextureStatus::Missing)
         })
         .map(|event| event.root)
         .collect()

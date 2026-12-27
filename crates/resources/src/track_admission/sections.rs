@@ -567,9 +567,8 @@ impl ObstacleTraversal {
                         motion: ObstacleVector::default(),
                     });
                     if let (Some(object_id), Some(verts)) = (node.object_id, native_positions) {
-                        let vertex = |idx: usize| {
-                            verts[idx].map(|word| f64::from(f32::from_bits(word.0)))
-                        };
+                        let vertex =
+                            |idx: usize| verts[idx].map(|word| f64::from(f32::from_bits(word.0)));
                         self.runtime_bindings.push(RuntimeObstacleBinding {
                             node: ordinal,
                             node_object_id: object_id,

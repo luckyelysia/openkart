@@ -143,11 +143,7 @@ impl Panels {
         }
         Ok(())
     }
-    pub(super) fn reset(
-        &self,
-        renderer: &mut BevyRenderer,
-        time: u32,
-    ) -> Result<(), String> {
+    pub(super) fn reset(&self, renderer: &mut BevyRenderer, time: u32) -> Result<(), String> {
         for panel in self.views.values() {
             renderer
                 .panel_command(panel.view, 3, f64::from(time), 0., 0.)

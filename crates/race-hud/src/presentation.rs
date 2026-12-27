@@ -347,16 +347,19 @@ pub(crate) fn native_ui_patch_with_motion(
     let mut rows = BTreeMap::<u32, serde_json::Value>::new();
     for patch in patches {
         let attribute = patch.attribute_name();
-        rows.entry(patch.node).or_insert_with(|| serde_json::json!({"id": patch.node}))
-            ["attrsPatch"][attribute] = patch.value.into();
+        rows.entry(patch.node)
+            .or_insert_with(|| serde_json::json!({"id": patch.node}))["attrsPatch"][attribute] =
+            patch.value.into();
     }
     for (id, horizontal) in offsets {
-        rows.entry(id).or_insert_with(|| serde_json::json!({"id": id}))
-            ["metaPatch"]["horizontal"] = horizontal.into();
+        rows.entry(id)
+            .or_insert_with(|| serde_json::json!({"id": id}))["metaPatch"]["horizontal"] =
+            horizontal.into();
     }
     for (id, offset) in motions {
-        rows.entry(id).or_insert_with(|| serde_json::json!({"id": id}))
-            ["metaPatch"]["motion"] = serde_json::json!({"offset": offset});
+        rows.entry(id)
+            .or_insert_with(|| serde_json::json!({"id": id}))["metaPatch"]["motion"] =
+            serde_json::json!({"offset": offset});
     }
     serde_json::json!({"nodes": rows.into_values().collect::<Vec<_>>()})
 }
@@ -374,7 +377,10 @@ mod tests {
         assert_eq!(pause_command(2, PauseIntent::Retry), None);
         assert_eq!(pause_command(1, PauseIntent::Escape), None);
         assert_eq!(pause_command(0, PauseIntent::Escape), None);
-        assert_eq!(pause_command(2, PauseIntent::Escape), Some(PauseCommand::Pause));
+        assert_eq!(
+            pause_command(2, PauseIntent::Escape),
+            Some(PauseCommand::Pause)
+        );
         assert_eq!(pause_command(3, PauseIntent::Escape), None);
         assert_eq!(
             pause_command(5, PauseIntent::Escape),
@@ -514,9 +520,18 @@ mod tests {
 
     #[test]
     fn suspension_pauses_driving_once_and_preserves_an_existing_pause() {
-        assert_eq!(pause_command(1, PauseIntent::Suspend), Some(PauseCommand::CancelInput));
-        assert_eq!(pause_command(2, PauseIntent::Suspend), Some(PauseCommand::Pause));
+        assert_eq!(
+            pause_command(1, PauseIntent::Suspend),
+            Some(PauseCommand::CancelInput)
+        );
+        assert_eq!(
+            pause_command(2, PauseIntent::Suspend),
+            Some(PauseCommand::Pause)
+        );
         assert_eq!(pause_command(5, PauseIntent::Suspend), None);
-        assert_eq!(pause_command(5, PauseIntent::Resume), Some(PauseCommand::Resume));
+        assert_eq!(
+            pause_command(5, PauseIntent::Resume),
+            Some(PauseCommand::Resume)
+        );
     }
 }
