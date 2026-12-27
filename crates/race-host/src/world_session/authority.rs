@@ -167,6 +167,53 @@ pub struct Authority {
     fault: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdmissionKind {
+    Other,
+    PeerLoad,
+    MissingKartIdentity,
+}
+
+/// Local diagnostics only. Shared course and start failures have no selection.
+#[derive(Debug)]
+pub struct AdmissionError {
+    /// Zero-based row in the full selection order, including the focus car.
+    /// This need not be the authored spawn slot.
+    pub selection: Option<usize>,
+    pub kind: AdmissionKind,
+    pub message: String,
+}
+
+impl AdmissionError {
+    pub fn new(selection: Option<usize>, message: String) -> Self {
+        Self {
+            selection,
+            kind: AdmissionKind::Other,
+            message,
+        }
+    }
+}
+
+impl From<String> for AdmissionError {
+    fn from(message: String) -> Self {
+        Self::new(None, message)
+    }
+}
+
+impl From<&str> for AdmissionError {
+    fn from(message: &str) -> Self {
+        Self::new(None, message.into())
+    }
+}
+
+impl std::fmt::Display for AdmissionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for AdmissionError {}
+
 /// The roster already orders its slots. Before admission the display knows
 /// only their ranks and omits the mounted car from its peer stream.
 pub(crate) struct GridAssembly {
@@ -194,33 +241,47 @@ impl GridAssembly {
         }
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn resolve_peers(
+        &self,
+        track: &str,
+        peers: impl Iterator<Item = Result<PreparedRace, String>>,
+        errors: (&str, &str),
+        resolve: impl FnMut(u8, &mut crate::Race) -> Result<(), String>,
+    ) -> Result<Vec<openkart_content::VehicleData>, String> {
+        self.resolve_peers_detailed(track, peers, errors, resolve)
+            .map_err(|e| e.message)
+    }
+
     /// Resolve one vehicle at a time. A shared selection has no peer rows.
     /// Independent choices need all rows, including identical karts.
-    pub(crate) fn resolve_peers(
+    pub(super) fn resolve_peers_detailed(
         &self,
         track: &str,
         peers: impl Iterator<Item = Result<PreparedRace, String>>,
         (invalid, incomplete): (&str, &str),
         mut resolve: impl FnMut(u8, &mut crate::Race) -> Result<(), String>,
-    ) -> Result<Vec<openkart_content::VehicleData>, String> {
+    ) -> Result<Vec<openkart_content::VehicleData>, AdmissionError> {
         let mut footprints = Vec::new();
-        let mut slots = self.slots[..self.focus]
-            .iter()
-            .chain(&self.slots[self.focus + 1..]);
+        let mut selections = (0..self.slots.len()).filter(|&i| i != self.focus);
         let mut shared = true;
         for peer in peers {
-            let mut race = peer?.0;
-            let &slot = slots
-                .next()
-                .filter(|_| race.ids[0] == track)
-                .ok_or(invalid)?;
-            resolve(slot, &mut race)?;
+            // A peek during primary setup does not consume a selection.
+            let selection = selections.next();
+            let peer = peer.map_err(|message| AdmissionError {
+                selection,
+                kind: AdmissionKind::PeerLoad,
+                message,
+            })?;
+            let mut race = peer.0;
+            let i = selection.filter(|_| race.ids[0] == track).ok_or(invalid)?;
+            resolve(self.slots[i], &mut race)?;
             if let crate::RaceSource::Content(row) = race.source {
                 footprints.push(row.inputs.vehicle);
             }
             shared = false;
         }
-        if !shared && slots.next().is_some() {
+        if !shared && selections.next().is_some() {
             return Err(incomplete.into());
         }
         Ok(footprints)
@@ -394,6 +455,17 @@ impl PreparedRace {
         limits: Limits,
         peers: impl Iterator<Item = Result<PreparedRace, String>>,
     ) -> Result<Authority, String> {
+        self.authority_with_peers_detailed(roster, policy, limits, peers)
+            .map_err(|e| e.message)
+    }
+
+    pub fn authority_with_peers_detailed(
+        &mut self,
+        roster: Roster,
+        policy: Policy,
+        limits: Limits,
+        peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    ) -> Result<Authority, AdmissionError> {
         if limits.loading_steps == 0 {
             return Err("Invalid loading_steps".into());
         }
@@ -401,7 +473,7 @@ impl PreparedRace {
             return Err("Invalid first_finish_steps".into());
         }
         self.0.request_digests();
-        let world = self.world_with_peers(roster, policy, None, peers)?;
+        let world = self.world_with_peers_detailed(roster, policy, None, peers)?;
         let ([collision, checkpoints, vehicle], dynamic) = self.0.digests()?;
         let ([track, _, _], _) = self.0.selection();
         let manifest = Manifest {
@@ -477,10 +549,18 @@ impl Authority {
         Ok(())
     }
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
+        self.enable_items_detailed(seed, boxes)
+            .map_err(|e| e.message)
+    }
+    pub fn enable_items_detailed(
+        &mut self,
+        seed: u32,
+        boxes: Vec<[f64; 3]>,
+    ) -> Result<(), AdmissionError> {
         if self.phase() != Phase::Preparing {
             return Err("Item policy already published".into());
         }
-        self.world.enable_items(seed, boxes)?;
+        self.world.enable_items_detailed(seed, boxes)?;
         self.manifest.rules.clone_from(&self.world.header.rules);
         Ok(())
     }
@@ -806,3 +886,47 @@ impl Authority {
 mod m2_authority;
 #[cfg(test)]
 mod m4c_tests;
+
+#[cfg(all(test, unix))]
+#[test]
+fn failed_start_does_not_claim_an_identical_peeked_error() {
+    let (_dir, path) = content::fixture();
+    let mut race = PreparedRace::load_content(&path, "ring", "box", "pilot", None).unwrap();
+    if let crate::RaceSource::Content(row) = &mut race.0.source {
+        row.inputs.course.slots[0] = [-4., 0., -48.25];
+    }
+    let reason = race.session().err().unwrap();
+    assert!(reason.contains("Unsupported grid corner"));
+    let mut peers = std::iter::once(Err(reason.clone()));
+    let error = race
+        .world_with_peers_detailed(m1_world::roster(2), m1_world::POLICY, None, &mut peers)
+        .err()
+        .unwrap();
+    assert!(peers.next().is_none());
+    assert_eq!(error.message, reason);
+    assert_eq!(error.selection, None);
+    assert_eq!(error.kind, AdmissionKind::Other);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn consumed_peer_uses_selection_order_across_the_omitted_focus() {
+    let (_dir, path) = content::fixture();
+    let first = PreparedRace::load_content(&path, "ring", "box", "pilot", None).unwrap();
+    let track = first.0.ids[0].clone();
+    let grid = GridAssembly {
+        slots: vec![1, 4, 7],
+        focus: 1,
+    };
+    let peers = [Ok(first), Err("bad peer".into())].into_iter();
+    let error = grid
+        .resolve_peers_detailed(&track, peers, ("invalid", "incomplete"), |slot, _| {
+            assert_eq!(slot, 1);
+            Ok(())
+        })
+        .err()
+        .unwrap();
+    assert_eq!(error.selection, Some(2));
+    assert_eq!(error.kind, AdmissionKind::PeerLoad);
+    assert_eq!(error.message, "bad peer");
+}

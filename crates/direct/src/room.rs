@@ -1,13 +1,15 @@
 //! Isolated LAN rooms. Invite files are bearer secrets.
+mod admission;
 mod display;
 mod native;
 pub use native::{NativeClient, NativeFrame};
 mod record;
 mod seat_profiles;
 use super::*;
+use admission::{preflight, prepare};
 use display::Display;
 use openkart_race_host::{
-    authority::{Limits, Phase},
+    authority::{AdmissionError, Limits, Phase},
     EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
 };
 #[cfg(test)]
@@ -239,18 +241,6 @@ impl Finish {
     }
 }
 
-// Keep the slot until the caller can resolve the local selectors.
-#[derive(Debug)]
-struct GridError(Option<usize>, String);
-
-impl std::fmt::Display for GridError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.1)
-    }
-}
-
-impl std::error::Error for GridError {}
-
 impl Rules {
     fn finish(&self, results: &openkart_race_host::authority::Results) -> Finish {
         let mut result = Finish::from(results);
@@ -323,16 +313,17 @@ impl Rules {
         self
     }
 
-    fn validate_grid(&self, count: u8) -> Result<(), GridError> {
+    fn validate_grid(&self, count: u8) -> Result<(), AdmissionError> {
         if !(2..=8).contains(&count) {
-            return Err(GridError(None, "Expected 2–8 driving seats".into()));
+            return Err("Expected 2–8 driving seats".into());
         }
         if self.awards.len() > usize::from(count) {
-            return Err(GridError(None, "More awards than room seats".into()));
+            return Err("More awards than room seats".into());
         }
         for seat in 0..usize::from(count) {
             if let Some(guild) = self.rider_at(seat).and_then(|r| r.guild.as_deref()) {
-                openkart_race_host::rider_nickname(guild).map_err(|e| GridError(Some(seat), e))?;
+                openkart_race_host::rider_nickname(guild)
+                    .map_err(|e| AdmissionError::new(Some(seat), e))?;
             }
         }
         let count = usize::from(count);
@@ -343,7 +334,7 @@ impl Rules {
             .skip(count)
             .find(|(_, name)| name.is_some())
         {
-            return Err(GridError(
+            return Err(AdmissionError::new(
                 Some(slot),
                 "Seat profile outside the room grid".into(),
             ));
@@ -351,7 +342,7 @@ impl Rules {
         if let Some(rows) = &self.riders {
             if self.rider.is_some() || rows.len() != count {
                 let slot = self.rider.is_none().then_some(rows.len().min(count));
-                return Err(GridError(
+                return Err(AdmissionError::new(
                     slot,
                     "Expected one shared rider or one rider per grid slot".into(),
                 ));
@@ -361,7 +352,7 @@ impl Rules {
     }
     // The invitation already fixes the seat count. Check the same starting
     // order and team assignments before loading any driver or reserving a seat.
-    fn roster(&self, count: u8, race: RaceId) -> Result<Roster, GridError> {
+    fn roster(&self, count: u8, race: RaceId) -> Result<Roster, AdmissionError> {
         self.validate_grid(count)?;
         let entries = (0..count)
             .map(|slot| Entry {
@@ -370,7 +361,7 @@ impl Rules {
                 vehicle: VehicleId(slot as u64 + 21),
             })
             .collect();
-        let mut roster = Roster::new(race, entries).map_err(|e| GridError(None, e.into()))?;
+        let mut roster = Roster::new(race, entries)?;
         if let Some(ids) = &self.teams {
             roster = roster.with_teams(ids.clone()).map_err(|e| {
                 let count = usize::from(count);
@@ -379,7 +370,7 @@ impl Rules {
                     .take(count)
                     .position(|id| !(1..=8).contains(id))
                     .or_else(|| (ids.len() != count).then_some(ids.len().min(count)));
-                GridError(slot, e.into())
+                AdmissionError::new(slot, e.into())
             })?;
         }
         Ok(roster)
@@ -399,7 +390,7 @@ impl Rules {
             .or(self.rider.as_ref())
     }
 
-    fn nicknames(&self, count: u8) -> Result<Vec<String>, GridError> {
+    fn nicknames(&self, count: u8) -> Result<Vec<String>, AdmissionError> {
         self.validate_grid(count)?;
         (0..usize::from(count))
             .map(|slot| {
@@ -409,7 +400,7 @@ impl Rules {
                     .filter(|name| !name.trim().is_empty())
                     .or_else(|| self.profile_names.get(slot)?.as_deref());
                 openkart_race_host::room_nickname(slot, name.unwrap_or_default())
-                    .map_err(|e| GridError(Some(slot), e))
+                    .map_err(|e| AdmissionError::new(Some(slot), e))
             })
             .collect()
     }
@@ -441,115 +432,6 @@ impl Rules {
                 .and_then(|r| r.character.as_deref())
                 .unwrap_or(character),
         )
-    }
-
-    fn selection_context(&self, source: &Source, slot: usize) -> String {
-        let row = self.at(slot);
-        let (kart, character) = row.selectors(source);
-        let explicit = row.rider.as_ref();
-        let origin = match (
-            explicit.is_some_and(|r| r.kart.is_some()),
-            explicit.is_some_and(|r| r.character.is_some()),
-        ) {
-            (true, true) => "explicit",
-            (false, false) => "default",
-            (true, false) => "explicit-kart/default-character",
-            (false, true) => "default-kart/explicit-character",
-        };
-        format!("source={origin} kart={kart} character={character}")
-    }
-
-    fn preflight_error(
-        &self,
-        source: &Source,
-        track: &str,
-        GridError(slot, error): GridError,
-    ) -> String {
-        let selection = match slot {
-            Some(i) => format!("{} {}", i + 1, self.selection_context(source, i)),
-            None => {
-                let rows = self
-                    .selection_slots(None)
-                    .map(|i| format!("[{} {}]", i + 1, self.selection_context(source, i)))
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                format!("all {rows}")
-            }
-        };
-        let pack = match source {
-            Source::Legacy(_) => "legacy",
-            Source::Content { .. } => "content",
-        };
-        let hint = match error.as_str() {
-            "missing kart item identity" => {
-                ". Select a kart with a numeric item ID in this pack or use speed mode."
-            }
-            _ if error.contains("missing kart asset") => ". Select an available kart in --rules.",
-            _ => "",
-        };
-        format!(
-            "Room preflight seat={selection} mode={} pack={pack} track={track}: {error}{hint}",
-            self.mode().as_str()
-        )
-    }
-
-    pub fn other_drivers<'a>(
-        &'a self,
-        source: &'a Source,
-        track: &'a str,
-        focus: usize,
-        display: bool,
-    ) -> impl Iterator<Item = Result<PreparedRace, String>> + 'a {
-        self.drivers(source, track, Some(focus), display)
-            .zip(self.selection_slots(Some(focus)))
-            .map(move |(peer, slot)| {
-                peer.map_err(|e| self.preflight_error(source, track, GridError(Some(slot), e)))
-            })
-    }
-
-    // The presence of per-seat rows decides the selection mode, never
-    // equality of their values. A display already owns its focus vehicle.
-    fn selection_slots(&self, focus: Option<usize>) -> impl Iterator<Item = usize> + Clone {
-        let count = match &self.riders {
-            Some(rows) => rows.len(),
-            None if focus.is_some() => 0,
-            None => 1,
-        };
-        (0..count).filter(move |slot| Some(*slot) != focus)
-    }
-
-    // Both the desktop and the independent admission pass consume the same
-    // bounded reader. Never carry a reader or an admitted grid across passes.
-    fn drivers(&self, source: &Source, track: &str, omit: Option<usize>, display: bool) -> Drivers {
-        let slots = self.selection_slots(omit);
-        let remaining = slots.clone().count();
-        let (send, recv) = std::sync::mpsc::sync_channel(0);
-        let mut reader = Drivers {
-            recv: Some(recv),
-            worker: None,
-            remaining,
-            error: None,
-        };
-        if remaining == 0 {
-            return reader;
-        }
-        let (rules, source, track) = (self.clone(), source.clone(), track.to_owned());
-        match std::thread::Builder::new()
-            .name("grid-reader".into())
-            .spawn(move || {
-                let mut grid = GridReader::new(&source, &track, remaining, rules.options());
-                for slot in slots {
-                    let peer = grid.load(&rules.at(slot), &source, &track, display);
-                    let stop = peer.is_err();
-                    if send.send(peer).is_err() || stop {
-                        break;
-                    }
-                }
-            }) {
-            Ok(worker) => reader.worker = Some(worker),
-            Err(e) => reader.error = Some(e.to_string()),
-        }
-        reader
     }
 
     pub fn kart(&self) -> &str {
@@ -741,92 +623,15 @@ impl Drop for Drivers {
     }
 }
 
-fn preflight(
-    rules: &Rules,
-    source: Source,
-    track: &str,
-    count: u8,
-    race: RaceId,
-) -> Outcome<(PreparedRace, Authority)> {
-    prepare(rules, source.clone(), track, count, race)
-        .map_err(|e| rules.preflight_error(&source, track, e).into())
-}
-
-fn prepare(
-    rules: &Rules,
-    source: Source,
-    track: &str,
-    count: u8,
-    race: RaceId,
-) -> Result<(PreparedRace, Authority), GridError> {
-    let roster = rules.roster(count, race)?;
-    let mut drivers = rules.drivers(&source, track, None, false);
-    let mut p = drivers
-        .next()
-        .unwrap_or_else(|| Err("Missing primary driver".into()))
-        .map_err(|e| GridError(Some(0), e))?;
-    let a = configure_grid(&mut p, roster, rules, drivers)?;
-    // Speed grids have at least two drivers and item grids publish item rules.
-    // Both sides of the room use ordered world baselines for every seat.
-    debug_assert!(requires_baselines(a.manifest()));
-    Ok((p, a))
-}
 #[cfg(test)]
 fn build(p: &mut PreparedRace, count: u8, race: RaceId) -> Outcome<Authority> {
     configured(p, count, race, &Rules::default())
 }
 #[cfg(test)]
 fn configured(p: &mut PreparedRace, count: u8, race: RaceId, rules: &Rules) -> Outcome<Authority> {
-    Ok(configure_grid(
-        p,
-        rules.roster(count, race)?,
-        rules,
-        std::iter::empty(),
-    )?)
-}
-fn configure_grid(
-    p: &mut PreparedRace,
-    roster: Roster,
-    rules: &Rules,
-    peers: impl Iterator<Item = Result<PreparedRace, String>>,
-) -> Result<Authority, GridError> {
-    // The host can peek at a peer before checking the primary spawn. Only
-    // attribute the returned error to that peer if its load error propagated.
-    let mut failed = None;
-    let peers = peers.enumerate().map(|(index, peer)| {
-        if let Err(reason) = &peer {
-            failed = Some((index + 1, reason.clone()));
-        }
-        peer
-    });
-    let mut a = p
-        .authority_with_peers(roster, POLICY, LIMITS, peers)
-        .map_err(|e| {
-            let slot = failed
-                .filter(|(_, reason)| *reason == e)
-                .map(|(slot, _)| slot);
-            GridError(slot, e)
-        })?;
-    if rules.contact {
-        a.enable_car_contact().map_err(|e| GridError(None, e))?;
-    }
-    if let Some(items) = &rules.items {
-        a.enable_items(items.seed, items.boxes.clone())
-            .map_err(|err| {
-                // The host reads the primary then peer item IDs in grid order.
-                use openkart_race_host::match_rules::RuleSource;
-                let grid = &a.manifest().rules;
-                let slot = if err == "missing kart item identity" {
-                    std::iter::once(&grid.source)
-                        .chain(grid.peers.iter().map(|peer| &peer.source))
-                        .position(|row| matches!(row, RuleSource::Legacy { kart_id: None, .. }))
-                } else {
-                    None
-                };
-                GridError(slot, err)
-            })?;
-    }
-    Ok(a)
+    let roster = rules.roster(count, race)?;
+    let peers = std::iter::empty();
+    Ok(admission::configure_grid(p, roster, rules, peers)?)
 }
 fn recording_capacity() -> usize {
     (LIMITS.first_finish_steps.expect("bounded direct race") + LIMITS.finish_steps) as usize
@@ -1557,7 +1362,7 @@ pub fn client() -> Outcome<()> {
         pin,
         rules.clone(),
     )
-    .map_err(|error| match error.downcast::<GridError>() {
+    .map_err(|error| match error.downcast::<AdmissionError>() {
         Ok(grid) => rules.preflight_error(&source, track, *grid).into(),
         Err(other) => other,
     })?;
@@ -2104,7 +1909,7 @@ mod tests {
                 let before = driver.authority(rules.roster(2, RaceId(42))?, POLICY, LIMITS)?;
                 digests.push(before.manifest().vehicle);
             }
-            let room = configure_grid(
+            let room = admission::configure_grid(
                 &mut primary,
                 rules.roster(2, RaceId(42))?,
                 &rules,

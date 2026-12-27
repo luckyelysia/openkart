@@ -107,6 +107,17 @@ impl PreparedRace {
         capture: Option<String>,
         peers: impl Iterator<Item = Result<PreparedRace, String>>,
     ) -> Result<WorldSession, String> {
+        self.world_with_peers_detailed(roster, policy, capture, peers)
+            .map_err(|e| e.message)
+    }
+
+    fn world_with_peers_detailed(
+        &mut self,
+        roster: Roster,
+        policy: Policy,
+        capture: Option<String>,
+        peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    ) -> Result<WorldSession, authority::AdmissionError> {
         let mode = self.0.mode;
         if self.0.story.is_some()
             || (mode != RaceMode::TimeAttack
@@ -148,7 +159,7 @@ impl PreparedRace {
         let footprints = if peers.peek().is_some() {
             let mut binding = self.0.bind_grid_rules(header.rules)?;
             let road = openkart_race_engine::SharedRoad::default();
-            let footprints = assembly.resolve_peers(
+            let footprints = assembly.resolve_peers_detailed(
                 &self.0.ids[0],
                 peers,
                 ("Incompatible grid vehicle", "Incomplete grid vehicles"),

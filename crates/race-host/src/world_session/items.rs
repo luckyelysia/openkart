@@ -1,5 +1,6 @@
 //! The grid adapter translates fixed-step controls and physical reactions.
 //! The item rules and the rendered stages are also used by scenario drivers.
+use super::authority::{AdmissionError, AdmissionKind};
 use super::*;
 pub(crate) use crate::item_digest::layout_digest;
 use crate::{
@@ -141,11 +142,44 @@ pub(super) fn pressed(input: &StepInput) -> bool {
         .any(|e| crate::host::session::action::uses_item(e.action as u32) && e.down != 0.)
 }
 
+fn kart_ids(karts: impl Iterator<Item = Option<u16>>) -> Result<Vec<u16>, AdmissionError> {
+    karts
+        .enumerate()
+        .map(|(i, kart)| {
+            kart.ok_or_else(|| AdmissionError {
+                selection: Some(i),
+                kind: AdmissionKind::MissingKartIdentity,
+                message: "missing kart item identity".into(),
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn first_missing_identity_wins_in_grid_order() {
+    for first in [0, 3, 7] {
+        let mut ids = [Some(42); 8];
+        ids[first..].fill(None);
+        let error = kart_ids(ids.into_iter()).unwrap_err();
+        assert_eq!(error.selection, Some(first));
+        assert_eq!(error.kind, AdmissionKind::MissingKartIdentity);
+        assert_eq!(error.to_string(), "missing kart item identity");
+    }
+}
+
 impl WorldSession {
     /// Empty placement lists use the course's own item cubes.
     /// Enabling items on a time-attack grid retains each driver's acceleration
     /// and hit recovery. Build an item grid for the full item driving policy.
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
+        self.enable_items_detailed(seed, boxes)
+            .map_err(|e| e.message)
+    }
+    pub fn enable_items_detailed(
+        &mut self,
+        seed: u32,
+        boxes: Vec<[f64; 3]>,
+    ) -> Result<(), AdmissionError> {
         self.ready()?;
         if self.header.rules.mode.is_grid_speed()
             || self.steps() != 0
@@ -183,9 +217,7 @@ impl WorldSession {
         let mut bank = RaceItems::field_for_grid(
             &mut client,
             &source.track,
-            rows.iter()
-                .map(|r| r.kart.ok_or("missing kart item identity"))
-                .collect::<Result<Vec<_>, _>>()?,
+            kart_ids(rows.iter().map(|r| r.kart))?,
             &boxes,
             self.roster().teams().is_some(),
             crate::item_media::Purpose::Grid,
