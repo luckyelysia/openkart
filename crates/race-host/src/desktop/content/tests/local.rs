@@ -29,16 +29,183 @@ route.write_text(json.dumps(data))
     }
 }
 
+fn dispatch(
+    app: &mut Desktop,
+    key: KeyCode,
+    state: ElementState,
+    repeat: bool,
+) -> Result<Option<Outcome>, String> {
+    app.keyboard_input(PhysicalKey::Code(key), state, repeat, 0.)
+}
+
 fn key(app: &mut Desktop, key: KeyCode, down: bool) {
-    let now = app.clock.sim_ms();
-    let peer = &mut app.session.as_mut().unwrap().local_drivers[0];
-    if down {
-        peer.press_peer(key, false, now);
-        assert!(!app.input.press(key, false, now));
+    let state = if down {
+        ElementState::Pressed
     } else {
-        peer.release(key, now);
-        app.input.release(key, now);
+        ElementState::Released
+    };
+    assert_eq!(dispatch(app, key, state, false).unwrap(), None);
+}
+
+fn edges(input: &DesktopInput) -> Vec<(u32, bool)> {
+    input
+        .pending_edges
+        .iter()
+        .map(|edge| (edge.action, edge.down))
+        .collect()
+}
+
+fn assert_clear(app: &Desktop) {
+    for input in [&app.input, &app.session.as_ref().unwrap().local_drivers[0]] {
+        assert!(input.keys.is_empty());
+        assert!(input.pending_edges.is_empty());
+        assert_eq!(input.action_state, [false; 8]);
     }
+}
+
+fn peer_controls() -> ControlBindings {
+    let mut controls = ControlBindings::numeric_keypad();
+    controls.accelerate.insert(KeyCode::F6);
+    controls.left.insert(KeyCode::F10);
+    controls
+}
+
+#[test]
+#[cfg_attr(not(target_os = "macos"), ignore = "requires a graphics adapter")]
+fn peer_hotkeys() -> Result<(), String> {
+    // Bevy's GPU resources must not share a process with other renderer tests.
+    const CHILD: &str = "OPENKART_TEST_PEER_HOTKEYS";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--include-ignored",
+                "--exact",
+                std::thread::current().name().unwrap(),
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{output:?}"
+        );
+        return Ok(());
+    }
+    let (_tmp, path) = pair_fixture();
+    let gpu = pollster::block_on(Gpu::offscreen([960, 540], true)).unwrap();
+    let mut app = pair_app(gpu, &path, ControlBindings::numeric_keypad())?;
+    for _ in 0..200 {
+        draw(&mut app)?;
+        if app.session.as_ref().unwrap().last.phase == 2 {
+            break;
+        }
+    }
+    assert_eq!(app.session.as_ref().unwrap().last.phase, 2);
+    check_hotkeys(&mut app)?;
+    app.release_candidate();
+    Ok(())
+}
+
+fn check_hotkeys(app: &mut Desktop) -> Result<(), String> {
+    use KeyCode::*;
+    let road = app.audio_config.road_sound;
+    let peer = |app: &Desktop| edges(&app.session.as_ref().unwrap().local_drivers[0]);
+    key(app, F6, true);
+    dispatch(app, F6, ElementState::Pressed, true)?;
+    key(app, F6, false);
+    assert_eq!(app.audio_config.road_sound, !road);
+    assert_clear(app);
+    key(app, F6, true);
+    key(app, F6, false);
+    assert_eq!(app.audio_config.road_sound, road);
+    key(app, ArrowUp, true);
+    key(app, Numpad8, true);
+    dispatch(app, F10, ElementState::Pressed, true)?;
+    assert!(!app.pause_menu_open());
+    assert_eq!(edges(&app.input), [(action::FORWARD, true)]);
+    assert_eq!(peer(app), [(action::FORWARD, true)]);
+    key(app, F10, true);
+    assert!(app.pause_menu_open());
+    assert_clear(app);
+    key(app, F10, false);
+    key(app, Escape, true);
+    assert!(!app.pause_menu_open());
+    app.session.as_mut().unwrap().local_drivers[0] = DesktopInput::new(peer_controls());
+    key(app, ArrowUp, true);
+    for button in [F6, F10] {
+        key(app, button, true);
+        dispatch(app, button, ElementState::Pressed, true)?;
+    }
+    assert_eq!(edges(&app.input), [(action::FORWARD, true)]);
+    assert_eq!(peer(app), [(action::FORWARD, true), (action::LEFT, true)]);
+    assert_eq!(app.audio_config.road_sound, road);
+    assert!(!app.pause_menu_open());
+    for button in [F6, F10, ArrowUp] {
+        key(app, button, false);
+    }
+    assert_eq!(
+        edges(&app.input),
+        [(action::FORWARD, true), (action::FORWARD, false)]
+    );
+    assert_eq!(
+        peer(app),
+        [
+            (action::FORWARD, true),
+            (action::LEFT, true),
+            (action::FORWARD, false),
+            (action::LEFT, false)
+        ]
+    );
+
+    key(app, ArrowUp, true);
+    key(app, F10, true);
+    app.activity(RaceDisplayEvent::FocusChanged { focused: false })?;
+    assert!(app.pause_menu_open());
+    assert_clear(app);
+    key(app, F6, true);
+    key(app, F10, true);
+    assert_clear(app);
+    app.activity(RaceDisplayEvent::FocusChanged { focused: true })?;
+    key(app, Escape, true);
+    assert!(!app.pause_menu_open());
+    dispatch(app, F10, ElementState::Pressed, true)?;
+    assert_clear(app);
+    key(app, F10, true);
+    assert_eq!(peer(app), [(action::LEFT, true)]);
+    key(app, F10, false);
+    key(app, Escape, true);
+    assert!(app.pause_menu_open());
+    assert_clear(app);
+    let episode = app.episode;
+    for _ in 0..hud::MENU.len() {
+        if app.pause_keyboard.focused() == Some(PauseIntent::Retry) {
+            break;
+        }
+        key(app, ArrowDown, true);
+    }
+    key(app, Enter, true);
+    key(app, Enter, false);
+    assert_eq!(app.episode, episode + 1);
+    assert!(!app.pause_menu_open());
+    assert_clear(app);
+    draw(app)?;
+
+    let mut controls = ControlBindings::numeric_keypad();
+    controls.reset.extend([F6, F10]);
+    app.session.as_mut().unwrap().local_drivers[0] = DesktopInput::new(controls);
+    for button in [F6, F10] {
+        key(app, button, true);
+        dispatch(app, button, ElementState::Pressed, true)?;
+        key(app, button, false);
+    }
+    assert_eq!(
+        peer(app),
+        [(action::RESET, true), (action::RESET, false)].repeat(2)
+    );
+    assert!(edges(&app.input).is_empty());
+    assert!(!app.pause_menu_open());
+    assert_eq!(app.audio_config.road_sound, road);
+    Ok(())
 }
 
 fn draw(app: &mut Desktop) -> Result<(), String> {
@@ -101,9 +268,9 @@ fn handles(scene: &StaticScene) -> Vec<u32> {
     ids
 }
 
-fn pair_app(gpu: Gpu, source: &Path) -> Result<Desktop, String> {
+fn pair_app(gpu: Gpu, source: &Path, controls: ControlBindings) -> Result<Desktop, String> {
     let mut race = prepare(source);
-    race.add_local_driver(ControlBindings::numeric_keypad())?;
+    race.add_local_driver(controls)?;
     assert!(race.desktop_recorder(false).is_none());
     let [w, h] = gpu.surface_size();
     let mut app = Desktop::new(Some(race), DesktopOptions::new(w, h), None, None)?;
@@ -124,7 +291,7 @@ fn pair_app(gpu: Gpu, source: &Path) -> Result<Desktop, String> {
 fn peer_feedback(gpu: Gpu) -> Result<Gpu, String> {
     use KeyCode::*;
     let (_tmp, src) = crate::world_session::content::suncoast();
-    let mut app = pair_app(gpu, &src)?;
+    let mut app = pair_app(gpu, &src, ControlBindings::numeric_keypad())?;
     for tick in 0..=314 {
         for (button, start, end) in [
             (Numpad8, 1, 309),
@@ -197,25 +364,32 @@ fn peer_feedback(gpu: Gpu) -> Result<Gpu, String> {
     Ok(app.entry_renderer.take().unwrap())
 }
 
-fn run(mut gpu: Gpu, leader: usize) -> Result<Gpu, String> {
-    let name = |stage: &str| format!("p{}-{stage}", leader + 1);
-    use KeyCode::*;
-    let baseline = gpu.simulation_stats(0).unwrap();
+fn pair_fixture() -> (tempfile::TempDir, PathBuf) {
     // Stagger the grid so P1 catches the stationary P2 before the first
     // corner. No transform injection or test-only physics on either side.
-    let (tmp, path) = fixture_with(
+    fixture_with(
         r#"
 route = track / "route.json"
 doc = json.loads(route.read_text())
 doc["spawns"] = [[-10,0,-57],[-4,0,-58]]
 route.write_text(json.dumps(doc))
 "#,
-    );
+    )
+}
+
+fn run(mut gpu: Gpu, leader: usize) -> Result<Gpu, String> {
+    let name = |stage: &str| format!("p{}-{stage}", leader + 1);
+    use KeyCode::*;
+    let baseline = gpu.simulation_stats(0).unwrap();
+    let (tmp, path) = pair_fixture();
     let packed = tmp.path().join("release");
     openkart_content_tools::pack(&path, &packed).unwrap();
     let mut cpu = local_pair(&path)?;
     let race_id = cpu.roster().race();
-    let mut app = pair_app(gpu, &packed)?;
+    // P2 starts after P1 finishes in the first race. Drive on both hotkeys
+    // and compare every submitted frame with the independent CPU session.
+    let mut app = pair_app(gpu, &packed, peer_controls())?;
+    let road = app.audio_config.road_sound;
     let Scene::Content(scene) = app.world.as_mut().unwrap() else {
         unreachable!()
     };
@@ -247,16 +421,22 @@ route.write_text(json.dumps(doc))
             )?);
             for edge in changes {
                 let button = match edge.action {
-                    action::FORWARD => [ArrowUp, Numpad8],
-                    action::LEFT => [ArrowLeft, Numpad4],
+                    action::FORWARD => [ArrowUp, F6],
+                    action::LEFT => [ArrowLeft, F10],
                     action::RIGHT => [ArrowRight, Numpad6],
                     _ => unreachable!(),
                 }[i];
+                if leader == 0 && i == 1 && tick == 850 {
+                    assert!(app.session.as_ref().unwrap().last.finished);
+                    assert!(!app.settlement_complete);
+                }
                 keys.push((tick, button, edge.down));
                 key(&mut app, button, edge.down);
             }
             *previous = next;
         }
+        assert_eq!(app.audio_config.road_sound, road);
+        assert!(!app.pause_menu_open());
         let expected = cpu.advance(&inputs)?;
         draw(&mut app)?;
         let s = app.session.as_mut().unwrap();
@@ -343,7 +523,21 @@ route.write_text(json.dumps(doc))
     let s = app.session.as_mut().unwrap();
     assert!(s.engine.port_images_released(&images).unwrap());
     let images = handles(scene);
-    app.replay_after_results()?;
+    let episode = app.episode;
+    key(&mut app, F10, false);
+    let before = edges(&app.session.as_ref().unwrap().local_drivers[0]);
+    key(&mut app, F10, true);
+    key(&mut app, F10, false);
+    assert_eq!(
+        edges(&app.session.as_ref().unwrap().local_drivers[0]),
+        before
+    );
+    assert!(!app.pause_menu_open());
+    dispatch(&mut app, Enter, ElementState::Pressed, true)?;
+    assert_eq!(app.episode, episode);
+    key(&mut app, Enter, true);
+    assert_eq!(app.episode, episode + 1);
+    assert_clear(&app);
     draw(&mut app)?;
     assert!(
         !app.personal_settled
@@ -510,17 +704,14 @@ fn choose(
         if app.pause_keyboard.focused() == Some(choice) {
             break;
         }
-        app.pause_menu_key(ArrowDown, ElementState::Pressed, false)?;
+        key(app, ArrowDown, true);
     }
     assert_eq!(app.pause_keyboard.focused(), Some(choice));
-    assert_eq!(
-        app.pause_menu_key(Enter, ElementState::Pressed, false)?,
-        None
-    );
+    assert_eq!(dispatch(app, Enter, ElementState::Pressed, false)?, None);
     snapshot(
         app.world.as_mut().unwrap(),
         app.session.as_mut().unwrap(),
         capture,
     );
-    app.pause_menu_key(Enter, ElementState::Released, false)
+    dispatch(app, Enter, ElementState::Released, false)
 }

@@ -82,10 +82,6 @@ impl DrivingInput {
                 .any(|keys| keys.contains(&key))
     }
 
-    pub(crate) fn is_pause_key(&self, key: KeyCode) -> bool {
-        matches!(key, KeyCode::Pause | KeyCode::F10) && !self.is_bound(key)
-    }
-
     pub(crate) fn sync_action_edges(&mut self, event_at_ms: f64) {
         let active = self
             .action_bindings()

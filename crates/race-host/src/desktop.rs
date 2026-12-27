@@ -2436,6 +2436,192 @@ fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
     true
 }
 
+impl Desktop {
+    fn keyboard_input(
+        &mut self,
+        physical_key: PhysicalKey,
+        state: ElementState,
+        repeat: bool,
+        elapsed_ms: f64,
+    ) -> Result<Option<Outcome>, String> {
+        let PhysicalKey::Code(key) = physical_key else {
+            return Ok(None);
+        };
+        let plan = self.display.plan();
+        if !plan.input_active {
+            return Ok(None);
+        }
+        let shortcut = state == ElementState::Pressed
+            && !repeat
+            && !self.input.is_bound(key)
+            && !self.session.as_ref().is_some_and(|session| {
+                session
+                    .local_drivers
+                    .iter()
+                    .any(|driver| driver.is_bound(key))
+            });
+        if shortcut
+            && plan.prompt.is_none()
+            && !self.confirm_leave
+            && self.room_error.is_none()
+            && audio_hotkey(&mut self.audio_config, key)
+        {
+            if let Some(audio) = &mut self.audio {
+                audio.set_config(self.audio_config.clone());
+            }
+            return Ok(None);
+        }
+        let advancing = matches!(
+            plan.action,
+            RaceDisplayAction::Draw {
+                advance_clock: true
+            }
+        );
+        let event_at_ms = self.clock.event_time_ms(elapsed_ms, advancing);
+        if plan.prompt.is_some() {
+            if state == ElementState::Pressed && !repeat {
+                let intent = match key {
+                    KeyCode::Enter | KeyCode::NumpadEnter => RaceDisplayPromptIntent::Accept,
+                    KeyCode::Escape => RaceDisplayPromptIntent::Dismiss,
+                    _ => return Ok(None),
+                };
+                self.send_display(RaceDisplayEvent::PromptInput { intent });
+                if self.display.plan().action == RaceDisplayAction::Exit {
+                    return Ok(Some(Outcome::Quit));
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            return Ok(None);
+        }
+        match state {
+            _ if self.lesson.as_ref().is_some_and(lesson::Run::finished) => {
+                match failure_key(state, repeat, key) {
+                    Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
+                    Some(FailureAction::Retry) => self.replay_after_results(),
+                    None => Ok(None),
+                }
+            }
+            ElementState::Pressed
+                if plan.input_active
+                    && key == KeyCode::KeyX
+                    && !repeat
+                    && self.session.as_ref().is_some_and(|s| s.last.phase == 2)
+                    && self
+                        .lesson
+                        .as_mut()
+                        .is_some_and(|lesson| lesson.change(event_at_ms)) =>
+            {
+                Ok(None)
+            }
+            _ if self.story_result_at.is_some() => {
+                if !self
+                    .race
+                    .as_ref()
+                    .and_then(|r| r.story.as_ref())
+                    .is_some_and(|m| m.report.passed == Some(false))
+                {
+                    return Ok(None);
+                }
+                match failure_key(state, repeat, key) {
+                    Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
+                    Some(FailureAction::Retry) => self.replay_after_results(),
+                    None => Ok(None),
+                }
+            }
+            _ if self.room_error.is_some() => {
+                if !repeat && disconnect_key(state, key) {
+                    Err(self.room_error.take().unwrap())
+                } else {
+                    Ok(None)
+                }
+            }
+            _ if self.confirm_leave => {
+                let result = leave_key(&mut self.confirm_leave, state, repeat, key);
+                if !self.confirm_leave {
+                    self.reset_room_notice_pointer();
+                }
+                Ok(result)
+            }
+            _ if self.settlement_complete
+                && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
+            {
+                Ok((!repeat).then(|| field_result_key(state, key)).flatten())
+            }
+            ElementState::Pressed if !repeat && self.spectator().is_some_and(|o| o.key(key)) => {
+                match (&self.world, &mut self.session) {
+                    (Some(Scene::Legacy(scene)), Some(session)) => scene
+                        .reproject_observer(&mut session.engine, self.ticks)
+                        .map(|()| None),
+                    _ => Ok(None),
+                }
+            }
+            ElementState::Pressed if key == KeyCode::Escape => self.escape_pressed(repeat),
+            ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
+                self.pause_menu_key(key, state, repeat)
+            }
+            ElementState::Pressed if key == KeyCode::Backquote && !repeat => {
+                if let Some(Scene::Legacy(world)) = &mut self.world {
+                    world.toggle_rider_names();
+                }
+                Ok(None)
+            }
+            ElementState::Pressed => {
+                // finished describes P1. Peers can still drive until shared settlement.
+                if !self.settlement_complete && advancing {
+                    if let Some(session) = self.session.as_mut() {
+                        for driver in &mut session.local_drivers {
+                            driver.press_peer(key, repeat, event_at_ms);
+                        }
+                    }
+                }
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.last.finished)
+                {
+                    match key {
+                        KeyCode::KeyC if !repeat && self.results_ready() => {
+                            self.copy_race();
+                            Ok(None)
+                        }
+                        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
+                            if !repeat && self.results_ready() =>
+                        {
+                            self.share_status = None;
+                            self.replay_after_results()
+                        }
+                        _ => Ok(None),
+                    }
+                } else if shortcut && matches!(key, KeyCode::Pause | KeyCode::F10) {
+                    self.pause_input(PauseIntent::Toggle)
+                } else if advancing {
+                    if self.input.press(key, repeat, event_at_ms) {
+                        self.manual_reset().map(|_| None)
+                    } else {
+                        Ok(None)
+                    }
+                } else {
+                    Ok(None)
+                }
+            }
+            ElementState::Released if self.pause_menu_open() && plan.prompt.is_none() => {
+                self.pause_menu_key(key, state, repeat)
+            }
+            ElementState::Released => {
+                if let Some(session) = self.session.as_mut() {
+                    for driver in &mut session.local_drivers {
+                        driver.release(key, event_at_ms);
+                    }
+                }
+                self.input.release(key, event_at_ms);
+                Ok(None)
+            }
+        }
+    }
+}
+
 impl ApplicationHandler for Desktop {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_none() {
@@ -2614,199 +2800,12 @@ impl ApplicationHandler for Desktop {
                 }
                 Ok(None)
             })(),
-            WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(key) = event.physical_key else {
-                    return;
-                };
-                let plan = self.display.plan();
-                if !plan.input_active {
-                    return;
-                }
-                if plan.prompt.is_none()
-                    && !self.confirm_leave
-                    && self.room_error.is_none()
-                    && event.state == ElementState::Pressed
-                    && !event.repeat
-                    && !self.input.is_bound(key)
-                    && audio_hotkey(&mut self.audio_config, key)
-                {
-                    if let Some(audio) = &mut self.audio {
-                        audio.set_config(self.audio_config.clone());
-                    }
-                    return;
-                }
-                let event_wall = Instant::now();
-                let event_at_ms = self.clock.event_time_ms(
-                    self.pacing.elapsed_ms(event_wall),
-                    matches!(
-                        plan.action,
-                        RaceDisplayAction::Draw {
-                            advance_clock: true
-                        }
-                    ),
-                );
-                if plan.prompt.is_some() {
-                    if event.state == ElementState::Pressed && !event.repeat {
-                        let intent = match key {
-                            KeyCode::Enter | KeyCode::NumpadEnter => {
-                                RaceDisplayPromptIntent::Accept
-                            }
-                            KeyCode::Escape => RaceDisplayPromptIntent::Dismiss,
-                            _ => return,
-                        };
-                        self.send_display(RaceDisplayEvent::PromptInput { intent });
-                        if self.display.plan().action == RaceDisplayAction::Exit {
-                            self.close_race(event_loop, Outcome::Quit);
-                        }
-                        if let Some(window) = &self.window {
-                            window.request_redraw();
-                        }
-                    }
-                    return;
-                }
-                match event.state {
-                    _ if self.lesson.as_ref().is_some_and(lesson::Run::finished) => {
-                        match failure_key(event.state, event.repeat, key) {
-                            Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
-                            Some(FailureAction::Retry) => self.replay_after_results(),
-                            None => return,
-                        }
-                    }
-                    ElementState::Pressed
-                        if plan.input_active
-                            && key == KeyCode::KeyX
-                            && !event.repeat
-                            && self.session.as_ref().is_some_and(|s| s.last.phase == 2)
-                            && self
-                                .lesson
-                                .as_mut()
-                                .is_some_and(|lesson| lesson.change(event_at_ms)) =>
-                    {
-                        Ok(None)
-                    }
-                    _ if self.story_result_at.is_some() => {
-                        if !self
-                            .race
-                            .as_ref()
-                            .and_then(|r| r.story.as_ref())
-                            .is_some_and(|m| m.report.passed == Some(false))
-                        {
-                            return;
-                        }
-                        match failure_key(event.state, event.repeat, key) {
-                            Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
-                            Some(FailureAction::Retry) => self.replay_after_results(),
-                            None => return,
-                        }
-                    }
-                    _ if self.room_error.is_some() => {
-                        if !event.repeat && disconnect_key(event.state, key) {
-                            Err(self.room_error.take().unwrap())
-                        } else {
-                            Ok(None)
-                        }
-                    }
-                    _ if self.confirm_leave => {
-                        let result =
-                            leave_key(&mut self.confirm_leave, event.state, event.repeat, key);
-                        if !self.confirm_leave {
-                            self.reset_room_notice_pointer();
-                        }
-                        Ok(result)
-                    }
-                    _ if self.settlement_complete
-                        && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
-                    {
-                        Ok((!event.repeat)
-                            .then(|| field_result_key(event.state, key))
-                            .flatten())
-                    }
-                    ElementState::Pressed
-                        if !event.repeat && self.spectator().is_some_and(|o| o.key(key)) =>
-                    {
-                        match (&self.world, &mut self.session) {
-                            (Some(Scene::Legacy(scene)), Some(session)) => scene
-                                .reproject_observer(&mut session.engine, self.ticks)
-                                .map(|()| None),
-                            _ => Ok(None),
-                        }
-                    }
-                    ElementState::Pressed if key == KeyCode::Escape => {
-                        self.escape_pressed(event.repeat)
-                    }
-                    ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
-                        self.pause_menu_key(key, event.state, event.repeat)
-                    }
-                    ElementState::Pressed if key == KeyCode::Backquote && !event.repeat => {
-                        if let Some(Scene::Legacy(world)) = &mut self.world {
-                            world.toggle_rider_names();
-                        }
-                        Ok(None)
-                    }
-                    ElementState::Pressed => {
-                        if !self.settlement_complete
-                            && matches!(
-                                self.display.plan().action,
-                                RaceDisplayAction::Draw {
-                                    advance_clock: true
-                                }
-                            )
-                        {
-                            if let Some(session) = self.session.as_mut() {
-                                for driver in &mut session.local_drivers {
-                                    driver.press_peer(key, event.repeat, event_at_ms);
-                                }
-                            }
-                        }
-                        if self
-                            .session
-                            .as_ref()
-                            .is_some_and(|session| session.last.finished)
-                        {
-                            match key {
-                                KeyCode::KeyC if !event.repeat && self.results_ready() => {
-                                    self.copy_race();
-                                    Ok(None)
-                                }
-                                KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
-                                    if !event.repeat && self.results_ready() =>
-                                {
-                                    self.share_status = None;
-                                    self.replay_after_results()
-                                }
-                                _ => Ok(None),
-                            }
-                        } else if self.input.is_pause_key(key) && !event.repeat {
-                            self.pause_input(PauseIntent::Toggle)
-                        } else if matches!(
-                            self.display.plan().action,
-                            RaceDisplayAction::Draw {
-                                advance_clock: true
-                            }
-                        ) {
-                            if self.input.press(key, event.repeat, event_at_ms) {
-                                self.manual_reset().map(|_| None)
-                            } else {
-                                Ok(None)
-                            }
-                        } else {
-                            Ok(None)
-                        }
-                    }
-                    ElementState::Released if self.pause_menu_open() && plan.prompt.is_none() => {
-                        self.pause_menu_key(key, event.state, event.repeat)
-                    }
-                    ElementState::Released => {
-                        if let Some(session) = self.session.as_mut() {
-                            for driver in &mut session.local_drivers {
-                                driver.release(key, event_at_ms);
-                            }
-                        }
-                        self.input.release(key, event_at_ms);
-                        Ok(None)
-                    }
-                }
-            }
+            WindowEvent::KeyboardInput { event, .. } => self.keyboard_input(
+                event.physical_key,
+                event.state,
+                event.repeat,
+                self.pacing.elapsed_ms(Instant::now()),
+            ),
             WindowEvent::RedrawRequested => match self.display.plan().action {
                 RaceDisplayAction::LoadResources { attempt } => {
                     self.open_candidate(attempt);
