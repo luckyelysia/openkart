@@ -761,9 +761,12 @@ mod tests {
         assert!(packet.view.toon_tints.is_empty());
         assert_eq!(view.toon_tints.len(), 1);
     }
-    #[cfg(feature = "diagnostics")]
-    #[test]
-    fn snapshot_diagnostics_count_typed_leases_and_descriptor_rows_without_byte_claims() {
+
+    fn textured_skinned_scene(
+        vertices: Vec<f32>,
+        indices: Vec<u32>,
+        texture_revision: u64,
+    ) -> (SceneAssets, SceneInstance) {
         let mut assets = SceneAssets::default();
         assets.textures.push(Arc::new(super::super::Texture {
             layout: vec![0, 1, 1, 1],
@@ -773,9 +776,9 @@ mod tests {
         let mut instance = SceneInstance::default();
         instance.geometries.push(Geometry {
             unculled_indices: None,
-            vertices: vec![0.0; 9].into(),
+            vertices: vertices.into(),
             normals: vec![0.0; 3].into(),
-            indices: vec![0, 0, 0].into(),
+            indices: indices.into(),
             skin: Some(super::super::SkinGpu {
                 rest: vec![0.0; 20].into(),
                 palette: vec![0.0; 16].into(),
@@ -803,10 +806,17 @@ mod tests {
             display_space_effect: false,
             hud_marker: None,
         });
-        instance.dynamic_textures.insert(0, 1);
+        instance.dynamic_textures.insert(0, texture_revision);
         instance
             .texture_overrides
             .insert(0, assets.textures[0].clone());
+        (assets, instance)
+    }
+
+    #[cfg(feature = "diagnostics")]
+    #[test]
+    fn snapshot_diagnostics_count_typed_leases_and_descriptor_rows_without_byte_claims() {
+        let (assets, instance) = textured_skinned_scene(vec![0.0; 9], vec![0, 0, 0], 1);
         let mut view = ViewPacket::default();
         view.uniforms = vec![0.0; 2].into();
         view.draw_world = vec![[0.0; 16]].into();
@@ -1100,49 +1110,7 @@ mod tests {
     }
     #[test]
     fn unchanged_geometry_palette_and_texture_are_not_cloned_into_the_packet() {
-        let mut assets = SceneAssets::default();
-        assets.textures.push(Arc::new(super::super::Texture {
-            layout: vec![0, 1, 1, 1],
-            data: vec![0; 4],
-            borrowed_target: None,
-        }));
-        let mut instance = SceneInstance::default();
-        instance.geometries.push(Geometry {
-            unculled_indices: None,
-            vertices: vec![1.0; 9].into(),
-            normals: vec![0.0; 3].into(),
-            indices: vec![0, 1, 2].into(),
-            skin: Some(super::super::SkinGpu {
-                rest: vec![0.0; 20].into(),
-                palette: vec![0.0; 16].into(),
-            }),
-            dynamic: true,
-            vertex_capacity: 1,
-            index_capacity: 3,
-        });
-        instance.materials.push(Material {
-            values: [0.0; 32],
-            coating: None,
-        });
-        instance.draws.push(Draw {
-            source: crate::world_scene::DrawSource::Scene(0),
-            node: 0,
-            geometry: 0,
-            material: 0,
-            first: 0,
-            count: 3,
-            bias: 0.0,
-            key_offset: 0.0,
-            sort_node: 0,
-            transparent: false,
-            phase: 0,
-            display_space_effect: false,
-            hud_marker: None,
-        });
-        instance.dynamic_textures.insert(0, 7);
-        instance
-            .texture_overrides
-            .insert(0, assets.textures[0].clone());
+        let (assets, instance) = textured_skinned_scene(vec![1.0; 9], vec![0, 1, 2], 7);
         let mut view = ViewPacket::default();
         view.uniforms = vec![1.0].into();
         view.draw_world = vec![[2.0; 16]].into();

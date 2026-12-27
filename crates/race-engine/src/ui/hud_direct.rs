@@ -199,8 +199,7 @@ mod tests {
         assert_eq!(format_mq_gauge(300.), "2222222222222222000");
     }
 
-    #[test]
-    fn direct_hud_frame_updates_nodes_and_sets_paint_dirty_only_on_change() {
+    fn hud_fixture() -> (World, u32, HudTargets) {
         let mut world = World::new();
         world.insert_resource(crate::simulation::Owner {
             active: true,
@@ -232,6 +231,12 @@ mod tests {
         });
         let tree = crate::ui_tree::create(&mut world, &source.to_string()).unwrap();
         let targets = parse_targets(&world, tree, 1).unwrap();
+        (world, tree, targets)
+    }
+
+    #[test]
+    fn direct_hud_frame_updates_nodes_and_sets_paint_dirty_only_on_change() {
+        let (mut world, tree, targets) = hud_fixture();
         assert_eq!(binding(&world, tree, 1).unwrap(), 1);
         crate::ui_tree::get_mut(&mut world, tree)
             .unwrap()
@@ -258,37 +263,7 @@ mod tests {
 
     #[test]
     fn unchanged_speed_reuses_cached_strings_and_repairs_external_writes() {
-        let mut world = World::new();
-        world.insert_resource(crate::simulation::Owner {
-            active: true,
-            generation: 1,
-            ..Default::default()
-        });
-        let source = json!({
-            "root": 1,
-            "defaults": {},
-            "nodes": [
-                {
-                    "id": 1,
-                    "kind": "Container",
-                    "attrs": [["windowRect", "0 0 800 600"]],
-                    "children": [2, 3, 4],
-                    "meta": {
-                        "hudBinding": {
-                            "session": 1,
-                            "speedText": 2,
-                            "speedHand": 3,
-                            "mqGauge": 4
-                        }
-                    }
-                },
-                {"id": 2, "kind": "CharPanel", "attrs": [["name", "kmh"], ["windowRect", "0 0 100 20"], ["text", "000"]], "children": [], "meta": {}},
-                {"id": 3, "kind": "Graduation", "attrs": [["name", "hand"], ["windowRect", "0 0 100 100"], ["defaultVal", "0"]], "children": [], "meta": {}},
-                {"id": 4, "kind": "CharPanel", "attrs": [["name", "speedGauge"], ["windowRect", "0 0 100 20"], ["text", "0000000000000000000"]], "children": [], "meta": {}}
-            ]
-        });
-        let tree = crate::ui_tree::create(&mut world, &source.to_string()).unwrap();
-        let targets = parse_targets(&world, tree, 1).unwrap();
+        let (mut world, tree, targets) = hud_fixture();
         crate::ui_tree::get_mut(&mut world, tree)
             .unwrap()
             .paint_dirty = false;

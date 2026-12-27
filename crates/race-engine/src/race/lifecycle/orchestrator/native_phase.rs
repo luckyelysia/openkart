@@ -393,8 +393,8 @@ mod resident_tests {
         initialize(&mut world);
         (world, race, entity)
     }
-    #[test]
-    fn multiplayer_snapshot_is_hot_read_only_and_does_not_drain_driver_events() {
+
+    fn configured_multiplayer() -> (World, u32, Entity) {
         let (mut world, race, entity) = fixture();
         let driver = world
             .get_mut::<Lifecycle>(entity)
@@ -402,7 +402,18 @@ mod resident_tests {
             .driver
             .take()
             .unwrap();
-        let multi=core::with_kernel(&mut world, |kernel|crate::race_multiplayer::Driving::new_with(kernel, driver,&serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}))).unwrap();
+        let config = serde_json::json!({
+            "capabilities": {
+                "surfaces": [""],
+                "events": [],
+                "movingRoadId": null,
+                "railCaptureDistance": null
+            }
+        });
+        let multi = core::with_kernel(&mut world, |kernel| {
+            crate::race_multiplayer::Driving::new_with(kernel, driver, &config)
+        })
+        .unwrap();
         world.get_mut::<Lifecycle>(entity).unwrap().multiplayer = Some(multi);
         crate::race_frame::configure(
             &mut world,
@@ -411,13 +422,10 @@ mod resident_tests {
             r#"{"slotCount":2,"bodyScale":1,"surfaces":[""]}"#,
         )
         .unwrap();
-        for command in RETIRED_COMMANDS {
-            let err = super::super::command_multiplayer(&mut world, 7, race, command).unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                "Unknown native multiplayer semantic command"
-            );
-        }
+        (world, race, entity)
+    }
+
+    fn queue_map_effect(world: &mut World, entity: Entity) {
         world
             .get_mut::<Lifecycle>(entity)
             .unwrap()
@@ -427,6 +435,50 @@ mod resident_tests {
             .driver
             .events
             .extend([5., 10., 0., 0., 0., 0.]);
+    }
+
+    fn assert_map_effect_pending(world: &World, entity: Entity, reply: &serde_json::Value) {
+        assert_eq!(
+            reply["projection"]["events"]["mapEffects"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            world
+                .get::<Lifecycle>(entity)
+                .unwrap()
+                .multiplayer
+                .as_ref()
+                .unwrap()
+                .driver
+                .events
+                .len(),
+            6
+        );
+    }
+
+    fn assert_map_effect_delivered(world: &mut World, race: u32) {
+        let frame = run(world, |params| {
+            params.with_driver(7, race, |driver| driver.observe_frame())
+        })
+        .unwrap();
+        let projection = crate::race_frame::project_driver(world, 7, race, &frame, 0., 0.).unwrap();
+        assert_eq!(
+            projection["events"]["mapEffects"],
+            serde_json::json!([[5., 10., 0., 0., 0., 0.]])
+        );
+    }
+
+    #[test]
+    fn multiplayer_snapshot_is_hot_read_only_and_does_not_drain_driver_events() {
+        let (mut world, race, entity) = configured_multiplayer();
+        for command in RETIRED_COMMANDS {
+            let err = super::super::command_multiplayer(&mut world, 7, race, command).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "Unknown native multiplayer semantic command"
+            );
+        }
+        queue_map_effect(&mut world, entity);
         for _ in 0..2 {
             let source = super::super::command_multiplayer(
                 &mut world,
@@ -440,62 +492,15 @@ mod resident_tests {
             assert!(reply["mode"].get("ai").is_none());
             assert_eq!(reply["projection"]["kind"], "snapshot");
             assert!(reply["projection"].get("compat").is_none());
-            assert_eq!(
-                reply["projection"]["events"]["mapEffects"],
-                serde_json::json!([])
-            );
-            assert_eq!(
-                world
-                    .get::<Lifecycle>(entity)
-                    .unwrap()
-                    .multiplayer
-                    .as_ref()
-                    .unwrap()
-                    .driver
-                    .events
-                    .len(),
-                6
-            );
+            assert_map_effect_pending(&world, entity, &reply);
         }
-        let frame = run(&mut world, |params| {
-            params.with_driver(7, race, |driver| driver.observe_frame())
-        })
-        .unwrap();
-        let projection =
-            crate::race_frame::project_driver(&mut world, 7, race, &frame, 0., 0.).unwrap();
-        assert_eq!(
-            projection["events"]["mapEffects"],
-            serde_json::json!([[5., 10., 0., 0., 0., 0.]])
-        );
+        assert_map_effect_delivered(&mut world, race);
         core::in_world(&mut world, core::reset);
     }
     #[test]
     fn placement_reads_preserve_commit_events_and_exact_matrix_result() {
-        let (mut world, race, entity) = fixture();
-        let driver = world
-            .get_mut::<Lifecycle>(entity)
-            .unwrap()
-            .driver
-            .take()
-            .unwrap();
-        let multi=core::with_kernel(&mut world, |kernel|crate::race_multiplayer::Driving::new_with(kernel, driver,&serde_json::json!({"capabilities":{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}}))).unwrap();
-        world.get_mut::<Lifecycle>(entity).unwrap().multiplayer = Some(multi);
-        crate::race_frame::configure(
-            &mut world,
-            7,
-            race,
-            r#"{"slotCount":2,"bodyScale":1,"surfaces":[""]}"#,
-        )
-        .unwrap();
-        world
-            .get_mut::<Lifecycle>(entity)
-            .unwrap()
-            .multiplayer
-            .as_mut()
-            .unwrap()
-            .driver
-            .events
-            .extend([5., 10., 0., 0., 0., 0.]);
+        let (mut world, race, entity) = configured_multiplayer();
+        queue_map_effect(&mut world, entity);
         let revision = crate::engine_frame::revision(&world, 7, race).unwrap();
         for _ in 0..3 {
             let source = super::super::command_multiplayer(
@@ -517,33 +522,9 @@ mod resident_tests {
                 crate::engine_frame::revision(&world, 7, race).unwrap(),
                 revision
             );
-            assert_eq!(
-                reply["projection"]["events"]["mapEffects"],
-                serde_json::json!([])
-            );
-            assert_eq!(
-                world
-                    .get::<Lifecycle>(entity)
-                    .unwrap()
-                    .multiplayer
-                    .as_ref()
-                    .unwrap()
-                    .driver
-                    .events
-                    .len(),
-                6
-            );
+            assert_map_effect_pending(&world, entity, &reply);
         }
-        let frame = run(&mut world, |params| {
-            params.with_driver(7, race, |driver| driver.observe_frame())
-        })
-        .unwrap();
-        let projection =
-            crate::race_frame::project_driver(&mut world, 7, race, &frame, 0., 0.).unwrap();
-        assert_eq!(
-            projection["events"]["mapEffects"],
-            serde_json::json!([[5., 10., 0., 0., 0., 0.]])
-        );
+        assert_map_effect_delivered(&mut world, race);
         let delivered = crate::engine_frame::revision(&world, 7, race).unwrap();
         assert_eq!(delivered.simulation, revision.simulation + 1);
         crate::race_frame::seal_delivery(&mut world, 7, race).unwrap();
