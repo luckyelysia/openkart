@@ -227,6 +227,17 @@ struct MountedRace {
     clock: SimulationClock,
 }
 
+// A failed story or simulation release can leave handles in the engine.
+fn end_candidate<E: crate::host::RaceEngine>(mut session: NativeSession<E>) -> Option<E> {
+    match session.try_end() {
+        Ok(()) => Some(session.engine),
+        Err(_) => {
+            eprintln!("Race session cleanup failed. Discarding the engine.");
+            None
+        }
+    }
+}
+
 struct Desktop {
     remote: Option<Remote>,
     focus: Focus,
@@ -1133,8 +1144,13 @@ impl Desktop {
         let (boot, mut world, bank) = match self.build_candidate(&mut renderer, &mut client) {
             Ok(candidate) => candidate,
             Err(error) => {
-                let _ = renderer.simulation_cancel_entry();
-                self.entry_renderer = Some(renderer);
+                self.entry_renderer = match renderer.simulation_cancel_entry() {
+                    Ok(()) => Some(renderer),
+                    Err(_) => {
+                        eprintln!("simulation_cancel_entry failed. Discarding the engine.");
+                        None
+                    }
+                };
                 return Err(error);
             }
         };
@@ -1160,8 +1176,7 @@ impl Desktop {
             .and_then(|()| world.reset_race_presentation(&mut session.engine))
         {
             world.dispose(&mut session.engine);
-            session.end();
-            self.entry_renderer = Some(session.engine);
+            self.entry_renderer = end_candidate(session);
             return Err(error);
         }
 
@@ -1471,7 +1486,11 @@ impl Desktop {
         {
             let client = self.client.take();
             self.release_candidate();
-            let renderer = self.entry_renderer.take().ok_or("Missing race renderer")?;
+            // Bevy requires a fresh process after the renderer is discarded.
+            let renderer = self
+                .entry_renderer
+                .take()
+                .ok_or("Race renderer unavailable. Relaunch OpenKart to retry.")?;
             self.mount_candidate(renderer, client)?;
         }
         let session = self.session.as_mut().ok_or("Missing race session")?;
@@ -1653,9 +1672,8 @@ impl Desktop {
             if let Some(mut world) = self.world.take() {
                 world.dispose(&mut session.engine);
             }
-            session.end();
             self.released_observation = Some(session.last.clone());
-            self.entry_renderer = Some(session.engine);
+            self.entry_renderer = end_candidate(session);
         }
         self.ghost_recorder = None;
     }
@@ -2949,6 +2967,25 @@ impl ApplicationHandler for Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_cleanly_ended_engines_are_reused_on_next_launch() {
+        use openkart_race_engine::HeadlessRaceHost;
+
+        let mut engine = HeadlessRaceHost::new();
+        let first = engine.simulation_begin().unwrap();
+        let session = NativeSession::new(engine, first, 1, 1, [0.; 3], 0, 0, false, vec![]);
+        let mut reused = end_candidate(session).expect("clean shutdown keeps the engine");
+        let second = reused.simulation_begin().unwrap();
+        assert_ne!(second, first);
+
+        // A stale handle fails simulation_end and leaves the second session active.
+        let stale = NativeSession::new(reused, first, 1, 1, [0.; 3], 0, 0, false, vec![]);
+        let slot = end_candidate(stale);
+        assert!(slot.is_none());
+        let mut fresh = slot.unwrap_or_else(HeadlessRaceHost::new);
+        assert_eq!(fresh.simulation_begin().unwrap(), first);
+    }
 
     #[test]
     #[ignore = "requires desktop GPU, P3563 data and isolated ghost storage"]
