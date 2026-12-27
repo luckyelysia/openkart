@@ -123,15 +123,26 @@ struct RenderSample {
     basis: [[f64; 3]; 3],
 }
 
+fn shifted_time(time: f64, lead: f64) -> Result<f64, String> {
+    let shifted = if lead == 0. { time } else { time + lead };
+    if !shifted.is_finite() {
+        return Err(error("Invalid replay stamp time"));
+    }
+    Ok(shifted)
+}
+
 impl Sample {
     fn shifted(mut self, lead: f64) -> Result<Self, String> {
-        if lead != 0. {
-            self.stamp[0] += lead;
-        }
-        if !self.stamp[0].is_finite() {
-            return Err(error("Invalid replay stamp time"));
-        }
+        self.stamp[0] = shifted_time(self.stamp[0], lead)?;
         Ok(self)
+    }
+
+    fn body_basis(&self) -> Result<[V; 3], String> {
+        let basis = openkart_simulation::kart_basis::basis(q(self.stamp));
+        if !basis.as_flattened().iter().all(|v| v.is_finite()) {
+            return Err(error("Invalid ghost body basis"));
+        }
+        Ok(basis)
     }
 
     fn wire(&self) -> Value {
@@ -245,8 +256,17 @@ impl Ghost {
         }
         Ok(out)
     }
-    pub fn source_stamps(&self, lead: f64) -> Vec<Value> {
-        self.stamps.iter().map(|s|json!({"timeMs":s[0]+lead,"x":s[1],"y":s[2],"z":s[3],"w":s[4],"qx":s[5],"qy":s[6],"qz":s[7],"status":s[8]})).collect()
+    pub fn source_stamps(&self, lead: f64) -> Result<Vec<Value>, String> {
+        self.stamps
+            .iter()
+            .map(|s| {
+                let time = shifted_time(s[0], lead)?;
+                Ok(json!({
+                    "timeMs":time, "x":s[1], "y":s[2], "z":s[3], "w":s[4],
+                    "qx":s[5], "qy":s[6], "qz":s[7], "status":s[8]
+                }))
+            })
+            .collect()
     }
     pub fn is_recorded(&self) -> bool {
         self.recorded
@@ -590,6 +610,7 @@ impl Ghost {
         let mut smooth = self.smooth;
         let local = self.preview(time, mode, &mut smooth)?;
         let sample = local.shifted(lead)?;
+        sample.body_basis()?;
         self.smooth = smooth;
         self.current = Some(sample.stamp);
         self.recorded = false;
@@ -641,6 +662,7 @@ impl Ghost {
                 if !velocity.into_iter().all(f64::is_finite) || !speed.is_finite() {
                     return Err(error("Invalid ghost presentation velocity"));
                 }
+                let b = first.body_basis()?;
                 self.smooth = smooth;
                 self.current = Some(current.stamp);
                 self.current_time = Some(a[3]);
@@ -649,7 +671,6 @@ impl Ghost {
                 self.render_velocity = None;
                 self.recorded = true;
                 self.last_sample = Some(first);
-                let b = openkart_simulation::kart_basis::basis(q(stamp));
                 let row = |v: V| json!({"x":v[0],"y":v[1],"z":v[2]});
                 let body = json!({"position":{"x":stamp[1],"y":stamp[3],"z":f(-stamp[2])},"right":row([b[0][0],b[2][0],f(-b[1][0])]),"forward":row([f(-b[0][1]),f(-b[2][1]),b[1][1]]),"up":row([b[0][2],b[2][2],f(-b[1][2])]),"linearVelocity":row([velocity[0],velocity[2],-velocity[1]])});
                 Ok(
@@ -872,6 +893,25 @@ mod sampling_tests {
         let sample = ghost.command(0, &[150.], "native").unwrap();
         assert_eq!(sample["timeMs"], 200.);
         assert_eq!(sample["x"], 120.);
+    }
+
+    #[test]
+    fn overflowing_body_basis_preserves_the_previous_sample() {
+        let mut frames = FRAMES;
+        frames[3][5] = 1e24;
+        let mut ghost = Ghost::new(frames.as_flattened()).unwrap();
+        let mode = "native-smooth";
+        ghost.command(3, &[50., 0., 0.05, 50., 0.], mode).unwrap();
+        let actor = ghost.actor().unwrap();
+        let camera = ghost.camera(50.).unwrap();
+        let cached = ghost.source_sample(50., 0., mode, true).unwrap();
+        assert!(ghost
+            .command(3, &[200., 50., 0.15, 200., 0.], mode)
+            .is_err());
+        assert!(ghost.command(0, &[200.], mode).is_err());
+        assert_eq!(ghost.actor(), Some(actor));
+        assert_eq!(ghost.camera(50.), Some(camera));
+        assert_eq!(ghost.source_sample(50., 0., mode, true).unwrap(), cached);
     }
 
     #[test]

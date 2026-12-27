@@ -536,20 +536,34 @@ pub fn command(
             let Some(Owner::Ghost(ghost)) = owners.entries.get(&id) else {
                 unreachable!()
             };
-            return serde_json::to_string(&ghost.source_stamps(link.lead))
+            let stamps = ghost
+                .source_stamps(link.lead)
+                .map_err(|s| RuntimeError::message(&s))?;
+            return serde_json::to_string(&stamps)
                 .map_err(|_| RuntimeError::message("Replay source stamp output error"));
         }
         let time = a
             .first()
             .copied()
             .ok_or_else(|| RuntimeError::message("Invalid replay sample"))?;
+        // Resolve all fallible timeline input before advancing the resident ghost.
+        let delta = time - link.lead;
+        if !delta.is_finite() {
+            return Err(RuntimeError::message("Invalid replay sample time"));
+        }
+        let Some(Owner::Timeline(timeline)) = owners.entries.get(&link.timeline) else {
+            return Err(RuntimeError::message("Released resident replay timeline"));
+        };
+        let frame = timeline
+            .sample(delta)
+            .map_err(|s| RuntimeError::message(&s))?;
         let mut pair = None;
         let mut sample = {
             let Some(Owner::Ghost(ghost)) = owners.entries.get_mut(&id) else {
                 unreachable!()
             };
             if op == 9 {
-                let local = (time - link.lead).max(0.);
+                let local = delta.max(0.);
                 let before = ((time - 100.).max(0.) - link.lead).max(0.);
                 pair = Some(
                     ghost
@@ -565,12 +579,6 @@ pub fn command(
                 .source_sample(time, link.lead, text, op == 9 || a.get(1) == Some(&1.))
                 .map_err(|s| RuntimeError::message(&s))?
         };
-        let Some(Owner::Timeline(timeline)) = owners.entries.get(&link.timeline) else {
-            return Err(RuntimeError::message("Released resident replay timeline"));
-        };
-        let frame = timeline
-            .sample(time - link.lead)
-            .map_err(|s| RuntimeError::message(&s))?;
         if let Some(mask) = frame.input_mask {
             sample["inputMask"] = json!(mask);
         }
@@ -1344,6 +1352,90 @@ fn presentation_matrix(pose: &ActorPose, affect: crate::actor_math::M) -> [f64; 
 // recorded velocity and character/animation ordering. SIMD/transform fusion gains
 // NOT_MEASURED; require model matrices, seek, rolling-only wheels, ghost flags,
 // linked/affect admission and independent full-frame CPU/GPU A/B before extending.
+
+#[cfg(test)]
+mod ghost_source_tests {
+    use super::*;
+
+    fn fixture() -> (World, u32, u32) {
+        let mut world = World::new();
+        let frames = [
+            [0., 0., 0., 0., 10000., 0., 0., 0., 0.],
+            [1., 80., 0., 0., 10000., 0., 0., 0., 1.],
+            [2., 100., 0., 0., 10000., 0., 0., 0., 4.],
+        ];
+        let id = create(&mut world, 2, frames.as_flattened(), "").unwrap();
+        let timeline = create(&mut world, 8, &[], "").unwrap();
+        command(&mut world, id, 7, &[timeline.into(), 0.], "").unwrap();
+        command(&mut world, id, 9, &[200.], "native-smooth").unwrap();
+        (world, id, timeline)
+    }
+
+    fn check_rejection(op: u32, time: f64, lead: f64, tape: &str) {
+        let (mut world, id, timeline) = fixture();
+        let (mut control, other, _) = fixture();
+        let source = create(&mut world, 8, &[], tape).unwrap();
+        command(&mut world, id, 7, &[source.into(), lead], "").unwrap();
+        let body = command(&mut world, id, 6, &[], "").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap()["position"]["x"],
+            10.
+        );
+        let camera = camera_sample(&world, id, 200.).unwrap();
+        assert!(command(&mut world, id, op, &[time], "native-smooth").is_err());
+        assert_eq!(command(&mut world, id, 6, &[], "").unwrap(), body);
+        assert_eq!(camera_sample(&world, id, 200.), Some(camera));
+        let actor = actor_pose(&world, id).unwrap();
+        let expected = actor_pose(&control, other).unwrap();
+        assert_eq!(actor.position, expected.position);
+        assert_eq!(actor.basis, expected.basis);
+        assert_eq!(actor.velocity, expected.velocity);
+        assert_eq!(actor.status, expected.status);
+        assert_eq!(
+            actor_input_mode(&mut world, id, 200, true).unwrap(),
+            actor_input_mode(&mut control, other, 200, true).unwrap()
+        );
+
+        // Compare both the cached render sample and the next smoothing step.
+        command(&mut world, id, 7, &[timeline.into(), 0.], "").unwrap();
+        for args in [&[200., 1.][..], &[125.]] {
+            assert_eq!(
+                command(&mut world, id, 8, args, "native-smooth").unwrap(),
+                command(&mut control, other, 8, args, "native-smooth").unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn overflowing_delta_preserves_ghost_state() {
+        check_rejection(9, -f64::MAX, f64::MAX, "");
+    }
+
+    #[test]
+    fn invalid_input_tape_preserves_ghost_state() {
+        for op in [8, 9] {
+            check_rejection(op, 0., 0., r#"{"inputTape":{}}"#);
+        }
+    }
+
+    #[test]
+    fn source_stamps_reject_overflow_in_later_frames() {
+        let mut world = World::new();
+        let frames = [
+            [0., 0., 0., 0., 10000., 0., 0., 0., 0.],
+            [f64::MAX / 128., 100., 0., 0., 10000., 0., 0., 0., 1.],
+        ];
+        let id = create(&mut world, 2, frames.as_flattened(), "").unwrap();
+        let timeline = create(&mut world, 8, &[], "").unwrap();
+        command(&mut world, id, 7, &[timeline.into(), f64::MAX], "").unwrap();
+        assert!(command(&mut world, id, 10, &[], "").is_err());
+        command(&mut world, id, 7, &[timeline.into(), 25.], "").unwrap();
+        let out = command(&mut world, id, 10, &[], "").unwrap();
+        let stamps: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(stamps[0]["timeMs"], 25.);
+        assert!(stamps[1]["timeMs"].is_number());
+    }
+}
 
 #[cfg(test)]
 mod presentation_tests {
