@@ -175,6 +175,7 @@ pub struct Frame<'a, 'f, 'g> {
     pub giants: &'a mut BTreeMap<u32, &'g mut Giant>,
 }
 impl Pairing {
+    #[cfg(any(test, feature = "desktop"))]
     pub fn new(config: &Value) -> Result<Self> {
         let config: Configuration = serde_json::from_value(config.clone())
             .map_err(|_| "Invalid native collision bindings")?;
@@ -194,6 +195,7 @@ impl Pairing {
             shadow: false,
         })
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn command(&mut self, c: &Value) {
         self.updated = c["updated"].as_bool().unwrap_or(false);
         self.bypass = c["bypass"].as_bool().unwrap_or(false);

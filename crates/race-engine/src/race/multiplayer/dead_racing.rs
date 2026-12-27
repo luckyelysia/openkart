@@ -1,8 +1,11 @@
 use crate::replay_runtime::FleetCollision;
+#[cfg(any(test, feature = "desktop"))]
+use openkart_rules::dead_racing::valid_teams;
 use openkart_rules::dead_racing::{
-    approach_distance, crash_alpha, targets_enabled, team_warning_visible, valid_teams,
+    approach_distance, crash_alpha, targets_enabled, team_warning_visible,
 };
 use serde::Serialize;
+#[cfg(any(test, feature = "desktop"))]
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -32,6 +35,7 @@ pub(super) struct DeadRacing {
 }
 
 impl DeadRacing {
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn new(local: &str, teams: &Value) -> super::Result<Self> {
         let teams: BTreeMap<String, u8> =
             serde_json::from_value(teams.clone()).map_err(|_| "Invalid Dead Racing roster")?;

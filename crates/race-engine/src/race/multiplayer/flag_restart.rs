@@ -7,6 +7,7 @@ pub(super) struct Restart {
     restored: bool,
 }
 impl Restart {
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn read(config: &Value) -> Result<Option<Self>> {
         let Some(pose) = config.get("flagGridPose").filter(|v| !v.is_null()) else {
             return Ok(None);
@@ -29,6 +30,7 @@ impl Restart {
             restored: false,
         }))
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn schedule(&mut self, at: f64) -> Result<bool> {
         if !at.is_finite() || at < 0. {
             return Err("Invalid authoritative golden clock");

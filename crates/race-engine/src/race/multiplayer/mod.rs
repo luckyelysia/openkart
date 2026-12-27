@@ -5,14 +5,22 @@ mod dead_racing;
 use crate::{
     race_mode_physics::{Giant, Lte},
     race_modes::{
-        Ability, BoundModeKind, Lifecycle, LifecycleAction, LifecycleCommand, Magnet, MagnetBody,
-        MagnetPeer, RandomAbility, RandomAbilityIdentity, TimingSignal, Warp, WarpAction,
-        WarpFrame, WarpSettings,
+        Ability, BoundModeKind, Lifecycle, LifecycleAction, LifecycleCommand, Magnet, MagnetPeer,
+        RandomAbility, Warp, WarpAction, WarpFrame, WarpSettings,
     },
+};
+#[cfg(any(test, feature = "desktop"))]
+use crate::{
+    race_modes::{MagnetBody, RandomAbilityIdentity, TimingSignal},
     replay_runtime::{MagnetRankRow, RankCapture, RankFinishes, RankProgress, RankSample},
 };
+#[cfg(any(test, feature = "desktop"))]
 use openkart_rules::{
-    ability::{AbilityActivation, AbilityCommand, AbilityReply, RandomAbilityCommand},
+    ability::{AbilityActivation, AbilityReply},
+    wire::boolean_or_false,
+};
+use openkart_rules::{
+    ability::{AbilityCommand, RandomAbilityCommand},
     magnet::MagnetCommand,
     warp::WarpCommand,
 };
@@ -23,7 +31,7 @@ mod flag_restart;
 pub(crate) mod mutation;
 pub(crate) mod pairs;
 type Result<T> = std::result::Result<T, &'static str>;
-use openkart_rules::wire::{boolean_or_false, number_or_zero, text_or_empty};
+use openkart_rules::wire::{number_or_zero, text_or_empty};
 // These call sites formerly passed runtime clock words through JSON, which
 // projected nonfinite values to null. The rule wire read null as zero.
 fn legacy_mode_time(time: f64) -> f64 {
@@ -141,18 +149,25 @@ pub struct DrivingState {
     pub(crate) action: Option<Ability>,
     pub(crate) giant: Option<Giant>,
     pub(crate) lte: Option<Lte>,
+    #[cfg(any(test, feature = "desktop"))]
     transfer: crate::race_transfer::Bindings,
     warp_config: Option<WarpSettings>,
     has_warp_camera: bool,
     magnet_peers: Vec<MagnetPeer>,
     magnet_rank: Option<f64>,
+    #[cfg(any(test, feature = "desktop"))]
     magnet_local: String,
+    #[cfg(any(test, feature = "desktop"))]
     magnet_roster: Vec<String>,
+    #[cfg(any(test, feature = "desktop"))]
     magnet_present: Vec<String>,
+    #[cfg(any(test, feature = "desktop"))]
     magnet_finished: RankFinishes,
+    #[cfg(any(test, feature = "desktop"))]
     magnet_input: Vec<bool>,
     item_race: bool,
     dead_racing: Option<dead_racing::DeadRacing>,
+    #[cfg(any(test, feature = "desktop"))]
     shadow: bool,
     pub(crate) pairing: Option<pairs::Pairing>,
     weather: Weather,
@@ -168,6 +183,7 @@ pub struct DrivingState {
     authoritative_finish: bool,
     forced_elapsed: Option<u32>,
     finish_deadline: Option<f64>,
+    #[cfg(any(test, feature = "desktop"))]
     race_over_at: Option<f64>,
     results_ready: bool,
     low_speed_started: u32,
@@ -201,6 +217,7 @@ impl DrivingState {
             0.
         }
     }
+    #[cfg(feature = "desktop")]
     pub(crate) fn warp_view_at(&self, time: f64) -> openkart_rules::warp::WarpView {
         self.warp.view(tick(time.trunc() - self.clock_origin))
     }
@@ -221,6 +238,7 @@ impl DrivingState {
             tick((time.trunc() - self.clock_origin - self.life.start_at_ms as f64).max(0.))
         }
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn schedule(&mut self, time: f64) -> Result<()> {
         if self.scheduled || !time.is_finite() || time < 0. {
             return Err("Invalid or duplicate race start time");
@@ -254,6 +272,7 @@ impl DrivingState {
     }
 }
 impl Driving {
+    #[cfg(any(test, feature = "desktop"))]
     pub fn new_with(
         kernel: &mut impl core::Kernel,
         mut driver: Driver,
@@ -404,6 +423,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         self.state
             .active_ability_allowed_with(self.driver.reset_phase)
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn accept_end(
         &mut self,
         finish: Option<f64>,
@@ -446,6 +466,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         self.state.results_ready = ready;
         Ok(())
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn accept_authoritative_finish(&mut self, elapsed: u32, time: f64) -> Result<()> {
         self.state.authoritative_finish = true;
         self.state.forced_elapsed = Some(elapsed);
@@ -964,9 +985,11 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         self.driver.kernel().buffer(1, 4, 0, 0, 64, Some(&mode))?;
         Ok(())
     }
+    #[cfg(any(test, feature = "desktop"))]
     fn teleport_checkpoint(&mut self, time: f64) -> Result<bool> {
         teleport_checkpoint_native(&mut self.driver, &self.state.transfer, time)
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn command(&mut self, c: &Value) -> Result<Value> {
         if let Some(value) = driver_command_native(&mut self.driver, self.state.giant.as_mut(), c)?
         {
@@ -1153,6 +1176,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         )?;
         Ok(())
     }
+    #[cfg(any(test, feature = "desktop"))]
     fn apply_magnet_frame(
         &mut self,
         time: f64,
@@ -1173,6 +1197,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         self.sync_policy()
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     fn apply_magnet_input(&mut self, time: f64, down: bool) -> Result<bool> {
         let active = self.active_ability_allowed();
         let body = MagnetBody::from_words(&get_native(self.driver.kernel(), 0, 0, 18)?);
@@ -1194,6 +1219,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         Ok(pressed)
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn update_native_magnet(
         &mut self,
         time: f64,
@@ -1210,6 +1236,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     fn native_magnet_frame(
         &mut self,
         rows: &[MagnetRankRow],
@@ -1285,6 +1312,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn driver_command_native<K: core::Kernel>(
     driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
     giant: Option<&mut Giant>,
@@ -1419,6 +1447,7 @@ fn get_native<K: core::Kernel>(
 ) -> Result<Vec<f64>> {
     kernel.buffer(1, kind, 0, offset, count, None)
 }
+#[cfg(any(test, feature = "desktop"))]
 fn put_native<K: core::Kernel>(
     kernel: &mut K,
     kind: u32,
@@ -1429,6 +1458,7 @@ fn put_native<K: core::Kernel>(
         .buffer(1, kind, 0, offset, values.len(), Some(values))
         .map(|_| ())
 }
+#[cfg(any(test, feature = "desktop"))]
 fn teleport_checkpoint_native<K: core::Kernel>(
     driver: &mut openkart_simulation::race_driver::DriverKernel<'_, K>,
     transfer: &crate::race_transfer::Bindings,

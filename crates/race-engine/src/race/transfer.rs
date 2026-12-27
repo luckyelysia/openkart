@@ -1,32 +1,43 @@
 //! Existing checkpoint transfer eligibility/geometry using shared core queries.
+#[cfg(any(test, feature = "desktop"))]
 use openkart_simulation::app_runtime as core;
+#[cfg(any(test, feature = "desktop"))]
 use serde::Deserialize;
+#[cfg(any(test, feature = "desktop"))]
 type Result<T> = std::result::Result<T, &'static str>;
+#[cfg(any(test, feature = "desktop"))]
 fn f(v: f64) -> f64 {
     v as f32 as f64
 }
+#[cfg(any(test, feature = "desktop"))]
 type V = [f64; 3];
 pub(crate) use crate::number_math::hypot3 as number_hypot3;
 
+#[cfg(any(test, feature = "desktop"))]
 fn add(a: V, b: V) -> V {
     std::array::from_fn(|i| f(a[i] + b[i]))
 }
+#[cfg(any(test, feature = "desktop"))]
 fn sub(a: V, b: V) -> V {
     std::array::from_fn(|i| f(a[i] - b[i]))
 }
+#[cfg(any(test, feature = "desktop"))]
 fn scale(a: V, b: f64) -> V {
     a.map(|v| f(v * b))
 }
+#[cfg(any(test, feature = "desktop"))]
 fn dot(a: V, b: V) -> f64 {
     f(f(f(a[0] * b[0]) + f(a[1] * b[1])) + f(a[2] * b[2]))
 }
 // Preserve Number hypot normalization; Rust
 // sqrt/SIMD/FMA replacement needs transfer eligibility/corner oracle and CPU A/B,
 // including signed zero and near-boundary rejection. NOT_MEASURED.
+#[cfg(any(test, feature = "desktop"))]
 fn unit(a: V) -> Option<V> {
     let length = number_hypot3(a[0], a[1], a[2]);
     (length.is_finite() && length > 0.).then(|| a.map(|v| f(v / length)))
 }
+#[cfg(any(test, feature = "desktop"))]
 fn get<K: core::Kernel>(
     kernel: &mut K,
     domain: u32,
@@ -37,6 +48,7 @@ fn get<K: core::Kernel>(
 ) -> Result<Vec<f64>> {
     kernel.buffer(domain, kind, id, offset, count, None)
 }
+#[cfg(any(test, feature = "desktop"))]
 fn put<K: core::Kernel>(
     kernel: &mut K,
     domain: u32,
@@ -49,6 +61,7 @@ fn put<K: core::Kernel>(
         .buffer(domain, kind, id, offset, v.len(), Some(v))
         .map(|_| ())
 }
+#[cfg(any(test, feature = "desktop"))]
 fn query<K: core::Kernel>(kernel: &mut K, op: u32, actor: u32) -> Result<i32> {
     let value = kernel.track_query(op, actor);
     if value < 0 {
@@ -57,11 +70,13 @@ fn query<K: core::Kernel>(kernel: &mut K, op: u32, actor: u32) -> Result<i32> {
         Ok(value)
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 #[derive(Clone, Deserialize)]
 pub struct Envelope {
     min: V,
     max: V,
 }
+#[cfg(any(test, feature = "desktop"))]
 #[derive(Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Bindings {
@@ -72,12 +87,14 @@ pub struct Bindings {
     #[serde(default)]
     pub unsupported_envelope: bool,
 }
+#[cfg(any(test, feature = "desktop"))]
 #[derive(Clone)]
 struct Hit {
     position: V,
     normal: V,
     rail: bool,
 }
+#[cfg(any(test, feature = "desktop"))]
 impl Bindings {
     fn ray<K: core::Kernel>(&self, kernel: &mut K, origin: V, direction: V) -> Result<Option<Hit>> {
         let Some(hit) = kernel
