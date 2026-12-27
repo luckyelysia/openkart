@@ -327,24 +327,38 @@ fn banana_contact_reward_is_not_a_generic_shield_bonus() -> Result<(), String> {
             cars[0].parameters.capacity = 1;
             game.cars[0].slot = Some(Item::Rocket);
         }
-        game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+        let mut expected = game.rng;
+        let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
         let outcome = if shield || resist {
             Outcome::Blocked
         } else {
             Outcome::Hit
         };
-        assert!(game.casts.iter().all(|c| c.phase != "disappear"));
-        assert_eq!(game.events[0].outcome, outcome);
+        let events: Vec<_> = game.events.iter().map(|e| (e.target, e.outcome)).collect();
+        assert_eq!(events, [(0, outcome)]);
+        // Resistance always rolls the reward, even with a shield or a full inventory.
+        let (result, draws) = match (shield, resist) {
+            (true, true) => (None, 2),
+            (true, false) => (Some((0, "guard", 2004)), 1),
+            (false, true) => (Some((0, "eat", 3504)), 2),
+            (false, false) => (Some((0, "hit", 3004)), 4),
+        };
+        for _ in 0..draws {
+            roll(&mut expected, 100);
+        }
+        assert_eq!(game.rng, expected);
+        let casts: Vec<_> = game
+            .casts
+            .iter()
+            .map(|c| (c.target, c.phase, c.end))
+            .collect();
+        assert_eq!(casts, result.as_slice());
+        if outcome == Outcome::Hit {
+            assert!(matches!(actions.as_slice(), [Action::Impact(0)]));
+        } else {
+            assert!(actions.is_empty());
+        }
         assert_eq!(game.cars[0].shield_expiry(), 0);
-        assert_eq!(
-            game.casts.first().map(|c| c.phase),
-            match (shield, resist) {
-                (true, true) => None,
-                (true, false) => Some("guard"),
-                (false, true) => Some("eat"),
-                (false, false) => Some("hit"),
-            }
-        );
         game.tick(&rules, &cars, 1520, 95, 0, fixed_destination)?;
         assert_eq!(game.awards, awards);
         // Contact at 1504 ms grants the item, independently of the launch at 0.

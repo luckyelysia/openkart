@@ -273,38 +273,41 @@ impl ItemState {
             }
         }
         if now >= c.end {
-            if c.headband_pending {
-                c.headband_pending = false;
-                self.phase(c, "headband", d.life("headband"));
-                return;
-            }
-            let after = match c.phase {
-                "shield" if item == Item::SuperMagnet => Some("disappear"),
-                "escape" if item == Item::Talisman => None,
-                // Only an active post owns End. The victim expires independently.
-                "hit" if item.barrier() => None,
-                "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
-                "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => {
-                    Some("disappear")
-                }
-                _ => None,
-            };
-            if let Some(phase) = after {
-                // Lock expiry is measured from the actual end of the hit, including
-                // steering escapes. Do not add a tick of rounding at the transition.
-                if (item == Item::SuperMagnet || item.cloud() || item.barrier())
-                    && phase == "disappear"
-                {
-                    self.phase_at(c, phase, c.end, d.life(phase));
-                } else if item.locks_slots() && phase == "post" {
-                    self.phase_at(c, phase, c.end, c.lock_post_ms(d));
-                } else {
-                    self.phase(c, phase, d.life(phase));
-                }
-                c.impact_anchor = None;
-            }
+            self.expire_phase(c, d);
         }
     }
+
+    fn expire_phase(&mut self, c: &mut Cast, d: &Definition) {
+        let item = c.item;
+        if c.headband_pending {
+            c.headband_pending = false;
+            self.phase(c, "headband", d.life("headband"));
+            return;
+        }
+        let after = match c.phase {
+            "shield" if item == Item::SuperMagnet => Some("disappear"),
+            "escape" if item == Item::Talisman => None,
+            // Only an active post owns End. The victim expires independently.
+            "hit" if item.barrier() => None,
+            "hit" | "small" | "escape" | "bonus" if d.life("post") > 0 => Some("post"),
+            "hit" | "set" | "active" | "explode" if d.life("disappear") > 0 => Some("disappear"),
+            _ => None,
+        };
+        if let Some(phase) = after {
+            // Lock expiry is measured from the actual end of the hit, including
+            // steering escapes. Do not add a tick of rounding at the transition.
+            if (item == Item::SuperMagnet || item.cloud() || item.barrier()) && phase == "disappear"
+            {
+                self.phase_at(c, phase, c.end, d.life(phase));
+            } else if item.locks_slots() && phase == "post" {
+                self.phase_at(c, phase, c.end, c.lock_post_ms(d));
+            } else {
+                self.phase(c, phase, d.life(phase));
+            }
+            c.impact_anchor = None;
+        }
+    }
+
     pub(super) fn phase(&mut self, c: &mut Cast, phase: &'static str, life: u32) {
         // Both lightning outcomes inherit the pre-impact deadline, even
         // when the update also crossed the end of the warning.

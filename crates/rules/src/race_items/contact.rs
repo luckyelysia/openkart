@@ -1,5 +1,10 @@
 use super::*;
 
+struct ContactProtection {
+    shield: bool,
+    immune: bool,
+}
+
 impl ItemState {
     pub(super) fn contact(
         &mut self,
@@ -143,17 +148,9 @@ impl ItemState {
         self.phase(c, "guard", life.max(500));
     }
 
-    pub(super) fn blocked(&mut self, field: &[Racer], c: &mut Cast, bank: &ItemRules) -> bool {
+    fn contact_protection(&self, c: &Cast) -> ContactProtection {
         let item = c.item;
-        let target = &field[c.target];
-        if item.lockdown() && target.active && self.cars[c.target].special_shield_until > self.step
-        {
-            self.lockdown_special(field, c, &bank.defs[item.name()], c.phase == "set");
-            return true;
-        }
-        let inv = self.cars[c.target];
-        let kart = bank.karts[c.target];
-        let bonus = bank.bonuses.get(&kart);
+        let inv = &self.cars[c.target];
         let shield_until = if item.siren() {
             inv.shield_until
         } else {
@@ -174,6 +171,21 @@ impl ItemState {
             persistent
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
         };
+        ContactProtection { shield, immune }
+    }
+
+    pub(super) fn blocked(&mut self, field: &[Racer], c: &mut Cast, bank: &ItemRules) -> bool {
+        let item = c.item;
+        let target = &field[c.target];
+        if item.lockdown() && target.active && self.cars[c.target].special_shield_until > self.step
+        {
+            self.lockdown_special(field, c, &bank.defs[item.name()], c.phase == "set");
+            return true;
+        }
+        let inv = self.cars[c.target];
+        let kart = bank.karts[c.target];
+        let bonus = bank.bonuses.get(&kart);
+        let ContactProtection { shield, immune } = self.contact_protection(c);
         let protected = shield || immune;
         let gear = bank.gear[c.target];
         let defense = match item {

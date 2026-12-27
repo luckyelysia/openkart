@@ -447,6 +447,64 @@ fn active_shield_is_spent_even_on_a_kart_with_contact_resistance() -> Result<(),
 }
 
 #[test]
+fn simultaneous_bomb_contacts_keep_defense_draws_and_impact_indices() -> Result<(), String> {
+    use Outcome::{Blocked, Hit};
+    let mut rules = test_rules(Item::WaterBomb);
+    let bomb = rules.defs.get_mut("waterBomb").unwrap();
+    bomb.duration.insert("post", 500);
+    rules.karts = vec![1, 1, 0, 0];
+    rules.gear.push(Default::default());
+    rules.gear[0].pet_water_bomb = Some(100);
+    rules.gear[1].pet_water_bomb = Some(8);
+    let bonus = rules.bonuses.entry(1).or_default();
+    bonus.chance.insert("onlyWaterBomb".into(), 58);
+    let mut cars = (0..4).map(|i| racer(i, 20.)).collect::<Vec<_>>();
+    let mut game = ItemState::new(4, 0, 42);
+    game.cars[0].shield_until = 200;
+    game.cars[1].slot = Some(Item::WaterBomb);
+    cars[1].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    let actions = game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+    // The shield skips both draws. The caster's pet misses on 8 and the kart resists on 57.
+    assert_eq!(game.rng, 2_479_403_867);
+    let mut expected = vec![Inventory::default(); 4];
+    expected[2].hit_until = 188;
+    expected[3].hit_until = 188;
+    assert_eq!(game.cars, expected);
+    let events: Vec<_> = game.events.iter().map(|e| (e.target, e.outcome)).collect();
+    assert_eq!(events, [(0, Blocked), (1, Blocked), (2, Hit), (3, Hit)]);
+    assert!(matches!(
+        actions.as_slice(),
+        [Action::Impact(2), Action::Impact(3)]
+    ));
+    let phases = |game: &ItemState| {
+        game.casts
+            .iter()
+            .map(|c| (c.target, c.phase, c.end))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        phases(&game),
+        [
+            (0, "guard", 2004),
+            (1, "guard", 2004),
+            (2, "hit", 3004),
+            (3, "hit", 3004),
+            (1, "set", 31500)
+        ]
+    );
+    game.tick(&rules, &cars, 3008, 188, 0, fixed_destination)?;
+    assert_eq!(
+        phases(&game),
+        [(2, "post", 3508), (3, "post", 3508), (1, "set", 31500)]
+    );
+    assert!(game.events.is_empty());
+    assert_eq!(game.rng, 2_479_403_867);
+    Ok(())
+}
+
+#[test]
 fn water_mine_checks_escape_only_after_shield_and_resistance() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterMine);
     let d = rules.defs.get_mut("waterMine").unwrap();
