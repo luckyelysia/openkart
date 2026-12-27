@@ -59,6 +59,25 @@ struct MaterialImages {
     emissive: Option<usize>,
 }
 
+enum TextureBinding<T> {
+    Absent,
+    OutOfBounds,
+    Image(T),
+}
+
+// One bit per texture slot. Repeated draws and animated indices can report
+// at most six distinct bad slots over a material's lifetime.
+#[derive(Clone, Copy, Default)]
+struct InvalidSlots(u8);
+
+impl InvalidSlots {
+    fn record(&mut self, slots: Self) -> Option<u32> {
+        let previous = self.0;
+        self.0 |= slots.0;
+        (self.0 != previous).then(|| self.0.count_ones())
+    }
+}
+
 impl MaterialImages {
     fn resolve(
         material: &crate::world_scene::Material,
@@ -74,6 +93,40 @@ impl MaterialImages {
             reflection: maps.and_then(|m| usize::try_from(m.reflection).ok()),
             emissive: maps.and_then(|m| usize::try_from(m.emissive).ok()),
         }
+    }
+
+    fn bindings<T: Copy>(
+        self,
+        lookup: impl Fn(usize) -> Option<T>,
+        white: T,
+        normal_orm: T,
+        l1_or_detail: T,
+        ibl: T,
+    ) -> ([T; 6], InvalidSlots) {
+        let slots = [
+            Some(self.base),
+            Some(self.environment),
+            self.normal_orm,
+            self.l1_or_detail,
+            self.reflection,
+            self.emissive,
+        ];
+        let mut images = [white, white, normal_orm, l1_or_detail, ibl, white];
+        let mut invalid = InvalidSlots::default();
+        for (i, slot) in slots.into_iter().enumerate() {
+            let binding = match slot {
+                None | Some(usize::MAX) => TextureBinding::Absent,
+                Some(index) => {
+                    lookup(index).map_or(TextureBinding::OutOfBounds, TextureBinding::Image)
+                }
+            };
+            match binding {
+                TextureBinding::Absent => {}
+                TextureBinding::OutOfBounds => invalid.0 |= 1 << i,
+                TextureBinding::Image(image) => images[i] = image,
+            }
+        }
+        (images, invalid)
     }
 }
 
@@ -131,62 +184,67 @@ struct MaterialBindings {
     l1_or_detail: (wgpu::TextureView, wgpu::Sampler),
     ibl: (wgpu::TextureView, wgpu::Sampler),
     shadow_sampler: wgpu::Sampler,
-    indices: BTreeMap<MaterialImages, u32>,
+    indices: BTreeMap<MaterialImages, (u32, InvalidSlots)>,
+    invalid_by_material: Vec<InvalidSlots>,
     groups: Vec<bevy::render::render_resource::BindGroup>,
 }
 
 impl MaterialBindings {
     fn prepare(
         &mut self,
+        material: usize,
         key: MaterialImages,
         shadow_view: &wgpu::TextureView,
         globals: &wgpu::Buffer,
     ) -> u32 {
-        *self.indices.entry(key).or_insert_with(|| {
-            let image = |slot| self.images.get(slot).unwrap_or(&self.white);
-            let base = image(key.base);
-            let env = image(key.environment);
-            let optional = |slot: Option<usize>, fallback| {
-                slot.and_then(|slot| self.images.get(slot))
-                    .map_or(fallback, |img| (&img.view, &img.sampler))
-            };
-            let (normal, normal_sampler) =
-                optional(key.normal_orm, (&self.normal_orm.0, &self.normal_orm.1));
-            let (l1, l1_sampler) = optional(
-                key.l1_or_detail,
+        let (index, invalid) = *self.indices.entry(key).or_insert_with(|| {
+            let ([base, env, normal, l1, ibl, emissive], invalid) = key.bindings(
+                |slot| self.images.get(slot).map(|img| (&img.view, &img.sampler)),
+                (&self.white.view, &self.white.sampler),
+                (&self.normal_orm.0, &self.normal_orm.1),
                 (&self.l1_or_detail.0, &self.l1_or_detail.1),
+                (&self.ibl.0, &self.ibl.1),
             );
-            let (ibl, ibl_sampler) = optional(key.reflection, (&self.ibl.0, &self.ibl.1));
-            let (emissive, emissive_sampler) =
-                optional(key.emissive, (&self.white.view, &self.white.sampler));
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Drift material @group(0)"),
                 layout: &self.layout,
                 entries: &[
-                    tex_entry(0, &base.view),
-                    samp_entry(1, &base.sampler),
-                    tex_entry(2, &env.view),
-                    samp_entry(3, &env.sampler),
-                    tex_entry(4, normal),
-                    samp_entry(5, normal_sampler),
-                    tex_entry(6, l1),
-                    samp_entry(7, l1_sampler),
-                    tex_entry(8, ibl),
-                    samp_entry(9, ibl_sampler),
+                    tex_entry(0, base.0),
+                    samp_entry(1, base.1),
+                    tex_entry(2, env.0),
+                    samp_entry(3, env.1),
+                    tex_entry(4, normal.0),
+                    samp_entry(5, normal.1),
+                    tex_entry(6, l1.0),
+                    samp_entry(7, l1.1),
+                    tex_entry(8, ibl.0),
+                    samp_entry(9, ibl.1),
                     tex_entry(10, shadow_view),
                     samp_entry(11, &self.shadow_sampler),
                     wgpu::BindGroupEntry {
                         binding: 12,
                         resource: globals.as_entire_binding(),
                     },
-                    tex_entry(13, emissive),
-                    samp_entry(14, emissive_sampler),
+                    tex_entry(13, emissive.0),
+                    samp_entry(14, emissive.1),
                 ],
             });
             let index = self.groups.len() as u32;
             self.groups.push(group.into());
-            index
-        })
+            (index, invalid)
+        });
+        if invalid.0 == 0 {
+            return index;
+        }
+        // Different materials can share a cached group.
+        if let Some(count) = self.invalid_by_material[material].record(invalid) {
+            eprintln!(
+                "Drift material {material}: {count} distinct out-of-bounds texture slots, \
+                 {} images, current bindings {key:?}",
+                self.images.len()
+            );
+        }
+        index
     }
 }
 
@@ -546,6 +604,7 @@ impl DriftGpuExt {
             ibl: (ibl_view.clone(), ibl_samp.clone()),
             shadow_sampler,
             indices: BTreeMap::new(),
+            invalid_by_material: vec![InvalidSlots::default(); model.instance.materials.len()],
             groups: Vec::new(),
         };
 
@@ -884,7 +943,7 @@ impl DriftGpuExt {
             );
             self.draw_groups[draw] =
                 self.materials
-                    .prepare(key, &self.shadow_view, &self.globals_buffer);
+                    .prepare(index, key, &self.shadow_view, &self.globals_buffer);
         }
     }
 
@@ -1730,6 +1789,90 @@ pub(crate) fn build_texel_snapped_sun_ortho(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn untextured_material() -> MaterialImages {
+        let material = crate::world_scene::Material {
+            values: [0.; 32],
+            coating: None,
+        };
+        MaterialImages::resolve(&material, None, None, usize::MAX)
+    }
+
+    #[test]
+    fn absent_material_images_keep_defaults_without_anomalies() {
+        let key = untextured_material();
+        assert_eq!(key.environment, usize::MAX);
+        let (images, invalid) = key.bindings(
+            |_| panic!("absent textures should not be looked up"),
+            "white",
+            "normal",
+            "detail",
+            "sky",
+        );
+        assert_eq!(
+            images,
+            ["white", "white", "normal", "detail", "sky", "white"]
+        );
+        assert_eq!(invalid.0.count_ones(), 0);
+    }
+
+    #[test]
+    fn valid_material_images_override_each_default_in_binding_order() {
+        let key = MaterialImages {
+            base: 5,
+            environment: 4,
+            normal_orm: Some(3),
+            l1_or_detail: Some(2),
+            reflection: Some(1),
+            emissive: Some(0),
+        };
+        let loaded = [10, 11, 12, 13, 14, 15];
+        let (images, invalid) = key.bindings(|i| loaded.get(i).copied(), 0, 1, 2, 3);
+        assert_eq!(images, [15, 14, 13, 12, 11, 10]);
+        assert_eq!(invalid.0, 0);
+    }
+
+    #[test]
+    fn invalid_material_images_keep_defaults_and_count_once_per_material_slot() {
+        let mut key = MaterialImages {
+            base: 0,
+            environment: 1,
+            ..untextured_material()
+        };
+        let bind = |key: MaterialImages| {
+            key.bindings(
+                |index| ["loaded"].get(index).copied(),
+                "white",
+                "normal",
+                "detail",
+                "sky",
+            )
+        };
+        let (images, invalid) = bind(key);
+        assert_eq!(
+            images,
+            ["loaded", "white", "normal", "detail", "sky", "white"]
+        );
+        let mut first = InvalidSlots::default();
+        let mut second = InvalidSlots::default();
+        assert_eq!(first.record(invalid), Some(1));
+        assert_eq!(first.record(invalid), None);
+        assert_eq!(second.record(invalid), Some(1));
+
+        key.base = 2;
+        key.environment = 0;
+        key.normal_orm = Some(3);
+        key.l1_or_detail = Some(4);
+        key.reflection = Some(5);
+        key.emissive = Some(6);
+        let (images, invalid) = bind(key);
+        assert_eq!(
+            images,
+            ["white", "loaded", "normal", "detail", "sky", "white"]
+        );
+        assert_eq!(first.record(invalid), Some(6));
+        assert_eq!(first.record(invalid), None);
+    }
 
     #[test]
     fn inherited_draw_binding_follows_the_current_frame_texture() {
