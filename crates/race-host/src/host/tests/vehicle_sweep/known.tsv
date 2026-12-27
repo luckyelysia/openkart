@@ -1,4 +1,8 @@
 # Pack	Exact ItemTable IDs	Diagnostic key
+P1141	1	booster-resource:effect/boosterFlare/default/booster.1s
+P1243	1	booster-resource:effect/boosterFlare/default/booster.1s
+P1616	1	booster-resource:effect/boosterFlare/default/booster.1s
+P2626	1	booster-resource:effect/boosterFlare/default/booster.1s
 P3563	1263,1274,545,724	ability:transform
 P3563	545	animation-unbound:mod0
 P3563	545	animation-unbound:mod1

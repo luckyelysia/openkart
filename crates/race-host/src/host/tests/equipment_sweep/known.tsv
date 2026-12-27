@@ -1,6 +1,5 @@
 # pack	category	issue	affected item IDs
 # ID ranges include both endpoints. Review additions against the authored data and the report.
-P1141	balloon	load	26
 P1141	balloon	property:item.customView	51,62,69..70,73,97,166,169,192,203,221..222,233,261,273,293,301..302,314..317,333,349,360,380,387,396,400,410,438,465..467,494,501,527..529,645,698..699,706..707,735,737..741,744,752,755,762..765
 P1141	balloon	property:item.effect	1..69,71..217,219..287,289..313,315..318,320..408,410..724,726..780
 P1141	balloon	property:item.floatingForce	1..2,11..12,15,34,45..46,55,57,60,136,140,143,162
@@ -35,7 +34,6 @@ P1141	goggle	resource:goggle-scene	1..125
 P1141	goggle	resource:goggle-scene/texture-0	1..125
 P1141	goggle	resource:goggle-scene/texture-1	73..74,77,98,112
 P1141	handGearL	resource:accessory-scene/texture-2	112
-P1141	headBand	load	216
 P1141	headBand	resource:scene-0/texture-1	234
 P1141	headBand	resource:scene-1/texture-1	234
 P1141	kart	load	131,323,708..711,719,734,736,751,786,790,793
@@ -179,7 +177,7 @@ P1141	uniform	resource:costume.tex.ward	table:military_gray
 P1141	uniform	resource:costume.tex.wonwon	table:military_gray
 P1141	uniform	resource:costume.tex.yeopo	table:military_gray
 P1243	aura	resource:scene-1	40..46,30000
-P1243	balloon	load	26,30014..30015
+P1243	balloon	load	30014..30015
 P1243	balloon	property:item.customView	51,62,69..70,73,97,166,169,192,203,221..222,233,261,273,293,301..302,314..317,333,349,360,380,387,396,400,410,438,465..467,476,494,501,527..529,645,698..699,706..708,735,737..741,744,752,755,762..765,771,782,785,803,809..813,826,830,840..841,843,845,848..849,854..855,857..861,871..872,874,876,885..886,888,891,894,912,919,923,930,932..938,940..941,944..949,951,953..954,963..964,966,968,977..982,994..995,998,30008,30010..30011,30022,30038..30039
 P1243	balloon	property:item.effect	1..69,71..217,219..287,289..313,315..318,320..408,410..724,726..855,857..1007,30000..30046
 P1243	balloon	property:item.floatingForce	1..2,11..12,15,34,45..47,55,57,60,136,140,143,162
@@ -224,7 +222,6 @@ P1243	goggle	resource:goggle-scene/texture-1	73..74,77,98,112
 P1243	handGearL	resource:accessory-scene	244,255..286,30000..30011
 P1243	handGearL	resource:accessory-scene/texture-0	189
 P1243	handGearL	resource:accessory-scene/texture-2	112
-P1243	headBand	load	216
 P1243	headBand	resource:scene-0	275,349..371,373..467,30000..30016
 P1243	headBand	resource:scene-0/texture-1	234
 P1243	headBand	resource:scene-1/texture-1	234
@@ -372,7 +369,6 @@ P1243	uniform	resource:costume.tex.ward	table:military_gray
 P1243	uniform	resource:costume.tex.wonwon	table:military_gray
 P1243	uniform	resource:costume.tex.yeopo	table:military_gray
 P1616	aura	resource:scene-1	40
-P1616	balloon	load	26,30014..30015
 P1616	balloon	property:item.customView	51,62,69..70,73,97,166,169,192,203,221..222,233,261,273,293,301..302,314..317,333,349,360,380,387,396,400,410,438,465..467,476,494,501,527..529,645,698..699,706..708,735,737..741,744,752,755,762..765,771,782,785,803,809..813,826,830,840..841,843,845,848..849,854..855,857..861,871..872,874,876,885..886,888,891,894,912,919,923,930,932..938,940..941,944..949,951,953..954,963..964,966,968,977..982,994..995,998,30008,30010..30011,30022,30038..30039
 P1616	balloon	property:item.effect	1..69,71..217,219..287,289..313,315..318,320..408,410..724,726..855,857..1007,30000..30046
 P1616	balloon	property:item.floatingForce	1..2,11..12,15,34,45..47,55,57,60,136,140,143,162
@@ -420,7 +416,6 @@ P1616	goggle	resource:goggle-scene/texture-0	1..144,30000..30009
 P1616	goggle	resource:goggle-scene/texture-1	73..74,77,98,112,144
 P1616	handGearL	resource:accessory-scene/texture-0	189
 P1616	handGearL	resource:accessory-scene/texture-2	112
-P1616	headBand	load	216
 P1616	headBand	resource:scene-0	467
 P1616	headBand	resource:scene-0/texture-1	234
 P1616	headBand	resource:scene-1/texture-1	234
@@ -569,7 +564,6 @@ P1616	uniform	resource:costume.tex.wonwon	table:military_gray
 P1616	uniform	resource:costume.tex.yeopo	table:military_gray
 P2626	aura	property:item.customView	48
 P2626	aura	resource:scene-1	40
-P2626	balloon	load	26,1033,30014..30015
 P2626	balloon	property:item.customView	51,62,69..70,73,97,166,169,192,203,221..222,233,261,273,293,301..302,314..317,333,349,360,380,387,396,400,410,438,465..467,476,494,501,527..529,645,698..699,706..708,735,737..741,744,752,755,762..765,771,782,785,803,809..813,826,830,840..841,843,845,848..849,854..855,857..861,871..872,874,876,885..886,888,891,894,912,919,923,930,932..938,940..941,944..949,951,953..954,963..964,966,968,977..982,994..995,998,1045,1073,1075,1166,1201,1221..1226,1238,1259,1266,30008,30010..30011,30022,30038..30039
 P2626	balloon	property:item.effect	1..69,71..217,219..287,289..313,315..318,320..408,410..724,726..855,857..1267,30000..30046
 P2626	balloon	property:item.floatingForce	1..2,11..12,15,34,45..47,55,57,60,136,140,143,162
@@ -770,7 +764,7 @@ P2626	uniform	resource:costume.tex.wonwon	table:military_gray
 P2626	uniform	resource:costume.tex.yeopo	table:military_gray
 P3563	aura	property:item.customView	48
 P3563	aura	resource:scene-1	40
-P3563	balloon	load	26,1033,1354,1387,30014..30015
+P3563	balloon	load	1354
 P3563	balloon	property:item.customView	51,62,69..70,73,97,166,169,192,203,221..222,233,261,273,293,301..302,314..317,333,349,360,380,387,396,400,410,438,465..467,476,494,501,527..529,645,698..699,706..708,735,737..741,744,752,755,762..765,771,782,785,803,809..813,826,830..831,840..841,843,845,848..849,854..855,857..861,871..872,874,876,885..886,888,891,894,905..907,912,919,923,930,932..938,940..941,944..949,951,953..954,963..964,966,968,977..982,994..995,998,1007,1045,1073,1075,1166,1201,1221..1226,1238,1259,1266,1289,1296..1297,1322..1327,1358..1359,1378,1430,1457,1460,1464..1465,1472,1486,30008,30010..30011,30022,30038..30039
 P3563	balloon	property:item.effect	1..69,71..217,219..287,289..313,315..318,320..408,410..724,726..855,857..1419,1421..1493,30000..30046
 P3563	balloon	property:item.floatingForce	1..2,11..12,15,34,45..47,55,57,60,136,140,143,162
@@ -812,12 +806,10 @@ P3563	flyingPet	resource:pet/model.1s	20..24,55,59,68,70,76
 P3563	flyingPet	resource:pet/model2.1s	20..24,55,59,68,70,76
 P3563	flyingPet	resource:pet/unequipped/f00.1s	20..24,55,59,68,70,76
 P3563	flyingPet	resource:pet/equipped/f40.1s	20..24,55,59,68,70,76
-P3563	goggle	load	34,92
 P3563	goggle	property:item.trans	1..114,116..258,30000..30009
 P3563	handGearL	property:item.customView	425
 P3563	handGearL	resource:accessory-scene/texture-0	189
 P3563	handGearL	resource:accessory-scene/texture-2	112
-P3563	headBand	load	216
 P3563	headBand	resource:scene-0	631..632,636
 P3563	headBand	resource:scene-0/texture-1	234
 P3563	headBand	resource:scene-1/texture-1	234
@@ -971,7 +963,6 @@ P3563	uniform	resource:voice-4	110,126,131
 P3563	uniform	resource:voice-5	110,126,131
 P3563	uniform	resource:voice-6	110,126,131
 P3563	uniform	resource:voice-7	110,126,131
-P872	balloon	load	26
 P872	balloon	property:item.customView	51,62,69..70,73,97,166,169,192,203,221..222,233,261,273,293,301..302,314..317,333,349,360,380,387,396,400,410,438,465..467,494,501,527..529
 P872	balloon	property:item.effect	1..69,71..217,219..287,289..313,315..318,320..408,410..598
 P872	balloon	property:item.floatingForce	1..2,11..12,15,34,45..46,55,57,60,136,140,143,162
@@ -1008,7 +999,6 @@ P872	goggle	resource:goggle-scene/texture-0	1..109
 P872	goggle	resource:goggle-scene/texture-1	73..74,77,98
 P872	handGearL	resource:accessory-scene	224..225
 P872	handGearL	resource:accessory-scene/texture-2	112
-P872	headBand	load	216
 P872	headBand	resource:scene-0	244
 P872	headBand	resource:scene-0/texture-1	234
 P872	headBand	resource:scene-1/texture-1	234
