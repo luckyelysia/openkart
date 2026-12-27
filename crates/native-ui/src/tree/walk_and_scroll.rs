@@ -93,7 +93,7 @@ impl Tree {
             .filter_map(|layout| {
                 let node = &self.nodes[&layout.node];
                 node.is("nativeRelativeHoverLabel")
-                    .then(|| node.presentation.hover_state_source)
+                    .then_some(node.presentation.hover_state_source)
             })
             .collect();
         self.tooltip_regions = self

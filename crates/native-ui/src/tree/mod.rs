@@ -49,7 +49,7 @@ pub fn yes(v: &Value) -> bool {
     v.as_bool().unwrap_or(false)
 }
 
-pub fn text<'a>(v: &'a Value) -> &'a str {
+pub fn text(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
 

@@ -1505,7 +1505,7 @@ pub(super) fn text_safe(node: &Node) -> bool {
 
 impl Fields {
     pub fn read(tree: &Tree, input: &Value, rows: &[u32], strings: &[u16]) -> Result<Self> {
-        if rows.len() % 5 != 0
+        if !rows.len().is_multiple_of(5)
             || rows.len() > FIELD_SCHEMA.max_field_rows * 5
             || strings.len() > FIELD_SCHEMA.max_string_units
             || !yes(&input["sourceRows"])
@@ -1523,7 +1523,7 @@ impl Fields {
         let mut field_keys = BTreeSet::new();
         let mut edits = Vec::new();
         let mut patches = BTreeMap::<u32, NodeDelta>::new();
-        for row in rows.chunks_exact(5) {
+        for row in rows.as_chunks::<5>().0 {
             let (ordinal, node, field, offset, length) = (
                 row[0] as usize,
                 row[1],

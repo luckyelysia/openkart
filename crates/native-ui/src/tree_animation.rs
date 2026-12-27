@@ -387,7 +387,7 @@ pub fn control_sample(control: &Node, time: f64) -> Result<Option<(f64, f64)>> {
     Ok(Some((elapsed, alpha)))
 }
 
-pub fn panel_text<'a>(panel: &'a Node, elapsed: Option<f64>) -> Result<&'a str> {
+pub fn panel_text(panel: &Node, elapsed: Option<f64>) -> Result<&str> {
     let text = panel.s("text", "");
     let Some(time) = elapsed.filter(|_| panel.kind == "TonCharPanel" && panel.is("autoScroll"))
     else {
@@ -505,7 +505,7 @@ impl Animations {
                     && n.animation_inputs.tab_generation == state.generation
             })
         });
-        for e in events.chunks_exact(3) {
+        for e in events.as_chunks::<3>().0 {
             let id = e[0] as u32;
             if let Some(n) = nodes.get(&id) {
                 if let Some(defs) = &n.animation_inputs.icon {

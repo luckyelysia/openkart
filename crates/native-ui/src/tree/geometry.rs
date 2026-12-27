@@ -233,7 +233,7 @@ pub fn geometry(world: &World, handle: u32) -> Result<Vec<f64>> {
 /// Decodes a node's screen-space logical bounds `[x, y, w, h]` from the
 /// 17-word rows emitted by [`geometry`].
 pub fn decode_geometry_bounds(geometry: &[f64], target_node: u32) -> Option<[f64; 4]> {
-    for row in geometry.chunks_exact(17) {
+    for row in geometry.as_chunks::<17>().0 {
         if row[0] as u32 != target_node {
             continue;
         }
@@ -273,22 +273,21 @@ pub fn rectangle(
 ) -> Result<Vec<f64>> {
     require(parent, 4)?;
     let t = super::get(world, handle)?;
-    let scratch;
-    if !source.is_empty() {
+    let scratch = if source.is_empty() {
+        None
+    } else {
         let mut v = super::parse(source)?;
         let resources = super::patch_and_query::source_resources(&v, Some(t));
         let wire_rows = super::patch_and_query::take_sources(&mut v);
         let rows =
             super::patch_and_query::compile_sources(world, wire_rows, &t.defaults, &resources)?;
-        scratch = Some(super::Tree::read_with_resources(
+        Some(super::Tree::read_with_resources(
             &v,
             t.defaults.clone(),
             resources,
             rows,
-        )?);
-    } else {
-        scratch = None;
-    }
+        )?)
+    };
     let tree = scratch.as_ref().unwrap_or(t);
     Ok(tree
         .intrinsic(
