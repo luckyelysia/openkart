@@ -22,6 +22,38 @@ impl StartBoost {
         values[kart_word::START_FORWARD_ACCEL_SPEED] = self.forward_accel;
     }
 }
+/// A full setup is selected at construction. Late item activation (including
+/// scripted lessons) only replaces the launch pair on an existing vehicle.
+#[derive(Clone, Copy, Debug)]
+pub enum BoostPolicy {
+    Vehicle {
+        start: StartBoost,
+        acceleration: f64,
+        recovery_grade: u8,
+        hit: HitRecoveryProfile,
+    },
+    ItemStartOnly(StartBoost),
+}
+
+impl BoostPolicy {
+    pub fn write(self, values: &mut [f64; 512]) {
+        match self {
+            Self::Vehicle {
+                start,
+                acceleration,
+                recovery_grade,
+                hit,
+            } => {
+                start.write(values);
+                values[kart_word::BOOST_ACCEL_FACTOR] = acceleration;
+                values[EXTENDED_RECOVERY] = f64::from(recovery_grade);
+                values[HIT_RECOVERY_PROFILE] = f64::from(hit as u8);
+            }
+            Self::ItemStartOnly(start) => start.write(values),
+        }
+    }
+}
+
 /// Optional vehicle configuration word. Older packets leave it zero.
 pub const EXTENDED_RECOVERY: usize = 355;
 /// The receiving kart's resolved recovery rules. Zero keeps the prior late rules.

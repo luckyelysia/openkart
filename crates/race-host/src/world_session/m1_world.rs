@@ -1441,10 +1441,8 @@ fn item_grid_activation_preserves_vehicle_policy_through_reset_and_restore() -> 
                     check(&mut room, "countdown", room_hash)?;
                 }
             }
-            assert_eq!(
-                first_difference.map(|v| v.is_some()),
-                factors.map(|v| v.is_some())
-            );
+            // The trigger is consumed on step 210. Its force reaches the next step.
+            assert_eq!(first_difference, factors.map(|factor| factor.map(|_| 211)));
             for (world, hashes) in [(&mut late, late_hash), (&mut room, room_hash)] {
                 let saved = world.checkpoint()?;
                 let baseline = run(world, 275)?;

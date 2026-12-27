@@ -143,6 +143,8 @@ pub(super) fn pressed(input: &StepInput) -> bool {
 
 impl WorldSession {
     /// Empty placement lists use the course's own item cubes.
+    /// Enabling items on a time-attack grid retains each driver's acceleration
+    /// and hit recovery. Build an item grid for the full item driving policy.
     pub fn enable_items(&mut self, seed: u32, boxes: Vec<[f64; 3]>) -> Result<(), String> {
         self.ready()?;
         if self.header.rules.mode.is_grid_speed()
@@ -202,6 +204,8 @@ impl WorldSession {
         }
         let mut motion = bank.motion;
         motion.install(&mut self.grid)?;
+        // Item rooms already selected their vehicle policy before admission.
+        // Apply only the launch pair covered by the item digest here.
         self.grid.configure_item_starts(&starts)?;
         // The simulation and the retained field use the published seed.
         let rules = crate::match_rules::ItemRules {

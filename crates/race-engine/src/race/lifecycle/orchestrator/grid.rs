@@ -6,7 +6,7 @@ use bevy::ecs::system::SystemState;
 use openkart_rules::race_items::{
     geometry, Item, ItemCourse, Point, ProgressKeys, Racer, TrapSite,
 };
-use openkart_simulation::race_driver::{GridCourse, ItemReaction};
+use openkart_simulation::race_driver::{BoostPolicy, GridCourse, ItemReaction};
 use std::time::{Duration, Instant};
 
 struct ItemSampler<'a, 'w, 's> {
@@ -306,7 +306,7 @@ impl StaticGrid {
     pub fn car_contact_enabled(&self) -> bool {
         self.field().progress.contacts.is_some()
     }
-    /// Direct rooms opt into items after the shared time-attack grid is built.
+    /// Lessons can switch launch settings without changing the vehicle policy.
     pub fn configure_item_start(
         &mut self,
         start: openkart_simulation::race_driver::StartBoost,
@@ -334,7 +334,7 @@ impl StaticGrid {
         {
             kernel.with_vehicle(binding, |k| {
                 k.physics(|p| {
-                    start.write(p.values_mut());
+                    BoostPolicy::ItemStartOnly(start).write(p.values_mut());
                     Ok(())
                 })
             })?;
