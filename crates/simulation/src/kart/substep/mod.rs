@@ -5,12 +5,14 @@ use std::sync::Arc;
 #[cfg(feature = "app-world")]
 pub(crate) mod drift_frame;
 pub(crate) mod environment;
+mod finish;
 pub(crate) mod frame_word;
 #[cfg(feature = "app-world")]
 pub(crate) mod native;
 pub(crate) mod outer_frame;
 #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 pub(crate) mod practice;
+mod surface;
 #[derive(Clone, Copy, Default)]
 struct EventInputs {
     words: [f64; 32],
@@ -820,102 +822,7 @@ impl Step {
                     self.phase = 2;
                 }
                 2 => {
-                    let road =
-                        self.road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
-                    let grounded = k.values[GROUNDED] != 0.0
-                        || k.flag(Flag::MrContact)
-                        || k.flag(Flag::HwContact);
-                    k.values[kart_word::SLIP_MODE_DRAG] = if road.kind == 9.0 {
-                        2.0
-                    } else if road.kind == 10.0 {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    k.values[kart_word::ADDED_ACCELERATION] = if k.mode[mode_word::POLICY_ENABLED]
-                        != 0.
-                        && k.mode[mode_word::MODE_CONTACT_POLICY] != 0.
-                    {
-                        k.mode[mode_word::MODE_FORCE_CONTACT]
-                    } else {
-                        0.
-                    };
-                    k.values[kart_word::SURFACE_KIND] = 0.0;
-                    if grounded {
-                        if !self.full {
-                            k.ground_forces(self.dt);
-                        }
-                        let kind = match road.kind as u32 {
-                            5 => 1,
-                            6 => 2,
-                            2 => 3,
-                            7 => 4,
-                            8 => 5,
-                            _ => 0,
-                        };
-                        k.values[kart_word::NORMAL_Y] = road.strength;
-                        k.values[kart_word::NORMAL_Z] = road.forward_only;
-                        k.values[kart_word::CONTACT_AUX] = road.valid;
-                        let target = if kind == 1 || kind == 2 || kind == 5 {
-                            road.target
-                        } else {
-                            v(&self.io, step_word::WHEEL_AUXILIARY)
-                        };
-                        put(&mut k.values, kart_word::CONTACT_MOTION, target);
-                        k.road_consumers(self.dt, kind);
-                        if road.kind == 11.0 {
-                            k.booster_charge();
-                        }
-                    } else if !self.full {
-                        k.air();
-                        k.flags[Flag::ActiveDrift as usize] = 0;
-                        k.flags[Flag::OneSubstepDrift as usize] = 0;
-                        k.flags[Flag::TriggerPhase as usize] = 0;
-                        k.set(RuntimeField::SteeringEnvelope, 0.0);
-                    }
-                    k.tachometer_inc(self.full);
-                    let accepted = k.values[GROUNDED] != 0.0
-                        && k.n(RuntimeField::MotionMode) == 0.0
-                        && !k.flag(Flag::RaceMotionLocked)
-                        && !k.flag(Flag::FullPhysicsBypass)
-                        && !k.flag(Flag::PressProtected1C0)
-                        && k.n(RuntimeField::PressState) == 0.0
-                        && self.io[step_word::PRESS_MODE] == 0.0
-                        && !k.flag(Flag::MrContact)
-                        && !k.flag(Flag::HwContact)
-                        && self.io[step_word::RAIL_WHEEL_TRIANGLE] < 0.0
-                        && road.kind == 0.0
-                        && !road.blocks_ground_boost
-                        && !road.rail;
-                    if self.io[step_word::GROUND_BOOST_REQUEST] != 0.0 {
-                        self.io[step_word::GROUND_BOOST_REQUEST] = 0.0;
-                        self.io[step_word::GROUND_BOOST_RESULT_READY] = 1.0;
-                        self.io[step_word::GROUND_BOOST_ACCEPTED] =
-                            if accepted { 1.0 } else { 0.0 };
-                        if accepted {
-                            self.io[step_word::GROUND_BOOST_ACTIVE] = 1.0;
-                            self.io[step_word::GROUND_BOOST_STRENGTH] =
-                                self.io[step_word::REQUESTED_GROUND_BOOST_STRENGTH];
-                            self.io[step_word::GROUND_BOOST_MS] =
-                                self.io[step_word::REQUESTED_GROUND_BOOST_MS];
-                        }
-                    }
-                    if !accepted {
-                        self.io[step_word::GROUND_BOOST_ACTIVE] = 0.0;
-                    }
-                    if self.io[step_word::GROUND_BOOST_ACTIVE] != 0.0 {
-                        k.boost_surface(
-                            self.io[step_word::GROUND_BOOST_STRENGTH],
-                            v(&k.values, FORWARD),
-                        );
-                        self.io[step_word::GROUND_BOOST_MS] =
-                            max(0.0, self.io[step_word::GROUND_BOOST_MS] - self.dt * 1000.0);
-                        if self.io[step_word::GROUND_BOOST_MS] == 0.0 {
-                            self.io[step_word::GROUND_BOOST_ACTIVE] = 0.0;
-                        }
-                    }
-                    k.values[kart_word::SURFACE_DRAG] = road.drag;
-                    k.drag(self.full);
+                    self.apply_surface(k);
                     self.phase = 3;
                 }
                 3 => {
@@ -1115,52 +1022,7 @@ impl Step {
                     }
                 }
                 10 => {
-                    let mask = k.recovery_queries();
-                    let mut hits = 0;
-                    for i in 0..4 {
-                        if mask & (1 << i) != 0
-                            && self
-                                .ray_in(
-                                    environment,
-                                    v(&k.special_queries, i * 6),
-                                    v(&k.special_queries, i * 6 + 3),
-                                    false,
-                                )?
-                                .is_some()
-                        {
-                            hits += 1;
-                        }
-                    }
-                    if mask != 0 {
-                        k.recovery_finish(hits);
-                    }
-                    k.slip_alignment(
-                        self.road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32))
-                            .kind
-                            == 9.0,
-                    );
-                    k.orientation(
-                        self.dt,
-                        (if k.flag(Flag::FreeOrientationLatch)
-                            || k.n(RuntimeField::MotionMode) == 4.0
-                            || k.n(RuntimeField::MotionMode) == 6.0
-                        {
-                            1
-                        } else {
-                            0
-                        }) | (if self.io[step_word::PRESS_MODE] == 1.0 {
-                            2
-                        } else {
-                            0
-                        }),
-                    );
-                    if k.flag(Flag::CollisionMotionHit)
-                        || self.io[step_word::OBSTACLE_RESPONSE_HIT] != 0.0
-                    {
-                        k.begin_wall();
-                        k.begin_instant_wall(uint(k.n(RuntimeField::CurrentUpdateMs)));
-                    }
-                    k.end_substep(self.dt, false);
+                    self.finish_standard_in(environment, k)?;
                     self.busy = false;
                     return Ok(0);
                 }
@@ -1481,22 +1343,19 @@ mod presentation_ray_tests {
 #[cfg(test)]
 mod contact_policy_tests {
     use super::*;
+    #[derive(Clone, Default)]
     struct Road {
+        misses: std::ops::Range<usize>,
+        wall: bool,
         rays: usize,
         hazard_at: Option<usize>,
     }
     impl environment::StepEnvironment for Road {
         fn static_ray(&mut self, _: V, _: V, _: bool) -> Result<Option<(usize, f64, V)>, i32> {
             self.rays += 1;
-            Ok(Some((
-                if self.hazard_at == Some(self.rays) {
-                    1
-                } else {
-                    0
-                },
-                0.5,
-                [0., 1., 0.],
-            )))
+            let id = usize::from(self.hazard_at == Some(self.rays));
+            let hit = (id, 0.5, [0., 1., 0.]);
+            Ok((!self.misses.contains(&self.rays)).then_some(hit))
         }
         fn dynamic_ray(
             &mut self,
@@ -1512,8 +1371,11 @@ mod contact_policy_tests {
             assert_eq!((handle, triangle), (6, 3));
             Some(2)
         }
-        fn static_normals(&mut self, _: &[f64], _: &mut [V]) -> Result<usize, i32> {
-            unreachable!()
+        fn static_normals(&mut self, _: &[f64], out: &mut [V]) -> Result<usize, i32> {
+            if self.wall {
+                out[0] = [0., 0., -1.];
+            }
+            Ok(usize::from(self.wall))
         }
         fn dynamic_normals(&mut self, _: u32, _: &[f64], _: &mut [V]) -> Result<usize, i32> {
             unreachable!()
@@ -1522,13 +1384,16 @@ mod contact_policy_tests {
             unreachable!()
         }
         fn route_query(&mut self, _: u32, _: u32, _: &[f64]) -> Result<[f64; 23], i32> {
-            unreachable!()
+            let mut reply = [0.; 23];
+            // Found a frame one unit ahead, facing +Z with +Y up.
+            reply[1..10].copy_from_slice(&[1., 0., 0., 1., 0., 0., 1., 0., 1.]);
+            Ok(reply)
         }
         fn route_rail(&mut self, _: usize) -> bool {
-            unreachable!()
+            true
         }
         fn event(&mut self, _: u32, _: &[f64], _: f64, _: f64, _: f64) -> i32 {
-            unreachable!()
+            1
         }
     }
     #[test]
@@ -1555,10 +1420,7 @@ mod contact_policy_tests {
             kart.values[kart_word::HALF_LENGTH] = 1.4;
             kart.values[kart_word::CLASSIC_PHYSICS] = classic_physics;
             kart.values[kart_word::HW_CONTACT_DISABLED] = disabled;
-            let mut road = Road {
-                rays: 0,
-                hazard_at: None,
-            };
+            let mut road = Road::default();
             step.special_contacts_in(&mut road, &mut kart).unwrap();
             assert_eq!(kart.flags[if kind == 4. { 19 } else { 18 }] != 0, expected);
             assert_eq!(road.rays, if expected { 26 } else { 1 });
@@ -1583,11 +1445,85 @@ mod contact_policy_tests {
         kart.values[kart_word::CHARGER_SYSTEM_BOOSTER_USE_COUNT] = 1.;
         kart.values[kart_word::CHARGER_SYSTEM_USE_TIME] = 2000.;
         kart.set(RuntimeField::ChargerDurationScale, 1.);
-        let road = Road {
-            rays: 0,
-            hazard_at: None,
-        };
-        (step, kart, road)
+        (step, kart, Road::default())
+    }
+
+    #[test]
+    fn substep_and_frame_match_at_each_yield_and_completion() {
+        // FNV-1a over the pre-extraction state words at each return.
+        let rail_event: &[(i32, u64)] = &[
+            (10, 0x631525f54f6f0e32),
+            (20, 0xcf1e0042ff206c96),
+            (0, 0x8eab9252fb22edd0),
+        ];
+        for (case, checkpoints) in [
+            ("grounded", &[(0, 0xf16bf5c848802cf9)][..]),
+            ("airborne", &[(0, 0x28f258dae10f6dc9)]),
+            ("locked", &[(0, 0xfee09c553fcd1e9a)]),
+            ("collision", &[(0, 0xe5388156bd99d9ad)]),
+            ("rail_event", rail_event),
+        ] {
+            let (mut step, mut kart, mut road) = seamless_booster_fixture();
+            kart.values[kart_word::RIGHT] = 1.;
+            kart.values[kart_word::FORWARD_Z] = 1.;
+            kart.values[kart_word::UP_Y] = 1.;
+            kart.values[kart_word::MASS] = 100.;
+            kart.values[kart_word::STEER_CONSTRAINT] = 1.;
+            kart.values[VELOCITY + 2] = 16.;
+            kart.values[GRAVITY + 1] = -9.8;
+            kart.set(RuntimeField::GravityDivisor, 1.);
+            kart.set(RuntimeField::LiveDragFactor, 0.5);
+            kart.set(RuntimeField::DragScale, 1.);
+            kart.set(RuntimeField::CatchupDragScale, 1.);
+            Arc::make_mut(&mut step.roads)[12 + 9] = 1.25;
+            step.io[step_word::GROUND_BOOST_REQUEST..=step_word::REQUESTED_GROUND_BOOST_MS]
+                .copy_from_slice(&[1., 250., 12.]);
+            match case {
+                "airborne" => {
+                    road.misses = 1..6;
+                    kart.flags[Flag::ActiveDrift as usize] = 1;
+                }
+                "locked" => kart.flags[Flag::RaceMotionLocked as usize] = 1,
+                "collision" => {
+                    road.wall = true;
+                    road.misses = 2..3; // One wheel needs a recovery ray.
+                    step.primary.push([0.; 3]);
+                }
+                "rail_event" => {
+                    Arc::make_mut(&mut step.roads)[12 + 3] = 1.;
+                    kart.set(RuntimeField::MotionMode, 1.);
+                    step.io[step_word::RAIL_CONFIGURED] = 1.;
+                    step.io[step_word::RAIL_CAPTURE_DISTANCE] = 2.;
+                    step.io[step_word::EVENT_COUNT] = 1.;
+                }
+                _ => {}
+            }
+            let (mut frame, mut driver, mut track) = (step.clone(), kart.clone(), road.clone());
+            for (i, &(code, expected)) in checkpoints.iter().enumerate() {
+                let resume = u32::from(i != 0);
+                assert_eq!(step.step_in(&mut road, &mut kart, f(0.001), resume), code);
+                assert_eq!(frame.frame_in(&mut track, &mut driver, 1., resume), code);
+                let hash = test_state_bits(&step, &kart)
+                    .into_iter()
+                    .flat_map(u64::to_le_bytes)
+                    .fold(0xcbf29ce484222325_u64, |h, b| {
+                        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+                    });
+                assert_eq!(hash, expected, "{case} at {code}");
+                // A frame additionally records the slice clock and the completed position.
+                let mut framed = step.clone();
+                framed.frame_active = code != 0;
+                framed.remaining_ms = if code == 0 { 0. } else { 1. };
+                if code == 0 {
+                    framed.io[step_word::SAVED_POSITION_COUNT] = 1.;
+                    framed.frame_positions[3..6].copy_from_slice(&kart.values[..VELOCITY]);
+                }
+                let expected_frame = test_state_bits(&framed, &kart);
+                assert_eq!(test_state_bits(&frame, &driver), expected_frame);
+            }
+            assert_eq!(step.step_in(&mut road, &mut kart, 0., 1), -31);
+            assert_eq!(frame.frame_in(&mut track, &mut driver, 0., 1), -41);
+        }
     }
 
     #[test]
@@ -1657,10 +1593,7 @@ mod contact_policy_tests {
         let mut audio = AudioContext::new(&mut world);
         let mut kart = fresh_kart();
         kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
-        let mut road = Road {
-            rays: 0,
-            hazard_at: None,
-        };
+        let mut road = Road::default();
         for (snapshot, physics_id, sound_id) in [(6., -1., 3.), (-1., 0., 0.)] {
             {
                 let mut columns = world
@@ -1704,8 +1637,8 @@ mod contact_policy_tests {
         kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
         kart.values[kart_word::CLASSIC_PHYSICS] = 1.; // Classic physics: one MR probe, then all four wheels.
         let mut road = Road {
-            rays: 0,
             hazard_at: Some(3),
+            ..Road::default()
         };
         step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
         assert_eq!(
