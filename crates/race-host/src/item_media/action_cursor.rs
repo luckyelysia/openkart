@@ -192,6 +192,7 @@ impl ItemMedia {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openkart_rules::race_items::{DriverAction, DriverRequest, Item, ItemState};
 
     fn cursor() -> ActionCursor {
         ActionCursor {
@@ -358,7 +359,6 @@ mod tests {
 
     #[test]
     fn impossible_saved_serial_cannot_suppress_another_throw() -> io::Result<()> {
-        use openkart_rules::race_items::{DriverAction, DriverRequest, Item, ItemState};
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("actions");
         let mut saved = cursor();
@@ -383,6 +383,155 @@ mod tests {
         assert!(bank.take_released(0).next().is_none());
         assert_eq!(bank.take_released(1).collect::<Vec<_>>(), [15]);
         assert_eq!(ActionCursor::load(&path)?.unwrap().serials[1], 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cold_cursor_recovery_is_per_seat_and_only_consumes_live_actions() -> io::Result<()> {
+        for count in [2, 8] {
+            for spectator in [false, true] {
+                let last = count - 1;
+                let display = || ItemMedia {
+                    explicit_fly_actions: true,
+                    spectator,
+                    focus: last,
+                    ..Default::default()
+                };
+                let mut view = ItemState::new(count, 0, 42).presentation();
+                view.now = 256;
+                let throw = |serial, slot, time| DriverAction {
+                    serial,
+                    slot,
+                    time,
+                    item: Item::WaterFly,
+                    request: DriverRequest::Throw,
+                };
+                view.driver_actions = vec![throw(1, last, 6), throw(2, 0, 256)];
+                assert!(view.validate(count, 17, 0));
+                let mut stale = view.clone();
+                stale.driver_actions[0].time -= 1;
+                assert!(!stale.validate(count, 17, 0));
+                // Even outside the network validator a 251 ms action must stay silent.
+                let mut bank = display();
+                bank.accept_view(stale, view.now);
+                assert!(bank.take_released(last).next().is_none());
+                assert_eq!(bank.take_released(0).collect::<Vec<_>>(), [15]);
+
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().join("actions");
+                let accept = |bank: &mut ItemMedia, v: &ItemView, first| {
+                    bank.accept_room_view(v.clone(), RaceId(42), first, Some(&path));
+                };
+                // A missing file cannot prove earlier consumption. Once saved,
+                // repeated samples and a cold restart must agree on both seats.
+                let mut bank = display();
+                accept(&mut bank, &view, true);
+                accept(&mut bank, &view, false);
+                assert_eq!(bank.take_released(last).collect::<Vec<_>>(), [15]);
+                assert_eq!(bank.take_released(0).collect::<Vec<_>>(), [15]);
+                let mut saved = ActionCursor::load(&path)?.unwrap();
+                assert_eq!((saved.serials[last], saved.serials[0]), (1, 2));
+                let mut restart = display();
+                accept(&mut restart, &view, true);
+                assert!(restart.released.iter().all(Vec::is_empty));
+                fs::remove_file(&path)?;
+                accept(&mut restart, &view, false);
+                assert!(restart.released.iter().all(Vec::is_empty));
+                let mut missing = display();
+                accept(&mut missing, &view, true);
+                accept(&mut missing, &view, false);
+                assert_eq!(missing.take_released(last).collect::<Vec<_>>(), [15]);
+                assert_eq!(missing.take_released(0).collect::<Vec<_>>(), [15]);
+                assert_eq!(ActionCursor::load(&path)?.unwrap().serials, saved.serials);
+
+                // Only the invalid slot loses progress. The other slot keeps
+                // its old watermark and can still deliver the next throw.
+                saved.serials[0] = view.driver_action_limit() + 1;
+                saved.save(&path)?;
+                let mut recovered = display();
+                accept(&mut recovered, &view, true);
+                assert_eq!(recovered.take_released(0).collect::<Vec<_>>(), [15]);
+                assert!(recovered.take_released(last).next().is_none());
+                assert_eq!(ActionCursor::load(&path)?.unwrap().serials[0], 2);
+                view.driver_actions.push(throw(3, last, 256));
+                assert!(view.validate(count, 17, 0));
+                accept(&mut recovered, &view, false);
+                accept(&mut recovered, &view, false);
+                assert_eq!(recovered.take_released(last).collect::<Vec<_>>(), [15]);
+                assert!(recovered.released.iter().all(Vec::is_empty));
+                assert_eq!(ActionCursor::load(&path)?.unwrap().serials[last], 3);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rank_refresh_after_retirement_keeps_actions_in_starting_order() -> io::Result<()> {
+        use crate::{desktop::room::Spectator, RolloutFrame};
+        use winit::keyboard::KeyCode;
+        for count in [2, 8] {
+            let last = count - 1;
+            let mut frames = vec![
+                RolloutFrame {
+                    phase: 2,
+                    time_ms: 1000.,
+                    ..Default::default()
+                };
+                count
+            ];
+            frames[last].continuous_distance = 20.;
+            frames[0].continuous_distance = 10.;
+            let mut camera = Spectator::default();
+            let mut retired = [false; 8];
+            camera.sample(&frames, None, retired);
+            assert!(camera.key(KeyCode::Digit1));
+            assert_eq!(camera.seat(), Some(last));
+            let generation = camera.view(false).reset_generation;
+            retired[last] = true;
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("actions");
+            let mut media = ItemMedia {
+                spectator: true,
+                explicit_fly_actions: true,
+                ..Default::default()
+            };
+            let mut view = ItemState::new(count, 0, 42).presentation();
+            view.now = 1488;
+            view.driver_actions.push(DriverAction {
+                serial: 1,
+                time: 1488,
+                slot: last,
+                item: Item::WaterFly,
+                request: DriverRequest::Throw,
+            });
+            for (elapsed, focus) in [(499, last), (500, last), (501, 0)] {
+                for frame in &mut frames {
+                    frame.time_ms = f64::from(1000 + elapsed);
+                }
+                camera.sample(&frames, None, retired);
+                assert_eq!(camera.seat(), Some(focus));
+                assert_eq!(camera.view(false).seat, focus);
+                assert_eq!(camera.view(false).reset_generation, generation);
+                media.focus = focus;
+                if elapsed == 501 {
+                    view.now += 16;
+                    view.driver_actions.push(DriverAction {
+                        serial: 2,
+                        time: view.now,
+                        slot: 0,
+                        item: Item::TimeBomb,
+                        request: DriverRequest::Throw,
+                    });
+                }
+                assert!(view.validate(count, view.now / 16 + 1, 0));
+                media.accept_room_view(view.clone(), RaceId(42), elapsed == 499, Some(&path));
+                assert_eq!(
+                    media.take_released(last).count(),
+                    usize::from(elapsed == 499)
+                );
+                assert_eq!(media.take_released(0).count(), usize::from(elapsed == 501));
+            }
+        }
         Ok(())
     }
 }

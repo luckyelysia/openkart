@@ -1,5 +1,7 @@
 use super::*;
 
+mod reconnect;
+
 #[test]
 fn result_awards_follow_rank_but_guilds_stay_with_the_original_seat() -> Outcome<()> {
     let rules: Rules = serde_json::from_str(

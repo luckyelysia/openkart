@@ -2580,6 +2580,88 @@ mod tests {
         assert!(!seat.active(cap, cap.into(), false));
     }
 
+    // Keep the authority at one step while the real client and server exchange
+    // the hello. A transport timeout must never count as a DNF response.
+    pub(super) async fn reconnect_at_step(
+        a: &mut Authority,
+        seats: &[Seat],
+        seat: u8,
+    ) -> Outcome<Option<NetworkSnapshot>> {
+        let race = a.manifest().roster.race();
+        let driver = seat.checked_sub(1).map(usize::from);
+        let retired = match driver {
+            Some(i) => a.is_dnf(seats[i].id)?,
+            None => false,
+        };
+        let (ep, cert) = transport::server("127.0.0.1:0".parse()?)?;
+        let addr = ep.local_addr()?;
+        let pin = transport::fingerprint(&cert);
+        let mut incoming = transport::listen(ep, race);
+        let mut ticket = Ticket::new(seat)?;
+        let token = ticket.rotate(seat, &ticket.initial(), false)?;
+        ticket.saved();
+        for old in [true, false] {
+            let mut peer = a.manifest().clone();
+            if old {
+                let Some(items) = &mut peer.rules.items else {
+                    continue;
+                };
+                assert_eq!(items.revision, 49);
+                items.revision = 48;
+            }
+            let hello = Hello {
+                seat,
+                token,
+                loaded: Agreement::from(&peer),
+                render_grid: true,
+                predict_grid: false,
+            };
+            let server = async {
+                let (h, pending) = incoming.recv().await.unwrap();
+                match ticket.admit(&h, retired, true, a.manifest()) {
+                    Ok(next) => Some(pending.start(race, Some(next))),
+                    Err(reason) => {
+                        pending.reject(&reason.to_string());
+                        None
+                    }
+                }
+            };
+            let (host, client) = tokio::time::timeout(Duration::from_secs(5), async {
+                tokio::join!(server, transport::connect(addr, &cert, &pin, race, hello))
+            })
+            .await?;
+            if retired || old {
+                let expected = if retired {
+                    "Room rejected: Driver marked DNF, reconnect window closed"
+                } else {
+                    "Room rejected: Incompatible rules.items.revision"
+                };
+                assert_eq!(client.err().unwrap().to_string(), expected);
+                assert!(host.is_none());
+                assert_eq!(ticket.initial(), token);
+                continue;
+            }
+            let (_endpoint, mut client, next) = client?;
+            assert_ne!(token, next);
+            let host = host.unwrap();
+            baseline(&host, a, seats, driver, 0, true)?;
+            let message = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    if let Some(message) = client.poll() {
+                        return message;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await?;
+            let Reliable::Baseline(snap) = message else {
+                panic!("missing reconnect baseline")
+            };
+            return Ok(Some(*snap));
+        }
+        Ok(None)
+    }
+
     #[test]
     #[ignore = "P3563 and QUIC loopback"]
     fn m5_spectator_cannot_drive() -> Outcome<()> {
