@@ -17,6 +17,25 @@ pub(super) struct MeshUpdates<'a> {
     indices: BTreeMap<u32, Cow<'a, [u8]>>,
 }
 
+fn restore_rows(rows: &[[u32; STRIDE]]) -> impl Iterator<Item = &[u32; STRIDE]> {
+    // A maximum write replaces every earlier prefix for that mesh and stream.
+    // Start at the last such write so only budgeted unions can become owned.
+    let writes = rows.iter().enumerate().filter_map(|(i, r)| {
+        let stream = match r[0] {
+            3 | 8 => 3,
+            4 | 9 => 4,
+            _ => return None,
+        };
+        Some((i, (r[1], stream), r))
+    });
+    let mut last_max = BTreeMap::<_, (u32, usize)>::new();
+    for (i, key, r) in writes.clone() {
+        let best = last_max.entry(key).or_default();
+        *best = (*best).max((r[3], i));
+    }
+    writes.filter_map(move |(i, key, r)| (i >= last_max[&key].1).then_some(r))
+}
+
 // Borrow the latest snapshot whenever it covers the whole updated prefix.
 // Only a shorter write needs a separate union, retaining the earlier tail.
 fn stage_prefix<'a, T: Copy>(prefix: &mut Cow<'a, [T]>, data: &'a [T]) {
@@ -94,19 +113,28 @@ impl Port {
         let mut float_data = floats.to_vec();
         let mut index_data = Vec::new();
         let mut mesh_updates = MeshUpdates::default();
-        for r in rows.iter_mut() {
+        for r in restore_rows(rows) {
+            let start = r[2] as usize;
             if r[0] == 3 || r[0] == 8 {
-                let start = r[2] as usize;
                 stage_prefix(
                     mesh_updates.vertices.entry(r[1]).or_default(),
                     &floats[start..start + r[3] as usize],
                 );
+            } else {
+                stage_prefix(
+                    mesh_updates.indices.entry(r[1]).or_default(),
+                    &bytes[start..start + r[3] as usize * 4],
+                );
+            }
+        }
+        // Draws still see every snapshot, including superseded prefixes.
+        for r in rows.iter_mut() {
+            if r[0] == 8 {
                 r[0] = 3;
             }
             if r[0] == 4 || r[0] == 9 {
                 let original = r[2] as usize;
                 let payload = &bytes[original..original + r[3] as usize * 4];
-                stage_prefix(mesh_updates.indices.entry(r[1]).or_default(), payload);
                 r[2] = index_data.len() as u32;
                 index_data.extend_from_slice(payload);
                 r[0] = 4;
@@ -483,6 +511,33 @@ impl Port {
 mod tests {
     use super::*;
 
+    #[test]
+    fn at01_shared_full_snapshots_avoid_transient_mesh_clones() {
+        // Scale down the shared input so a regression cannot exhaust memory.
+        let floats = [1.0_f32; 4096];
+        let full = floats.len() as u32;
+        let mut rows = Vec::new();
+        for (kind, count) in [(3, full), (8, 4), (3, full)] {
+            for id in 1..=32 {
+                let mut row = [0; STRIDE];
+                row[..4].copy_from_slice(&[kind, id, 0, count]);
+                rows.push(row);
+            }
+        }
+        let mut prefixes = BTreeMap::new();
+        let mut peak = 0;
+        for r in restore_rows(&rows) {
+            stage_prefix(prefixes.entry(r[1]).or_default(), &floats[..r[3] as usize]);
+            let owned = prefixes
+                .values()
+                .filter(|v| matches!(v, Cow::Owned(_)))
+                .count();
+            peak = peak.max(owned);
+        }
+        assert_eq!(prefixes.len(), 32);
+        assert_eq!(peak, 0);
+    }
+
     // Red then blue on the base, blue then red in the cropped tail.
     fn as09_mips(kind: u32) -> (Vec<u32>, Vec<u8>, Vec<u8>) {
         let block = if kind == 1 { 8 } else { 16 };
@@ -728,7 +783,25 @@ mod tests {
             draw[21..25].copy_from_slice(&[0, 0, 4, 4]);
             let mut short = draw;
             short[5] = 1;
-            let commands = [
+            let prepare = |port: &mut Port, commands: &[u32]| {
+                port.prepare(
+                    &device,
+                    &queue,
+                    commands,
+                    &floats,
+                    &bytes,
+                    target,
+                    &[],
+                    flags,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    false,
+                )
+                .unwrap();
+            };
+            let mut commands = [
                 update(3, 6, 9),
                 update(4, 0, 3),
                 draw,
@@ -737,22 +810,7 @@ mod tests {
                 short,
             ]
             .concat();
-            port.prepare(
-                &device,
-                &queue,
-                &commands,
-                &floats,
-                &bytes,
-                target,
-                &[],
-                flags,
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-                &BTreeMap::new(),
-                &BTreeMap::new(),
-                false,
-            )
-            .unwrap();
+            prepare(&mut port, &commands);
             let frame = port.frame.as_ref().unwrap();
             let first = frame.prepared[2].as_ref().unwrap();
             let second = frame.prepared[5].as_ref().unwrap();
@@ -768,6 +826,19 @@ mod tests {
                 [-1., -2., -3., 4., 5., 6., 7., 8., 9.]
             );
             assert_eq!(port.meshes[&mesh].indices, [0, 1, 2]);
+
+            // Superseding the short updates only changes the restore source.
+            commands.extend(update(3, 6, 9));
+            commands.extend(update(4, 0, 3));
+            prepare(&mut port, &commands);
+            let frame = port.frame.as_ref().unwrap();
+            let short = frame.prepared[5].as_ref().unwrap();
+            assert_eq!(short.vertex, Some([base + 36, 12]));
+            assert_eq!(short.index, Some([12, 4]));
+            assert_eq!(frame.vertices[&mesh], [base, 36]);
+            assert_eq!(frame.indices[&mesh], [16, 12]);
+            assert_eq!(port.meshes[&mesh].values, floats[6..15]);
+            assert_eq!(port.meshes[&mesh].indices, [2, 1, 2]);
         }
     }
 
