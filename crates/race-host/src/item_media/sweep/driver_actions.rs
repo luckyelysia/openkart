@@ -261,7 +261,7 @@ fn a_booster_icon_disappearing_cannot_request_a_throw() {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", unix))]
 #[test]
 fn cold_subscription_skips_only_consumed_driver_actions() -> Result<(), String> {
     use crate::{

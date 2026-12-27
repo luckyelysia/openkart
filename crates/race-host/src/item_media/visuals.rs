@@ -235,7 +235,7 @@ impl ItemMedia {
             }
         }
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn take_released(&mut self, slot: usize) -> impl Iterator<Item = u32> + '_ {
         self.released[slot].drain(..)
     }
