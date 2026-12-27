@@ -23,8 +23,10 @@ Paired missiles share one driver motion and keep a sound per projectile.
 
 For a cold reconnect, the desktop client stores the race ID and the last
 consumed action serial for each original grid slot beside the invitation.
-The local `.openkart-<server fingerprint>-<seat>.actions` file survives
-ticket rotation. Seat zero is the spectator. The client checks the race ID
+The client appends `.openkart-<server fingerprint>-<seat>.actions` to the
+full invitation filename. Seat zero is the spectator. This file survives
+ticket rotation. The client checks the race ID
 after validating the first baseline. An overlapping baseline can still
 deliver unseen actions. The file contains no ticket or gameplay state.
-Keep it with the invitation when moving a live session to another directory.
+Only regular cursor files up to 512 bytes are accepted. Keep the file with
+the invitation when moving a live session to another directory.

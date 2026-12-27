@@ -9,6 +9,8 @@ publish = false
 
 [features]
 desktop = [
+    "dep:libc",
+    "dep:windows-sys",
     "dep:arboard",
     "dep:ab_glyph",
     "dep:pollster",
@@ -52,6 +54,12 @@ serde.workspace = true
 serde_json.workspace = true
 fs2 = "0.4.3"
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = { optional = true, version = "0.2" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { optional = true, version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 openkart-rules = { path = "../rules", features = ["test-fixtures"] }

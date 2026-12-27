@@ -171,6 +171,12 @@ impl ItemView {
                 .collect()
         })
     }
+    /// Each grid seat can issue at most one request per committed step.
+    /// The first step has simulation time zero.
+    pub fn driver_action_limit(&self) -> u64 {
+        (u64::from(self.now / TICK_MS) + 1) * self.slots.len().min(GRID_SEATS) as u64
+    }
+
     pub fn validate(&self, count: usize, step: u32, boxes: usize) -> bool {
         let width = count.max(GRID_SEATS);
         count <= STORY_SEATS
@@ -236,7 +242,8 @@ impl ItemView {
             && self.driver_actions.len() <= MAX_DRIVER_ACTIONS
             && self.driver_actions.iter().all(|a| {
                 a.slot < count
-                    && a.serial != 0
+                    && step != 0
+                    && (1..=self.driver_action_limit()).contains(&a.serial)
                     && DriverAction::covers(a.item)
                     && a.recent(self.now)
             })
@@ -418,11 +425,22 @@ fn driver_action_history_checks_wire_bounds_and_rollback() -> Result<(), String>
         state.cars[2].slot = Some(Item::WaterFly);
         state.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
     }
-    let view = state.presentation();
+    let original = state.presentation();
+    let mut view = original.clone();
     assert_eq!((view.cues.len(), view.cues[0].serial), (1024, 1));
     assert_eq!(view.driver_actions.len(), MAX_DRIVER_ACTIONS);
     assert_eq!(view.driver_actions[0].serial, 2);
-    assert!(view.validate(3, 1, 0));
+    // The stress loop above overfills the queue at a single timestamp.
+    // A real three-seat room needs at least 43 steps to reach serial 129.
+    assert!(!view.validate(3, 1, 0));
+    view.now = 42 * TICK_MS;
+    for action in &mut view.driver_actions {
+        action.time = view.now;
+    }
+    assert!(view.validate(3, 43, 0));
+    let mut poisoned = view.clone();
+    poisoned.driver_actions.last_mut().unwrap().serial = 130;
+    assert!(!poisoned.validate(3, 43, 0));
     let mut wire = serde_json::to_value(&view).unwrap();
     for key in ["request", "item"] {
         let mut invalid = wire.clone();
@@ -435,29 +453,30 @@ fn driver_action_history_checks_wire_bounds_and_rollback() -> Result<(), String>
     bad.driver_actions
         .push(*view.driver_actions.last().unwrap());
     bad.driver_actions.last_mut().unwrap().serial += 1;
-    assert!(!bad.validate(3, 1, 0));
+    bad.now += TICK_MS;
+    assert!(!bad.validate(3, 44, 0));
     for change in 0..7 {
         let mut bad = view.clone();
-        bad.now = 256;
+        bad.now += 256;
         for action in &mut bad.driver_actions {
-            action.time = 6;
+            action.time = bad.now - 250;
         }
-        assert!(bad.validate(3, 17, 0));
+        assert!(bad.validate(3, 59, 0));
         let first = &mut bad.driver_actions[0];
         match change {
-            0 => first.time = 5,
-            1 => first.time = 7,
+            0 => first.time -= 1,
+            1 => first.time += 1,
             2 => first.slot = 3,
             3 => first.serial = 0,
             4 => first.serial = 3,
             5 => first.item = Item::Rocket,
-            _ => bad.driver_actions.last_mut().unwrap().time = 257,
+            _ => bad.driver_actions.last_mut().unwrap().time = bad.now + 1,
         }
-        assert!(!bad.validate(3, 17, 0));
+        assert!(!bad.validate(3, 59, 0));
     }
     cars[2].pressed = false;
     state.tick_on_course(&rules, &cars, 250, 15, 0, &mut NoCourse)?;
-    assert_eq!(state.presentation().driver_actions, view.driver_actions);
+    assert_eq!(state.presentation().driver_actions, original.driver_actions);
     state.tick_on_course(&rules, &cars, 251, 15, 0, &mut NoCourse)?;
     assert!(state.presentation().driver_actions.is_empty());
     // An error after the press rolls back both the request and its serial.

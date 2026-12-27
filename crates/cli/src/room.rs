@@ -67,6 +67,12 @@ struct Connection {
     actions: std::path::PathBuf,
 }
 
+// Append to the full invite name so even an invitation named exactly like a
+// cursor cannot be replaced. The pin has already been verified by the client.
+fn action_file(invite: &std::path::Path, pin: &str, seat: u8) -> std::path::PathBuf {
+    invite.with_added_extension(format!("openkart-{pin}-{seat}.actions"))
+}
+
 pub(super) fn attach(
     race: &mut Race,
     args: &RunArgs,
@@ -92,7 +98,7 @@ pub(super) fn attach(
     race.set_nickname(&openkart_runtime::room_nickname(focus, name)?)?;
     // The verified server fingerprint and the original seat (zero for a
     // spectator) stay stable when the invitation token rotates.
-    let actions = invite.with_file_name(format!(".openkart-{pin}-{}.actions", client.seat()));
+    let actions = action_file(invite, pin, client.seat());
     race.follow_field_with_peers(
         client.count().into(),
         slot,
@@ -180,4 +186,19 @@ impl RaceFeed for Connection {
             receipt,
         }))
     }
+}
+
+#[test]
+fn action_file_never_reuses_the_rotated_invitation() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let pin = "b".repeat(64);
+    let invite = dir.path().join(format!(".openkart-{pin}-1.actions"));
+    std::fs::write(&invite, b"rotated invitation")?;
+    let path = action_file(&invite, &pin, 1);
+    assert_ne!(path, invite);
+    assert_ne!(path, action_file(&invite, &pin, 0));
+    assert_ne!(path, action_file(&invite, &"c".repeat(64), 1));
+    std::fs::write(&path, b"cursor")?;
+    assert_eq!(std::fs::read(&invite)?, b"rotated invitation");
+    Ok(())
 }

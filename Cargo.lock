@@ -3559,6 +3559,7 @@ dependencies = [
  "fs2",
  "hound",
  "lewton",
+ "libc",
  "openkart-archive",
  "openkart-content",
  "openkart-content-tools",
@@ -3579,6 +3580,7 @@ dependencies = [
  "symphonia-bundle-mp3",
  "symphonia-core",
  "tempfile",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
