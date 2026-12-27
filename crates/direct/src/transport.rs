@@ -437,14 +437,26 @@ impl Link {
     pub(crate) fn queued(&self) -> usize {
         self.outgoing.max_capacity() - self.outgoing.capacity()
     }
-    /// Drain accepted messages in order. Only an open, empty queue returns Ok(None).
+    /// Drain accepted messages in order before reporting a terminal error.
     pub fn try_poll(&mut self) -> Result<Option<Reliable>, &'static str> {
-        match self.incoming.try_recv() {
+        let received = self.incoming.try_recv();
+        self.finish_poll(received)
+    }
+    fn finish_poll(
+        &mut self,
+        mut received: Result<Reliable, mpsc::error::TryRecvError>,
+    ) -> Result<Option<Reliable>, &'static str> {
+        // The reader can enqueue a final receipt and publish EOF after our empty
+        // read. Close admission and retry. An outstanding permit can still send,
+        // so only Disconnected proves the queue is drained.
+        if matches!(received, Err(mpsc::error::TryRecvError::Empty)) && self.failure.get().is_some()
+        {
+            self.incoming.close();
+            received = self.incoming.try_recv();
+        }
+        match received {
             Ok(message) => Ok(Some(message)),
-            Err(mpsc::error::TryRecvError::Empty) => match self.failure.get() {
-                Some(reason) => Err(reason),
-                None => Ok(None),
-            },
+            Err(mpsc::error::TryRecvError::Empty) => Ok(None),
             Err(mpsc::error::TryRecvError::Disconnected) => Err(self.failure.get_or_init(|| {
                 let reason = "reliable channel disconnected";
                 self.conn.close(1u32.into(), reason.as_bytes());
@@ -548,6 +560,32 @@ async fn reliable_poll_drains_before_reporting_the_stream_error() -> Outcome<()>
         assert!(!link.send(Reliable::Saved));
         assert_eq!(link.try_poll(), Err(expected));
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn receipt_and_eof_between_empty_read_and_failure_check() -> Outcome<()> {
+    let (_ep, _peer, client, mut tx, mut link) = loopback_link().await?;
+    let first = tokio::time::timeout(Duration::from_secs(5), link.incoming.recv()).await?;
+    assert_eq!(first, Some(Reliable::Resync));
+
+    // Pause the poll after the empty read until the reader has seen EOF.
+    let empty = link.incoming.try_recv();
+    assert_eq!(empty, Err(mpsc::error::TryRecvError::Empty));
+    let receipt = Reliable::Receipt(Finish {
+        steps: 1,
+        ranked: vec![],
+        dnf: vec![1],
+        teams: vec![],
+        winning_team: None,
+        perfect: None,
+        details_by_seat: vec![],
+    });
+    write(&mut tx, &encode(RaceId(1), &receipt)?).await?;
+    tx.finish()?;
+    tokio::time::timeout(Duration::from_secs(5), client.closed()).await?;
+    assert_eq!(link.finish_poll(empty), Ok(Some(receipt)));
+    assert_eq!(link.try_poll(), Err("reliable stream read failed"));
     Ok(())
 }
 

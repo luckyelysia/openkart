@@ -1733,7 +1733,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     let mut latest = 0;
     let mut retired = false;
     loop {
-        while let Some(msg) = l.poll() {
+        while let Some(msg) = l.try_poll()? {
             match msg {
                 Reliable::Lobby {
                     ready,
@@ -1778,9 +1778,6 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
                 }
                 _ => return Err("unexpected server message".into()),
             }
-        }
-        if let Some(e) = l.conn.close_reason() {
-            return Err(e.into());
         }
         while let Some(b) = l.packet() {
             if waiting || clock.is_none() {
@@ -1941,7 +1938,7 @@ fn follow(
     let mut result = None;
     loop {
         let previous_end = end;
-        while let Some(msg) = l.poll() {
+        while let Some(msg) = l.try_poll()? {
             match msg {
                 Reliable::Applied {
                     step,
@@ -2047,9 +2044,6 @@ fn follow(
                 }
                 _ => return Err("unexpected authority message".into()),
             }
-        }
-        if let Some(e) = l.conn.close_reason() {
-            return Err(e.into());
         }
         while let Some(b) = l.packet() {
             if extended {
