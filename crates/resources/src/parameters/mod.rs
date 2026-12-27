@@ -6,9 +6,11 @@ mod enchant;
 mod era;
 pub use era::Era;
 mod exceed_stock;
+mod kart_mapping;
 pub mod legacy_stock;
 mod progression_parts;
 mod race_equipment;
+mod race_operations;
 mod race_pet;
 mod score_tables;
 
@@ -145,21 +147,13 @@ fn static_driver_spec(input: &Value) -> Result<(Value, &str, f64)> {
     Ok((spec, version, speed_type))
 }
 
-fn mapping_fields(spec: &Value) -> Result<[f64; 3]> {
-    Ok([
-        numeric(spec, "mass")?,
-        numeric(spec, "useTransformBooster")?,
-        numeric(spec, "motorcycleType")?,
-    ])
-}
-
 /// Validate the unmodified channel spec before stock or equipment can mask an
 /// error. As in staticDriverParameters, inputProfile only applies at final mapping.
 pub fn validated_driver_spec(input: &Value, selection: Era) -> Result<Value> {
     let (spec, ..) = static_driver_spec(input)?;
     let grade = numeric(input, "engineGrade")?;
     selection.resolve(input["drivingGrade"].as_f64().unwrap_or(grade))?;
-    mapping_fields(&spec)?;
+    kart_mapping::required_fields(&spec)?;
     Ok(spec)
 }
 
@@ -171,91 +165,12 @@ pub fn apply(operation: &str, input: &Value) -> Result<Value> {
 pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<Value> {
     match operation {
         "equipmentCatalog" => crate::equipment::catalog::query(input),
-        "prepareRaceLoadout" => {
-            serde_json::from_value::<race_equipment::RaceLoadout>(input.clone())
-                .map_err(|err| format!("invalid race loadout: {err}"))?
-                .prepare()
-        }
-        "stepRacePetCountdown" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Frame {
-                #[serde(default)]
-                state: RacePetCountdown,
-                item_id: u16,
-                clock: RacePetClock,
-            }
-            let mut frame: Frame = serde_json::from_value(input.clone())
-                .map_err(|err| format!("invalid pet countdown frame: {err}"))?;
-            if frame.item_id == 0 {
-                return Err("missing ordinary-pet item ID".into());
-            }
-            let commands = frame.state.step(frame.item_id, frame.clock)?;
-            Ok(json!({"state": frame.state, "commands": commands}))
-        }
-        "stepRaceFlyingPet" => {
-            #[derive(serde::Deserialize)]
-            #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct Frame {
-                #[serde(default)]
-                state: FlyingPetMotion,
-                anchor: [f64; 16],
-                time_ms: u32,
-                paused: bool,
-                generation: u32,
-                pose_revision: u32,
-            }
-            let mut frame: Frame = serde_json::from_value(input.clone())
-                .map_err(|err| format!("invalid flying-pet frame: {err}"))?;
-            frame
-                .state
-                .accept_revision(frame.generation, frame.pose_revision)?;
-            let pose = frame
-                .state
-                .step(frame.anchor, frame.time_ms, frame.paused)?;
-            Ok(json!({"state": frame.state, "pose": pose}))
-        }
-        "racePetPresentation" => {
-            let field = |name| {
-                input[name]
-                    .as_bool()
-                    .ok_or_else(|| format!("missing boolean {name}"))
-            };
-            Ok(json!(race_pet_presentation(
-                field("ordinaryAdmitted")?,
-                field("flyingAdmitted")?,
-                field("localDriver")?,
-                field("visible")?,
-            )))
-        }
-        "raceFlyingPetFollow" => {
-            let vector = |name: &str| -> Result<[f32; 3]> {
-                let value = serde_json::from_value::<[f32; 3]>(input[name].clone())
-                    .map_err(|err| format!("invalid pet {name}: {err}"))?;
-                if value.iter().any(|v| !v.is_finite()) {
-                    return Err(format!("non-finite pet {name}"));
-                }
-                Ok(value)
-            };
-            let delta = numeric(input, "deltaMs")?;
-            if !bounded(delta, 0., u32::MAX as f64) {
-                return Err("invalid pet follow delta".into());
-            }
-            let mut position = vector("position")?;
-            let mut velocity = vector("velocity")?;
-            follow_flying_pet(
-                &mut position,
-                &mut velocity,
-                vector("target")?,
-                delta as u32,
-            );
-            Ok(json!({"position": position, "velocity": velocity, "offset": FLYING_PET_OFFSET}))
-        }
-        "raceEquipment" => {
-            let equipment = serde_json::from_value(input["equipment"].clone())
-                .map_err(|err| format!("invalid race equipment: {err}"))?;
-            compose_race_equipment(&input["spec"], &input["bodyAttributes"], &equipment)
-        }
+        "prepareRaceLoadout" => race_operations::prepare_loadout(input),
+        "stepRacePetCountdown" => race_operations::step_pet_countdown(input),
+        "stepRaceFlyingPet" => race_operations::step_flying_pet(input),
+        "racePetPresentation" => race_operations::pet_presentation(input),
+        "raceFlyingPetFollow" => race_operations::flying_pet_follow(input),
+        "raceEquipment" => race_operations::equipment(input),
         "enchantCatalog" => enchant::catalog(input),
         "staticSpeedBaseline" => {
             let version = input["version"]
@@ -276,8 +191,7 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
             };
             let grade = numeric(input, "engineGrade")?;
             let resource_version = input["resourceVersion"].as_str().unwrap_or("p3553");
-            let physics_params = apply_for_era(
-                "kartMapping",
+            let physics_params = kart_mapping::map(
                 &json!({
                     "parameters": spec,
                     "presentation": presentation,
@@ -353,145 +267,7 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
         "upgradeProgression" => upgrade_progression(input),
         "gridAllowed" => grid_allowed(input),
         "gridRarity" => grid_rarity(input),
-        "kartMapping" => {
-            let p = &input["parameters"];
-            let presentation = &input["presentation"];
-            let grade = numeric(input, "engineGrade")?;
-            let driving_grade = input["drivingGrade"].as_f64().unwrap_or(grade);
-            let mut out = json!({});
-            for name in [
-                "chargerSystemBoosterUseCount",
-                "chargerSystemUseTime",
-                "effectSetupSelectorByte",
-                "dualBoosterTickMin",
-                "dualBoosterTickMax",
-                "dualMulAccelFactor",
-                "dualTransLowSpeed",
-                "mass",
-                "airFriction",
-                "dragFactor",
-                "forwardAccel",
-                "backwardAccel",
-                "gripBrake",
-                "slipBrake",
-                "maxSteerDeg",
-                "steerConstraint",
-                "frontGripFactor",
-                "rearGripFactor",
-                "driftTrigFactor",
-                "driftTrigTime",
-                "driftSlipFactor",
-                "driftEscapeForce",
-                "cornerDrawFactor",
-                "driftLeanFactor",
-                "steerLeanFactor",
-                "driftMaxGauge",
-                "driftGaguePreservePercent",
-                "wallCollGaugeCooldownTime",
-                "wallCollGaugeMaxVelLoss",
-                "chargeInstAccelGaugeByBoost",
-                "chargeInstAccelGaugeByGrip",
-                "chargeInstAccelGaugeByWall",
-                "chargeInstAccelGaugeByBoostAdded",
-                "chargeInstAccelGaugeByWallAdded",
-                "instAccelFactor",
-                "instAccelGaugeCooldownTime",
-                "instAccelGaugeLength",
-                "instAccelGaugeMinUsable",
-                "instAccelGaugeMinVelBound",
-                "instAccelGaugeMinVelLoss",
-                "wallCollGaugeMinVelBound",
-                "wallCollGaugeMinVelLoss",
-                "normalBoosterTime",
-                "animalBoosterTime",
-                "startBoosterTimeSpeed",
-                "startForwardAccelSpeed",
-                "transAccelFactor",
-                "boostAccelFactor",
-                "driftBoostMulAccelFactor",
-                "driftBoostTick",
-                "chargeBoostBySpeed",
-                "chargeBoostBySpeedAdded",
-                "driftGaugeFactor",
-                "speedSlotCapacity",
-            ] {
-                out[name] = p[name].clone()
-            }
-            let era = selection.resolve(driving_grade)?;
-            let wide = matches!(era, Era::WidePack | Era::Wide);
-            let dual = matches!(era, Era::Dual | Era::Modern) && driving_grade >= 7.;
-            let instant = era == Era::Modern && driving_grade >= 8.;
-            let draft = match selection {
-                Era::Peak => match input["resourceVersion"].as_str() {
-                    Some("p3553") => true,
-                    Some("p2626") => matches!(grade, 6. | 7.),
-                    _ => false,
-                },
-                Era::Modern => true,
-                Era::Dual => matches!(grade, 6. | 7.),
-                _ => false,
-            };
-            if draft {
-                for name in ["draftMulAccelFactor", "draftTick", "teamBoosterTime"] {
-                    out[name] = p[name].clone()
-                }
-                out["speedGaugeUsesDraftTick"] = (grade == 6. || grade == 7.).into();
-            }
-            let input_profile = match (selection, input["inputProfile"].as_str()) {
-                (Era::Peak, Some(profile @ ("default" | "p1141" | "p1141-later"))) => profile,
-                (Era::Peak, Some(profile)) => {
-                    return Err(format!("unsupported input profile {profile:?}"))
-                }
-                _ => era.input(),
-            };
-            out["inputProfile"] = input_profile.into();
-            out["drivingCameraProfile"] = era.camera().into();
-            out["p872Transform"] = era.classic_physics().into();
-            out["p872Physics"] = era.classic_physics().into();
-            out["useDriftBooster"] = true.into();
-            out["airborneDriftRequest"] = (!wide).into();
-            out["hwContactEnabled"] = (!wide && era != Era::Dual).into();
-            out["transformForceFollowsAnimation"] = wide.into();
-            out["dualBoosterSpeedRecoveryRearm"] = dual.into();
-            out["instantGaugeRechargeOnDepletion"] = instant.into();
-            out["instantWallChargeGradual"] = instant.into();
-            let [mass, transform, motorcycle] = mapping_fields(p)?;
-            let spring = rounded(rounded(rounded(mass) * 58.80000305175781) * 0.5);
-            out["suspensionSpring"] = spring.into();
-            out["suspensionPositiveDamping"] = 0.into();
-            out["suspensionNegativeDamping"] = rounded(spring * 0.20000000298023224).into();
-            out["chargerEnabled"] =
-                (grade == 9. && (selection == Era::Peak || era == Era::Modern)).into();
-            out["dualBoosterEnabled"] = dual.into();
-            let extended = p["useExtendedAfterBooster"]
-                .as_f64()
-                .is_some_and(|flag| flag != 0.);
-            let more = p["useExtendedAfterBoosterMore"]
-                .as_f64()
-                .is_some_and(|flag| flag != 0.);
-            if era == Era::Modern {
-                out["itemRecoveryProfile"] = if more {
-                    "p3563-more"
-                } else if extended {
-                    "p3563-extended"
-                } else {
-                    "p3563"
-                }
-                .into();
-            } else if era == Era::Dual {
-                out["itemRecoveryProfile"] =
-                    if extended { "p2626-extended" } else { "p2626" }.into();
-            } else if wide {
-                out["itemRecoveryProfile"] =
-                    if extended { "p1616-extended" } else { "p1616" }.into();
-            }
-            out["useTransformBooster"] = (transform != 0.).into();
-            out["motorcycleType"] = (motorcycle != 0.).into();
-            for name in ["autoChargeLowSpeed", "driftGaugeReset", "wheelPosition"] {
-                out[name] = presentation[name].clone()
-            }
-            Ok(out)
-        }
+        "kartMapping" => kart_mapping::map(input, selection),
         "petStartAcceleration" => Ok(pet_start_acceleration(
             numeric(input, "factor")?,
             numeric(input, "acceleration")?,
@@ -770,6 +546,40 @@ mod capability_gate_tests {
             apply("kartMapping", &input).unwrap_err(),
             "unsupported input profile \"unknown\""
         );
+    }
+
+    #[test]
+    fn mapping_checks_era_and_peak_profile_before_required_fields() {
+        let input = json!({"engineGrade": 9, "inputProfile": "unknown"});
+        for (era, error) in [
+            (Era::Auto, "resolve auto by speed before selecting controls"),
+            (Era::Peak, "unsupported input profile \"unknown\""),
+            (Era::Modern, "invalid parameter mass"),
+        ] {
+            let result = apply_for_era("kartMapping", &input, era);
+            assert_eq!(result.unwrap_err(), error, "{era:?}");
+        }
+    }
+
+    #[test]
+    fn mapping_preserves_spring_rounding_and_extended_recovery_precedence() {
+        let input = json!({
+            "engineGrade": 0, "drivingGrade": 9,
+            "parameters": {"mass": 125.45, "useTransformBooster": 0, "motorcycleType": 0,
+                "useExtendedAfterBooster": 1, "useExtendedAfterBoosterMore": 1}
+        });
+        for (era, recovery) in [
+            (Era::Peak, "p3563-more"),
+            (Era::WidePack, "p1616-extended"),
+            (Era::Dual, "p2626-extended"),
+            (Era::Modern, "p3563-more"),
+        ] {
+            let out = apply_for_era("kartMapping", &input, era).unwrap();
+            assert_eq!(out["itemRecoveryProfile"], recovery);
+            assert_eq!(out["chargerEnabled"], false);
+            assert_eq!(out["suspensionSpring"], 3688.22998046875);
+            assert_eq!(out["suspensionNegativeDamping"], 737.64599609375);
+        }
     }
 
     #[test]
