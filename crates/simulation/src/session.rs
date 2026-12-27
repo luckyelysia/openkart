@@ -1276,6 +1276,56 @@ mod tests {
     }
 
     #[test]
+    fn standalone_steps_resume_the_snapshot_clock_and_require_matching_setup() {
+        let track = track();
+        let mut source = session(&track);
+        let vehicle = VehicleSetup {
+            mass: 100.,
+            half_width: 0.7,
+            half_length: 1.4,
+            forward_acceleration: 6000.,
+            drag: 0.5,
+            gravity: [0., -9.8, 0.],
+            booster_slots: 2,
+        };
+        assert_eq!(VehicleSetup::default(), vehicle);
+        source.advance(1024, controls(0, 1)).unwrap();
+        let saved = source.capture().unwrap();
+        let mut resumed = session(&track);
+        resumed.restore(&saved).unwrap();
+        for tick in 1..=8 {
+            let input = controls(1, tick);
+            source.advance(1024 + 2 * tick as u32, input).unwrap();
+            resumed.step(input).unwrap();
+            assert_eq!(fingerprint(&resumed), fingerprint(&source));
+        }
+
+        let step = StepConfig::default();
+        for (setup, config) in [
+            (
+                VehicleSetup {
+                    booster_slots: 3,
+                    ..vehicle
+                },
+                step,
+            ),
+            (
+                vehicle,
+                StepConfig {
+                    maximum_elapsed_ms: 50,
+                    ..step
+                },
+            ),
+        ] {
+            let mut other =
+                SimSession::new(Arc::clone(&track), setup, config, Pose::default(), 0).unwrap();
+            let before = fingerprint(&other);
+            assert!(other.restore(&saved).is_err());
+            assert_eq!(fingerprint(&other), before);
+        }
+    }
+
+    #[test]
     fn restore_replays_a_branch_bitwise_and_rejects_foreign_configuration() {
         let track = track();
         let mut session = session(&track);

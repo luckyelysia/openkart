@@ -253,6 +253,71 @@ pub fn path(bytes: &[u8], expected: u32) -> Result<Value> {
 mod tests {
     use super::*;
 
+    const BASIC_AI: &str = r#"<basicAi>
+        <setting accel="3" collideFactor="2" conerLow="0.75" speedVal="1.25"
+            boosterCheckGap="12" collideSpeedDown="0.5" collideMass="80" S4="0.5" S7="1.5"/>
+        <targetRank><item>
+            <rankSet><rank lv="1"/></rankSet>
+            <rankSet><rank lv="2"/><rank lv="0"/></rankSet>
+        </item></targetRank>
+    </basicAi>"#;
+
+    fn xml(source: &str) -> Vec<u8> {
+        format!("\u{feff}<?xml version='1.0' encoding='UTF-16'?>{source}")
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
+    #[test]
+    fn basic_ai_freezes_the_selected_channel_and_rank() {
+        let bytes = xml(BASIC_AI);
+        let settings = parameters(&bytes).unwrap();
+        let ranks = target_ranks(&bytes, 3).unwrap();
+        assert_eq!(ranks, json!([2., 0.]));
+        for (channel, target, speed) in [("S4", 0, 15.), ("S7", 1, 45.)] {
+            let input = json!({
+                "parameters": settings, "packet": [12., 2., 8.75, 1.125],
+                "channel": channel, "targetRank": ranks[target]
+            });
+            let frozen = crate::parameters::apply("freezeAiParameters", &input).unwrap();
+            assert_eq!(
+                frozen,
+                json!({
+                    "acceleration": 3., "collideFactor": 2., "cornerLow": 0.75,
+                    "speedFactor": 1.25, "boosterCheckGap": 12., "collideSpeedDown": 0.5,
+                    "collideMass": 80., "channels": {"S4": 0.5, "S7": 1.5},
+                    "baseSpeed": speed, "boosterDuration": 8.,
+                    "boosterAccelerationMultiplier": 1.125, "targetRank": ranks[target]
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn basic_ai_rejects_missing_tables_and_invalid_packet_fields() {
+        let duplicate = BASIC_AI.replace("</basicAi>", "<setting/></basicAi>");
+        assert!(parameters(&xml(&duplicate)).is_err());
+        let bytes = xml(BASIC_AI);
+        for riders in [1, 4, 9] {
+            assert!(target_ranks(&bytes, riders).is_err());
+        }
+        let input = json!({
+            "parameters": parameters(&bytes).unwrap(), "packet": [12., 2., 8., 1.],
+            "channel": "S4", "targetRank": 0
+        });
+        for (field, value) in [
+            ("channel", json!("S5")),
+            ("packet", json!([12., 2., 8.])),
+            ("packet", json!([12., 2., 0.5, 1.])),
+            ("targetRank", json!(8)),
+        ] {
+            let mut invalid = input.clone();
+            invalid[field] = value;
+            assert!(crate::parameters::apply("freezeAiParameters", &invalid).is_err());
+        }
+    }
+
     fn kap(last: i16, x: f32) -> Vec<u8> {
         let mut data = Vec::new();
         data.extend(openkart_archive::checksum(b"AiPathHeader", 0).to_le_bytes());

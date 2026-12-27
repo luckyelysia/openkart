@@ -178,6 +178,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn invalid_forward_team_is_rejected_before_loading_the_pack() {
+        for team in [0, 3] {
+            let result = DeadRacingPractice::load(Path::new(""), "village_A01", team);
+            assert_eq!(result.err().as_deref(), Some("Invalid forward team"));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P872_DATA and isolated ghost storage"]
+    fn shared_model_routes_sparse_seats_to_independent_banks_on_one_clock() -> Result<(), String> {
+        assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+        let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+        let mut practice = DeadRacingPractice::load(data.as_ref(), "village_A01", 1)?;
+        assert_eq!(practice.roster().teams(), Some(&[1, 1, 2, 2][..]));
+        let race = practice.roster().race();
+        for (i, slot) in [0, 1, 4, 5].into_iter().enumerate() {
+            let entry = practice.roster().entries()[i];
+            assert_eq!(entry.slot, slot);
+            assert_eq!(entry.participant, ParticipantId(u64::from(slot) + 1));
+            let bank = &practice.banks[i / 2];
+            assert_eq!(
+                bank.roster().entries()[i % 2],
+                Entry {
+                    slot: slot % 4,
+                    ..entry
+                }
+            );
+            assert!(bank.log().is_none());
+        }
+        let input =
+            |id| StepInput::from_edges(race, ParticipantId(id), 0, 1, Default::default(), &[]);
+        assert!(practice.advance(&[input(1)?, input(3)?]).is_err());
+        assert_eq!(practice.banks.each_ref().map(WorldSession::steps), [0, 0]);
+        practice.advance(&[input(6)?, input(1)?])?;
+        assert_eq!(practice.banks.each_ref().map(WorldSession::steps), [1, 1]);
+        let missing = practice
+            .banks
+            .each_ref()
+            .map(|bank| [bank.inputs.missing_steps(0), bank.inputs.missing_steps(1)]);
+        assert_eq!(missing, [[0, 1], [1, 0]]);
+        let forward = practice.observe(ParticipantId(1))?.forward;
+        let reverse = practice.observe(ParticipantId(6))?.forward;
+        let dot: f32 = forward.iter().zip(reverse).map(|(a, b)| a * b).sum();
+        assert!(dot < -0.9, "directions {forward:?} {reverse:?}");
+        assert!(practice.scores(None).is_err());
+
+        // A stale packet in the second bank closes the whole practice.
+        assert!(practice.advance(&[input(6)?]).is_err());
+        assert_eq!(practice.advance(&[]).unwrap_err(), "Practice closed");
+        assert!(practice.scores(Some([2, 1])).is_err());
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires OPENKART_TEST_P872_DATA"]
     fn special_model_starts_opposite_and_abandonment_has_no_scores() -> Result<(), String> {
         let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();

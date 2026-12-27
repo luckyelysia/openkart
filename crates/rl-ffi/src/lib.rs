@@ -57,6 +57,7 @@ fn v1_uses_shared_era_selection() {
     };
     let defaults = options(&value);
     assert_eq!(defaults, RaceOptions::new(1));
+    assert_eq!(defaults.ghost, openkart_rl::GhostMode::Off);
     assert_eq!(defaults.era, openkart_rl::Era::Auto);
     assert_eq!(
         defaults.speed.driving_era(defaults.era),
@@ -65,6 +66,35 @@ fn v1_uses_shared_era_selection() {
     let caps: serde_json::Value =
         serde_json::from_slice(unsafe { CStr::from_ptr(okrl_v1_describe()) }.to_bytes()).unwrap();
     assert_eq!(caps["era"]["default"], "auto");
+    assert_eq!(caps["era"]["optional"], true);
+    assert_eq!(caps["era"]["autoBySpeed"]["standard"], "modern");
+    assert_eq!(caps["abi"], "okrl_v1");
+    assert_eq!(caps["tickMs"], 16);
+    assert_eq!(caps["rawWidths"], serde_json::json!([48, 7]));
+    assert_eq!(caps["policyWidths"], serde_json::json!([40, 40, 6]));
+    assert_eq!(caps["threadAffine"], true);
+    assert_eq!(
+        caps["actionBits"],
+        serde_json::json!([
+            "forward",
+            "brake",
+            "left",
+            "right",
+            "drift",
+            "boost",
+            "instantBoost",
+            "swap"
+        ])
+    );
+    assert_eq!(
+        caps["snapshot"],
+        serde_json::json!({"singleRow": true, "staticSceneOnly": true})
+    );
+    for key in ["equipment", "ghost"] {
+        let mut unsupported = value.clone();
+        unsupported[key] = serde_json::json!({});
+        assert!(serde_json::from_value::<Config>(unsupported).is_err());
+    }
     for era in openkart_rl::Era::ALL {
         value["era"] = serde_json::json!(era);
         assert!(caps["era"]["enum"]
@@ -75,6 +105,116 @@ fn v1_uses_shared_era_selection() {
     }
     value["era"] = serde_json::json!("unknown");
     assert!(serde_json::from_value::<Config>(value).is_err());
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    // okrl_operation in openkart_rl.h
+    const RESET: u32 = 0;
+    const STEP: u32 = 1;
+    const RESET_AT: u32 = 2;
+    const SAVE: u32 = 3;
+    const RESTORE: u32 = 4;
+    const LAST: u32 = 5;
+
+    fn create(count: usize, policy: bool) -> u64 {
+        assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+        let config = serde_json::json!({
+            "data": std::env::var("OPENKART_TEST_P3563_DATA").unwrap(),
+            "track": "village_R01", "kart": "dragonSaberX", "character": "bazzi",
+            "region": "cn", "speed": "standard", "mode": "time-attack", "laps": 1,
+            "count": count, "threads": 2, "limit": 210, "preroll": 200, "policy": policy
+        });
+        let text = CString::new(config.to_string()).unwrap();
+        let id = unsafe { okrl_v1_create(text.as_ptr()) };
+        assert_ne!(id, 0, "{}", error());
+        id
+    }
+
+    fn error() -> String {
+        unsafe { CStr::from_ptr(okrl_v1_error()) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn call(id: u64, op: u32, arg: u32, masks: &[u8], out: &mut [f32]) -> i32 {
+        // Both slices remain live and disjoint throughout the synchronous call.
+        unsafe {
+            okrl_v1_call(
+                id,
+                op,
+                arg,
+                masks.as_ptr(),
+                masks.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA and isolated ghost storage"]
+    fn raw_checkpoint_replays_from_a_held_action_and_reset_restores_preroll() {
+        let id = create(1, false);
+        let mut row = [0.; WIDTH + 7];
+        assert_eq!(call(id, LAST, 0, &[], &mut row), 1);
+        let initial = row;
+        assert_eq!(&initial[WIDTH..WIDTH + 2], &[200., 200.]);
+        assert_eq!(call(id, STEP, 4, &[1], &mut row), 1);
+        let held = row;
+        assert_eq!(call(id, SAVE, 0, &[], &mut row), 1, "{}", error());
+        assert_eq!(call(id, STEP, 8, &[5], &mut row), 1);
+        let end = row;
+        assert_eq!(&end[WIDTH..], &[6., 210., 0., 0., 0., 1., 0.]);
+        assert_eq!(call(id, RESTORE, 0, &[], &mut row), 1);
+        assert_eq!(row, held);
+        assert_eq!(call(id, STEP, 8, &[5], &mut row), 1);
+        assert_eq!(row.map(f32::to_bits), end.map(f32::to_bits));
+        assert_eq!(call(id, RESET, 0, &[], &mut row), 1);
+        assert_eq!(row, initial);
+        assert_eq!(okrl_v1_drop(id), 1);
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA and isolated ghost storage"]
+    fn batch_resets_only_expired_rows_and_has_no_checkpoint() {
+        let id = create(3, true);
+        let mut rows = [0.; 3 * (2 * FEATURES + TAIL)];
+        assert_eq!(call(id, LAST, 0, &[], &mut rows), 1);
+        let initial = rows;
+        for op in [SAVE, RESTORE] {
+            assert_eq!(call(id, op, 0, &[], &mut rows), 0);
+            assert_eq!(error(), "checkpoint requires one row");
+        }
+        assert_eq!(call(id, STEP, 6, &[1, 1, 1], &mut rows), 1);
+        let active = rows;
+        // Rows 0 and 1 share a worker. Row 2 is on a separate worker.
+        assert_eq!(call(id, RESET_AT, 1, &[], &mut rows), 1);
+        for i in 0..3 {
+            let range = i * FEATURES..(i + 1) * FEATURES;
+            let expected = if i == 1 { &initial } else { &active };
+            assert_eq!(rows[range.clone()], expected[range]);
+        }
+        assert_eq!(call(id, STEP, 4, &[1, 1, 1], &mut rows), 1);
+        let (next, rest) = rows.split_at(3 * FEATURES);
+        let (last, tails) = rest.split_at(3 * FEATURES);
+        for i in 0..3 {
+            let range = i * FEATURES..(i + 1) * FEATURES;
+            let tail = &tails[i * TAIL..][..TAIL];
+            if i == 1 {
+                assert_eq!(tail[1], 0.);
+                assert_eq!(next[range.clone()], last[range.clone()]);
+                assert_ne!(next[range.clone()], initial[range]);
+            } else {
+                assert_eq!(&tail[1..3], &[2., 5.]);
+                assert_eq!(next[range.clone()], initial[range.clone()]);
+                assert_ne!(next[range.clone()], last[range]);
+            }
+        }
+        assert_eq!(okrl_v1_drop(id), 1);
+    }
 }
 
 enum Backend {
