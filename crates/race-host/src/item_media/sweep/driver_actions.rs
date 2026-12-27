@@ -429,3 +429,70 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
     assert_eq!(connect(43, &[(1, 1)], 9)?, [launch()]);
     Ok(())
 }
+
+#[test]
+fn opening_boost_and_earned_timer_bypass_pickup_conversions() -> Result<(), String> {
+    use Item::*;
+    for teams in [false, true] {
+        for boost in [Booster, AnimalBooster] {
+            let mut rules = test_rules(TimeBomb);
+            rules.explicit_fly_actions = true;
+            rules.karts[1] = 1;
+            let bonus = rules.bonuses.entry(1).or_default();
+            bonus.opening.push(boost);
+            for item in [boost, TimeBomb] {
+                bonus
+                    .transforms
+                    .insert(item.name().into(), ("shield".into(), 100));
+            }
+            // The use roll (89) would miss. The following reward roll (80) wins.
+            bonus
+                .firing
+                .insert(boost.name().into(), ("timeBomb".into(), 81));
+            let mut cars = field();
+            for car in &mut cars {
+                car.team = teams.then_some(car.slot % 2);
+            }
+            let mut state = ItemState::for_grid([1, 2, 3], 0, 73);
+            state.grant_opening_items(&rules);
+            let mut media = display();
+            cars[1].pressed = true;
+            cars[1].booster_ready = false;
+            let tick = |state: &mut ItemState, cars: &[Racer], now: u32| {
+                state.tick_on_course(&rules, cars, now, (now / 16).into(), 0, &mut NoCourse)
+            };
+            assert!(tick(&mut state, &cars, 0)?.is_empty());
+            assert_eq!(state.cars[1].slot, Some(boost));
+            assert_eq!((state.rng, state.awards), (1_135_414_548, 0));
+            assert!(state.events.is_empty());
+            media.accept_view(state.presentation(), 0);
+            assert!(media.take_released(1).next().is_none());
+
+            cars[1].booster_ready = true;
+            let actions = tick(&mut state, &cars, 16)?;
+            assert!(matches!(
+                (boost, actions.as_slice()),
+                (Booster, [Action::Boost(1, 2400)])
+                    | (AnimalBooster, [Action::AnimalBoost(1, 3600)])
+            ));
+            assert_eq!(state.cars[1].names().collect::<Vec<_>>(), ["timeBomb"]);
+            assert_eq!((state.rng, state.awards), (3_449_879_398, 1));
+            media.accept_view(state.presentation(), 16);
+            assert!(media.take_released(1).next().is_none());
+
+            // A timer has its own deadline and does not require boost readiness.
+            cars[1].booster_ready = false;
+            assert!(tick(&mut state, &cars, 515)?.is_empty());
+            assert_eq!(state.cars[1].slot, Some(TimeBomb));
+            assert_eq!(state.rng, 3_449_879_398);
+            media.accept_view(state.presentation(), 515);
+            assert!(media.take_released(1).next().is_none());
+            tick(&mut state, &cars, 516)?;
+            assert_eq!(state.cars[1].slot, None);
+            assert_eq!((state.rng, state.awards), (1_589_402_509, 1));
+            media.accept_view(state.presentation(), 516);
+            assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+        }
+    }
+    Ok(())
+}

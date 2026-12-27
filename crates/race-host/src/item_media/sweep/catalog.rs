@@ -784,3 +784,45 @@ fn unrestricted_conversions_reach_grid_pickups() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn ordinary_draws_exclude_display_only_items_and_indirect_rewards() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    let opening = (1513..=1639).collect::<Vec<_>>();
+    for (team, mode) in [(false, "ItemIndi"), (true, "ItemTeam")] {
+        let (pool, draws) = item_tables::field_pool(&mut client, team)?;
+        let tables = ItemTables::load(&mut client, "village_R01", mode, Some(&opening))?;
+        let needed = reachable(&pool, tables.bonuses.values());
+        assert!(needed.contains("timeBomb"));
+        assert!(needed.contains("animalBooster"));
+        assert!(tables
+            .bonuses
+            .values()
+            .any(|b| b.opening.contains(&Item::TimeBomb)));
+        for name in ["timeBomb", "randomRocket"] {
+            assert_eq!(draws.names().any(|key| key == name), team, "{mode} {name}");
+        }
+        for name in [
+            "rollingBomb",
+            "rollingCokeBomb",
+            "rollingInfectedBomb",
+            "drmad",
+        ] {
+            assert!(slot_icon(name) >= 0.);
+            assert_eq!(Item::parse(name), None);
+            assert!(!needed.contains(name));
+        }
+        for name in &needed {
+            let item = Item::parse(name).ok_or_else(|| format!("unexpected {mode} item {name}"))?;
+            assert_ne!(item.slot_id(), 60);
+            assert_ne!(item.recipient_key(), "drrMine");
+        }
+        for name in ["cloud", "rainbowCloud", "rainbowCloud2", "drrMine"] {
+            assert!(!needed.contains(name), "{mode} {name}");
+        }
+        assert!(pool.iter().any(|key| key == "cloud2"));
+    }
+    Ok(())
+}
