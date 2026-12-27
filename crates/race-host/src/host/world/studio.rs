@@ -64,6 +64,43 @@ fn preview(
     Ok(gpu.backend())
 }
 
+impl<'a> PendingView<'a> {
+    fn preview(renderer: &'a mut BevyRenderer, session: u32) -> Result<Self, String> {
+        let size = renderer.surface_size();
+        let pending = Self::new(renderer, size)?;
+        let view = pending.view;
+        pending
+            .renderer
+            .map_create(view, session, false)
+            .map_err(msg)?;
+        pending.renderer.map_world_depth16(view).map_err(msg)?;
+        Ok(pending)
+    }
+}
+
+impl<'a, 'b> TextureUploader<'a, 'b> {
+    fn for_preview(
+        pending: &'a mut PendingView<'_>,
+        client: &'a mut Client<'b>,
+    ) -> Result<(Self, u32), String> {
+        let view = pending.view;
+        let mut uploader = Self {
+            client,
+            renderer: pending.renderer,
+            view,
+            resident: HashMap::new(),
+            plate_loaded: false,
+            plate: None,
+        };
+        let (toon, _) = uploader.required(
+            &["etc_/toon.png".into(), "etc/toon.png".into()],
+            TextureSampler::clamp_linear(),
+        )?;
+        uploader.renderer.map_toon(view, toon).map_err(msg)?;
+        Ok((uploader, toon))
+    }
+}
+
 impl Scene {
     pub fn load(
         gpu: &mut BevyRenderer,
@@ -95,26 +132,9 @@ impl Scene {
         let look = chase.map(|_| RaceWorldLook::from_scene(&scene_settings_or_default(&graph)));
         let asset = ResourceAsset::from_graph(graph, bytes.len()).map_err(msg)?;
 
-        let [w, h] = gpu.surface_size();
-        let target = gpu
-            .port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
-            .map_err(msg)?;
-        let view = gpu.create_view().map_err(msg)?;
-        gpu.map_create(view, session, false).map_err(msg)?;
-        gpu.map_world_depth16(view).map_err(msg)?;
-        let mut uploader = TextureUploader {
-            client,
-            renderer: gpu,
-            view,
-            resident: HashMap::new(),
-            plate_loaded: false,
-            plate: None,
-        };
-        let (toon, _) = uploader.required(
-            &["etc_/toon.png".into(), "etc/toon.png".into()],
-            TextureSampler::clamp_linear(),
-        )?;
-        uploader.renderer.map_toon(view, toon).map_err(msg)?;
+        let mut pending = PendingView::preview(gpu, session)?;
+        let view = pending.view;
+        let (mut uploader, toon) = TextureUploader::for_preview(&mut pending, client)?;
         let mut replay_audio = Vec::new();
         let bounds = if top {
             let dirs = track_texture_directories(uploader.client, root, id, false)?;
@@ -196,7 +216,7 @@ impl Scene {
         };
         Ok(Self {
             view,
-            target,
+            target: pending.commit(),
             bounds,
             top,
             rigid: false,
@@ -219,68 +239,58 @@ impl Scene {
         top: bool,
         chase: bool,
     ) -> Result<Self, String> {
-        let [w, h] = gpu.surface_size();
-        let view = gpu.create_view().map_err(msg)?;
-        let result = (|| {
-            gpu.map_create(view, session, false).map_err(msg)?;
-            gpu.map_world_depth16(view).map_err(msg)?;
-            let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
-            let mut instance =
-                |asset: &openkart_content::ModelData, offset: [f64; 3]| -> Result<u32, String> {
-                    for p in asset
-                        .nodes
-                        .iter()
-                        .flat_map(|n| &n.primitives)
-                        .flat_map(|p| &p.positions)
-                    {
-                        for i in 0..3 {
-                            let v = f64::from(p[i]) + offset[i];
-                            bounds[0][i] = bounds[0][i].min(v);
-                            bounds[1][i] = bounds[1][i].max(v);
-                        }
+        let pending = PendingView::preview(gpu, session)?;
+        let view = pending.view;
+        let gpu = &mut *pending.renderer;
+        let mut bounds = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let mut instance =
+            |asset: &openkart_content::ModelData, offset: [f64; 3]| -> Result<u32, String> {
+                for p in asset
+                    .nodes
+                    .iter()
+                    .flat_map(|n| &n.primitives)
+                    .flat_map(|p| &p.positions)
+                {
+                    for i in 0..3 {
+                        let v = f64::from(p[i]) + offset[i];
+                        bounds[0][i] = bounds[0][i].min(v);
+                        bounds[1][i] = bounds[1][i].max(v);
                     }
-                    let parts = crate::desktop::content::upload(gpu, view, asset, &mut || Ok(()))
-                        .map_err(msg)?;
-                    gpu.content_instance(view, &parts).map_err(msg)
-                };
-            if let Some(asset) = model {
-                instance(asset, [0.; 3])?;
-            }
-            let rider = if let Some((kart, character, seat)) = driver {
-                let roots = [instance(kart, [0.; 3])?, instance(character, *seat)?];
-                let seat = openkart_content::SceneData::seat_transform(*seat);
-                let identity = openkart_content::SceneData::seat_transform([0.; 3]);
-                gpu.rigid_replay_pose(
-                    view,
-                    roots,
-                    seat,
-                    identity.as_flattened().try_into().unwrap(),
-                    true,
-                )
-                .map_err(msg)?;
-                Some((roots, seat))
-            } else {
-                None
+                }
+                let parts = crate::desktop::content::upload(gpu, view, asset, &mut || Ok(()))
+                    .map_err(msg)?;
+                gpu.content_instance(view, &parts).map_err(msg)
             };
-            let target = gpu
-                .port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
-                .map_err(msg)?;
-            Ok(Self {
-                view,
-                target,
-                bounds,
-                top,
-                rigid: true,
-                rider,
-                look: chase.then(|| RaceWorldLook::from_scene(&Default::default())),
-                replay_audio: Vec::new(),
-                pitch: 0.29,
-            })
-        })();
-        if result.is_err() {
-            let _ = gpu.remove_view(view);
+        if let Some(asset) = model {
+            instance(asset, [0.; 3])?;
         }
-        result
+        let rider = if let Some((kart, character, seat)) = driver {
+            let roots = [instance(kart, [0.; 3])?, instance(character, *seat)?];
+            let seat = openkart_content::SceneData::seat_transform(*seat);
+            let identity = openkart_content::SceneData::seat_transform([0.; 3]);
+            gpu.rigid_replay_pose(
+                view,
+                roots,
+                seat,
+                identity.as_flattened().try_into().unwrap(),
+                true,
+            )
+            .map_err(msg)?;
+            Some((roots, seat))
+        } else {
+            None
+        };
+        Ok(Self {
+            view,
+            target: pending.commit(),
+            bounds,
+            top,
+            rigid: true,
+            rider,
+            look: chase.then(|| RaceWorldLook::from_scene(&Default::default())),
+            replay_audio: Vec::new(),
+            pitch: 0.29,
+        })
     }
 
     pub fn is_chase(&self) -> bool {
@@ -487,38 +497,25 @@ impl Scene {
         let c = ResourceAsset::new("model", &cb).map_err(msg)?;
         let mut bounds = BevyRenderer::kart_bounds(&k).map_err(msg)?;
         bounds[1][1] += 0.32 * (bounds[1][2] - bounds[0][2]);
-        let [w, h] = gpu.surface_size();
-        let view = gpu.create_view().map_err(msg)?;
-        let result = (|| {
-            gpu.map_create(view, session, false).map_err(msg)?;
-            gpu.map_world_depth16(view).map_err(msg)?;
-            gpu.map_gpu_skin(view, true).map_err(msg)?;
-            let mut u = TextureUploader {
-                client,
-                renderer: gpu,
-                view,
-                resident: HashMap::new(),
-                plate_loaded: false,
-                plate: None,
-            };
-            let (toon, _) = u.required(
-                &["etc_/toon.png".into(), "etc/toon.png".into()],
-                TextureSampler::clamp_linear(),
-            )?;
-            u.renderer.map_toon(view, toon).map_err(msg)?;
-            let appearance = u.driver_appearance(
-                parent(&kp)?,
-                parent(&cp)?,
-                kart_paint,
-                rider_paint,
-                cosmetics.plate_path.as_deref(),
-                cosmetics.decal_path.as_deref(),
-                costume.as_ref(),
-                Default::default(),
-                &Value::Null,
-            )?;
-            let [body, suit, face] = appearance.textures;
-            gpu.map_driver_actor(
+        let mut pending = PendingView::preview(gpu, session)?;
+        let view = pending.view;
+        pending.renderer.map_gpu_skin(view, true).map_err(msg)?;
+        let (mut uploader, toon) = TextureUploader::for_preview(&mut pending, client)?;
+        let appearance = uploader.driver_appearance(
+            parent(&kp)?,
+            parent(&cp)?,
+            kart_paint,
+            rider_paint,
+            cosmetics.plate_path.as_deref(),
+            cosmetics.decal_path.as_deref(),
+            costume.as_ref(),
+            Default::default(),
+            &Value::Null,
+        )?;
+        let [body, suit, face] = appearance.textures;
+        uploader
+            .renderer
+            .map_driver_actor(
                 view,
                 &k,
                 &c,
@@ -528,25 +525,17 @@ impl Scene {
                 &appearance.options,
             )
             .map_err(msg)?;
-            let target = gpu
-                .port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
-                .map_err(msg)?;
-            Ok(Self {
-                view,
-                target,
-                bounds,
-                top: false,
-                rigid: false,
-                rider: None,
-                look: None,
-                replay_audio: Vec::new(),
-                pitch: 0.29,
-            })
-        })();
-        if result.is_err() {
-            let _ = gpu.remove_view(view);
-        }
-        result
+        Ok(Self {
+            view,
+            target: pending.commit(),
+            bounds,
+            top: false,
+            rigid: false,
+            rider: None,
+            look: None,
+            replay_audio: Vec::new(),
+            pitch: 0.29,
+        })
     }
 }
 
@@ -707,6 +696,46 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires an isolated offscreen GPU process"]
+    fn failed_preview_upload_releases_handles_for_retry() -> Result<(), String> {
+        use openkart_content::{MeshNode, ModelData, Primitive};
+
+        let mut gpu = pollster::block_on(BevyRenderer::offscreen([64, 64], false)).map_err(msg)?;
+        let session = gpu.simulation_begin().map_err(msg)?;
+        let free = gpu.port_free_image_slots().map_err(msg)?;
+        // Upload a real mesh before the second primitive requests a missing texture.
+        let triangle = Primitive {
+            positions: vec![[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]],
+            normals: vec![[0., 0., 1.]; 3],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let mut missing = Primitive::default();
+        missing.material.image = Some(0);
+        let mut model = ModelData {
+            nodes: vec![MeshNode {
+                name: "preview".into(),
+                primitives: vec![triangle, missing],
+            }],
+            ..Default::default()
+        };
+        // Exceed the renderer's 64-view budget if any failed attempt leaks a view.
+        for _ in 0..65 {
+            let result = Scene::rigid(&mut gpu, session, Some(&model), None, false, false);
+            assert_eq!(result.err().as_deref(), Some("Missing content texture"));
+            assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
+        }
+
+        model.nodes[0].primitives.pop();
+        let scene = Scene::rigid(&mut gpu, session, Some(&model), None, false, false)?;
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free - 1);
+        scene.draw(&mut gpu, 0., 0.55, 1., true, None, None)?;
+        scene.dispose(&mut gpu);
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
+        gpu.simulation_end(session).map_err(msg)
+    }
+
+    #[test]
     fn dangling_environment_uses_defaults_but_valid_camera_settings_survive() {
         use serde_json::json;
         let mut graph = openkart_resources::AssetGraph {
@@ -728,6 +757,37 @@ mod tests {
             "children":[{"name":"camera","attributes":[{"name":"far","value":"250"}]}]
         });
         assert_eq!(scene_settings_or_default(&graph).camera_far, Some(250.));
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P219_DATA and an offscreen GPU"]
+    fn p219_missing_kart_texture_does_not_leak_the_preview() -> Result<(), String> {
+        let data = std::env::var("OPENKART_TEST_P219_DATA").map_err(|e| e.to_string())?;
+        let (mut pack, catalog) =
+            RacePack::discover(Path::new(&data), crate::Region::Cn, &mut |_| {})?;
+        let mut client = pack.take_client()?;
+        let mut gpu = pollster::block_on(BevyRenderer::offscreen([64, 64], false)).map_err(msg)?;
+        let session = gpu.simulation_begin().map_err(msg)?;
+        let free = gpu.port_free_image_slots().map_err(msg)?;
+        let mut load = |gpu: &mut BevyRenderer, id: &str| {
+            Scene::load(
+                gpu,
+                session,
+                &mut client,
+                &catalog,
+                AssetKind::Kart,
+                id,
+                None,
+            )
+        };
+        let error = load(&mut gpu, "mine1").err().expect("missing kart texture");
+        assert!(error.contains("Missing actor texture kart/mine1/0.png"));
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
+        let scene = load(&mut gpu, "superJuniorT1")?;
+        scene.draw(&mut gpu, 0., 0.55, 1., true, None, None)?;
+        scene.dispose(&mut gpu);
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
+        gpu.simulation_end(session).map_err(msg)
     }
 
     #[test]
@@ -787,20 +847,8 @@ mod tests {
         let mut client = pack.take_client()?;
         let mut gpu = pollster::block_on(BevyRenderer::offscreen([64, 64], false)).map_err(msg)?;
         let session = gpu.simulation_begin().map_err(msg)?;
-        let view = gpu.create_view().map_err(msg)?;
-        gpu.map_create(view, session, false).map_err(msg)?;
-        let mut uploader = TextureUploader {
-            client: &mut client,
-            renderer: &mut gpu,
-            view,
-            resident: HashMap::new(),
-            plate_loaded: false,
-            plate: None,
-        };
-        let (toon, _) = uploader.required(
-            &["etc_/toon.png".into(), "etc/toon.png".into()],
-            TextureSampler::clamp_linear(),
-        )?;
+        let mut pending = PendingView::preview(&mut gpu, session)?;
+        let (mut uploader, toon) = TextureUploader::for_preview(&mut pending, &mut client)?;
         for (id, hidden) in [(84, true), (274, false)] {
             let player = serde_json::json!({"equipment": {"kart": 849, "character": id}});
             let (driver, _) = uploader.replay_driver(&catalog, &player, None, toon, &[0.; 9])?;
