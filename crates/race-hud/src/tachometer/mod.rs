@@ -155,9 +155,8 @@ impl Nine {
                 self.anchor_ms = now
             }
             if self.anchor_ms != 0 {
-                let step = (1..5)
-                    .find(|n| now < self.anchor_ms.wrapping_add(n * 100))
-                    .unwrap_or(5);
+                let elapsed = now.wrapping_sub(self.anchor_ms);
+                let step = (1..5).find(|n| elapsed < n * 100).unwrap_or(5);
                 for n in 1..=5 {
                     c.set(&format!("side{n}"), n == step)
                 }
@@ -292,7 +291,7 @@ impl Road {
         } else {
             200
         };
-        if interval != 0 && self.anchor.wrapping_add(interval) < i.frame_tick_ms {
+        if interval != 0 && i.frame_tick_ms.wrapping_sub(self.anchor) > interval {
             self.anchor = i.frame_tick_ms;
             if self.layer != 0 {
                 self.layer = self.layer % 3 + 1
@@ -326,7 +325,12 @@ pub fn template(kind: &str, folder: &str, grade: u16) -> Option<String> {
         return Some(format!("stage_/speedIndiGame/tachometer{folder}.bml"));
     }
     let dir = match (kind, folder) {
-        ("NineTacho", name) if name.is_empty() || matches!(name.strip_prefix("nine"), Some(MQ_FACE_A | MQ_FACE_B)) => "nine",
+        ("NineTacho", name)
+            if name.is_empty()
+                || matches!(name.strip_prefix("nine"), Some(MQ_FACE_A | MQ_FACE_B)) =>
+        {
+            "nine"
+        }
         ("XGenTacho", "") => "dual",
         ("V1GenTacho", "") => "v1",
         ("XunGenTacho", "") => "xun",
@@ -349,30 +353,88 @@ mod tests {
     use super::*;
     #[test]
     fn nine_thresholds_rearm_and_edge_play() {
-        let mut n = Nine::default();
-        let mut i = Input {
-            display_speed: 99.9,
-            auto_charge_low_speed: 99.,
-            ..Input::default()
-        };
-        for (tick, step, events) in [
-            (1, 1, 0),
-            (100, 1, 0),
-            (101, 2, 0),
-            (400, 4, 0),
-            (401, 5, 1),
-            (402, 5, 0),
-        ] {
-            i.frame_tick_ms = tick;
+        for start in [1, u32::MAX - 50] {
+            let mut n = Nine::default();
+            let mut i = Input {
+                display_speed: 99.9,
+                auto_charge_low_speed: 99.,
+                ..Input::default()
+            };
+            assert!(!n.update(&i).unwrap().visibility.contains_key("side1"));
+            for (elapsed, step, events) in [
+                (0, 1, 0),
+                (99, 1, 0),
+                (100, 2, 0),
+                (200, 3, 0),
+                (300, 4, 0),
+                (399, 4, 0),
+                (400, 5, 1),
+                (401, 5, 0),
+            ] {
+                i.frame_tick_ms = start.wrapping_add(elapsed);
+                let c = n.update(&i).unwrap();
+                assert!(c.visibility[&format!("side{step}")]);
+                assert_eq!(c.visibility["sideEffect"], step == 5);
+                assert_eq!(c.text["kmh2"], "099");
+                assert_eq!(c.play.len(), events);
+            }
+            i.frame_tick_ms = start.wrapping_add(402);
+            i.display_speed = 98.;
             let c = n.update(&i).unwrap();
-            assert!(c.visibility[&format!("side{step}")]);
-            assert_eq!(c.text["kmh2"], "099");
-            assert_eq!(c.play.len(), events);
+            assert!(!c.visibility["sideEffect"]);
+            assert_eq!(n.anchor_ms, 0);
+            i.display_speed = 99.9;
+            i.frame_tick_ms = start.wrapping_add(403);
+            assert!(n.update(&i).unwrap().visibility["side1"]);
+            i.frame_tick_ms = start.wrapping_add(803);
+            assert_eq!(n.update(&i).unwrap().play[0].name, "sideEffect");
         }
-        i.display_speed = 98.;
-        let c = n.update(&i).unwrap();
-        assert!(!c.visibility["sideEffect"]);
-        assert_eq!(n.anchor_ms, 0);
+    }
+    #[test]
+    fn road_advances_strictly_after_interval_across_wrap() {
+        let intervals = [
+            (50., 1000),
+            (100., 700),
+            (150., 500),
+            (200., 300),
+            (251., 200),
+        ];
+        for anchor in [0, 1, u32::MAX - 50] {
+            for (speed, interval) in intervals {
+                let mut road = Road { anchor, layer: 1 };
+                for elapsed in [0, interval - 1, interval, interval + 1] {
+                    let i = Input {
+                        display_speed: speed,
+                        frame_tick_ms: anchor.wrapping_add(elapsed),
+                        ..Input::default()
+                    };
+                    let mut c = Commands::default();
+                    road.update(&i, &mut c);
+                    let advanced = elapsed > interval;
+                    assert_eq!(c.visibility["blinkRoad1"], !advanced);
+                    assert_eq!(c.visibility["blinkRoad2"], advanced);
+                    assert_eq!(road.anchor, if advanced { i.frame_tick_ms } else { anchor });
+                }
+            }
+        }
+    }
+    #[test]
+    fn road_holds_layer_and_anchor_at_special_speeds() {
+        let mut road = Road {
+            anchor: u32::MAX - 50,
+            layer: 2,
+        };
+        for speed in [1., 250.] {
+            let i = Input {
+                display_speed: speed,
+                frame_tick_ms: 1000,
+                ..Input::default()
+            };
+            let mut c = Commands::default();
+            road.update(&i, &mut c);
+            assert!(c.visibility["blinkRoad2"]);
+            assert_eq!(road.anchor, u32::MAX - 50);
+        }
     }
     #[test]
     fn bike_wraps_and_expires_strictly_after_duration() {
