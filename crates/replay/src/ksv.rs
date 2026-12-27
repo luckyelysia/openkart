@@ -10,6 +10,10 @@ pub fn motion_request(status: u32) -> Option<u32> {
     (code != 0).then_some(code + 3)
 }
 
+const SUPPORTED_VERSIONS: [i32; 4] = [8, 9, 11, 12];
+const MAX_PLAYERS: usize = 8;
+const MAX_RECORDS: usize = 8;
+
 const V8_SLOTS: [&str; 13] = [
     "character",
     "paint",
@@ -54,7 +58,7 @@ fn hash(version: i32, header: bool) -> u32 {
     )
 }
 fn version(hash_value: u32, header: bool) -> Result<i32> {
-    for v in [8, 9, 11, 12] {
+    for v in SUPPORTED_VERSIONS {
         if hash(v, header) == hash_value {
             return Ok(v);
         }
@@ -70,6 +74,37 @@ fn version(hash_value: u32, header: bool) -> Result<i32> {
         suffix
     ))
 }
+fn encoding_version(value: &Value, kind: &str) -> Result<i32> {
+    let number = coerce(value);
+    SUPPORTED_VERSIONS
+        .into_iter()
+        .find(|&v| f64::from(v) == number)
+        .ok_or_else(|| format!("unsupported KSV {kind} version ({number})"))
+}
+
+fn validate_versions(header: i32, record: i32) -> Result<()> {
+    if header != record {
+        return Err(format!(
+            "KSV header v{header} does not match record v{record}."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_player_count(count: usize) -> Result<()> {
+    if !(1..=MAX_PLAYERS).contains(&count) {
+        return Err(format!("KSV supports 1 to {MAX_PLAYERS} players."));
+    }
+    Ok(())
+}
+
+fn validate_record_count(count: usize) -> Result<()> {
+    if count > MAX_RECORDS {
+        return Err(error("invalid KSV record count."));
+    }
+    Ok(())
+}
+
 fn string_value(words: Vec<u16>) -> Value {
     match String::from_utf16(&words) {
         Ok(s) => json!(s),
@@ -346,27 +381,19 @@ pub fn decode_bounded(data: &[u8], ceiling: f64, mut remaining: usize) -> Answer
         out["speed"] = json!(r.u8()?);
     }
     out["unknown7"] = json!(if version >= 12 { r.u8()? } else { 0 });
-    let players = r.u32()?;
-    if !(1..=8).contains(&players) {
-        return Err(error("KSV supports 1 to 8 players."));
-    }
+    let players = r.u32()? as usize;
+    validate_player_count(players)?;
     let mut p = Vec::new();
     for _ in 0..players {
         p.push(json!({"playerName":r.string()?,"clubName":r.string()?,"equipment":read_equipment(&mut r,version)?}));
     }
     out["players"] = json!(p);
     let record_version = self::version(r.u32()?, false)?;
-    if record_version != version {
-        return Err(format!(
-            "KSV header v{} does not match record v{}.",
-            version, record_version
-        ));
-    }
+    validate_versions(version, record_version)?;
     out["recordVersion"] = json!(record_version);
-    let count = r.i32()?;
-    if count < 0 || count > 8 {
-        return Err(error("invalid KSV record count."));
-    }
+    // Negative signed counts also exceed the limit when read as unsigned.
+    let count = r.u32()? as usize;
+    validate_record_count(count)?;
     let mut entries = Vec::new();
     for _ in 0..count {
         let record = read_record(&mut r, ceiling, "invalid KSV frame count.", remaining)?;
@@ -380,10 +407,14 @@ pub fn decode_bounded(data: &[u8], ceiling: f64, mut remaining: usize) -> Answer
     Ok(out)
 }
 pub fn encode(info: &Value, ceiling: f64) -> Result<Vec<u8>> {
-    let mut w = Writer::new();
-    let version = word(&info["headerVersion"]) as i32;
+    let version = encoding_version(&info["headerVersion"], "header")?;
+    let record_version = encoding_version(&info["recordVersion"], "record")?;
+    validate_versions(version, record_version)?;
     let players = records(&info["players"])?;
+    validate_player_count(players.len())?;
     let entries = records(&info["records"])?;
+    validate_record_count(entries.len())?;
+
     let mut names = 0u32;
     for p in players {
         let bytes: Vec<u8> = words(&p["playerName"])
@@ -402,6 +433,7 @@ pub fn encode(info: &Value, ceiling: f64) -> Result<Vec<u8>> {
             }
         }
     }
+    let mut w = Writer::new();
     w.put(&json!(hash(version, true)), 4);
     w.string(&info["recordTitle"]);
     w.put(&info["regionCode"], 2);
@@ -449,7 +481,7 @@ pub fn encode(info: &Value, ceiling: f64) -> Result<Vec<u8>> {
         w.string(&p["clubName"]);
         write_equipment(&mut w, &p["equipment"], version)?;
     }
-    w.put(&json!(hash(word(&info["recordVersion"]) as i32, false)), 4);
+    w.put(&json!(hash(record_version, false)), 4);
     w.put(&json!(entries.len()), 4);
     for r in entries {
         let stamps = records(&r["stamps"])?;
@@ -533,22 +565,103 @@ mod tests {
         }
     }
 
+    fn replay(version: i32, players: usize, records: usize) -> Value {
+        let mut equipment = json!({"plateText":{"$utf16":[0xd800,65]}});
+        if version > 9 {
+            equipment["kartPaint"] = json!(42);
+        }
+        let player = json!({"playerName":{"$utf16":[0xdc00]},"equipment":equipment});
+        let record = json!({"stamps":[{"status":0x8000},{"status":1}]});
+        let mut header = json!({
+            "headerVersion":version, "recordVersion":version,
+            "recordTitle":"replay_demo", "opaqueBlob":vec![5u8; if version >= 12 {11} else {8}],
+            "players":vec![player; players], "records":vec![record; records]
+        });
+        if version >= 9 {
+            header["speed"] = json!(2);
+        }
+        header
+    }
+
+    #[test]
+    fn rejects_invalid_player_and_record_counts() {
+        for players in [0, 9] {
+            assert_eq!(
+                encode(&replay(12, players, 1), 1500.).unwrap_err(),
+                "KSV supports 1 to 8 players."
+            );
+        }
+        assert_eq!(
+            encode(&replay(12, 1, 9), 1500.).unwrap_err(),
+            "invalid KSV record count."
+        );
+    }
+
+    #[test]
+    fn rejects_mismatched_and_unsupported_versions_before_encoding() {
+        let mut header = replay(12, 1, 1);
+        header["recordVersion"] = json!(11);
+        assert_eq!(
+            encode(&header, 1500.).unwrap_err(),
+            "KSV header v12 does not match record v11."
+        );
+        for version in [10, 13] {
+            assert_eq!(
+                encode(&replay(version, 1, 1), 1500.).unwrap_err(),
+                format!("unsupported KSV header version ({version})")
+            );
+        }
+        header["recordVersion"] = json!(10);
+        header["records"][0]["stamps"] = Value::Null;
+        assert_eq!(
+            encode(&header, 1500.).unwrap_err(),
+            "unsupported KSV record version (10)"
+        );
+    }
+
+    #[test]
+    fn rejects_negative_record_count_on_decode() {
+        let mut bytes = encode(&replay(12, 1, 0), 1500.).unwrap();
+        bytes
+            .last_chunk_mut::<4>()
+            .unwrap()
+            .copy_from_slice(&(-1_i32).to_le_bytes());
+        assert_eq!(
+            decode(&bytes, 1500.).unwrap_err(),
+            "invalid KSV record count."
+        );
+    }
+
+    #[test]
+    fn round_trips_independent_player_and_record_counts() {
+        for version in [8, 9, 11, 12] {
+            for (players, records) in [(8, 0), (1, 8)] {
+                let bytes = encode(&replay(version, players, records), 1500.).unwrap();
+                let decoded = decode(&bytes, 1500.).unwrap();
+                assert_eq!(decoded["headerVersion"], version);
+                assert_eq!(decoded["recordVersion"], version);
+                assert_eq!(decoded["players"].as_array().unwrap().len(), players);
+                assert_eq!(decoded["records"].as_array().unwrap().len(), records);
+                assert_eq!(encode(&decoded, 1500.).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_record_command_needs_no_header() {
+        let segment = json!({"stamps":vec![json!({"status":7}); 9]});
+        let bytes = command(3, &[], &segment.to_string()).unwrap();
+        let mut args = vec![1500.];
+        args.extend(bytes.as_array().unwrap().iter().map(coerce));
+        let decoded = command(2, &args, "").unwrap();
+        assert_eq!(decoded["stamps"].as_array().unwrap().len(), 9);
+        assert_eq!(decoded["stamps"][8]["status"], 7);
+    }
+
     #[test]
     fn preserves_unpaired_utf16_and_version_specific_header_fields() {
         for version in [8, 9, 11, 12] {
-            let mut equipment = json!({"plateText":{"$utf16":[0xd800,65]}});
-            if version >= 11 {
-                equipment["kartPaint"] = json!(42);
-            }
-            let mut header = json!({
-                "headerVersion":version, "recordVersion":version,
-                "recordTitle":"replay_demo", "opaqueBlob":vec![5u8; if version == 12 {11} else {8}],
-                "players":[{"playerName":{"$utf16":[0xdc00]},"equipment":equipment}],
-                "records":[{"stamps":[{"status":0x8000},{"status":1}]}]
-            });
-            if version >= 9 {
-                header["speed"] = json!(2);
-            }
+            let header = replay(version, 1, 1);
             let bytes = encode(&header, 1500.).unwrap();
             let decoded = decode(&bytes, 1500.).unwrap();
             assert_eq!(decoded["recordTitle"], header["recordTitle"]);
