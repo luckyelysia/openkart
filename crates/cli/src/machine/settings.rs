@@ -335,13 +335,12 @@ pub(super) fn apply(
                     let p = parts[..n].join(".");
                     let r = &rows[&p];
                     let parent = tree
-                        .pointer_mut(&format!(
-                            "{}",
-                            parts[..n - 1]
+                        .pointer_mut(
+                            &parts[..n - 1]
                                 .iter()
                                 .map(|k| format!("/{k}"))
-                                .collect::<String>()
-                        ))
+                                .collect::<String>(),
+                        )
                         .unwrap()
                         .as_object_mut()
                         .unwrap();
@@ -379,4 +378,18 @@ pub(super) fn apply(
         },
         changes,
     ))
+}
+
+#[test]
+fn aq_settings_unset_prunes_only_empty_parents() {
+    let file = std::path::Path::new("config.yaml");
+    let patch =
+        br#"{"schema":"openkart.config-patch/1","unset":["controls.profiles.custom.left"]}"#;
+    let before = b"controls:\r\n  profiles:\r\n    custom:\r\n      left: A  # keep\r\n";
+    let (after, _) = apply(before, patch, file, "--unset").unwrap();
+    assert_eq!(after, b"\r\n\r\n\r\n  # keep\r\n{}\r\n");
+
+    let before = b"controls:\n  active: default\n  profiles: # keys\n    custom:\n      left: A\n";
+    let (after, _) = apply(before, patch, file, "--unset").unwrap();
+    assert_eq!(after, b"controls:\n  active: default\n# keys\n\n");
 }

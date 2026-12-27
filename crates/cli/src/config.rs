@@ -42,17 +42,12 @@ pub struct ConfigDefaults {
     pub ghost: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Antialiasing {
+    #[default]
     Off,
     Fxaa,
     Smaa,
-}
-
-impl Default for Antialiasing {
-    fn default() -> Self {
-        Self::Off
-    }
 }
 
 impl Antialiasing {
