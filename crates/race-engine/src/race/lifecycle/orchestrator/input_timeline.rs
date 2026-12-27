@@ -26,8 +26,9 @@ impl AcceptedEdge {
     }
 
     pub(super) fn commands(&self) -> impl Iterator<Item = (u32, f64, &[f64])> {
-        self.response[24..]
-            .chunks_exact(3)
+        let (commands, _) = self.response[24..].as_chunks::<3>();
+        commands
+            .iter()
             .map(move |row| (row[0] as u32, row[1], &self.response[16..24]))
     }
 }

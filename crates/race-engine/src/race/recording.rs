@@ -420,15 +420,12 @@ pub fn command(
             }
             2 => Ok(vec![r.update(stamp(values)?)? as u8 as f64]),
             10 => {
-                if values.is_empty()
-                    || (values.len() - 1) % 13 != 0
-                    || values.len() > 1 + 4096 * 13
-                    || ![0., 1.].contains(&values[0])
-                {
+                let (&start, frames) = values.split_first().ok_or("Invalid KSV frame batch")?;
+                let (rows, tail) = frames.as_chunks::<13>();
+                if !tail.is_empty() || rows.len() > 4096 || ![0., 1.].contains(&start) {
                     return Err("Invalid KSV frame batch");
                 }
-                let rows = &values[1..];
-                for row in rows.chunks_exact(13) {
+                for row in rows {
                     if row[0].is_nan()
                         || row[0] == f64::INFINITY
                         || row[1..8].iter().any(|v| !v.is_finite())
@@ -465,11 +462,11 @@ pub fn command(
                         status as f64,
                     ]
                 };
-                if values[0] != 0. && !rows.is_empty() {
-                    r.begin(sample(&rows[..13]))?;
+                if start != 0. && !rows.is_empty() {
+                    r.begin(sample(&rows[0]))?;
                 }
                 let mut captured = 0.;
-                for row in rows.chunks_exact(13) {
+                for row in rows {
                     captured += r.update(sample(row))? as u8 as f64;
                 }
                 Ok(vec![captured])
@@ -514,7 +511,7 @@ pub fn command(
                     frames: Vec::with_capacity(len),
                     last_sequence: r.last_sequence,
                 };
-                for row in values[17..].chunks_exact(9) {
+                for row in values[17..].as_chunks::<9>().0 {
                     imported.push(stamp(row)?)?;
                 }
                 *r = imported;
@@ -585,6 +582,28 @@ mod tests {
     fn recording(world: &mut World) -> (u32, BoundRecorder) {
         let id = command(world, 0, 0, &[1500.]).unwrap()[0] as u32;
         (id, bound(world, id).unwrap())
+    }
+
+    #[test]
+    fn frame_batch_checks_layout_and_all_rows_before_recording() {
+        let mut world = World::new();
+        let (id, _) = recording(&mut world);
+        let before = command(&mut world, id, 3, &[]).unwrap();
+        let mut batch = vec![0.; 1 + 4097 * 13];
+        batch[0] = 1.;
+        assert!(command(&mut world, id, 10, &[]).is_err());
+        assert_eq!(command(&mut world, id, 10, &batch[..1]).unwrap(), [0.]);
+        assert!(command(&mut world, id, 10, &batch[..15]).is_err());
+        assert!(command(&mut world, id, 10, &batch).is_err());
+
+        batch.truncate(1 + 4096 * 13);
+        let last = 1 + 4095 * 13;
+        batch[last] = f64::NAN;
+        assert!(command(&mut world, id, 10, &batch).is_err());
+        assert_eq!(command(&mut world, id, 3, &[]).unwrap(), before);
+
+        batch[last] = 100.;
+        assert_eq!(command(&mut world, id, 10, &batch).unwrap(), [2.]);
     }
 
     fn continue_and_export(world: &mut World, id: u32) -> Vec<u8> {

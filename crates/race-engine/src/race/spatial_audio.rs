@@ -564,8 +564,8 @@ fn ogg_frames(bytes: &[u8]) -> Result<u32, RuntimeError> {
         let id = u32::from_le_bytes(bytes[offset + 14..offset + 18].try_into().unwrap());
         let seq = u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap());
         if end > bytes.len()
-            || serial.map_or(false, |old| id != old)
-            || sequence.map_or(false, |old: u32| seq != old.wrapping_add(1))
+            || serial.is_some_and(|old| id != old)
+            || sequence.is_some_and(|old: u32| seq != old.wrapping_add(1))
         {
             return Err(fail("Truncated, chained or disordered Ogg resource"));
         }
@@ -659,7 +659,7 @@ fn decimal_number(text: &str) -> Option<f64> {
     }
     if text
         .bytes()
-        .any(|b| !b.is_ascii_digit() && ![b'.', b'+', b'-', b'e', b'E'].contains(&b))
+        .any(|b| !b.is_ascii_digit() && !b".+-eE".contains(&b))
     {
         return None;
     }
