@@ -178,6 +178,9 @@ impl Routes {
         self.state(kernel)
     }
     fn sample_record(&self, time: f64) -> Result<&RouteRecord, String> {
+        if !time.is_finite() {
+            return Err(error("Invalid replay route sample time"));
+        }
         if self.records.is_empty() {
             return Err(error("Replay is missing a track trajectory"));
         }
@@ -306,21 +309,36 @@ impl Routes {
                 if a.is_empty() || a.len() % 4 != 0 {
                     return Err(error("Replay is missing a track trajectory"));
                 }
-                self.records.clear();
-                for s in a.chunks_exact(4) {
-                    let position = [s[1], s[3], crate::actor_math::f(-s[2])];
-                    let state = if self.records.is_empty() {
+                // Check the whole input before seed resets weather or touches the track.
+                let route_z = |y: f64| crate::actor_math::f(-y);
+                let rows = a.chunks_exact(4);
+                let mut last_time = f64::NEG_INFINITY;
+                for s in rows.clone() {
+                    if !s[0].is_finite() || s[0] < last_time {
+                        return Err(error("Invalid replay route sample time"));
+                    }
+                    if !s[1..].iter().all(|v| v.is_finite()) || !route_z(s[2]).is_finite() {
+                        return Err(error("Invalid replay route position"));
+                    }
+                    last_time = s[0];
+                }
+
+                let mut records = Vec::with_capacity(rows.len());
+                for s in rows {
+                    let position = [s[1], s[3], route_z(s[2])];
+                    let state = if records.is_empty() {
                         self.seed(kernel, position)?
                     } else {
                         self.advance(kernel, position)?
                     };
-                    self.records.push(RouteRecord {
+                    records.push(RouteRecord {
                         time_ms: s[0],
                         lap: state.route[1],
                         distance: state.route[4],
                         surface: state.surface,
                     });
                 }
+                self.records = records;
                 Ok(json!(self.records.len()))
             }
             4 => self
@@ -361,6 +379,132 @@ impl Routes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openkart_simulation::app_runtime::{self as core, route::TrackColumns};
+
+    struct Source(Vec<f64>);
+
+    impl PlaybackAccess for Source {
+        fn source_stamps(&self, id: u32) -> Result<Vec<f64>, String> {
+            assert_eq!(id, 1);
+            Ok(self.0.clone())
+        }
+        fn route_stamps(&self, _: u32, _: f64, _: f64) -> Result<Vec<[f64; 9]>, String> {
+            unreachable!()
+        }
+        fn sample_position(&mut self, _: u32, _: f64) -> Result<[f64; 3], String> {
+            unreachable!()
+        }
+    }
+
+    fn crossing_route() -> (World, Routes) {
+        let mut world = World::new();
+        core::prepare_world(&mut world);
+        assert_eq!(
+            core::batch_in_world(&mut world, &[51], &[2., 0., 1., 1., 0., 0.]).unwrap(),
+            [0.]
+        );
+        // A single gate at z = 100 separates flash and norain.
+        let mut upload = |kind, data: &[f64]| {
+            core::buffer_in_world(&mut world, 3, kind, 0, 0, data.len(), Some(data)).unwrap();
+        };
+        upload(
+            0,
+            &[
+                100., 0., 0., 0., 1., 0., 0., 2., 100., 0., 0., 1., 0., 0., 0., 3.,
+            ],
+        );
+        upload(
+            2,
+            &[
+                -10., -10., 100., 10., -10., 100., 10., 10., 100., -10., -10., 100., 10., 10.,
+                100., -10., 10., 100., 0., 0., 1., 0.,
+            ],
+        );
+        upload(3, &[1., 0.]);
+        let mut routes = recorded_routes();
+        routes.surfaces = vec!["flash".into(), "norain".into()];
+        (world, routes)
+    }
+
+    #[test]
+    fn invalid_replacements_and_queries_leave_route_weather_and_kernel_untouched() {
+        let (mut world, mut routes) = crossing_route();
+        let mut source = Source(vec![10., 0., -25., 0., 10., 0., -125., 0.]);
+        let mut track = world.query::<&TrackColumns>();
+        let before = track.single(&world).unwrap().access_revision();
+        with_kernel(&mut world, |kernel| {
+            assert_eq!(
+                routes.command(kernel, &mut source, Some(7), 8, &[1.], ""),
+                Ok(json!(2))
+            );
+            Ok(())
+        })
+        .unwrap();
+        let revision = track.single(&world).unwrap().access_revision();
+        assert!(revision > before);
+        let records = json!(routes.records);
+        let weather = routes.surface.presentation();
+        assert_eq!((weather.flash, weather.rain), (2, Some(false)));
+        assert_eq!(routes.previous, Some([0., 0., 125.]));
+        with_kernel(&mut world, |kernel| {
+            for (column, value) in [
+                (0, 9.),
+                (0, f64::NAN),
+                (0, f64::INFINITY),
+                (1, f64::NEG_INFINITY),
+                (2, f64::MAX),
+                (2, f64::NAN),
+                (3, f64::INFINITY),
+            ] {
+                let mut rows = vec![10., 0., -25., 0., 11., 0., -50., 0.];
+                rows[4 + column] = value;
+                assert!(routes
+                    .command(kernel, &mut source, Some(7), 3, &rows, "")
+                    .is_err());
+                source.0 = rows;
+                assert!(routes
+                    .command(kernel, &mut source, Some(7), 8, &[1.], "")
+                    .is_err());
+            }
+            for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(routes
+                    .command(kernel, &mut source, Some(7), 4, &[time], "")
+                    .is_err());
+                assert!(routes.environment_at(time).is_none());
+            }
+            for (time, index) in [(30., 1), (0., 0), (10., 1)] {
+                assert_eq!(
+                    routes
+                        .command(kernel, &mut source, Some(7), 4, &[time], "")
+                        .unwrap(),
+                    records[index]
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(json!(routes.records), records);
+        assert_eq!(routes.surface.presentation(), weather);
+        assert_eq!(routes.previous, Some([0., 0., 125.]));
+        assert_eq!(track.single(&world).unwrap().access_revision(), revision);
+    }
+
+    #[test]
+    fn advance_failure_propagates_without_publishing_partial_records() {
+        let (mut world, mut routes) = crossing_route();
+        let records = json!(routes.records);
+        routes.surfaces[1].clear();
+        with_kernel(&mut world, |kernel| {
+            let rows = [0., 0., -25., 0., 1., 0., -125., 0.];
+            assert_eq!(
+                routes.command(kernel, &mut Source(vec![]), Some(7), 3, &rows, ""),
+                Err(error("Native route surface notification is empty"))
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(json!(routes.records), records);
+    }
 
     fn recorded_routes() -> Routes {
         let mut surface = Surface {
