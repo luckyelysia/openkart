@@ -49,6 +49,14 @@ fn rocket_lock(view: &openkart_rules::race_items::ItemView, focus: usize) -> boo
 }
 
 impl Reticle {
+    #[cfg(test)]
+    pub(super) fn with_images(images: [Option<u32>; 3]) -> Self {
+        Self {
+            images,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn load(&mut self, renderer: &mut BevyRenderer, client: &mut Client<'_>) {
         self.profile = if client.is_p872() {
             Profile::P872

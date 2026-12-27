@@ -6,6 +6,7 @@
 mod character_layers;
 pub(crate) mod frame;
 mod insets;
+mod pending;
 mod podium;
 mod reticle;
 pub(crate) mod studio;
@@ -51,6 +52,7 @@ use openkart_resources::track_config::{
     p3563_advertisement_directories, P2626_ADVERTISEMENT_COMMON, P2626_ADVERTISEMENT_CONFIG,
     P3563_ADVERTISEMENT_COMMON, P3563_ADVERTISEMENT_GENERAL,
 };
+use pending::PendingView;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -1182,24 +1184,49 @@ mod tests {
         let size = [64, 64];
         let mut gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(msg)?;
         let session = gpu.simulation_begin().map_err(msg)?;
-        let mut images = Vec::new();
+        let free = gpu.port_free_image_slots().map_err(msg)?;
+        let image = |gpu: &mut BevyRenderer| {
+            gpu.port_image(1, 1, &[1001, 1001, 1006, 1006], &[0; 4], false)
+                .map_err(msg)
+        };
         // Abort before commit, as on a missing required texture. Exercise more than
         // the entire view budget on the same renderer.
-        for _ in 0..65 {
+        for attempt in 0..65 {
             let mut pending = PendingView::new(&mut gpu, size)?;
-            let image = pending
-                .renderer
-                .port_image(1, 1, &[1001, 1001, 1006, 1006], &[0; 4], false)
-                .map_err(msg)?;
-            pending.dummy_plane = Some(frame::DummyPlane::AfterDepthClear(image));
-            images.push(image);
+            let plane = image(pending.renderer)?;
+            pending.dummy_plane = Some(frame::DummyPlane::AfterDepthClear(plane));
             pending
                 .renderer
                 .map_create(pending.view, session, false)
                 .map_err(msg)?;
-            images.push(pending.target);
+            // Missing crosshair B must not hide a later successful upload.
+            let a = image(pending.renderer)?;
+            let c = image(pending.renderer)?;
+            pending.reticle = Some(reticle::Reticle::with_images([Some(a), None, Some(c)]));
+            if attempt % 2 == 0 {
+                pending.item_screens = Some(Default::default());
+            }
+            let images = [pending.target, plane, a, c];
+            drop(pending);
+            assert!(gpu.port_images_released(&images).map_err(msg)?);
+            assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
         }
-        assert!(gpu.port_images_released(&images).map_err(msg)?);
+        let mut pending = PendingView::new(&mut gpu, size)?;
+        let view = pending.view;
+        let id = image(pending.renderer)?;
+        pending.reticle = Some(reticle::Reticle::with_images([None, Some(id), None]));
+        pending.item_screens = Some(Default::default());
+        let (target, mut reticle, mut screens) = pending.commit_race();
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free - 2);
+        assert!(!gpu.port_images_released(&[id]).map_err(msg)?);
+        reticle.dispose(&mut gpu);
+        screens.dispose(&mut gpu);
+        assert!(gpu.port_images_released(&[id]).map_err(msg)?);
+        assert!(!gpu.port_images_released(&[target]).map_err(msg)?);
+        gpu.remove_view(view).map_err(msg)?;
+        gpu.port_remove(2, target).map_err(msg)?;
+        assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
+
         let pending = PendingView::new(&mut gpu, size)?;
         let view = pending.view;
         let target = pending.commit();
@@ -1213,7 +1240,6 @@ mod tests {
         for _ in 0..64 {
             views.push(gpu.create_view().map_err(msg)?);
         }
-        let free = gpu.port_free_image_slots().map_err(msg)?;
         assert!(PendingView::new(&mut gpu, size).is_err());
         assert_eq!(gpu.port_free_image_slots().map_err(msg)?, free);
         for view in views {
@@ -1697,54 +1723,6 @@ mod tests {
         let mut finish = NormalRaceFrame::driver_hud(&dnf).unwrap().finish.unwrap();
         apply_settlement(&mut finish, &obs, None);
         assert!(finish.results.is_none());
-    }
-}
-
-// The renderer survives a failed race entry. Keep ownership until WorldScene
-// can take over both handles, including across early returns from asset uploads.
-struct PendingView<'a> {
-    renderer: &'a mut BevyRenderer,
-    target: u32,
-    view: u32,
-    dummy_plane: Option<frame::DummyPlane>,
-    committed: bool,
-}
-
-impl<'a> PendingView<'a> {
-    fn new(renderer: &'a mut BevyRenderer, size: [u32; 2]) -> Result<Self, String> {
-        let target = renderer
-            .port_image(size[0], size[1], &[1001, 1001, 1006, 1006], &[], true)
-            .map_err(msg)?;
-        let view = renderer
-            .create_view()
-            .inspect_err(|_| {
-                let _ = renderer.port_remove(2, target);
-            })
-            .map_err(msg)?;
-        Ok(Self {
-            renderer,
-            target,
-            view,
-            dummy_plane: None,
-            committed: false,
-        })
-    }
-
-    fn commit(mut self) -> u32 {
-        self.committed = true;
-        self.target
-    }
-}
-
-impl Drop for PendingView<'_> {
-    fn drop(&mut self) {
-        if !self.committed {
-            if let Some(plane) = self.dummy_plane {
-                let _ = self.renderer.port_remove(2, plane.image());
-            }
-            let _ = self.renderer.remove_view(self.view);
-            let _ = self.renderer.port_remove(2, self.target);
-        }
     }
 }
 
@@ -2269,13 +2247,13 @@ impl WorldScene {
         }
 
         let mut story_models = Vec::new();
-        let mut reticle = reticle::Reticle::default();
-        let mut item_screens = super::hud::ItemScreens::default();
         let item_media = story
             .and_then(|m| m.items.as_ref().map(|i| &i.bank.media))
             .or(field_items);
         if let Some(items) = item_media {
+            let reticle = pending.reticle.get_or_insert_default();
             reticle.load(uploader.renderer, uploader.client);
+            let item_screens = pending.item_screens.get_or_insert_default();
             item_screens.load(uploader.renderer, uploader.client, boot.session, items);
             let mut paths = std::collections::BTreeMap::new();
             for (key, path) in &items.models {
@@ -3262,7 +3240,7 @@ impl WorldScene {
             None
         };
         let dummy_plane = pending.dummy_plane;
-        let target = pending.commit();
+        let (target, reticle, item_screens) = pending.commit_race();
         Ok(Self {
             dummy_plane,
             podium,
