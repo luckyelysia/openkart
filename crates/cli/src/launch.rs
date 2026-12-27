@@ -107,7 +107,7 @@ pub(super) fn launch_race(
     let explicit = preflight::Explicit::from(&args);
     let mut yaml = None;
     let mut resolved = if args.one_shot {
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "capture")]
         if args.fixture_capture.is_some() {
             return Err("--one-shot cannot capture fixtures".into());
         }
@@ -145,7 +145,7 @@ pub(super) fn launch_race(
     }
     let check = preflight.is_some();
     let room_rules = if args.connect.is_some() {
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "capture")]
         if args.fixture_capture.is_some() {
             return Err("Invitations cannot use capture fixtures".into());
         }
@@ -172,7 +172,7 @@ pub(super) fn launch_race(
             Err(e) => return Err(format!("cannot inspect --record target: {e}")),
         }
     }
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     if let Some(path) = args.fixture_capture.clone() {
         if check || outputs.observer.is_some() || outputs.preview.is_some() {
             return Err("capture fixtures require a standalone run".into());
@@ -387,7 +387,7 @@ pub(super) fn launch_race(
         };
         let screenshot = args.screenshot.clone();
         let (mut race, share, _) = load()?;
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "capture")]
         if args.fixture_capture.is_some() {
             race.enable_capture_fixture();
         }
@@ -405,7 +405,7 @@ pub(super) fn launch_race(
             race.set_share_command(args.share_command(&share)?);
         }
         match screenshot {
-            #[cfg(feature = "capture-fixtures")]
+            #[cfg(feature = "capture")]
             Some(path) if args.fixture_offscreen => race.run_offscreen_fixture(options, path)?,
             screenshot => Race::run_desktop_observed_with_vsync(
                 options,

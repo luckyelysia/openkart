@@ -6,7 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-capture-fixtures = ["openkart-race-host/capture-fixtures"]
+capture = ["openkart-race-host/capture"]
+fixture-injection = ["capture", "openkart-race-host/fixture-injection"]
+capture-fixtures = ["capture", "fixture-injection", "openkart-race-host/capture-fixtures"]
 perf-timing = ["openkart-race-host/perf-timing"]
 capture-placement = ["openkart-race-host/capture-placement"]
 

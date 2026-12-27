@@ -965,7 +965,7 @@ struct ItemRival {
 pub struct WorldScene {
     podium: Option<podium::Podium>,
     split: Option<(frame::SplitScreen, crate::desktop::hud::Hud)>,
-    #[cfg(any(test, feature = "capture-fixtures"))]
+    #[cfg(any(test, feature = "capture"))]
     pub(crate) offscreen: bool,
     item_rivals: Vec<ItemRival>,
     item_aims: [bool; openkart_rules::race_items::STORY_SEATS],
@@ -3245,7 +3245,7 @@ impl WorldScene {
             dummy_plane,
             podium,
             split,
-            #[cfg(any(test, feature = "capture-fixtures"))]
+            #[cfg(any(test, feature = "capture"))]
             offscreen: false,
             session: boot.session,
             race: boot.race,
@@ -3373,9 +3373,9 @@ impl WorldScene {
             size: self.size,
             video: self.video,
             clear_color: self.clear_color,
-            #[cfg(not(any(test, feature = "capture-fixtures")))]
+            #[cfg(not(any(test, feature = "capture")))]
             flags: 0,
-            #[cfg(any(test, feature = "capture-fixtures"))]
+            #[cfg(any(test, feature = "capture"))]
             flags: if self.offscreen { 4 } else { 0 },
         };
         let mut frame = surface.plan(
@@ -3669,7 +3669,7 @@ impl WorldScene {
         if self.diagnostics {
             // Validate the actual target for each sampled racing frame, even
             // when the fixture only saves the final frame as a PNG.
-            #[cfg(feature = "capture-fixtures")]
+            #[cfg(feature = "capture")]
             if self.offscreen && obs.phase == 2 {
                 let (size, pixels) = renderer.read_presented_rgba(self.target)?;
                 if size != self.size || pixels.chunks_exact(4).all(|p| p[..3] == pixels[..3]) {
@@ -3692,7 +3692,7 @@ impl WorldScene {
         Ok(frame.hud.finish)
     }
 
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     pub(crate) fn rider_motion(&self, renderer: &mut BevyRenderer) -> Result<(u32, u32), String> {
         if self.diagnostics {
             let poses = renderer

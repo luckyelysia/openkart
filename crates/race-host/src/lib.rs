@@ -518,7 +518,7 @@ pub struct Race {
     current_best_metadata: Option<host::ghost::RecordMetadata>,
     new_record: bool,
     record_notice: Option<String>,
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     fixture: bool,
     eligibility: RecordEligibility,
     recording_allowed: bool,
@@ -874,7 +874,7 @@ impl Race {
         self.export_path = path;
     }
 
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     #[doc(hidden)]
     pub fn enable_capture_fixture(&mut self) {
         self.fixture = true;
@@ -1692,7 +1692,7 @@ impl Race {
             export_status: None,
             new_record: false,
             record_notice,
-            #[cfg(feature = "capture-fixtures")]
+            #[cfg(feature = "capture")]
             fixture: false,
             eligibility,
             recording_allowed,

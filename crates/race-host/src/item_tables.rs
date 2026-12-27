@@ -112,7 +112,7 @@ fn probability(raw: &str) -> Option<u32> {
 // Some shipped tables contain malformed overrides for unselected karts.
 // Keep pack diagnostics out of the normal host warning count.
 fn trace_source(message: std::fmt::Arguments<'_>) {
-    if cfg!(any(test, feature = "capture-fixtures")) {
+    if cfg!(any(test, feature = "capture")) {
         eprintln!("{message}");
     }
 }

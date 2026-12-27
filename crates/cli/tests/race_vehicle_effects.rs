@@ -1,5 +1,5 @@
 //! Real capture entry point with the original local pack and Metal or another desktop GPU.
-#![cfg(feature = "capture-fixtures")]
+#![cfg(feature = "fixture-injection")]
 use serde_json::Value;
 use std::process::Command;
 #[path = "support/clock.rs"]

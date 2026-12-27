@@ -460,7 +460,7 @@ impl RaceItems {
                 .iter()
                 .filter_map(|id| self.rules.bonuses.get(id)),
         );
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "fixture-injection")]
         let needed = {
             // Inventory grants can name an item outside this mission's draw pool.
             let mut needed = needed;

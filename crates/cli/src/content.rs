@@ -66,7 +66,7 @@ pub(super) fn load(
     if args.p872_stock.is_some() || (profile.stock_exceed && !args.no_inherited_performance) {
         return Err(missing("Missing stock parameter table for override"));
     }
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     if args.fixture_capture.is_some() {
         return Err(missing("Capture fixture requires animated actor graphs"));
     }

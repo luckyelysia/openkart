@@ -1,6 +1,9 @@
-//! Scripted motion and effect tests. Only built for the dedicated fixture entry.
+//! Fixed-tick capture. Only fixture-injection builds accept scripted race changes.
 use super::*;
-use crate::{host::TimedInputEdge, session::live::ACTION_SLOTS, TICK_MS};
+use crate::TICK_MS;
+#[cfg(feature = "fixture-injection")]
+use crate::{host::TimedInputEdge, session::live::ACTION_SLOTS};
+#[cfg(feature = "fixture-injection")]
 use openkart_rules::race_items::Item;
 
 impl Race {
@@ -15,6 +18,7 @@ impl Race {
         if !self.fixture {
             return Err("Offscreen capture requires a fixture".into());
         }
+        #[cfg(feature = "fixture-injection")]
         if let Ok(script) = std::env::var("OPENKART_CAPTURE_PATHS") {
             let paths = script
                 .split(',')
@@ -61,6 +65,124 @@ fn parse_capture_range(value: &str) -> Option<(u32, u32)> {
     Some((start, end))
 }
 
+fn ranges(name: &str) -> Vec<(u32, u32)> {
+    std::env::var(name)
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(parse_capture_range)
+        .collect()
+}
+
+fn active(tick: u32, ranges: &[(u32, u32)]) -> bool {
+    ranges
+        .iter()
+        .any(|&(start, end)| tick >= start && tick < end)
+}
+
+#[cfg(feature = "fixture-injection")]
+struct Script {
+    inputs: [Vec<(u32, u32)>; 8],
+    state: [bool; 8],
+    restore: Vec<(u32, u32)>,
+    reset_tick: Option<u32>,
+    finish_tick: Option<u32>,
+    grants: Vec<(u32, usize, Item)>,
+    teams: Option<u8>,
+    held: [Vec<(u32, u32)>; 8],
+}
+
+#[cfg(feature = "fixture-injection")]
+impl Script {
+    fn load(race: &Race) -> Result<Self, String> {
+        let inputs = [
+            "LEFT", "RIGHT", "FORWARD", "REVERSE", "DRIFT", "BOOST", "REORDER", "INSTANT",
+        ]
+        .map(|name| ranges(&format!("OPENKART_CAPTURE_{name}")));
+        let restore = ranges("OPENKART_CAPTURE_RESTORE");
+        let reset_tick = ranges("OPENKART_CAPTURE_RESET").first().map(|r| r.0);
+        let finish_tick = ranges("OPENKART_CAPTURE_FINISH").first().map(|r| r.0);
+        // Script inventory only. The normal use key, AI decisions, aiming,
+        // impacts and hit reactions still run through the race.
+        let mut grants = Vec::new();
+        if let Ok(script) = std::env::var("OPENKART_CAPTURE_ITEMS") {
+            for row in script.split(',') {
+                let fields: Vec<_> = row.split(':').collect();
+                let [at, owner, name] = fields[..] else {
+                    return Err("Expected tick:slot:item in OPENKART_CAPTURE_ITEMS".into());
+                };
+                let at = at.parse::<u32>().map_err(|e| e.to_string())?;
+                let owner = owner.parse::<usize>().map_err(|e| e.to_string())?;
+                let item = serde_json::from_value::<Item>(serde_json::json!(name))
+                    .map_err(|e| e.to_string())?;
+                grants.push((at, owner, item));
+            }
+            if race.story.as_ref().and_then(|m| m.items.as_ref()).is_none() {
+                return Err("Capture items need an item race".into());
+            }
+        }
+        let teams = std::env::var("OPENKART_CAPTURE_TEAM_MASK")
+            .ok()
+            .map(|v| v.parse::<u8>())
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let held: [_; 8] =
+            std::array::from_fn(|slot| ranges(&format!("OPENKART_CAPTURE_HOLD_{slot}")));
+        Ok(Self {
+            inputs,
+            restore,
+            reset_tick,
+            finish_tick,
+            grants,
+            teams,
+            held,
+            state: [false; 8],
+        })
+    }
+
+    fn edges(&mut self, tick: u32, sim_ms: f64) -> Vec<TimedInputEdge> {
+        let mut edges = Vec::new();
+        for (i, &action) in ACTION_SLOTS.iter().enumerate() {
+            let down = active(tick, &self.inputs[i]);
+            if self.state[i] != down {
+                edges.push(TimedInputEdge {
+                    action,
+                    down,
+                    event_at_ms: sim_ms,
+                });
+                self.state[i] = down;
+            }
+        }
+        edges
+    }
+
+    fn apply_items(&self, mission: &mut crate::story::Mission, tick: u32) -> Result<(), String> {
+        for &(at, owner, item) in &self.grants {
+            if tick == at {
+                let items = mission.items.as_mut().ok_or("Missing capture item bank")?;
+                if !item.booster() && !items.bank.rules.defs.contains_key(item.name()) {
+                    return Err(format!("Item {item:?} unavailable in this race"));
+                }
+                items
+                    .game
+                    .cars
+                    .get_mut(owner)
+                    .ok_or("Unknown capture racer")?
+                    .slot = Some(item);
+            }
+        }
+        if let Some(items) = &mut mission.items {
+            items.fixture_teams = self.teams;
+            items.bank.media.teams = self.teams.is_some();
+            items.fixture_hold = self
+                .held
+                .iter()
+                .enumerate()
+                .fold(0, |mask, (i, r)| mask | (u8::from(active(tick, r)) << i));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn advance(
     session: &mut NativeSession<BevyRenderer>,
     clock: &mut SimulationClock,
@@ -68,80 +190,26 @@ pub(super) fn advance(
     client: &mut Client<'_>,
     race: &mut Race,
     metrics: ViewportMetrics,
-    replacement: impl Fn() -> Result<BevyGpuReplacement, String>,
+    #[cfg(feature = "fixture-injection")] replacement: impl Fn() -> Result<BevyGpuReplacement, String>,
 ) -> Result<u32, String> {
-    let ranges = |name| {
-        std::env::var(name)
-            .unwrap_or_default()
-            .split(',')
-            .filter_map(parse_capture_range)
-            .collect::<Vec<_>>()
-    };
     let ticks = std::env::var("OPENKART_CAPTURE_TICKS")
         .ok()
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|n| *n > 0)
         .ok_or("Missing fixture tick count")?;
-    let inputs = [
-        "LEFT", "RIGHT", "FORWARD", "REVERSE", "DRIFT", "BOOST", "REORDER", "INSTANT",
-    ]
-    .map(|name| ranges(format!("OPENKART_CAPTURE_{name}")));
-    let draw = ranges("OPENKART_CAPTURE_DRAW".to_string());
-    let restore = ranges("OPENKART_CAPTURE_RESTORE".to_string());
-    let reset_tick = ranges("OPENKART_CAPTURE_RESET".to_string())
-        .first()
-        .map(|r| r.0);
-    let finish_tick = ranges("OPENKART_CAPTURE_FINISH".to_string())
-        .first()
-        .map(|r| r.0);
-    // Script inventory only. The normal use key, AI decisions, aiming,
-    // impacts and hit reactions still run through the race.
-    let mut grants = Vec::new();
-    if let Ok(script) = std::env::var("OPENKART_CAPTURE_ITEMS") {
-        for row in script.split(',') {
-            let fields: Vec<_> = row.split(':').collect();
-            let [at, owner, name] = fields[..] else {
-                return Err("Expected tick:slot:item in OPENKART_CAPTURE_ITEMS".into());
-            };
-            let at = at.parse::<u32>().map_err(|e| e.to_string())?;
-            let owner = owner.parse::<usize>().map_err(|e| e.to_string())?;
-            let item = serde_json::from_value::<Item>(serde_json::json!(name))
-                .map_err(|e| e.to_string())?;
-            grants.push((at, owner, item));
-        }
-        if race.story.as_ref().and_then(|m| m.items.as_ref()).is_none() {
-            return Err("Capture items need an item race".into());
-        }
-    }
-    let teams = std::env::var("OPENKART_CAPTURE_TEAM_MASK")
-        .ok()
-        .map(|v| v.parse::<u8>())
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    let held: [_; 8] = std::array::from_fn(|slot| ranges(format!("OPENKART_CAPTURE_HOLD_{slot}")));
-    let mut state = [false; 8];
+    let draw = ranges("OPENKART_CAPTURE_DRAW");
+    #[cfg(feature = "fixture-injection")]
+    let mut script = Script::load(race)?;
     for tick in 1..=ticks {
         let sim_ms = clock.step_fixed(f64::from(TICK_MS));
-        let active = |ranges: &[(u32, u32)]| {
-            ranges
-                .iter()
-                .any(|&(start, end)| tick >= start && tick < end)
-        };
-        let mut edges = Vec::new();
-        for (i, &action) in ACTION_SLOTS.iter().enumerate() {
-            let down = active(&inputs[i]);
-            if state[i] != down {
-                edges.push(TimedInputEdge {
-                    action,
-                    down,
-                    event_at_ms: sim_ms,
-                });
-                state[i] = down;
-            }
-        }
+        #[cfg(feature = "fixture-injection")]
+        let edges = script.edges(tick, sim_ms);
+        #[cfg(not(feature = "fixture-injection"))]
+        let edges = [];
         let previous_slots = session.last.slots;
         let was_finished = session.last.finished;
-        if finish_tick == Some(tick) {
+        #[cfg(feature = "fixture-injection")]
+        if script.finish_tick == Some(tick) {
             // Start the capture immediately after the last route gate.
             // The real lifecycle still owns the result and rider motion.
             session
@@ -152,30 +220,11 @@ pub(super) fn advance(
         }
         session.advance_timed(sim_ms, &edges)?;
         if let Some(m) = &mut race.story {
-            for &(at, owner, item) in &grants {
-                if tick == at {
-                    let items = m.items.as_mut().ok_or("Missing capture item bank")?;
-                    if !item.booster() && !items.bank.rules.defs.contains_key(item.name()) {
-                        return Err(format!("Item {item:?} unavailable in this race"));
-                    }
-                    items
-                        .game
-                        .cars
-                        .get_mut(owner)
-                        .ok_or("Unknown capture racer")?
-                        .slot = Some(item);
-                }
-            }
-            if let Some(items) = &mut m.items {
-                items.fixture_teams = teams;
-                items.bank.media.teams = teams.is_some();
-                items.fixture_hold = held
-                    .iter()
-                    .enumerate()
-                    .fold(0, |mask, (i, r)| mask | (u8::from(active(r)) << i));
-            }
+            #[cfg(feature = "fixture-injection")]
+            script.apply_items(m, tick)?;
             let ended = m.update(session)?;
-            if let Some(items) = m.items.as_ref().filter(|_| !grants.is_empty()) {
+            #[cfg(feature = "fixture-injection")]
+            if let Some(items) = m.items.as_ref().filter(|_| !script.grants.is_empty()) {
                 if !items.game.events.is_empty() || tick == ticks {
                     let distances = std::iter::once(session.last.continuous_distance)
                         .chain(m.hud_drivers.iter().map(|driver| driver.distance))
@@ -188,7 +237,7 @@ pub(super) fn advance(
                         e.owner, e.target, e.item, e.outcome
                     );
                 }
-                if tick % 10 == 0 || active(&draw) {
+                if tick % 10 == 0 || active(tick, &draw) {
                     eprintln!(
                         "capture item aims tick={tick} aims={:?}",
                         items.bank.media.view.aims
@@ -223,7 +272,8 @@ pub(super) fn advance(
                 return Ok(tick);
             }
         }
-        if restore.iter().any(|r| r.0 == tick) {
+        #[cfg(feature = "fixture-injection")]
+        if script.restore.iter().any(|r| r.0 == tick) {
             session
                 .engine
                 .force_device_loss()
@@ -237,13 +287,17 @@ pub(super) fn advance(
             eprintln!("capture gpu restored tick={tick}");
         }
         let impact = session.audio_frame(race.laps, false, false);
-        let reset = reset_tick == Some(tick);
+        #[cfg(not(feature = "fixture-injection"))]
+        let reset = false;
+        #[cfg(feature = "fixture-injection")]
+        let reset = script.reset_tick == Some(tick);
+        #[cfg(feature = "fixture-injection")]
         if reset {
             session.request_reset(sim_ms)?;
         }
         if tick < ticks
             && (tick % 30 == 0
-                || active(&draw)
+                || active(tick, &draw)
                 || previous_slots != session.last.slots
                 || !edges.is_empty()
                 || impact.collision > 15.

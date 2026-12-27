@@ -219,7 +219,7 @@ impl Window {
                 rows.extend(copy);
             }
             renderer.port_frame(frame.time, &rows, &frame.clear, &[0; 256], image, &[], 2)?;
-            #[cfg(feature = "capture-fixtures")]
+            #[cfg(feature = "capture")]
             if let Some(path) = std::env::var_os("OPENKART_CAPTURE_INSETS") {
                 renderer.save_presented_png(
                     image,

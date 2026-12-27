@@ -176,9 +176,9 @@ pub(crate) struct StoryItems {
     initial_ai: Option<game::StoryAi>,
     cube_pool: Vec<game::Item>,
     pub attack: bool,
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "fixture-injection")]
     pub fixture_teams: Option<u8>,
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "fixture-injection")]
     pub fixture_hold: u8,
     initial_ammo: u32,
     attack_slot: AttackSlot,
@@ -371,9 +371,9 @@ impl StoryItems {
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
             bank,
             attack: false,
-            #[cfg(feature = "capture-fixtures")]
+            #[cfg(feature = "fixture-injection")]
             fixture_teams: None,
-            #[cfg(feature = "capture-fixtures")]
+            #[cfg(feature = "fixture-injection")]
             fixture_hold: 0,
             initial_ammo: 0,
             attack_slot: AttackSlot::new(0, None),
@@ -908,7 +908,7 @@ impl StoryItems {
         }
         // Fixtures can supply the other players' button state and teams.
         // Target selection, launches and effects still belong to the solver.
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "fixture-injection")]
         for (i, car) in field.iter_mut().enumerate() {
             if !school {
                 car.team = self

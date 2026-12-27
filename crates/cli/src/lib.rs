@@ -336,10 +336,10 @@ pub struct RunArgs {
     /// Save one desktop PNG to a new file and exit (run only)
     #[arg(long, value_name = "PATH", conflicts_with = "headless")]
     pub screenshot: Option<PathBuf>,
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     #[arg(long, hide = true, conflicts_with_all = ["headless", "screenshot"])]
     pub fixture_capture: Option<PathBuf>,
-    #[cfg(feature = "capture-fixtures")]
+    #[cfg(feature = "capture")]
     #[arg(long, hide = true, requires = "fixture_capture", conflicts_with_all = ["windowed", "fullscreen"])]
     pub fixture_offscreen: bool,
     /// Authorized local legacy stock JSON

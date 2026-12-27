@@ -23,7 +23,9 @@ desktop = [
     "dep:winit",
     "openkart-race-engine/desktop",
 ]
-capture-fixtures = []
+capture = []
+fixture-injection = ["capture"]
+capture-fixtures = ["capture", "fixture-injection"]
 perf-timing = ["openkart-race-engine/perf-timing"]
 capture-placement = ["desktop", "openkart-race-engine/diagnostics"]
 

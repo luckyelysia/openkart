@@ -1,6 +1,6 @@
 //! Offscreen GPU readback with scripted inventory and explicit input edges.
 //! The race session owns targeting, AI, impacts and rendering.
-#![cfg(feature = "capture-fixtures")]
+#![cfg(feature = "fixture-injection")]
 use serde_json::Value;
 use std::process::Command;
 mod support;

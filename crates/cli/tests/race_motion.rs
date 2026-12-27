@@ -1,5 +1,5 @@
 //! Exercises the real desktop renderer and both rider controllers on local packs.
-#![cfg(feature = "capture-fixtures")]
+#![cfg(feature = "fixture-injection")]
 use std::process::Command;
 #[path = "support/clock.rs"]
 mod clock;

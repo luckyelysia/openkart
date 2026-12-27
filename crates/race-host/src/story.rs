@@ -343,7 +343,7 @@ pub(super) fn post_step<E: RaceEngine>(
 
 impl Mission {
     /// Pin the initial route choices before the fixture creates its fleet.
-    #[cfg(all(feature = "desktop", feature = "capture-fixtures"))]
+    #[cfg(all(feature = "desktop", feature = "fixture-injection"))]
     pub(crate) fn set_fixture_paths(&mut self, paths: &[usize]) -> Result<(), String> {
         let fleet = self.fleet.as_mut().ok_or("Missing fixture fleet")?;
         if paths.len() != fleet.drivers.len()

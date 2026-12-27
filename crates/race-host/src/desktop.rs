@@ -299,7 +299,7 @@ struct Desktop {
     result: Option<Result<Summary, String>>,
 }
 
-#[cfg(feature = "capture-fixtures")]
+#[cfg(feature = "capture")]
 mod fixture;
 
 fn display_event(
@@ -1883,8 +1883,8 @@ impl Desktop {
                 );
             }
         } else if capture {
-            // Scripted GPU tests have a separate opt-in build and entry point.
-            #[cfg(feature = "capture-fixtures")]
+            // Only the opt-in fixture entry advances a screenshot by fixed ticks.
+            #[cfg(feature = "capture")]
             if advance_clock && race.fixture && self.ticks == 0 {
                 self.ticks = fixture::advance(
                     session,
@@ -1893,6 +1893,7 @@ impl Desktop {
                     self.client.as_mut().unwrap(),
                     race,
                     metrics,
+                    #[cfg(feature = "fixture-injection")]
                     || {
                         let Some(window) = self.window.clone() else {
                             return pollster::block_on(BevyGpuReplacement::offscreen(
@@ -2307,12 +2308,12 @@ impl Desktop {
             diagnostics && (!advance_clock || finish.is_some()),
         );
         let complete = update.plan.action == RaceDisplayAction::Exit;
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "capture")]
         if capture && race.fixture && self.ticks == 0 {
             self.apply_display(update);
             return Ok(None);
         }
-        #[cfg(feature = "capture-fixtures")]
+        #[cfg(feature = "capture")]
         if capture && story_failed {
             let age = self.story_result_at.unwrap().elapsed().as_millis();
             let (motion, face) = world.legacy()?.rider_motion(&mut session.engine)?;
