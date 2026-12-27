@@ -19,6 +19,7 @@ pub enum Drill {
     P2626Magnet,
     P2626Water,
     P2626Missile,
+    P2626Series,
 }
 
 impl Drill {
@@ -30,6 +31,7 @@ impl Drill {
             Self::Water | Self::ExamMagnet => 8000,
             Self::ExamPair => 60000,
             Self::Series => 23500,
+            Self::P2626Series => 24000,
             Self::ExamSeries => 27000,
             Self::ClassicWater | Self::ExamWater | Self::P2626Water => 11000,
             Self::ClassicMagnet => 5000,
@@ -47,24 +49,27 @@ impl Drill {
             Self::Water | Self::ClassicWater | Self::ExamWater | Self::P2626Water => {
                 Some(Item::WaterBomb)
             }
-            Self::Series | Self::ExamSeries | Self::ExamPair => None,
+            Self::Series | Self::ExamSeries | Self::ExamPair | Self::P2626Series => None,
         }
     }
 
     pub fn p2626(self) -> bool {
         matches!(
             self,
-            Self::P2626Magnet | Self::P2626Water | Self::P2626Missile
+            Self::P2626Magnet | Self::P2626Water | Self::P2626Missile | Self::P2626Series
         )
     }
 
     pub fn series(self) -> bool {
-        matches!(self, Self::Series | Self::ExamSeries | Self::ExamPair)
+        matches!(
+            self,
+            Self::Series | Self::ExamSeries | Self::ExamPair | Self::P2626Series
+        )
     }
 
     fn target_count(self) -> usize {
         match self {
-            Self::Series | Self::ExamSeries => 5,
+            Self::Series | Self::ExamSeries | Self::P2626Series => 5,
             Self::ExamPair => 2,
             _ => 1,
         }
@@ -104,6 +109,7 @@ pub struct Script {
     prompted: bool,
     hits: u8,
     water_target_retired: bool,
+    series_retired: u8,
 }
 
 impl Script {
@@ -113,6 +119,7 @@ impl Script {
             prompted: false,
             hits: 0,
             water_target_retired: false,
+            series_retired: 0,
         }
     }
 
@@ -178,8 +185,18 @@ impl Script {
                 Item::Magnet,
                 Outcome::Cast,
             ) if pulling => self.hits = 1,
+            // Six recipients include a reusable iron target. Score five
+            // resolved impacts, independently of which dummies retire.
+            (Drill::P2626Series, target @ 1..=6, Item::Rocket, Outcome::Hit) => {
+                self.hits = self.hits.saturating_add(1);
+                if target <= 5 {
+                    self.series_retired |= 1 << (target - 1);
+                }
+            }
             (drill, target @ 1.., Item::Rocket, Outcome::Hit)
-                if drill.series() && usize::from(target) <= drill.target_count() =>
+                if drill.series()
+                    && drill != Drill::P2626Series
+                    && usize::from(target) <= drill.target_count() =>
             {
                 self.hits |= 1 << (target - 1);
             }
@@ -196,6 +213,9 @@ impl Script {
     }
 
     pub fn removed(&self, index: usize) -> bool {
+        if self.drill == Drill::P2626Series {
+            return index < 5 && self.series_retired & (1 << index) != 0;
+        }
         if self.water_target_retired {
             return index == 0;
         }
@@ -233,6 +253,9 @@ impl Script {
         if left || elapsed_ms > self.drill.limit_ms() {
             return Some(false);
         }
+        if self.drill == Drill::P2626Series {
+            return finished.then_some(self.hits >= 5);
+        }
         let complete = self.hits == (1 << self.drill.target_count()) - 1;
         match self.drill {
             Drill::Missile | Drill::ClassicMissile | Drill::ExamMissile | Drill::P2626Missile => {
@@ -256,6 +279,48 @@ mod tests {
             item,
             outcome,
             cast: Some(0),
+        }
+    }
+
+    #[test]
+    fn p2626_series_counts_rocket_hits_before_the_crossing() {
+        let rocket = |target| event(target, Item::Rocket, Outcome::Hit);
+        for time in [23999, 24000, 24001] {
+            let mut s = Script::new(Drill::P2626Series);
+            for e in [
+                event(1, Item::Rocket, Outcome::Cast),
+                event(1, Item::Rocket, Outcome::Miss),
+                event(1, Item::Rocket, Outcome::Blocked),
+                event(6, Item::Magnet, Outcome::Hit),
+                rocket(0),
+                rocket(7),
+                ItemEvent {
+                    owner: 1,
+                    ..rocket(2)
+                },
+                rocket(1),
+                rocket(2),
+                rocket(3),
+                rocket(6),
+            ] {
+                s.resolve(&e, true);
+            }
+            assert!(s.removed(0) && s.removed(1) && s.removed(2));
+            assert!(!s.removed(3) && !s.removed(5));
+            assert_eq!(
+                s.advance(true, time, false, &[rocket(6)], false),
+                Some(false)
+            );
+            assert_eq!(s.advance(false, 23000, false, &[rocket(6)], false), None);
+            assert!(!s.removed(5));
+            assert_eq!(s.verdict(true, time, false), Some(time <= 24000));
+            assert_eq!(
+                s.verdict(false, time, false),
+                (time > 24000).then_some(false)
+            );
+            assert_eq!(s.verdict(true, time, true), Some(false));
+            s.resolve(&rocket(4), false);
+            assert_eq!(s.verdict(true, time, false), Some(time <= 24000));
         }
     }
 

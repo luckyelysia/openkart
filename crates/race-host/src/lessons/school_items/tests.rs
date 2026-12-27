@@ -249,7 +249,7 @@ fn check_crossing(mut f: crate::RolloutFrame, limit: u32) -> Result<(), String> 
 
 #[test]
 fn crossing_reads_only_the_prior_goal_and_current_clock() {
-    for limit in [4600_u32, 4500, 15000] {
+    for limit in [4600_u32, 4500, 15000, 7000, 9000] {
         for now in [limit - 1, limit, limit + 1] {
             for prior in [false, true] {
                 let mut f = crate::RolloutFrame {
@@ -352,7 +352,13 @@ fn school_rows_are_pack_specific() -> Result<(), String> {
             PathBuf::from(std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap());
         let mut client = Client::open_with_region(&data, Region::Cn)?;
         let doc = document(&mut client, "etc_/riderSchool/riderSchool@cn.xml")?;
-        for (step, kind) in [(8, Kind::Swap), (19, Kind::ChangeItem), (14, Kind::Devil)] {
+        for (step, kind) in [
+            (8, Kind::Swap),
+            (19, Kind::ChangeItem),
+            (14, Kind::Devil),
+            (2, Kind::Items(Exercise::Pickup)),
+            (9, Kind::Items(Exercise::Shield)),
+        ] {
             let key = Id::School(step);
             let number = step.to_string();
             let row = rows(&doc, "item")
@@ -389,6 +395,249 @@ fn school_rows_are_pack_specific() -> Result<(), String> {
                 assert_eq!(select(key, &bad), Kind::Unsupported, "{step} {name}");
             }
         }
+    }
+    Ok(())
+}
+
+fn drive(s: &mut Session, tick: u32) -> Result<Action, String> {
+    let o = s.observe(DRIVER)?;
+    let x = o.ahead[1].or(o.ahead[0]).unwrap_or_default()[0];
+    Ok(Action {
+        forward: tick >= 186,
+        left: x > 2.,
+        right: x < -2.,
+        ..Default::default()
+    })
+}
+
+fn check_isolation(s: &mut Session, path: &Path) -> Result<(), String> {
+    assert!(s.verdict().is_some());
+    s.save()?;
+    assert_eq!(s.progress().completion_ms(s.course()), None);
+    s.retry()?;
+    assert!(
+        !s.advance(Action::default(), false, true)?
+            .verdict
+            .unwrap()
+            .passed
+    );
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_shield_drives() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open(9, dir.path())?;
+    assert_eq!(s.course().limit_ms, Some(9000));
+    let mut launch = None;
+    // The fly and shield last 125 ticks. Expiry on the impact update
+    // loses, but a new shield on that update still wins.
+    for delay in [
+        None,
+        Some(-1),
+        Some(0),
+        Some(1),
+        Some(125),
+        Some(126),
+        Some(60),
+    ] {
+        s.retry()?;
+        let press = delay.map(|dt| (launch.unwrap() as i32 + dt) as u32);
+        let swap = delay == Some(60);
+        let pass = matches!(delay, Some(1 | 125));
+        let mut prompts = vec![];
+        let mut receipts = vec![];
+        let mut guards = 0;
+        let mut seen = false;
+        assert_eq!(s.observe(DRIVER)?.slots, [10., -1., -1.]);
+        assert!(!field(&s).state.fly_launched && !field(&s).state.goal);
+        for tick in 1..1000 {
+            let mut a = drive(&mut s, tick)?;
+            a.boost = !swap && press == Some(tick);
+            a.swap = swap && press == Some(tick);
+            let f = s.advance(a, false, false)?;
+            let q = field(&s);
+            let now = f.driver.time_ms as u32;
+            for cue in &f.cues {
+                if let LessonAction::ShowAction { name, .. } = cue {
+                    prompts.push(*name);
+                }
+            }
+            if q.state.fly_launched && !seen {
+                assert_eq!(*launch.get_or_insert(tick), tick);
+                assert_eq!(f.driver.section, 1);
+                let c = q
+                    .state
+                    .items
+                    .casts
+                    .iter()
+                    .find(|c| c.item == Item::WaterFly)
+                    .unwrap();
+                assert_eq!(
+                    (c.owner, c.target, c.from, c.start, c.impact),
+                    (1, 0, q.actor.pos, now, now + 2000)
+                );
+                assert!(!q.state.goal);
+                seen = true;
+                let mut gate = *q
+                    .grid
+                    .gate_events()
+                    .iter()
+                    .find(|g| g.pass.gate == 1)
+                    .unwrap();
+                let mut other = State::new(s.course().kind);
+                for (slot, index, accepted) in
+                    [(1, 1, false), (0, 2, false), (0, 1, true), (0, 1, false)]
+                {
+                    gate.slot = slot;
+                    gate.pass.gate = index;
+                    assert_eq!(
+                        other.attack(
+                            &gate,
+                            now,
+                            &q.actor,
+                            &q.bank.rules.defs[Item::WaterFly.name()]
+                        )?,
+                        accepted
+                    );
+                    assert!(!other.goal);
+                }
+            }
+            for e in &q.state.items.events {
+                if e.item == Item::WaterFly {
+                    receipts.push((tick, e.owner, e.target, e.outcome));
+                }
+            }
+            guards += q
+                .state
+                .items
+                .history
+                .events
+                .iter()
+                .filter(|p| {
+                    p.time == now
+                        && p.owner == 0
+                        && p.item == Some(Item::Shield)
+                        && p.phase == "guard"
+                })
+                .count();
+            if let Some(v) = f.verdict {
+                eprintln!("shield delay={delay:?} guards={guards} {receipts:?} {v:?}");
+                assert_eq!(q.state.goal, pass);
+                assert_eq!(v.passed, pass);
+                if pass {
+                    check_crossing(f.driver, 9000)?;
+                }
+                break;
+            }
+        }
+        assert!(seen);
+        assert_eq!(prompts, ["아이템_실드"]);
+        assert_eq!(guards, usize::from(pass));
+        assert_eq!(
+            receipts,
+            [(
+                launch.unwrap() + 125,
+                1,
+                0,
+                if pass {
+                    game::Outcome::Blocked
+                } else {
+                    game::Outcome::Hit
+                }
+            )]
+        );
+        check_isolation(&mut s, dir.path())?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_pickup_drives() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open(2, dir.path())?;
+    assert_eq!(s.course().limit_ms, Some(7000));
+    let mut contact = None;
+    for mode in [
+        "use", "miss", "contact", "delivery", "ready", "coast", "swap", "hold",
+    ] {
+        s.retry()?;
+        assert!(!field(&s).state.goal);
+        assert_eq!(s.observe(DRIVER)?.slots, [-1.; 3]);
+        let mut prompts = vec![];
+        let mut casts = 0;
+        let mut seen = false;
+        for tick in 1..1000 {
+            let mut a = drive(&mut s, tick)?;
+            let n = contact.unwrap_or(0);
+            match mode {
+                "contact" => a.boost = tick == n,
+                "delivery" => a.boost = tick == n + 1,
+                "hold" => a.boost = tick >= n,
+                "ready" => a.boost = tick == n + 2,
+                "coast" => {
+                    if tick > n && tick <= n + 10 {
+                        a.forward = false;
+                    }
+                    a.boost = tick == n + 10;
+                }
+                "swap" => a.swap = tick == n + 2,
+                "miss" if tick < 350 => {
+                    a.left = (225..230).contains(&tick);
+                    a.right = false;
+                }
+                "use" => a.boost = tick == 395,
+                _ => {}
+            }
+            let f = s.advance(a, false, false)?;
+            let q = field(&s);
+            if q.state.goal && !seen {
+                assert_eq!(*contact.get_or_insert(tick), tick);
+                seen = true;
+            }
+            assert_eq!(f.driver.slot_count, 1);
+            let spent = match mode {
+                "use" => tick >= 395,
+                "coast" => tick >= n + 10,
+                "ready" => tick >= n + 2,
+                _ => false,
+            };
+            let loaded = seen && tick > contact.unwrap() && !spent;
+            assert_eq!(
+                f.driver.slots[0],
+                if loaded { 6. } else { -1. },
+                "{mode} {tick}"
+            );
+            for cue in &f.cues {
+                if let LessonAction::ShowAction { name, .. } = cue {
+                    prompts.push(*name);
+                }
+            }
+            casts += q
+                .state
+                .items
+                .events
+                .iter()
+                .filter(|e| e.item == Item::Booster && e.outcome == game::Outcome::Cast)
+                .count();
+            if let Some(v) = f.verdict {
+                eprintln!("pickup {mode} contact={contact:?} casts={casts} {v:?}");
+                assert_eq!(v.passed, mode != "miss");
+                assert_eq!(v.passed, seen && f.driver.lap > 1 && v.elapsed_ms <= 7000);
+                if matches!(mode, "use" | "ready") {
+                    assert!(v.passed);
+                    check_crossing(f.driver, 7000)?;
+                }
+                break;
+            }
+        }
+        assert_eq!(seen, mode != "miss");
+        assert_eq!(prompts, ["아이템"]);
+        assert_eq!(casts, usize::from(matches!(mode, "use" | "ready")));
+        check_isolation(&mut s, dir.path())?;
     }
     Ok(())
 }

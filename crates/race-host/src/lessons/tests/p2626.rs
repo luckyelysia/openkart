@@ -238,7 +238,31 @@ fn unsupported_steps_do_not_load_another_school_or_replay() -> Result<(), String
         .filter(|c| c.kind == Kind::Unsupported)
         .map(|c| c.key)
         .collect();
-    assert_eq!(rejected, [1, 2, 9, 13, 15, 20, 22, 25, 26].map(Id::School));
+    assert_eq!(rejected, [1, 13, 15, 22, 25, 26].map(Id::School));
+    // The local route has no school event prefix on these surfaces.
+    // Bare names must not silently dispatch another pack's reversal script.
+    let course = all.iter().find(|c| c.key == Id::School(25)).unwrap();
+    assert_eq!(
+        (course.track.as_str(), course.limit_ms),
+        ("village_C114", Some(38000))
+    );
+    let mut race = course.prepare(&data, "kart_/baramX", "dao")?;
+    race.session_for_grid(0, &mut [])?;
+    let surfaces = race
+        .0
+        .legacy()?
+        .preparation
+        .as_ref()
+        .and_then(|p| p.lesson_surfaces())
+        .unwrap();
+    let mut expected = [""; 34];
+    expected[6] = "devil0";
+    expected[16] = "devil1";
+    expected[25] = "cloud70";
+    assert!(surfaces.eq(expected));
+    assert!(expected
+        .into_iter()
+        .all(|surface| item_tag(surface).is_none()));
     for c in all.iter().filter(|c| c.kind == Kind::Unsupported) {
         assert!(
             matches!(Session::enter(&data, dir.path(), c.key, "kart_/baramX", "dao"), Err(e) if e == "Unsupported course objective")
@@ -643,7 +667,7 @@ fn school_pack_identity() -> Result<(), String> {
 
     for step in [
         3, 7, 10, 12, 16, 17, 18, 24, 27, 28, 30, 31, 33, 35, 6, 21, 23, 29, 32, 34, 36, 8, 19, 14,
-        4, 5, 11,
+        4, 5, 11, 2, 9, 20,
     ] {
         let key = Id::School(step);
         let other = Client::open_with_region(&data, Region::Kr)?;

@@ -198,6 +198,7 @@ fn steer(s: &mut Session, tick: u32, target: usize) -> Result<Action, String> {
     let lookahead = match tick {
         0..340 => 25.,
         340..570 => 66.,
+        _ if f.drill == Drill::P2626Series && target == 4 => 61.,
         _ => 60.,
     };
     let car = f.items.cars[0];
@@ -717,6 +718,7 @@ fn p2626_target_rows_are_pack_specific() -> Result<(), String> {
         (5, Drill::P2626Magnet),
         (11, Drill::P2626Water),
         (4, Drill::P2626Missile),
+        (20, Drill::P2626Series),
     ] {
         let key = Id::School(step);
         let number = step.to_string();
@@ -739,6 +741,9 @@ fn p2626_target_rows_are_pack_specific() -> Result<(), String> {
             "targetName",
             "goalArrow",
             "targetArrow",
+            "wrongWayOff",
+            "hideMiniMap",
+            "showTimeUI",
             "nonLimitItem",
             "startTutoScene",
             "cubeItem",
@@ -748,6 +753,7 @@ fn p2626_target_rows_are_pack_specific() -> Result<(), String> {
             let value = match (step, name) {
                 (5, "time") => "5500",
                 (11, "time") => "8000",
+                (20, "time") => "23500",
                 _ => "unexpected",
             };
             let attrs = altered["attributes"].as_array_mut().unwrap();
@@ -889,5 +895,102 @@ fn p2626_target_drives() -> Result<(), String> {
         );
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_series_drive() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::enter(
+        &pack(2626),
+        dir.path(),
+        Id::School(20),
+        "kart_/baramX",
+        "dao",
+    )?;
+    assert_eq!(field(&s).drill, Drill::P2626Series);
+    assert_eq!(s.course().limit_ms, Some(24000));
+    assert_eq!(s.roster().entries().len(), 1);
+    assert_eq!(field(&s).items.cars.len(), 7);
+    assert!(
+        !s.advance(Action::default(), false, true)?
+            .verdict
+            .unwrap()
+            .passed
+    );
+    let mut crossing = None;
+    let mut controls = vec![];
+    for miss in [false, true] {
+        reset(&mut s)?;
+        let mut grants = vec![];
+        let mut hits = vec![];
+        let mut misses = 0;
+        let mut beam = false;
+        for tick in 1..1800 {
+            let a = if miss {
+                let mut a: Action = controls[tick - 1];
+                if grants.len() == 3 && (field(&s).previous.boost || misses > 0) {
+                    a.boost = false;
+                }
+                a
+            } else {
+                let a = steer(&mut s, tick as u32, grants.len())?;
+                controls.push(a);
+                a
+            };
+            let previous = field(&s).items.cars[0].slot;
+            let f = s.advance(a, false, false)?;
+            let q = field(&s);
+            if let Some(item) = q.items.cars[0].slot.filter(|_| previous.is_none()) {
+                grants.push(item);
+            }
+            for e in &q.items.events {
+                match e.outcome {
+                    Outcome::Hit => {
+                        assert_eq!(e.item, Item::Rocket);
+                        hits.push(e.target);
+                    }
+                    Outcome::Miss => misses += 1,
+                    Outcome::Cast if e.item == Item::Magnet => {
+                        beam = e.target == 6;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(v) = f.verdict {
+                eprintln!("P2626 series {miss} {grants:?} {hits:?} {misses} {beam} {v:?}");
+                assert!(f.driver.lap > 1 && v.elapsed_ms <= 24000);
+                assert_eq!(*crossing.get_or_insert(v.elapsed_ms), v.elapsed_ms);
+                assert_eq!(v.passed, !miss);
+                assert!(!q.script.removed(5));
+                break;
+            }
+        }
+        assert!(s.verdict().is_some() && beam);
+        assert_eq!(
+            grants,
+            [
+                Item::Rocket,
+                Item::Rocket,
+                Item::Rocket,
+                Item::Rocket,
+                Item::Rocket,
+                Item::Magnet
+            ]
+        );
+        assert_eq!(misses, usize::from(miss));
+        assert_eq!(
+            hits,
+            if miss {
+                vec![1, 2, 4, 5]
+            } else {
+                vec![1, 2, 3, 4, 5]
+            }
+        );
+        s.save()?;
+        assert!(s.progress().completion_ms(s.course()).is_none());
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     Ok(())
 }

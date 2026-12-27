@@ -1,4 +1,4 @@
-//! P2626 fixed school inventories and the single local reversal event.
+//! P2626 school inventories and local route events.
 //! Only the driver is a grid participant. The other item actor is either
 //! the stationary iron target or the course's independent caster.
 use super::*;
@@ -18,6 +18,42 @@ pub(super) fn select(key: Id, row: &Value) -> Kind {
     let Id::School(step) = key else {
         return Kind::Unsupported;
     };
+    if matches!(step, 2 | 9) {
+        let (id, track, time, exercise) = if step == 2 {
+            ("1", "village_L01_02", "7000", Exercise::Pickup)
+        } else {
+            ("7", "village_L02_03", "9000", Exercise::Shield)
+        };
+        return if get("step") == Some(step.to_string().as_str())
+            && get("id") == Some(id)
+            && get("track") == Some(track)
+            && get("time") == Some(time)
+            && get("itemSlotCnt") == Some("1")
+            && get("itemslot0") == (step == 9).then_some("shield")
+            && get("cubeItem") == (step == 2).then_some("booster")
+            && get("showTimeUI") == Some("false")
+            && get("wrongWayOff") == Some("true")
+            && [
+                "speed",
+                "lap",
+                "nonLimitItem",
+                "itemslot1",
+                "itemslot2",
+                "oneTime",
+                "targetName",
+                "targetArrow",
+                "goalArrow",
+                "hideMiniMap",
+                "startTutoScene",
+            ]
+            .iter()
+            .all(|k| get(k).is_none())
+        {
+            Kind::Items(exercise)
+        } else {
+            Kind::Unsupported
+        };
+    }
     if get("step") != Some(step.to_string().as_str())
         || ["speed", "cubeItem", "nonLimitItem", "itemslot2"]
             .iter()
@@ -71,15 +107,18 @@ struct State {
     busy_until: Option<u32>,
     replacements: u8,
     goal: bool,
+    fly_launched: bool,
     previous: Action,
 }
 
 impl State {
     fn new(kind: Kind) -> Self {
         let mut items = ItemState::new(2, 0, 0);
-        if kind != Kind::Devil {
-            items.cars[0].slot = Some(Item::TimeBomb);
-        }
+        items.cars[0].slot = match kind {
+            Kind::Swap | Kind::ChangeItem => Some(Item::TimeBomb),
+            Kind::Items(Exercise::Shield) => Some(Item::Shield),
+            _ => None,
+        };
         Self {
             items,
             reserve: (kind == Kind::Swap).then_some(Item::Magnet),
@@ -87,6 +126,7 @@ impl State {
             busy_until: None,
             replacements: u8::from(kind == Kind::ChangeItem),
             goal: false,
+            fly_launched: false,
             previous: Action::default(),
         }
     }
@@ -118,6 +158,53 @@ impl State {
             *front = Some(Item::Magnet);
             self.goal = true;
         }
+    }
+
+    fn attack(
+        &mut self,
+        gate: &crate::GateEvent,
+        now: u32,
+        caster: &Racer,
+        def: &game::Definition,
+    ) -> Result<bool, &'static str> {
+        if self.fly_launched || gate.slot != 0 || gate.pass.gate != 1 {
+            return Ok(false);
+        }
+        let (impact, end) = items::attack_deadlines(now, def.use_ms, def.affect_ms)?;
+        let mut flight = openkart_rules::item_presentation::ItemFlightState::new(
+            Item::WaterFly.flight().ok_or("Missing school flight")?,
+            now.into(),
+            def.use_ms.into(),
+            caster.anchor,
+            None,
+        )?;
+        flight.fix_source();
+        self.items.casts.push(game::Cast {
+            id: gate.id | (1 << 31),
+            item: Item::WaterFly,
+            owner: 1,
+            target: 0,
+            from: caster.pos,
+            start: now,
+            impact,
+            end,
+            phase: "hit",
+            launched: false,
+            hit: false,
+            warned: false,
+            contacts: 0,
+            siren_guarded: 0,
+            flight: Some(flight),
+            impact_anchor: None,
+            headband_pending: false,
+            owner_trigger_at: None,
+            mine_up: None,
+            mine_launch: None,
+            banana_pose: None,
+            cloud: None,
+        });
+        self.fly_launched = true;
+        Ok(true)
     }
 
     fn encounter(
@@ -173,6 +260,7 @@ pub(super) struct Field {
     actor: Racer,
     parameters: ItemParameters,
     bank: RaceItems,
+    cubes: Option<school_cubes::Cubes>,
     kind: Kind,
     limit: u32,
     state: State,
@@ -197,7 +285,11 @@ impl Field {
         let kind = course.kind;
         let session = race.session_for_grid(0, &mut [])?;
         let mut parameters = session.item_parameters?;
-        parameters.capacity = if kind == Kind::ChangeItem { 1 } else { 2 };
+        parameters.capacity = if matches!(kind, Kind::ChangeItem | Kind::Items(_)) {
+            1
+        } else {
+            2
+        };
         let surfaces = race
             .0
             .legacy()?
@@ -213,7 +305,7 @@ impl Field {
             .placement_ids()
         {
             let row = graph.object(id).ok_or("Missing school placement")?;
-            if row["kind"] == "ToItemCube" {
+            if row["kind"] == "ToItemCube" && kind != Kind::Items(Exercise::Pickup) {
                 return Err("Unexpected school item cube".into());
             }
             if row["kind"] == "ToDummy"
@@ -227,7 +319,20 @@ impl Field {
                 iron = Some(targets::Target::read(row)?.racer(0, true));
             }
         }
-        let pool = if kind == Kind::Devil {
+        let pool = if kind == Kind::Items(Exercise::Pickup) {
+            if iron.is_some() || surfaces.ne(["", "", "", "event:booster", "", ""]) {
+                return Err("Unexpected pickup route".into());
+            }
+            vec![Item::Booster.name().to_owned()]
+        } else if kind == Kind::Items(Exercise::Shield) {
+            if iron.is_some() || surfaces.ne(["", "event:waterfly", "", "", ""]) {
+                return Err("Unexpected shield route".into());
+            }
+            vec![
+                Item::WaterFly.name().to_owned(),
+                Item::Shield.name().to_owned(),
+            ]
+        } else if kind == Kind::Devil {
             if !reversal_route(surfaces) || iron.is_some() {
                 return Err("Unexpected reversal route".into());
             }
@@ -254,7 +359,17 @@ impl Field {
         )?;
         bank.load_gear(&mut client)?;
         bank.equip(race.0.loadout.rider, 1)?;
-        if kind == Kind::Devil {
+        let mut cubes = None;
+        if kind == Kind::Items(Exercise::Pickup) {
+            bank.prepare(&graph)?;
+            cubes = Some(school_cubes::Cubes::take(&mut bank, &[Item::Booster; 5])?);
+        } else if kind == Kind::Items(Exercise::Shield) {
+            for item in [Item::WaterFly, Item::Shield] {
+                if bank.rules.defs.get(item.name()).map(|d| d.use_ms) != Some(2000) {
+                    return Err("Unexpected shield exercise timing".into());
+                }
+            }
+        } else if kind == Kind::Devil {
             let d = bank
                 .rules
                 .defs
@@ -308,6 +423,7 @@ impl Field {
             actor,
             parameters,
             bank,
+            cubes,
             kind,
             limit: course.limit_ms.ok_or("Missing school deadline")?,
             state: State::new(kind),
@@ -317,6 +433,9 @@ impl Field {
     pub(super) fn retry(&mut self) -> Result<(), String> {
         self.grid.restore(&self.initial)?;
         self.state = State::new(self.kind);
+        if let Some(cubes) = &mut self.cubes {
+            cubes.reset();
+        }
         Ok(())
     }
 
@@ -407,6 +526,15 @@ impl Field {
                     balloon: None,
                 };
                 let actors = [driver, Racer { ..self.actor }];
+                // The school spends a ready booster even if the kart cannot
+                // start boosting. The motion gate remains independent.
+                if self.kind == Kind::Items(Exercise::Pickup)
+                    && active
+                    && use_item
+                    && !f.item_booster_ready
+                {
+                    state.items.cars[0].slot = None;
+                }
                 let actions = state.items.tick_story_course(
                     &self.bank.rules,
                     &actors,
@@ -415,7 +543,27 @@ impl Field {
                     offset,
                     route,
                 )?;
-                if active && !stunned[0] && state.items.cars[0].hit_until <= step {
+                if let Some(cubes) = &mut self.cubes {
+                    state.goal |= cubes.update(
+                        now,
+                        active.then_some(f.position),
+                        &mut state.items.cars[0].slot,
+                    );
+                }
+                // A blocked fly alone cannot identify the defending item.
+                if self.kind == Kind::Items(Exercise::Shield) && state.fly_launched && !state.goal {
+                    state.goal |= state.items.history.events.iter().any(|p| {
+                        p.time == now
+                            && p.owner == 0
+                            && p.item == Some(Item::Shield)
+                            && p.phase == "guard"
+                    });
+                }
+                if matches!(self.kind, Kind::Swap | Kind::ChangeItem)
+                    && active
+                    && !stunned[0]
+                    && state.items.cars[0].hit_until <= step
+                {
                     state.apply_cards(now, swap, self.kind == Kind::ChangeItem && change);
                 }
                 let mut reactions = Vec::new();
@@ -454,6 +602,24 @@ impl Field {
         state.previous = action;
         let f = self.grid.frames()[0];
         let verdict = judge(&f, self.limit, prior, left)?;
+        let mut cues = Vec::new();
+        if self.kind == Kind::Items(Exercise::Shield) && verdict.is_none() && f.phase == 2 {
+            let now = f.time_ms as u32;
+            for gate in self.grid.gate_events() {
+                if state.attack(
+                    gate,
+                    now,
+                    &self.actor,
+                    &self.bank.rules.defs[Item::WaterFly.name()],
+                )? {
+                    if let Some(name) =
+                        openkart_rules::lesson::items::Attack::Fly.prompt(Exercise::Shield)
+                    {
+                        cues.push(LessonAction::ShowAction { name, at_ms: now });
+                    }
+                }
+            }
+        }
         if self.kind == Kind::Devil && verdict.is_none() && f.phase == 2 {
             for gate in self.grid.gate_events() {
                 state.encounter(
@@ -466,7 +632,7 @@ impl Field {
         }
         Ok(Frame {
             driver: self.driver(),
-            cues: Vec::new(),
+            cues,
             verdict,
         })
     }

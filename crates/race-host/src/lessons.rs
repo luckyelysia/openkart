@@ -6,6 +6,7 @@ mod items;
 pub mod outrun;
 mod progress;
 pub(crate) mod ranked;
+mod school_cubes;
 mod school_items;
 mod swap;
 mod targets;
@@ -262,9 +263,16 @@ impl Session {
             });
         }
         let simulation = match course.kind {
-            Kind::Swap | Kind::ChangeItem | Kind::Devil if course.p2626 => Simulation::SchoolItems(
-                Box::new(school_items::Field::load(&mut race, data, &course)?),
-            ),
+            Kind::Swap
+            | Kind::ChangeItem
+            | Kind::Devil
+            | Kind::Items(Exercise::Pickup | Exercise::Shield)
+                if course.p2626 =>
+            {
+                Simulation::SchoolItems(Box::new(school_items::Field::load(
+                    &mut race, data, &course,
+                )?))
+            }
             Kind::Items(exercise) => Simulation::Items(Box::new(items::Field::load(
                 &mut race, data, &course, exercise,
             )?)),
@@ -309,7 +317,7 @@ impl Session {
                 }
             }
         };
-        let hints = if !matches!(simulation, Simulation::SchoolItems(_))
+        let hints = if !(course.p2626 && course.kind == Kind::ChangeItem)
             && matches!(
                 course.kind,
                 Kind::Driving

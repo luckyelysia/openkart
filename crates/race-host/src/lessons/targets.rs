@@ -47,17 +47,19 @@ pub(super) fn p2626(key: Id, row: &Value) -> Option<Drill> {
     let get = |name| attr(row, name);
     let Id::School(step) = key else { return None };
     let (drill, track, model) = match (step, get("id")?) {
+        (20, "11") => (Drill::P2626Series, "village_L04_02", Some("target2")),
         (4, "3") => (Drill::P2626Missile, "village_C005", Some("target2")),
         (5, "2") => (Drill::P2626Magnet, "village_C107", Some("iron")),
         (11, "2") => (Drill::P2626Water, "village_C108", None),
         _ => return None,
     };
-    let missile = drill == Drill::P2626Missile;
+    let missile = matches!(drill, Drill::P2626Missile | Drill::P2626Series);
     (get("step")? == step.to_string()
         && get("track")? == track
         && get("time")? == drill.limit_ms().to_string()
         && get("itemSlotCnt")? == "1"
-        && get("itemslot0")? == drill.slot()?.name()
+        && get("itemslot0") == drill.slot().map(Item::name)
+        && get("cubeItem") == (drill == Drill::P2626Series).then_some("rocket")
         && get("targetName") == model
         && get("targetArrow") == (drill != Drill::P2626Magnet).then_some("true")
         && get("goalArrow") == (!missile).then_some("true")
@@ -66,16 +68,9 @@ pub(super) fn p2626(key: Id, row: &Value) -> Option<Drill> {
         && get("showTimeUI")? == "false"
         && get("nonLimitItem") == drill.unlimited().then_some("true")
         && get("startTutoScene") == drill.prompt()
-        && [
-            "speed",
-            "lap",
-            "itemslot1",
-            "itemslot2",
-            "cubeItem",
-            "oneTime",
-        ]
-        .iter()
-        .all(|k| get(k).is_none()))
+        && ["speed", "lap", "itemslot1", "itemslot2", "oneTime"]
+            .iter()
+            .all(|k| get(k).is_none()))
     .then_some(drill)
 }
 
@@ -264,6 +259,7 @@ pub(super) struct Field {
     grid: StaticGrid,
     initial: GridCheckpoint,
     layout: Layout,
+    cubes: Option<school_cubes::Cubes>,
     drill: Drill,
     bank: RaceItems,
     parameters: ItemParameters,
@@ -342,7 +338,7 @@ impl Field {
         };
         let models: &[_] = match drill {
             Drill::ExamPair => &["scaver", "brodi"],
-            Drill::Series | Drill::ExamSeries => &[model, "iron"],
+            Drill::Series | Drill::ExamSeries | Drill::P2626Series => &[model, "iron"],
             _ => &[model],
         };
         for name in models {
@@ -403,14 +399,14 @@ impl Field {
         }
         if matches!(
             drill,
-            Drill::ClassicMissile | Drill::ExamMissile | Drill::P2626Missile
+            Drill::ClassicMissile | Drill::ExamMissile | Drill::P2626Missile | Drill::P2626Series
         ) && bank.rules.defs.get(Item::Rocket.name()).map(|d| d.use_ms) != Some(1500)
         {
             return Err("Unexpected school rocket duration".into());
         }
         if matches!(
             drill,
-            Drill::ClassicMagnet | Drill::ExamMagnet | Drill::P2626Magnet
+            Drill::ClassicMagnet | Drill::ExamMagnet | Drill::P2626Magnet | Drill::P2626Series
         ) && bank.rules.defs.get(Item::Magnet.name()).map(|d| d.use_ms) != Some(3000)
         {
             return Err("Unexpected school magnet duration".into());
@@ -446,6 +442,7 @@ impl Field {
                     &["", "", "event:waterbomb", "", "", ""]
                 }
                 Drill::ClassicMagnet | Drill::ExamMagnet | Drill::P2626Magnet => &[""; 5],
+                Drill::P2626Series => &[""; 15],
                 Drill::ExamPair => &[""; 7],
                 _ => return Err("Unexpected classic school target".into()),
             };
@@ -460,6 +457,13 @@ impl Field {
                 return Err("Unexpected target lesson route".into());
             }
         }
+        let cubes = if drill == Drill::P2626Series {
+            let mut prizes = [Item::Rocket; 6];
+            prizes[layout.magnet_cube.ok_or("Missing school magnet cube")?] = Item::Magnet;
+            Some(school_cubes::Cubes::take(&mut bank, &prizes)?)
+        } else {
+            None
+        };
         let mut parameters = session.item_parameters?;
         // Only the multi-target exams omit the single-slot override.
         parameters.capacity = if is_exam && drill.series() { 2 } else { 1 };
@@ -487,6 +491,7 @@ impl Field {
             grid,
             initial,
             layout,
+            cubes,
             drill,
             items: inventory(drill, &bank),
             bank,
@@ -498,6 +503,9 @@ impl Field {
 
     pub(super) fn retry(&mut self) -> Result<(), String> {
         self.grid.restore(&self.initial)?;
+        if let Some(cubes) = &mut self.cubes {
+            cubes.reset();
+        }
         self.previous = Action::default();
         self.items = inventory(self.drill, &self.bank);
         self.script = Script::new(self.drill);
@@ -581,7 +589,7 @@ impl Field {
                         .map(|(i, t)| t.racer(i, !self.script.removed(i))),
                 );
                 let rules = &mut self.bank.rules;
-                if let Some(j) = self.layout.magnet_cube {
+                if let Some(j) = self.layout.magnet_cube.filter(|_| self.cubes.is_none()) {
                     // Only one mobile claimant. The resolver still owns actual
                     // pickup, cooldown, full slots and same-frame input order.
                     let prize = if game::diff(f.position, rules.cubes[j]) <= rules.radius.powi(2) {
@@ -596,6 +604,13 @@ impl Field {
                 let actions = self
                     .items
                     .tick_story_course(rules, &actors, now, step, offset, route)?;
+                if let Some(cubes) = &mut self.cubes {
+                    cubes.update(
+                        now,
+                        actors[0].active.then_some(f.position),
+                        &mut self.items.cars[0].slot,
+                    );
+                }
                 let mut reactions = Vec::new();
                 for reaction in actions {
                     match reaction {
