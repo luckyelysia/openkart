@@ -1,11 +1,53 @@
 //! Optional local keyboard/display adapter. Simulation never waits for stdin.
 use super::*;
-use std::sync::mpsc;
+use std::{io, sync::mpsc};
+
+// Neither a pasted line nor the underlying I/O message is safe to echo.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ConsoleError {
+    Read(io::ErrorKind),
+    Eof,
+    InvalidMask,
+}
+
+impl std::fmt::Display for ConsoleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read(kind) => write!(f, "keyboard read failed ({kind:?})"),
+            Self::Eof => f.write_str("keyboard input ended (EOF)"),
+            Self::InvalidMask => f.write_str("invalid keyboard mask (expected 0-255)"),
+        }
+    }
+}
+
+impl std::error::Error for ConsoleError {}
 
 /// A checkpoint request is a momentary action, not a ninth held key.
 pub(super) enum Transition {
     Held(u8),
     Reset,
+    ConsoleError(ConsoleError),
+}
+
+fn forward_console(
+    mut lines: impl Iterator<Item = io::Result<String>>,
+    tx: mpsc::SyncSender<Transition>,
+) {
+    let error = loop {
+        let line = match lines.next() {
+            Some(Ok(line)) => line,
+            Some(Err(e)) => break ConsoleError::Read(e.kind()),
+            None => break ConsoleError::Eof,
+        };
+        let Ok(mask) = line.parse() else {
+            break ConsoleError::InvalidMask;
+        };
+        if tx.send(Transition::Held(mask)).is_err() {
+            return;
+        }
+    };
+    // Queue the failure after any valid masks, even when the channel is full.
+    let _ = tx.send(Transition::ConsoleError(error));
 }
 
 pub(super) struct Display {
@@ -26,16 +68,7 @@ impl Display {
         );
         let keys = keyboard.then(|| {
             let (tx, rx) = mpsc::sync_channel(64);
-            std::thread::spawn(move || {
-                for line in std::io::stdin().lines() {
-                    let Ok(mask) = line.unwrap_or_default().parse::<u8>() else {
-                        break;
-                    };
-                    if tx.send(Transition::Held(mask)).is_err() {
-                        break;
-                    }
-                }
-            });
+            std::thread::spawn(move || forward_console(io::stdin().lines(), tx));
             rx
         });
         Self::open(grid, keys, None)
@@ -56,11 +89,7 @@ impl Display {
         output: Option<native::FrameSink>,
     ) -> Outcome<Self> {
         let m = grid.manifest().clone();
-        let race = m.roster.race();
-        grid.begin_loading(0)?;
-        for e in m.roster.entries() {
-            grid.loaded(0, race, e.participant, &m)?;
-        }
+        record::start_loaded(&mut grid, &m)?;
         Ok(Self {
             output,
             keys,
@@ -103,6 +132,7 @@ impl Display {
                         println!("key={mask}");
                     }
                 }
+                Ok(Transition::ConsoleError(error)) => return Err(error.into()),
                 Err(mpsc::TryRecvError::Empty) => (),
                 Err(mpsc::TryRecvError::Disconnected) => return Err("keyboard disconnected".into()),
             }
@@ -265,6 +295,55 @@ impl Display {
     }
 }
 
+#[cfg(test)]
+fn test_keyboard() -> (mpsc::SyncSender<Transition>, Display) {
+    let (tx, keys) = mpsc::sync_channel(4);
+    let display = Display {
+        keys: Some(keys),
+        action: Action::default(),
+        output: None,
+        steering: None,
+        grid: None,
+        held: [0; 8],
+        guesses: BTreeMap::new(),
+    };
+    (tx, display)
+}
+
+#[test]
+fn console_reports_typed_errors_after_queued_masks_without_echoing_input() -> Outcome<()> {
+    let kind = io::ErrorKind::PermissionDenied;
+    for (last, expected) in [
+        (None, ConsoleError::Eof),
+        (
+            Some(Err(io::Error::new(kind, "private-token"))),
+            ConsoleError::Read(kind),
+        ),
+        (Some(Ok("private-token".into())), ConsoleError::InvalidMask),
+        (Some(Ok("256".into())), ConsoleError::InvalidMask),
+        (Some(Ok(String::new())), ConsoleError::InvalidMask),
+    ] {
+        let (tx, mut display) = test_keyboard();
+        forward_console(
+            [Ok("255".into()), Ok("0".into())].into_iter().chain(last),
+            tx,
+        );
+        let mut mask = |live| {
+            display
+                .control(Action::default(), Action::default(), live)
+                .map(|(_, controls)| controls.0)
+        };
+        assert_eq!(mask(false)?, 0);
+        assert_eq!(mask(true)?, 255);
+        assert_eq!(mask(true)?, 0);
+        let error = mask(true).unwrap_err();
+        assert_eq!(error.downcast_ref(), Some(&expected));
+        assert!(!error.to_string().contains("private-token"));
+        assert_eq!(mask(true).unwrap_err().to_string(), "keyboard disconnected");
+    }
+    Ok(())
+}
+
 #[test]
 fn reset_tap_survives_a_lost_packet_without_changing_held_controls() -> Outcome<()> {
     let race = RaceId(7);
@@ -278,16 +357,7 @@ fn reset_tap_survives_a_lost_packet_without_changing_held_controls() -> Outcome<
         }],
     )?;
     let mut seat = Seat::new(&roster, id, POLICY)?;
-    let (tx, keys) = mpsc::sync_channel(4);
-    let mut display = Display {
-        keys: Some(keys),
-        action: Action::default(),
-        output: None,
-        steering: None,
-        grid: None,
-        held: [0; 8],
-        guesses: BTreeMap::new(),
-    };
+    let (tx, mut display) = test_keyboard();
     let mut driver = FollowDriver::default();
     assert!(tx.try_send(Transition::Held(1)).is_ok());
     assert!(tx.try_send(Transition::Reset).is_ok());

@@ -188,6 +188,16 @@ fn decode_record(bytes: &[u8]) -> Outcome<Recording> {
     Ok(record)
 }
 
+/// Local prediction and replay start with every seat ready at tick zero.
+pub(super) fn start_loaded(a: &mut Authority, m: &Manifest) -> Outcome<()> {
+    let race = m.roster.race();
+    a.begin_loading(0)?;
+    for e in m.roster.entries() {
+        a.loaded(0, race, e.participant, m)?;
+    }
+    Ok(())
+}
+
 pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
     let file = std::fs::File::open(path)?;
     use std::io::Read;
@@ -212,10 +222,7 @@ pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
     let (_, mut a) = prepare(&r.rules, source, &r.agreement.track, count, race)?;
     let m = a.manifest().clone();
     r.agreement.check(&m)?;
-    a.begin_loading(0)?;
-    for e in m.roster.entries() {
-        a.loaded(0, race, e.participant, &m)?;
-    }
+    start_loaded(&mut a, &m)?;
     let mut inputs = Vec::with_capacity(usize::from(count));
     let mut digest_bytes = Vec::new();
     for (step, row) in r.steps.iter().enumerate() {
