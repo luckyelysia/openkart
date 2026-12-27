@@ -65,10 +65,6 @@ impl Port {
         let mut vertex_updates = BTreeMap::<u32, (usize, usize)>::new();
         let mut index_updates = BTreeMap::<u32, (usize, usize)>::new();
         for r in rows.iter_mut() {
-            if r[0] == 5 {
-                let image = &self.images[&r[1]];
-                image.restore.lock().unwrap().patch(image.size, r, bytes)?;
-            }
             if r[0] == 3 || r[0] == 8 {
                 let n = r[3] as usize;
                 self.meshes.get_mut(&r[1]).unwrap().values[..n]
@@ -137,6 +133,17 @@ impl Port {
         } else {
             None
         };
+        // Only patch shared restore data after compaction accepts the frame.
+        // Rewritten offsets address the same upload bytes the GPU will use.
+        let upload_bytes = partitioned.as_ref().map_or(bytes, |p| p.1.as_slice());
+        for r in rows.iter().filter(|r| r[0] == 5) {
+            let image = &self.images[&r[1]];
+            image
+                .restore
+                .lock()
+                .unwrap()
+                .patch(image.size, r, upload_bytes)?;
+        }
         let uniform_bytes = partitioned.as_ref().map_or(bytes, |p| p.0.as_slice());
         let uploads = partitioned.as_ref().filter(|p| !p.1.is_empty()).map(|p| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -536,6 +543,77 @@ mod tests {
                 assert_eq!(restored.data, expected);
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn as09_rejected_uploads_preserve_shared_restore_and_pending_frame() {
+        use bevy::render::renderer::WgpuWrapper;
+
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut port = Port::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let (layout, bytes, mut expected) = as09_mips(1);
+        let image = port
+            .encoded_image(&device, &queue, &layout, &bytes, true, false, None)
+            .unwrap();
+        let alias = port.alias_image(&device, image, 1003, 1001).unwrap();
+        let target = port
+            .image(&device, &queue, 4, 4, &layout[4..8], &[], true)
+            .unwrap();
+        let device = RenderDevice::from(device);
+        let queue = RenderQueue(Arc::new(WgpuWrapper::new(queue)));
+        let prepare = |port: &mut Port, commands: &[u32], bytes: &[u8]| {
+            port.prepare(
+                &device,
+                &queue,
+                commands,
+                &[],
+                bytes,
+                target,
+                &[],
+                1,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                false,
+            )
+        };
+        let mut row = [0; STRIDE];
+        row[..8].copy_from_slice(&[5, image, 0, 0, 1, 1, 256, 256]);
+        let mut input = [0; 512];
+        input[256..260].copy_from_slice(&[1, 2, 3, 4]);
+        prepare(&mut port, &row, &input).unwrap();
+        expected[..4].copy_from_slice(&input[256..260]);
+        let frame = port.frame.as_ref().unwrap();
+        let uploads = frame.uploads.clone().unwrap();
+        let plan = frame.plan.summary();
+        let commands = frame.commands.clone();
+        assert_eq!(commands[0][6], 0);
+
+        // Padding keeps the BC fixture tiny while two overlapping, individually
+        // valid 36 MiB source ranges require 72 MiB after compaction.
+        let size = 36 * 1024 * 1024;
+        row[..8].copy_from_slice(&[5, alias, 0, 0, 4, 4, 0, size / 4]);
+        let mut second = row;
+        second[6] = 256;
+        let input = vec![0; size as usize + 256];
+        assert_eq!(
+            prepare(&mut port, &[row, second].concat(), &input).unwrap_err(),
+            "Compacted upload budget"
+        );
+        let frame = port.frame.as_ref().unwrap();
+        assert_eq!(frame.commands, commands);
+        assert_eq!(frame.uploads.as_ref(), Some(&uploads));
+        assert_eq!(frame.plan.summary(), plan);
+        let restore = port.images[&image].restore.lock().unwrap();
+        let ImageRestore::Encoded { base_rgba, .. } = &*restore else {
+            unreachable!()
+        };
+        assert_eq!(base_rgba.as_deref(), Some(&expected[..64]));
     }
 
     #[test]
