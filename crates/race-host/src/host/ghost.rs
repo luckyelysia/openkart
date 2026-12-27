@@ -1496,24 +1496,91 @@ fn export_recording_new(
     Ok(export_new(path, &bytes))
 }
 
+// Keep both the link entry (which recovery may replace) and its destination
+// (which PB reads and locking may follow). The final leaf need not exist yet.
+fn export_aliases(path: &Path) -> Vec<PathBuf> {
+    const MAX_LINKS: usize = 64;
+    let mut entries = Vec::new();
+    let mut path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    for hop in 0..=MAX_LINKS {
+        // PB settlement can create missing directories below an aliased root.
+        let entry = path
+            .ancestors()
+            .skip(1)
+            .find_map(|dir| Some(dir.canonicalize().ok()?.join(path.strip_prefix(dir).ok()?)))
+            .unwrap_or_else(|| path.clone());
+        if entries.contains(&entry) {
+            break;
+        }
+        entries.push(entry);
+        if hop == MAX_LINKS {
+            break;
+        }
+        let Ok(link) = fs::read_link(&path) else {
+            break;
+        };
+        path = export_parent(&path).join(link);
+    }
+    entries
+}
+
+fn same_export_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (a.metadata(), b.metadata()) {
+            return a.dev() == b.dev() && a.ino() == b.ino();
+        }
+    }
+    false
+}
+
+fn folds_export_case(dir: &Path) -> bool {
+    // Reserve case variants conservatively on macOS and Windows. On other
+    // systems look for a case alias of the directory without writing a probe.
+    if cfg!(any(target_os = "macos", windows)) {
+        return true;
+    }
+    let Some(name) = dir.file_name() else {
+        return false;
+    };
+    [name.to_ascii_uppercase(), name.to_ascii_lowercase()]
+        .into_iter()
+        .filter(|variant| variant != name)
+        .any(|variant| {
+            let other = dir.with_file_name(variant);
+            other.symlink_metadata().is_ok_and(|m| m.is_dir()) && same_export_dir(dir, &other)
+        })
+}
+
+fn same_export_entry(a: &Path, b: &Path) -> bool {
+    let (Some(left), Some(right)) = (a.file_name(), b.file_name()) else {
+        return a == b;
+    };
+    left.eq_ignore_ascii_case(right)
+        && same_export_dir(export_parent(a), export_parent(b))
+        && (left == right || folds_export_case(export_parent(a)))
+}
+
 // PB recovery can move or replace existing files. Never let it bypass
 // exclusive export creation, even if the parent directory is aliased.
 fn conflicts_with_best(target: &Path, best: &Path) -> bool {
-    fn resolve(path: &Path) -> Option<PathBuf> {
-        // Before publication the leaf may not exist, even under an aliased parent.
-        path.canonicalize().ok().or_else(|| {
-            let parent = export_parent(path).canonicalize().ok()?;
-            Some(parent.join(path.file_name()?))
-        })
-    }
-    let resolved = resolve(target);
+    let targets = export_aliases(target);
     [
         best,
         &best.with_extension("json"),
         &best.with_extension("lock"),
     ]
     .into_iter()
-    .any(|managed| target == managed || (resolved.is_some() && resolve(managed) == resolved))
+    .flat_map(export_aliases)
+    .any(|entry| {
+        targets
+            .iter()
+            .any(|target| same_export_entry(target, &entry))
+    })
 }
 
 fn validate_export_timestamps(stamps: &[f64]) -> Result<(), String> {
@@ -1563,6 +1630,112 @@ fn export_test_competition() -> CompetitionIdentity {
         3,
         RaceMode::TimeAttack,
     )
+}
+
+#[test]
+fn explicit_export_reserves_case_aliases_on_case_insensitive_volumes() {
+    for name in ["BEST.JSON", "Best.Ksv", "BEST.LOCK"] {
+        let temp = tempfile::tempdir().unwrap();
+        let identity = export_test_competition().with_root(Some(temp.path().into()));
+        let best = identity.path().unwrap();
+        let parent = best.parent().unwrap();
+        fs::create_dir_all(parent).unwrap();
+        let target = parent.join(name);
+        let probe = parent.join("probe");
+        fs::write(&probe, []).unwrap();
+        let insensitive = parent.join("PROBE").exists();
+        fs::remove_file(probe).unwrap();
+        if !insensitive {
+            #[cfg(target_os = "linux")]
+            assert!(!conflicts_with_best(&target, &best));
+            continue;
+        }
+        assert_reserved_export(
+            identity,
+            &target,
+            ExportOutcome::WriteFailed(io::ErrorKind::InvalidInput),
+        );
+        assert!(target.symlink_metadata().is_err());
+        assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+    }
+}
+
+#[cfg(test)]
+fn assert_reserved_export(identity: CompetitionIdentity, target: &Path, expected: ExportOutcome) {
+    let mut recorder = BestRecorder::new(identity, "village_R01");
+    recorder.recorder = Some(42);
+    let last = FrameObservation {
+        finished: true,
+        elapsed_ms: 500.,
+        ..Default::default()
+    };
+    let result = recorder.finish_with(&last, Some(target), true, |_, op| match op {
+        11 => Ok(vec![1., 400.]),
+        5 => Ok(export_stamps(3)),
+        8 => Ok(vec![]),
+        _ => panic!("unexpected recording command {op}"),
+    });
+    assert_eq!(result.export, Some(expected));
+    assert!(result.best.is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn explicit_export_reserves_dangling_best_destinations() {
+    use std::os::unix::fs::symlink;
+
+    for ext in ["json", "ksv", "lock"] {
+        for absolute in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let identity = export_test_competition().with_root(Some(temp.path().into()));
+            let managed = identity.path().unwrap().with_extension(ext);
+            let parent = managed.parent().unwrap();
+            fs::create_dir_all(parent).unwrap();
+            let target = if absolute { temp.path() } else { parent }.join("out.ksv");
+            let link = if absolute {
+                target.as_path()
+            } else {
+                Path::new("out.ksv")
+            };
+            symlink(link, &managed).unwrap();
+            assert_reserved_export(
+                identity,
+                &target,
+                ExportOutcome::WriteFailed(io::ErrorKind::InvalidInput),
+            );
+            assert!(target.symlink_metadata().is_err());
+            assert_eq!(fs::read_link(&managed).unwrap(), link);
+            assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn explicit_export_preserves_dangling_target_and_bounds_link_loops() {
+    use std::os::unix::fs::symlink;
+
+    let temp = tempfile::tempdir().unwrap();
+    let identity = export_test_competition().with_root(Some(temp.path().into()));
+    let best = identity.path().unwrap();
+    let parent = best.parent().unwrap();
+    let root_alias = temp.path().join("root");
+    symlink(temp.path(), &root_alias).unwrap();
+    let target = temp.path().join("out.ksv");
+    let alias = temp.path().join("alias.ksv");
+    symlink(&alias, &target).unwrap();
+    symlink(identity.path_in(&root_alias).unwrap(), &alias).unwrap();
+    assert_reserved_export(identity, &target, ExportOutcome::Exists);
+    assert_eq!(fs::read_link(&target).unwrap(), alias);
+    assert!(!parent.exists());
+
+    fs::create_dir_all(parent).unwrap();
+    symlink(&target, &best).unwrap();
+    assert!(!conflicts_with_best(
+        &temp.path().join("unrelated.ksv"),
+        &best
+    ));
+    assert!(conflicts_with_best(&target, &best));
 }
 
 #[test]
