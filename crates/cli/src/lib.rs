@@ -512,6 +512,29 @@ pub struct ConfigInitArgs {
 }
 
 impl RunArgs {
+    fn request(&self, resolved: &ResolvedConfig) -> Result<config::RunRequest, String> {
+        let mut request = resolved.with_cli_overrides(&CliOverrides {
+            client: self.client.as_deref(),
+            region: self.region,
+            track: self.track.as_deref(),
+            kart: self.kart.as_deref(),
+            character: self.character.as_deref(),
+            laps: self.laps,
+            speed: self.speed.as_deref(),
+            mode: self.mode.as_deref(),
+            ghost: self.ghost.as_deref(),
+            controls: self.controls.as_deref(),
+            width: self.width,
+            height: self.height,
+            fullscreen: (self.fullscreen || self.windowed).then_some(self.fullscreen),
+        })?;
+        // Only the bound resource provider may supply mission scripts or room defaults.
+        if self.content.is_some() {
+            request.client = None;
+        }
+        Ok(request)
+    }
+
     fn session_help(arg: clap::Arg) -> clap::Arg {
         match arg.get_id().as_str() {
             "plan" | "screenshot" | "connect" | "invite" | "pin" | "rules" => arg.hide(true),
@@ -901,6 +924,38 @@ fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
     launch_race(config_flag, args, Default::default(), None)?.map_or(Ok(()), |r| r.written)
 }
 
+impl config::RunRequest {
+    fn admit(&mut self, args: &mut RunArgs, room_mode: Option<RaceMode>) -> Result<(), String> {
+        if args.story.is_some() {
+            self.mode = RaceMode::TimeAttack;
+            self.ghost = openkart_runtime::GhostMode::Off;
+            args.records = Some(RecordMode::Off);
+        }
+        self.mode = match room_mode {
+            Some(mode) => mode,
+            None => ensure_supported_mode(self.mode)?,
+        };
+        if args.local_player && self.mode != preflight::LOCAL_MODE {
+            return Err(format!(
+                "--local-player requires --mode {} (resolved {}). Both drivers use one loadout.",
+                preflight::LOCAL_MODE.as_str(),
+                self.mode.as_str()
+            ));
+        }
+        ensure_supported_ghost(&self.ghost)
+    }
+
+    fn options(&self, args: &RunArgs) -> RaceOptions {
+        RaceOptions {
+            laps: self.laps.unwrap_or(1),
+            speed: self.speed.unwrap_or(openkart_runtime::SpeedGrade::Standard),
+            era: args.era.unwrap_or(openkart_runtime::Era::Auto),
+            mode: self.mode,
+            ghost: self.ghost.clone(),
+        }
+    }
+}
+
 fn records_policy(
     args: &RunArgs,
     ghost: &openkart_runtime::GhostMode,
@@ -1045,35 +1100,7 @@ fn launch_race(
     } else {
         Profile::prepare(&mut args, &mut resolved)?
     };
-    let fullscreen = if args.fullscreen {
-        Some(true)
-    } else if args.windowed {
-        Some(false)
-    } else {
-        None
-    };
-    let mut request = resolved.with_cli_overrides(&CliOverrides {
-        client: args.client.as_deref(),
-        region: args.region,
-        track: args.track.as_deref(),
-        kart: args.kart.as_deref(),
-        character: args.character.as_deref(),
-        laps: args.laps,
-        speed: args.speed.as_deref(),
-        mode: args.mode.as_deref(),
-        ghost: args.ghost.as_deref(),
-        controls: args.controls.as_deref(),
-        width: args.width,
-        height: args.height,
-        fullscreen,
-    })?;
-    // Only the bound resource provider may supply mission scripts or room defaults.
-    if args.content.is_some() {
-        request.client = None;
-    }
-    if args.connect.is_some() {
-        request.laps = args.laps;
-    }
+    let mut request = args.request(&resolved)?;
     if let Some(id) = &args.story {
         let data = request
             .client
@@ -1124,23 +1151,11 @@ fn launch_race(
         if check {
             return Err("story sessions cannot be shared as time trials".into());
         }
-        request.mode = RaceMode::TimeAttack;
-        request.ghost = openkart_runtime::GhostMode::Off;
-        args.records = Some(RecordMode::Off);
     }
-    let mode = if let Some((rules, _, _)) = &room_rules {
-        rules.mode()
-    } else {
-        ensure_supported_mode(request.mode)?
-    };
-    if args.local_player && mode != preflight::LOCAL_MODE {
-        return Err(format!(
-            "--local-player requires --mode {} (resolved {}). Both drivers use one loadout.",
-            preflight::LOCAL_MODE.as_str(),
-            mode.as_str()
-        ));
-    }
-    ensure_supported_ghost(&request.ghost)?;
+    request.admit(
+        &mut args,
+        room_rules.as_ref().map(|(rules, _, _)| rules.mode()),
+    )?;
     if outputs.remote.is_some() {
         args.records.get_or_insert(RecordMode::Off);
     }
@@ -1162,13 +1177,8 @@ fn launch_race(
         .clone()
         .or_else(|| request.client.clone())
         .ok_or_else(no_client_error)?;
-    let prepared = params::prepare(
-        &resolved,
-        &client,
-        &mut request,
-        &mut args,
-        profile.as_ref(),
-    )?;
+    let profile = profile.as_ref();
+    let prepared = params::prepare(&resolved, &client, &mut request, &mut args, profile)?;
     if args.story.as_deref() == Some("sweep") {
         if !args.headless || outputs.observer.is_some() {
             return Err("story sweep requires headless mode without observers".into());
@@ -1191,10 +1201,8 @@ fn launch_race(
                 &request,
                 &resolved,
                 &args,
-                profile.clone(),
-                mode,
+                profile,
                 openkart_runtime::Records::Disabled,
-                &mut |_| {},
             ) {
                 Ok((race, _, _)) => {
                     let (pack, result) = race.probe_story(args.ticks.unwrap_or(DEFAULT_TICKS));
@@ -1212,20 +1220,12 @@ fn launch_race(
         return Ok(None);
     }
     let vsync = args.vsync != Some(Vsync::Off);
+    // Resolve exactly once before opening a window, keeping the pack for mounting.
+    let load = || load_race(prepared, &request, &resolved, &args, profile, records);
     let summary = if args.headless {
-        let mut progress = |_: &str| {};
         let sources = matches!(preflight, Some(Preflight::Run))
-            .then(|| preflight::sources(&args, yaml.as_ref(), profile.as_ref(), explicit));
-        let (mut race, mut share, selected_parts) = load_race(
-            prepared,
-            &request,
-            &resolved,
-            &args,
-            profile,
-            mode,
-            records,
-            &mut progress,
-        )?;
+            .then(|| preflight::sources(&args, yaml.as_ref(), profile, explicit));
+        let (mut race, mut share, selected_parts) = load()?;
         if let Some(preflight) = preflight {
             if matches!(preflight, Preflight::Share) {
                 race.into_headless_session()?;
@@ -1290,18 +1290,7 @@ fn launch_race(
             audio: request.audio.clone(),
         };
         let screenshot = args.screenshot.clone();
-        // Resolve the actual drivers and grid before a window or GPU error can
-        // mask a selection failure. Mount this same race, including its pack.
-        let (mut race, share, _) = load_race(
-            prepared,
-            &request,
-            &resolved,
-            &args,
-            profile,
-            mode,
-            records,
-            &mut |_| {},
-        )?;
+        let (mut race, share, _) = load()?;
         #[cfg(feature = "capture-fixtures")]
         if args.fixture_capture.is_some() {
             race.enable_capture_fixture();
@@ -1396,34 +1385,26 @@ fn load_race(
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
-    profile: Option<Profile>,
-    mode: RaceMode,
+    profile: Option<&Profile>,
     records: openkart_runtime::Records,
-    progress: &mut dyn FnMut(&str),
 ) -> Result<(Race, Share, Option<serde_json::Value>), String> {
     let mut per_race = selection::per_race(args)?;
+    let empty = Profile::default();
+    let player = profile.unwrap_or(&empty);
+    let progress = &mut |_: &str| {};
     let prepared = match prepared {
         params::Prepared::Data(pack) => pack,
         params::Prepared::Collection(source) => {
-            return content::load(
-                &source,
-                request,
-                resolved,
-                args,
-                profile.unwrap_or_default(),
-                per_race,
-                mode,
-                records,
-            )
-            .map(|(race, share)| (race, share, None))
-            .map_err(|e| e.to_string());
+            return content::load(&source, request, resolved, args, player, per_race, records)
+                .map(|(race, share)| (race, share, None))
+                .map_err(|e| e.to_string());
         }
     };
     let client = request.client.as_deref().ok_or_else(no_client_error)?;
     let (mut pack, catalog) = match prepared {
         Some(pair) => pair,
         None => {
-            let selectors = params::config_selectors(request, args, resolved, profile.as_ref());
+            let selectors = params::config_selectors(request, args, resolved, profile);
             RacePack::discover_for_race(client, request.region, selectors, progress)
                 .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?
         }
@@ -1444,9 +1425,7 @@ fn load_race(
         selection::apply_mission(args, &mut per_race, m.kart, m.character)?;
     }
     let strict = profile.is_some();
-    let empty = Profile::default();
-    let player = profile.as_ref().unwrap_or(&empty);
-    let choice = KartChoice::resolve(resolved, profile.as_ref(), args, &per_race);
+    let choice = KartChoice::resolve(resolved, profile, args, &per_race);
     let kart = match choice.row() {
         Some(id) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
         _ => select_required(
@@ -1521,42 +1500,39 @@ fn load_race(
         .map(|m| m.laps)
         .or(request.laps)
         .unwrap_or_else(|| catalog.default_laps(&track));
-    // Shares preserve auto so changing the shared speed reselects the era.
-    let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
     let options = RaceOptions {
         laps,
         speed,
-        mode,
-        era,
-        ghost: request.ghost.clone(),
+        ..request.options(args)
     };
+    let pack = pack.with_records(records);
     let mut race = if args.connect.is_some() {
         Race::load_room_from_pack(
             pack,
             &track,
             &kart,
             &character,
-            options,
+            options.clone(),
             Some(equipment),
             progress,
         )?
     } else if let Some(m) = mission {
         m.load_race(
-            pack.with_records(records),
+            pack,
             &kart,
             &character,
-            options,
+            options.clone(),
             equipment,
             args.p872_stock.as_deref(),
             progress,
         )?
     } else {
         Race::load_from_pack(
-            pack.with_records(records),
+            pack,
             &track,
             &kart,
             &character,
-            options,
+            options.clone(),
             Some(equipment),
             args.p872_stock.as_deref(),
             progress,
@@ -1575,22 +1551,39 @@ fn load_race(
         race.set_rider_paint(paint)?;
         race.set_rider_color_id(id)?;
     }
-    let share = Share {
+    let share = race_share(
+        [track, kart, character],
+        region,
+        options,
+        share_equipment,
+        args.rider_color,
+    )?;
+    Ok((race, share, selected_parts))
+}
+
+// Preserve auto so changing the shared speed reselects the era.
+fn race_share(
+    [track, kart, character]: [String; 3],
+    region: Region,
+    options: RaceOptions,
+    equipment: RaceEquipmentSelection,
+    rider_color: Option<u32>,
+) -> Result<Share, String> {
+    Ok(Share {
         profile: Profile {
             kart: Some(kart),
             character: Some(character),
-            rider_color: args.rider_color,
-            equipment: share_equipment,
+            rider_color,
+            equipment,
             ..Default::default()
         },
         region,
         track,
-        laps: laps.try_into().map_err(|_| "zero laps")?,
-        speed: speed.as_str().into(),
-        era,
-        mode: mode.as_str().into(),
-    };
-    Ok((race, share, selected_parts))
+        laps: options.laps.try_into().map_err(|_| "zero laps")?,
+        speed: options.speed.as_str().into(),
+        era: options.era,
+        mode: options.mode.as_str().into(),
+    })
 }
 
 fn select_required(
@@ -1951,6 +1944,25 @@ mod tests {
         assert!(parse(&["openkart", "run", "--dry-run", "--vsync", "off"])
             .validate()
             .is_ok());
+    }
+
+    #[test]
+    fn story_overrides_inherited_rules_and_only_rooms_admit_grid_modes() -> Result<(), String> {
+        let config = ResolvedConfig::from_file(Path::new(""), None)?;
+        let mut args = RunArgs::default();
+        let mut request = args.request(&config)?;
+        request.mode = RaceMode::ItemTeam;
+        assert!(request.admit(&mut args, None).is_err());
+        request.admit(&mut args, Some(RaceMode::SpeedTeam))?;
+        assert_eq!(request.mode, RaceMode::SpeedTeam);
+
+        args.story = Some("chapter:1".into());
+        request.ghost = openkart_runtime::GhostMode::Best;
+        request.admit(&mut args, None)?;
+        assert_eq!(request.mode, RaceMode::TimeAttack);
+        assert_eq!(request.ghost, openkart_runtime::GhostMode::Off);
+        assert_eq!(args.records, Some(RecordMode::Off));
+        Ok(())
     }
 
     #[test]

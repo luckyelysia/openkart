@@ -25,6 +25,13 @@ pub(super) struct StaticRace {
 }
 
 impl StaticRace {
+    pub(super) fn grid(&self, slots: &[u8]) -> Result<Vec<[f64; 3]>, String> {
+        self.inputs
+            .course
+            .grid(&self.inputs.vehicle, slots)
+            .map_err(|e| e.to_string())
+    }
+
     /// Peer rows omit the focus car. Reconstruct starting order before
     /// checking slot availability and clearance for each actual footprint.
     pub(crate) fn grid_positions(
@@ -69,7 +76,6 @@ fn compile(
     laps: Option<u32>,
     options: &mut RaceOptions,
 ) -> Result<(RaceInputs, [f64; 12], RaceIdentity), openkart_content::Error> {
-    options.era = options.speed.driving_era(options.era);
     if options.speed != SpeedGrade::Standard
         || options.era != SpeedGrade::Standard.driving_era(Era::Auto)
     {
@@ -111,7 +117,9 @@ pub(crate) fn replay_inputs(
     };
     let ([track, kart, character], mut options) =
         replay.qualified_selection().map_err(chase_error)?;
-    ensure_supported_runtime_mode(options.mode).map_err(chase_error)?;
+    options
+        .normalize(SelectionPurpose::Playback, &Records::Disabled)
+        .map_err(chase_error)?;
     let (inputs, _, identity) = compile(
         collection,
         Some(&track),
@@ -190,8 +198,7 @@ impl PreparedRace {
 
     /// Verified leaf pins and compiled identity frozen at selection time.
     pub fn content_identity(&self) -> Option<(&[openkart_content::Dependency], RaceIdentity)> {
-        let race = self.0.content()?;
-        Some((&race.inputs.package_pins, race.identity))
+        self.0.content_identity()
     }
 
     pub fn load_content(
@@ -281,7 +288,7 @@ impl Race {
         records: Records,
     ) -> Result<Self, openkart_content::Error> {
         options
-            .validate_selection(&records)
+            .normalize(SelectionPurpose::Standalone, &records)
             .map_err(invalid_selection)?;
         let (inputs, road, identity) =
             compile(collection, track, kart, character, laps, &mut options)?;
@@ -359,11 +366,8 @@ impl Race {
 
     pub fn check_content(&self) -> Result<(&[String; 3], u32), String> {
         let c = self.content().ok_or("Expected content race")?;
-        c.inputs
-            .course
-            .grid(&c.inputs.vehicle, &[self.start_slot()])
-            .map_err(|e| e.to_string())?;
-        Ok((&self.ids, self.laps))
+        c.grid(&[self.start_slot()])?;
+        Ok(self.selection())
     }
 }
 
@@ -389,23 +393,15 @@ impl StaticRace {
         slot: u8,
         extra: &mut [(u8, [f64; 3])],
     ) -> Result<NativeSession<E>, String> {
-        let slots = std::iter::once(slot)
-            .chain(extra.iter().map(|x| x.0))
-            .collect::<Vec<_>>();
-        let grid = || {
-            self.inputs
-                .course
-                .grid(&self.inputs.vehicle, &slots)
-                .map_err(|e| e.to_string())
-        };
+        let slots = Race::grid_slots(slot, extra);
         #[cfg(feature = "desktop")]
         let positions = match &self.projected_grid {
             Some(positions) if positions.len() == slots.len() => positions.clone(),
             Some(_) => return Err("Mismatched projected grid".into()),
-            None => grid()?,
+            None => self.grid(&slots)?,
         };
         #[cfg(not(feature = "desktop"))]
-        let positions = grid()?;
+        let positions = self.grid(&slots)?;
 
         let session = host.simulation_begin().map_err(|e| e.to_string())?;
         let race = match self.upload(&mut host, session, positions[0], lifecycle) {
@@ -511,4 +507,36 @@ impl StaticRace {
         )?;
         Ok(race)
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn static_selection_checks_mode_before_capabilities_and_ghost_files() {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let source = Collection::open(&path).unwrap();
+    let mut options = RaceOptions {
+        mode: RaceMode::SpeedTeam,
+        speed: SpeedGrade::S1,
+        ghost: GhostMode::Path(path.join("missing.ksv")),
+        ..RaceOptions::new(1)
+    };
+    let check = |options| {
+        Race::prepare_static_checked(&source, None, None, None, None, options, Records::Disabled)
+    };
+    let err = check(options.clone()).err().unwrap();
+    assert_eq!(err.code, "invalid_selection");
+    assert!(err.message.contains("speed-team"));
+    options.mode = RaceMode::TimeAttack;
+    let err = check(options.clone()).err().unwrap();
+    assert_eq!(
+        (err.code, err.field.as_str()),
+        ("missing_capability", "speed")
+    );
+    options.speed = SpeedGrade::Standard;
+    options.era = Era::Origin;
+    let err = check(options).err().unwrap();
+    assert_eq!(
+        (err.code, err.field.as_str()),
+        ("missing_capability", "era")
+    );
 }

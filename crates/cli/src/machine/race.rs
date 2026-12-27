@@ -1,7 +1,7 @@
 //! Plans contain portable selectors only. The sole pack binding is argv.
 use super::*;
 use crate::{AssetKind, Profile, Race, RaceMode, RaceOptions, RunArgs, Share};
-use openkart_runtime::{Era, GhostMode, Outcome, Records};
+use openkart_runtime::{Era, Outcome, Records};
 use serde::Deserialize;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -248,47 +248,38 @@ fn plan(
     let mode = RaceMode::parse(s.mode.as_deref().unwrap_or("time-attack"))
         .and_then(crate::ensure_supported_mode)
         .map_err(|_| documents::invalid("mode"))?;
-    let (mut race, profile, row, speed, laps, info, binding_name) = if let Some(source) =
-        &collection
-    {
+    let mut profile = s.profile.unwrap_or_default();
+    let (mut race, row, speed, info, binding_name) = if let Some(source) = &collection {
         // Use the same adapter as interactive play, with no ambient settings.
         let config =
             crate::ResolvedConfig::from_file(Path::new(""), None).map_err(|_| invalid())?;
-        let mut profile = s.profile.unwrap_or_default();
         profile.equipment.kart_item_id = s.kart_item_id.or(profile.equipment.kart_item_id);
         let args = RunArgs {
             headless: true,
             era: Some(era),
             rider_color: profile.rider_color,
+            track: Some(s.track_id.clone()),
+            kart: Some(s.kart_id.clone()),
+            character: Some(s.character_id.clone()),
+            laps: s.laps.map(|n| n.get()),
+            speed: s.speed,
+            mode: s.mode,
+            region: Some(region.parse().map_err(|_| invalid())?),
             ..Default::default()
         };
-        let request = config
-            .with_cli_overrides(&crate::CliOverrides {
-                track: Some(&s.track_id),
-                kart: Some(&s.kart_id),
-                character: Some(&s.character_id),
-                laps: s.laps.map(|n| n.get()),
-                speed: s.speed.as_deref(),
-                mode: s.mode.as_deref(),
-                region: Some(region.parse().map_err(|_| invalid())?),
-                ..Default::default()
-            })
-            .map_err(|_| invalid())?;
-        let (race, share) = crate::content::load(
+        let request = args.request(&config).map_err(|_| invalid())?;
+        let (race, _) = crate::content::load(
             source,
             &request,
             &config,
             &args,
-            profile.clone(),
+            &profile,
             Default::default(),
-            mode,
             Records::Disabled,
         )
         .map_err(catalog::content_error)?;
-        if share.track != s.track_id
-            || share.profile.kart.as_ref() != Some(&s.kart_id)
-            || share.profile.character.as_ref() != Some(&s.character_id)
-        {
+        let [track, kart, character] = race.selection().0;
+        if *track != s.track_id || *kart != s.kart_id || *character != s.character_id {
             return Err(Failure::new(
                 4,
                 "invalid_selection",
@@ -296,16 +287,8 @@ fn plan(
                 Some("--input"),
             ));
         }
-        let info = catalog::content_snapshot(source, region.parse().map_err(|_| invalid())?).info;
-        (
-            race,
-            profile,
-            None,
-            openkart_runtime::SpeedGrade::Standard,
-            share.laps.get(),
-            info,
-            "content",
-        )
+        let info = catalog::content_snapshot(source, request.region).info;
+        (race, None, request.options(&args).speed, info, "content")
     } else {
         let pack = catalog::Pack {
             client: binding.client,
@@ -327,7 +310,6 @@ fn plan(
                 ));
             }
         }
-        let mut profile = s.profile.unwrap_or_default();
         let rows = snap.kart_rows(&s.kart_id);
         let row_error = |code, message| {
             let field = if s.kart_item_id.is_none() && profile.equipment.kart_item_id.is_some() {
@@ -376,11 +358,10 @@ fn plan(
             &s.kart_id,
             &s.character_id,
             RaceOptions {
-                laps,
                 speed,
                 mode,
                 era,
-                ghost: GhostMode::Off,
+                ..RaceOptions::new(laps)
             },
             Some(profile.equipment.clone()),
             None,
@@ -436,12 +417,13 @@ fn plan(
             .map_err(|_| invalid())?;
             race.set_rider_color_id(id).map_err(|_| invalid())?;
         }
-        (race, profile, row, speed, laps, snap.info, "client")
+        (race, row, speed, snap.info, "client")
     };
     if let Some(name) = profile.nickname.as_deref() {
         race.set_nickname(name)
             .map_err(|_| documents::invalid("profile.nickname"))?;
     }
+    let (_, laps) = race.selection();
     let warning = race.physics_warning().is_some();
     let mut reasons = vec!["records_disabled"];
     if race.ineligible_reason().is_some() {
@@ -769,6 +751,36 @@ mod tests {
             assert_eq!(spec["profile"]["equipment"], expected);
             std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
             assert_eq!(read_equipment(&path, true).unwrap(), legacy);
+        }
+    }
+
+    #[test]
+    fn simulate_rechecks_the_same_selection_before_opening_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("plan.json");
+        let binding = || Binding {
+            client: Some(dir.path().into()),
+            content: None,
+        };
+        for (field, value, code) in [
+            ("mode", "speed-team", "invalid_document"),
+            ("ghost", "best", "missing_dependency"),
+        ] {
+            let mut spec = json!({"schema":"openkart.race-spec/1","trackId":"course","kartId":"vehicle","characterId":"driver"});
+            spec[field] = json!(value);
+            let expected = plan(binding(), "en".into(), spec.clone()).err().unwrap();
+            assert_eq!(
+                (expected.code, expected.field.as_deref()),
+                (code, Some(field))
+            );
+            let mut doc = json!({"schema":"openkart.race-plan/1","requested":spec,"resolved":{"region":"en"}});
+            doc["planRevision"] = json!(catalog::digest(&doc));
+            std::fs::write(&input, doc.to_string()).unwrap();
+            let actual = consume(binding(), input.clone(), Some(1), None).unwrap_err();
+            assert_eq!(
+                (actual.status, actual.code, actual.field),
+                (expected.status, expected.code, expected.field)
+            );
         }
     }
 

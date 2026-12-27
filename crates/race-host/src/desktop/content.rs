@@ -219,15 +219,7 @@ impl Desktop {
         let race = self.race.as_ref().ok_or("Missing race")?;
         let c = race.content().ok_or("Missing static selection")?;
         let session = self.session.as_mut().ok_or("Missing live session")?;
-        let mut scene = StaticScene::load(
-            session,
-            c,
-            race.other_drivers() + 1,
-            race.feed.is_some(),
-            race.ghost_playback.as_ref(),
-            || Ok(()),
-        )
-        .map_err(|e| e.to_string())?;
+        let mut scene = StaticScene::for_race(session, race, c)?;
         if let Some(ranks) = &race.ranks {
             scene.standing = match &race.feed {
                 Some(feed) => hud::Standing::Projected(ranks[feed.slot.unwrap_or(0)]),
@@ -266,30 +258,16 @@ impl Desktop {
         // focus car to the front only when it projects an admitted frame.
         let mut extra = race.desktop_slots()?;
         let mut session = c.start_on(g, race, race.start_slot(), &mut extra)?;
-        if let Err(e) = race.attach_desktop_drivers(
-            &mut session.engine,
-            session.session,
-            session.race,
-            &extra,
-            false,
-        ) {
-            session.end();
-            return Err(e);
-        }
-        let mut scene = match StaticScene::load(
-            &mut session,
-            c,
-            extra.len() + 1,
-            race.feed.is_some(),
-            race.ghost_playback.as_ref(),
-            || Ok(()),
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                session.end();
-                return Err(e.to_string());
-            }
-        };
+        let mut scene = race
+            .attach_desktop_drivers(
+                &mut session.engine,
+                session.session,
+                session.race,
+                &extra,
+                false,
+            )
+            .and_then(|()| StaticScene::for_race(&mut session, race, c))
+            .inspect_err(|_| session.end())?;
         scene.video = self.video;
         Ok(MountedRace {
             session,
@@ -364,6 +342,22 @@ pub(crate) fn upload(
 }
 
 impl StaticScene {
+    fn for_race(
+        session: &mut NativeSession<Gpu>,
+        race: &Race,
+        c: &crate::content::StaticRace,
+    ) -> Result<Self, String> {
+        Self::load(
+            session,
+            c,
+            race.other_drivers() + 1,
+            race.feed.is_some(),
+            race.ghost_playback.as_ref(),
+            || Ok(()),
+        )
+        .map_err(|e| e.to_string())
+    }
+
     fn frame_capabilities(&self) -> FrameCapabilities {
         FrameCapabilities {
             native_ui: true,

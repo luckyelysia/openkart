@@ -107,9 +107,7 @@ impl Race {
             return Ok(());
         }
         let positions: Vec<_> = extra.iter().map(|r| r.1).collect();
-        let slots: Vec<_> = std::iter::once(self.start_slot())
-            .chain(extra.iter().map(|r| r.0))
-            .collect();
+        let slots = Self::grid_slots(self.start_slot(), extra);
         engine
             .race_attach_drivers(session, race, &positions, &slots, has_scene)
             .map_err(|e| e.to_string())?;
@@ -959,7 +957,6 @@ impl Desktop {
                 if launcher { "p3563" } else { "none" }
             );
         }
-        let start_slot = race.start_slot();
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("bootstrap");
         let primary_slot = race.feed.as_ref().and_then(|s| s.slot).unwrap_or(0);
@@ -968,10 +965,10 @@ impl Desktop {
             renderer,
             client,
             &visuals,
-            start_slot,
+            race.start_slot(),
             // A shared field starts both chase views on the grid. A local
             // intro must never delay an authoritative snapshot either.
-            race.other_drivers() > 0,
+            !extra.is_empty(),
             Some(&track_textures),
             &mut extra,
         )?;

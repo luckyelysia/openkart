@@ -56,15 +56,10 @@ pub(super) fn load(
     request: &config::RunRequest,
     resolved: &ResolvedConfig,
     args: &RunArgs,
-    profile: Profile,
+    profile: &Profile,
     per_race: RaceEquipmentSelection,
-    mode: RaceMode,
     records: openkart_runtime::Records,
 ) -> Result<(Race, Share), openkart_content::Error> {
-    let speed = request
-        .speed
-        .unwrap_or(openkart_runtime::SpeedGrade::Standard);
-    let era = args.era.unwrap_or(openkart_runtime::Era::Auto);
     if args.parts.is_some() || args.level.is_some() {
         return Err(missing("Missing kart tuning catalog for parts or level"));
     }
@@ -75,20 +70,14 @@ pub(super) fn load(
     if args.fixture_capture.is_some() {
         return Err(missing("Capture fixture requires animated actor graphs"));
     }
-    let options = RaceOptions {
-        laps: request.laps.unwrap_or(1),
-        speed,
-        era,
-        mode,
-        ghost: request.ghost.clone(),
-    };
+    let mut options = request.options(args);
     let mut race = Race::prepare_static_checked(
         source,
         request.track.as_deref(),
         request.kart.as_deref(),
         request.character.as_deref(),
         request.laps,
-        options,
+        options.clone(),
         records,
     )?;
     race.set_nickname(args.nickname.as_deref().unwrap_or_default())
@@ -97,26 +86,15 @@ pub(super) fn load(
         race.check_content().map_err(selection)?;
     }
     let (ids, laps) = race.selection();
-    let [track, kart, character] = ids.clone();
-    let equipment = race_loadout(resolved, args, &kart, &profile, per_race).map_err(selection)?;
+    options.laps = laps;
+    let equipment = race_loadout(resolved, args, &ids[1], profile, per_race).map_err(selection)?;
     if equipment != RaceEquipmentSelection::default() || args.rider_color.is_some() {
         return Err(missing(
             "Missing equipment catalog or paint palette for requested loadout",
         ));
     }
-    let share = Share {
-        track,
-        laps: laps.try_into().map_err(|_| selection("zero laps".into()))?,
-        region: request.region,
-        speed: speed.as_str().into(),
-        era,
-        mode: mode.as_str().into(),
-        profile: Profile {
-            kart: Some(kart),
-            character: Some(character),
-            ..Default::default()
-        },
-    };
+    let share =
+        race_share(ids.clone(), request.region, options, equipment, None).map_err(selection)?;
     let race = if args.headless {
         race
     } else {

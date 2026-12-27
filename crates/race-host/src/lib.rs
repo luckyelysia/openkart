@@ -265,9 +265,6 @@ impl GridPack {
         character: &str,
         equipment: Option<RaceEquipmentSelection>,
     ) -> Result<PreparedRace, String> {
-        if self.options.ghost != GhostMode::Off {
-            return Err("training requires ghost mode off".into());
-        }
         let pack = RacePack {
             records: Records::Disabled,
             directory: Some(self.directory.clone()),
@@ -375,9 +372,6 @@ impl PreparedRace {
         equipment: Option<RaceEquipmentSelection>,
         selection: LegacySelection,
     ) -> Result<Self, String> {
-        if options.ghost != GhostMode::Off {
-            return Err("training requires ghost mode off".into());
-        }
         let pack = RacePack {
             records: Records::Disabled,
             directory: Some(directory.to_owned()),
@@ -428,13 +422,26 @@ impl PreparedRace {
 mod content;
 
 #[derive(Clone, Copy)]
-enum LegacySelection {
+enum SelectionPurpose {
     Standalone,
     StoryS4(u16),
     Training,
     Room,
     RoomGrid,
+    Playback,
 }
+
+impl SelectionPurpose {
+    fn training(self) -> bool {
+        matches!(self, Self::Training | Self::RoomGrid)
+    }
+
+    fn room(self) -> bool {
+        matches!(self, Self::Room | Self::RoomGrid)
+    }
+}
+
+use SelectionPurpose as LegacySelection;
 
 struct LegacyRace {
     pack: RacePack,
@@ -607,16 +614,25 @@ pub struct RaceOptions {
 }
 
 impl RaceOptions {
-    fn validate_selection(&self, records: &Records) -> Result<(), String> {
-        // Only ephemeral room drivers can use multiplayer modes. Standalone
-        // loaders and ghost playback retain their own mode restrictions.
-        if (self.mode.is_grid_speed() || self.mode.is_item())
-            && self.ghost == GhostMode::Off
-            && matches!(records, Records::Disabled)
-        {
-            return Ok(());
+    fn normalize(&mut self, purpose: SelectionPurpose, records: &Records) -> Result<(), String> {
+        if purpose.training() && self.ghost != GhostMode::Off {
+            return Err("training requires ghost mode off".into());
         }
-        ensure_supported_runtime_mode(self.mode).map(|_| ())
+        // General SDK loaders also accept ephemeral grids. Only room loaders
+        // require a grid, and replay viewing always uses a solo mode.
+        let grid = self.mode.is_grid_speed() || self.mode.is_item();
+        if !grid
+            || self.ghost != GhostMode::Off
+            || *records != Records::Disabled
+            || matches!(purpose, SelectionPurpose::Playback)
+        {
+            self.mode.ensure_supported()?;
+        }
+        if purpose.room() && !grid {
+            return Err("room drivers require a speed or item grid mode".into());
+        }
+        self.era = self.speed.driving_era(self.era);
+        Ok(())
     }
 
     pub fn new(laps: u32) -> Self {
@@ -794,11 +810,7 @@ impl Race {
         }
         // Reserve the recorded starting positions before validating live cars.
         if let Some(c) = self.content() {
-            let slots = self.available_slots(self.local_drivers.len() + 2)?;
-            c.inputs
-                .course
-                .grid(&c.inputs.vehicle, &slots)
-                .map_err(|e| e.to_string())?;
+            c.grid(&self.available_slots(self.local_drivers.len() + 2)?)?;
         }
         // Local drivers can push each other, so this result cannot qualify for solo records.
         self.recording_allowed = false;
@@ -1068,19 +1080,12 @@ impl Race {
         purpose: LegacySelection,
         grid_track: Option<&mut Option<VisualAsset>>,
     ) -> Result<Self, String> {
-        options.validate_selection(&pack.records)?;
-        let training = matches!(
-            purpose,
-            LegacySelection::Training | LegacySelection::RoomGrid
-        );
-        let room = matches!(purpose, LegacySelection::Room | LegacySelection::RoomGrid);
-        if room && !(options.mode.is_grid_speed() || options.mode.is_item()) {
-            return Err("room drivers require a speed or item grid mode".into());
-        }
+        options.normalize(purpose, &pack.records)?;
+        let training = purpose.training();
+        let room = purpose.room();
         // Reject an invalid challenge before opening the pack. Reuse the same
         // decoded recording for admission once the course identity is known.
         let explicit_playback = options.explicit_playback()?;
-        options.era = options.speed.driving_era(options.era);
         let explicit_build = equipment
             .as_ref()
             .is_some_and(RaceEquipmentSelection::uses_explicit_build);
@@ -1761,6 +1766,12 @@ impl Race {
         (&self.ids, self.laps)
     }
 
+    fn grid_slots(first: u8, extra: &[(u8, [f64; 3])]) -> Vec<u8> {
+        std::iter::once(first)
+            .chain(extra.iter().map(|row| row.0))
+            .collect()
+    }
+
     fn start_slot(&self) -> u8 {
         self.ghost_playback
             .as_ref()
@@ -2242,10 +2253,6 @@ impl Race {
     }
 }
 
-fn ensure_supported_runtime_mode(mode: RaceMode) -> Result<RaceMode, String> {
-    mode.ensure_supported()
-}
-
 fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), String> {
     Ok(())
 }
@@ -2704,6 +2711,43 @@ mod tests {
     }
 
     #[test]
+    fn grid_admission_preserves_general_loaders_and_room_requirements() {
+        use SelectionPurpose::*;
+        for mode in RaceMode::ALL {
+            let mut options = RaceOptions {
+                mode,
+                ..RaceOptions::new(1)
+            };
+            for purpose in [Standalone, Training, Room, RoomGrid, Playback] {
+                let allowed = match purpose {
+                    Room | RoomGrid => !mode.supported(),
+                    Playback => mode.supported(),
+                    _ => true,
+                };
+                assert_eq!(
+                    options.normalize(purpose, &Records::Disabled).is_ok(),
+                    allowed
+                );
+            }
+            for records in [Records::ReadOnly(None), Records::ReadWrite(None)] {
+                assert_eq!(
+                    options.normalize(Standalone, &records).is_ok(),
+                    mode.supported()
+                );
+            }
+            options.ghost = GhostMode::Best;
+            assert_eq!(
+                options.normalize(Standalone, &Records::Disabled).is_ok(),
+                mode.supported()
+            );
+            assert_eq!(
+                options.normalize(RoomGrid, &Records::Disabled).unwrap_err(),
+                "training requires ghost mode off"
+            );
+        }
+    }
+
+    #[test]
     fn training_rejects_playback_before_pack_or_replay_access() {
         for ghost in [GhostMode::Best, GhostMode::Path("missing.ksv".into())] {
             let options = RaceOptions {
@@ -2799,15 +2843,15 @@ mod tests {
         assert!(ensure_supported_runtime_antialiasing(AntialiasingMode::Fxaa).is_ok());
         assert!(ensure_supported_runtime_antialiasing(AntialiasingMode::Smaa).is_ok());
 
-        assert!(ensure_supported_runtime_mode(RaceMode::TimeAttack).is_ok());
-        assert!(ensure_supported_runtime_mode(RaceMode::InfiniteBoost).is_ok());
+        assert!(RaceMode::TimeAttack.ensure_supported().is_ok());
+        assert!(RaceMode::InfiniteBoost.ensure_supported().is_ok());
         for mode in [
             RaceMode::SpeedSolo,
             RaceMode::SpeedTeam,
             RaceMode::ItemSolo,
             RaceMode::ItemTeam,
         ] {
-            let err = ensure_supported_runtime_mode(mode).unwrap_err();
+            let err = mode.ensure_supported().unwrap_err();
             assert!(err.contains(mode.as_str()), "{err}");
             assert!(err.contains("time-attack"), "{err}");
             assert!(err.contains("infinite-boost"), "{err}");
