@@ -17,7 +17,7 @@ use crate::{
 use openkart_race_engine::{
     race_display_handoff::{
         FixedRaceDraw, NormalRaceDisplay, RaceBackdrop, RaceDisplayAction, RaceDisplayEvent,
-        RaceDisplayPromptIntent, RaceDisplayUpdate,
+        RaceDisplayUpdate,
     },
     BevyGpuReplacement, BevyRenderer,
 };
@@ -41,6 +41,7 @@ use winit::{
 mod channels;
 pub(crate) mod content;
 pub(crate) mod hud;
+mod keyboard;
 mod lesson;
 use content::Scene;
 mod sound;
@@ -59,7 +60,7 @@ use crate::session::live::{self, manual_reset_allowed, race_pause, DrivingInput 
 use crate::session::remote::{Focus, Remote};
 use pacing::FramePacing;
 
-const MAX_BACKBUFFER_DIM: u32 = 4096;
+pub(super) const MAX_BACKBUFFER_DIM: u32 = 4096;
 
 impl Race {
     fn take_desktop_assets(&mut self) -> Result<Option<crate::VisualAssets>, String> {
@@ -655,6 +656,16 @@ impl Desktop {
         }
     }
 
+    fn reset_interaction(&mut self) {
+        self.focus.release();
+        self.pointer = None;
+        self.clear_driver_inputs();
+        self.pause_pointer.press(None);
+        self.pause_keyboard.cancel();
+        self.pause_key = None;
+        self.set_pause_ui_interaction(None, None, None);
+    }
+
     fn pause_input(&mut self, intent: PauseIntent) -> Result<Option<Outcome>, String> {
         let plan = self.display.plan();
         if !plan.input_active
@@ -681,13 +692,7 @@ impl Desktop {
         let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
         self.pacing.pause_transition(command, Instant::now());
         if command.is_some() {
-            self.focus.release();
-            self.pointer = None;
-            self.clear_driver_inputs();
-            self.pause_pointer.press(None);
-            self.pause_keyboard.cancel();
-            self.pause_key = None;
-            self.set_pause_ui_interaction(None, None, None);
+            self.reset_interaction();
             if command == Some(PauseCommand::Retry) {
                 self.restart_race()?;
                 self.send_display(RaceDisplayEvent::RaceRestarted);
@@ -737,13 +742,7 @@ impl Desktop {
             self.pacing.discontinue();
         }
         if !update.plan.input_active {
-            self.focus.release();
-            self.pointer = None;
-            self.clear_driver_inputs();
-            self.pause_pointer.press(None);
-            self.pause_keyboard.cancel();
-            self.pause_key = None;
-            self.set_pause_ui_interaction(None, None, None);
+            self.reset_interaction();
         }
         if let Some(feed) = self.race.as_mut().and_then(|r| r.feed.as_mut()) {
             if !update.plan.input_active || update.suspend_input {
@@ -2379,23 +2378,6 @@ impl Desktop {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum FailureAction {
-    Exit,
-    Retry,
-}
-
-fn failure_key(state: ElementState, repeat: bool, key: KeyCode) -> Option<FailureAction> {
-    if state != ElementState::Pressed || repeat {
-        return None;
-    }
-    match key {
-        KeyCode::Escape => Some(FailureAction::Exit),
-        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => Some(FailureAction::Retry),
-        _ => None,
-    }
-}
-
 fn story_result_over(elapsed: Duration) -> bool {
     elapsed.as_millis() > 5000
 }
@@ -2404,238 +2386,6 @@ fn story_result_over(elapsed: Duration) -> bool {
 // lobby state (such as a reconnect) must not bypass the live-room dialog.
 fn confirm_room_exit(slot: Option<usize>, in_lobby: bool) -> bool {
     slot.is_some() || !in_lobby
-}
-
-// A live room keeps ticking through the confirmation. Repeated keys and
-// the driving controls must never accept it.
-fn leave_key(
-    confirm: &mut bool,
-    state: ElementState,
-    repeat: bool,
-    key: KeyCode,
-) -> Option<Outcome> {
-    if state != ElementState::Pressed || repeat {
-        return None;
-    }
-    match key {
-        KeyCode::Escape => *confirm = false,
-        KeyCode::Enter | KeyCode::NumpadEnter => return Some(Outcome::Quit),
-        _ => {}
-    }
-    None
-}
-
-fn disconnect_key(state: ElementState, key: KeyCode) -> bool {
-    state == ElementState::Pressed
-        && matches!(key, KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter)
-}
-
-// Keep the explicit Direct exit shortcut, including after a DNF. A key
-// intended for the lobby dialog must not accidentally skip the result pages.
-fn field_result_key(state: ElementState, key: KeyCode) -> Option<Outcome> {
-    (state == ElementState::Pressed && key == KeyCode::Escape).then_some(Outcome::Finished)
-}
-
-fn audio_hotkey(config: &mut AudioConfig, key: KeyCode) -> bool {
-    let step = |value: f64, delta: f64| (value + delta / 10.).clamp(0., 1.);
-    match key {
-        KeyCode::F6 => config.road_sound = !config.road_sound,
-        KeyCode::F7 => config.fx_enabled = !config.fx_enabled,
-        KeyCode::F8 => config.bgm_enabled = !config.bgm_enabled,
-        KeyCode::F1 => config.fx_volume = step(config.fx_volume, -1.),
-        KeyCode::F2 => config.fx_volume = step(config.fx_volume, 1.),
-        KeyCode::F3 => config.bgm_volume = step(config.bgm_volume, -1.),
-        KeyCode::F9 => config.bgm_volume = step(config.bgm_volume, 1.),
-        KeyCode::F11 => *config = AudioConfig::default(),
-        _ => return false,
-    }
-    true
-}
-
-impl Desktop {
-    fn keyboard_input(
-        &mut self,
-        physical_key: PhysicalKey,
-        state: ElementState,
-        repeat: bool,
-        elapsed_ms: f64,
-    ) -> Result<Option<Outcome>, String> {
-        let PhysicalKey::Code(key) = physical_key else {
-            return Ok(None);
-        };
-        let plan = self.display.plan();
-        if !plan.input_active {
-            return Ok(None);
-        }
-        let shortcut = state == ElementState::Pressed
-            && !repeat
-            && !self.input.is_bound(key)
-            && !self.session.as_ref().is_some_and(|session| {
-                session
-                    .local_drivers
-                    .iter()
-                    .any(|driver| driver.is_bound(key))
-            });
-        if shortcut
-            && plan.prompt.is_none()
-            && !self.confirm_leave
-            && self.room_error.is_none()
-            && audio_hotkey(&mut self.audio_config, key)
-        {
-            if let Some(audio) = &mut self.audio {
-                audio.set_config(self.audio_config.clone());
-            }
-            return Ok(None);
-        }
-        let advancing = matches!(
-            plan.action,
-            RaceDisplayAction::Draw {
-                advance_clock: true
-            }
-        );
-        let event_at_ms = self.clock.event_time_ms(elapsed_ms, advancing);
-        if plan.prompt.is_some() {
-            if state == ElementState::Pressed && !repeat {
-                let intent = match key {
-                    KeyCode::Enter | KeyCode::NumpadEnter => RaceDisplayPromptIntent::Accept,
-                    KeyCode::Escape => RaceDisplayPromptIntent::Dismiss,
-                    _ => return Ok(None),
-                };
-                self.send_display(RaceDisplayEvent::PromptInput { intent });
-                if self.display.plan().action == RaceDisplayAction::Exit {
-                    return Ok(Some(Outcome::Quit));
-                }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            return Ok(None);
-        }
-        match state {
-            _ if self.lesson.as_ref().is_some_and(lesson::Run::finished) => {
-                match failure_key(state, repeat, key) {
-                    Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
-                    Some(FailureAction::Retry) => self.replay_after_results(),
-                    None => Ok(None),
-                }
-            }
-            ElementState::Pressed
-                if plan.input_active
-                    && key == KeyCode::KeyX
-                    && !repeat
-                    && self.session.as_ref().is_some_and(|s| s.last.phase == 2)
-                    && self
-                        .lesson
-                        .as_mut()
-                        .is_some_and(|lesson| lesson.change(event_at_ms)) =>
-            {
-                Ok(None)
-            }
-            _ if self.story_result_at.is_some() => {
-                if !self
-                    .race
-                    .as_ref()
-                    .and_then(|r| r.story.as_ref())
-                    .is_some_and(|m| m.report.passed == Some(false))
-                {
-                    return Ok(None);
-                }
-                match failure_key(state, repeat, key) {
-                    Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
-                    Some(FailureAction::Retry) => self.replay_after_results(),
-                    None => Ok(None),
-                }
-            }
-            _ if self.room_error.is_some() => {
-                if !repeat && disconnect_key(state, key) {
-                    Err(self.room_error.take().unwrap())
-                } else {
-                    Ok(None)
-                }
-            }
-            _ if self.confirm_leave => {
-                let result = leave_key(&mut self.confirm_leave, state, repeat, key);
-                if !self.confirm_leave {
-                    self.reset_room_notice_pointer();
-                }
-                Ok(result)
-            }
-            _ if self.settlement_complete
-                && self.race.as_ref().is_some_and(|r| r.feed.is_some()) =>
-            {
-                Ok((!repeat).then(|| field_result_key(state, key)).flatten())
-            }
-            ElementState::Pressed if !repeat && self.spectator().is_some_and(|o| o.key(key)) => {
-                match (&self.world, &mut self.session) {
-                    (Some(Scene::Legacy(scene)), Some(session)) => scene
-                        .reproject_observer(&mut session.engine, self.ticks)
-                        .map(|()| None),
-                    _ => Ok(None),
-                }
-            }
-            ElementState::Pressed if key == KeyCode::Escape => self.escape_pressed(repeat),
-            ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
-                self.pause_menu_key(key, state, repeat)
-            }
-            ElementState::Pressed if key == KeyCode::Backquote && !repeat => {
-                if let Some(Scene::Legacy(world)) = &mut self.world {
-                    world.toggle_rider_names();
-                }
-                Ok(None)
-            }
-            ElementState::Pressed => {
-                // finished describes P1. Peers can still drive until shared settlement.
-                if !self.settlement_complete && advancing {
-                    if let Some(session) = self.session.as_mut() {
-                        for driver in &mut session.local_drivers {
-                            driver.press_peer(key, repeat, event_at_ms);
-                        }
-                    }
-                }
-                if self
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.last.finished)
-                {
-                    match key {
-                        KeyCode::KeyC if !repeat && self.results_ready() => {
-                            self.copy_race();
-                            Ok(None)
-                        }
-                        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space
-                            if !repeat && self.results_ready() =>
-                        {
-                            self.share_status = None;
-                            self.replay_after_results()
-                        }
-                        _ => Ok(None),
-                    }
-                } else if shortcut && matches!(key, KeyCode::Pause | KeyCode::F10) {
-                    self.pause_input(PauseIntent::Toggle)
-                } else if advancing {
-                    if self.input.press(key, repeat, event_at_ms) {
-                        self.manual_reset().map(|_| None)
-                    } else {
-                        Ok(None)
-                    }
-                } else {
-                    Ok(None)
-                }
-            }
-            ElementState::Released if self.pause_menu_open() && plan.prompt.is_none() => {
-                self.pause_menu_key(key, state, repeat)
-            }
-            ElementState::Released => {
-                if let Some(session) = self.session.as_mut() {
-                    for driver in &mut session.local_drivers {
-                        driver.release(key, event_at_ms);
-                    }
-                }
-                self.input.release(key, event_at_ms);
-                Ok(None)
-            }
-        }
-    }
 }
 
 impl ApplicationHandler for Desktop {
@@ -2966,6 +2716,9 @@ impl ApplicationHandler for Desktop {
 
 #[cfg(test)]
 mod tests {
+    use super::keyboard::{
+        audio_hotkey, disconnect_key, failure_key, field_result_key, leave_key, FailureAction,
+    };
     use super::*;
 
     #[test]
@@ -3221,31 +2974,54 @@ mod tests {
     }
 
     #[test]
-    fn deactivation_clears_held_keys_action_state_and_pending_edges() {
-        let mut input = DesktopInput::new(super::super::ControlBindings::default());
-        input.press(KeyCode::ArrowUp, false, 10.25);
-        input.press(KeyCode::ShiftLeft, false, 12.5);
-        assert!(input.action_state[2]); // FORWARD
-        assert!(input.action_state[4]); // DRIFT
-        assert_eq!(input.pending_edges.len(), 2);
-        assert_eq!(input.pending_edges[0].event_at_ms, 10.25);
-        assert!(input.take_edges_through(10.24).is_empty());
-        assert_eq!(input.take_edges_through(10.25).len(), 1);
+    fn deactivation_clears_held_keys_action_state_and_pending_edges() -> Result<(), String> {
+        use ElementState::{Pressed, Released};
 
-        input.clear();
-        assert!(input.keys.is_empty());
-        assert_eq!(input.action_state, [false; 8]);
-        assert!(input.pending_edges.is_empty());
+        let mut app = Desktop::new(None, DesktopOptions::new(800, 600), None, None)?;
+        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        app.send_display(RaceDisplayEvent::FramePresented);
+        let up = PhysicalKey::Code(KeyCode::ArrowUp);
+        app.keyboard_input(up, Pressed, false, 10.25)?;
+        app.keyboard_input(PhysicalKey::Code(KeyCode::ShiftLeft), Pressed, false, 12.5)?;
+        assert!(app.input.action_state[2]); // FORWARD
+        assert!(app.input.action_state[4]); // DRIFT
+        assert_eq!(app.input.pending_edges.len(), 2);
+        assert_eq!(app.input.pending_edges[0].event_at_ms, 10.25);
+        assert!(app.input.take_edges_through(10.24).is_empty());
+        assert_eq!(app.input.take_edges_through(10.25).len(), 1);
 
-        // OS key-repeat for a physically held key must not resurrect held throttle after deactivation.
-        input.press(KeyCode::ArrowUp, true, 20.);
-        assert!(!input.action_state[2]);
-        assert!(input.pending_edges.is_empty());
+        app.pause_keyboard.select(Some(PauseIntent::Retry));
+        app.pause_menu_key(KeyCode::Enter, Pressed, false)?;
+        assert_eq!(app.pause_key, Some(KeyCode::Enter));
+        assert_eq!(app.pause_keyboard.pressed(), Some(PauseIntent::Retry));
+        app.activity(RaceDisplayEvent::FocusChanged { focused: false })?;
+        assert!(app.input.keys.is_empty());
+        assert_eq!(app.input.action_state, [false; 8]);
+        assert!(app.input.pending_edges.is_empty());
+        assert_eq!(app.pause_keyboard.focused(), None);
+        assert_eq!(app.pause_keyboard.pressed(), None);
+        assert_eq!(app.pause_key, None);
 
-        // A fresh non-repeat press after releasing re-engages throttle normally.
-        input.press(KeyCode::ArrowUp, false, 21.);
-        assert!(input.action_state[2]);
-        assert_eq!(input.pending_edges.len(), 1);
+        // OS key-repeat must not resurrect held throttle after deactivation.
+        app.activity(RaceDisplayEvent::FocusChanged { focused: true })?;
+        app.keyboard_input(up, Pressed, true, 20.)?;
+        assert!(!app.input.action_state[2]);
+        assert!(app.input.pending_edges.is_empty());
+
+        app.keyboard_input(up, Pressed, false, 21.)?;
+        assert!(app.input.action_state[2]);
+        assert_eq!(app.input.pending_edges.len(), 1);
+        app.keyboard_input(up, Released, false, 22.)?;
+        let edges = app.input.take_edges_through(22.);
+        assert_eq!(edges.len(), 2);
+        assert!(edges[0].down && !edges[1].down);
+
+        app.pointer = Some([10., 20.]);
+        app.pause_pointer.press(Some(PauseIntent::Leave));
+        app.activity(RaceDisplayEvent::FocusChanged { focused: false })?;
+        assert_eq!(app.pointer, None);
+        assert_eq!(app.pause_pointer.pressed(), None);
+        Ok(())
     }
 
     #[test]

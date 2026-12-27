@@ -694,6 +694,20 @@ impl DesktopOptions {
             audio: AudioConfig::default(),
         }
     }
+
+    fn validate(&self) -> Result<(), String> {
+        use desktop::MAX_BACKBUFFER_DIM;
+
+        if self.width == 0 || self.height == 0 {
+            return Err("window width and height must be greater than zero".into());
+        }
+        if self.width > MAX_BACKBUFFER_DIM || self.height > MAX_BACKBUFFER_DIM {
+            return Err(format!(
+                "window width and height must not exceed {MAX_BACKBUFFER_DIM} pixels"
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -2126,13 +2140,7 @@ impl Race {
         screenshot: Option<PathBuf>,
         vsync: bool,
     ) -> Result<Summary, String> {
-        ensure_supported_runtime_antialiasing(options.antialiasing)?;
-        if options.width == 0 || options.height == 0 {
-            return Err("window width and height must be greater than zero".into());
-        }
-        if options.width > 4096 || options.height > 4096 {
-            return Err("window width and height must not exceed 4096 pixels".into());
-        }
+        options.validate()?;
         desktop::run(self, options, screenshot, vsync)
     }
 
@@ -2177,13 +2185,7 @@ impl Race {
     where
         F: FnOnce(&mut dyn FnMut(&str)) -> Result<Self, String> + Send + 'static,
     {
-        ensure_supported_runtime_antialiasing(options.antialiasing)?;
-        if options.width == 0 || options.height == 0 {
-            return Err("window width and height must be greater than zero".into());
-        }
-        if options.width > 4096 || options.height > 4096 {
-            return Err("window width and height must not exceed 4096 pixels".into());
-        }
+        options.validate()?;
         desktop::run_with_loader(loader, options, screenshot, outputs, vsync)
     }
 
@@ -2249,10 +2251,6 @@ impl Race {
             },
         }
     }
-}
-
-fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), String> {
-    Ok(())
 }
 
 #[cfg(test)]

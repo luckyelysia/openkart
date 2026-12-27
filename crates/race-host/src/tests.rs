@@ -580,11 +580,37 @@ fn desktop_options_defaults_preserve_video_settings() {
 }
 
 #[test]
-fn runtime_accepts_smaa_and_ghost_modes_while_rejecting_unwired_multi_racer_modes() {
-    assert!(ensure_supported_runtime_antialiasing(AntialiasingMode::Off).is_ok());
-    assert!(ensure_supported_runtime_antialiasing(AntialiasingMode::Fxaa).is_ok());
-    assert!(ensure_supported_runtime_antialiasing(AntialiasingMode::Smaa).is_ok());
+#[cfg(feature = "desktop")]
+fn desktop_options_validate_antialiasing_and_dimension_limits() {
+    for mode in [
+        AntialiasingMode::Off,
+        AntialiasingMode::Fxaa,
+        AntialiasingMode::Smaa,
+    ] {
+        for (width, height) in [(1, 4096), (4096, 1)] {
+            let mut options = DesktopOptions::new(width, height);
+            options.antialiasing = mode;
+            assert_eq!(options.validate(), Ok(()));
+        }
+    }
+    let zero = "window width and height must be greater than zero";
+    let large = "window width and height must not exceed 4096 pixels";
+    for (width, height, error) in [
+        (0, 1, zero),
+        (1, 0, zero),
+        (4097, 1, large),
+        (1, 4097, large),
+        (4097, 0, zero),
+    ] {
+        assert_eq!(
+            DesktopOptions::new(width, height).validate().unwrap_err(),
+            error
+        );
+    }
+}
 
+#[test]
+fn runtime_accepts_smaa_and_ghost_modes_while_rejecting_unwired_multi_racer_modes() {
     assert!(RaceMode::TimeAttack.ensure_supported().is_ok());
     assert!(RaceMode::InfiniteBoost.ensure_supported().is_ok());
     for mode in [
