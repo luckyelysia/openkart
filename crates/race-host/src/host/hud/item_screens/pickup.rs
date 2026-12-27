@@ -26,20 +26,21 @@ impl ItemScreens {
         let Some(&image) = ui.pickup_images.get(&icon) else {
             return;
         };
-        let [w, h] = ui.layout.physical;
-        if let Some(quad) = openkart_native_ui::quads::encode(
-            panel(&ui.layout),
-            [1., 0., 0., 1., 0., 0.],
-            [0., 0., 1., 1.],
-            [1.; 4],
-            [0., 0., w, h],
-        ) {
-            let mut row = [0; 40];
-            row[..5].copy_from_slice(&[12, target, image, 1, bytes.len() as u32]);
-            commands.extend(row);
-            bytes.extend(quad);
-        }
+        submit(&ui.layout, target, image, commands, bytes);
     }
+}
+
+fn submit(
+    layout: &DisplayLayout,
+    target: u32,
+    image: u32,
+    commands: &mut Vec<u32>,
+    bytes: &mut Vec<u8>,
+) {
+    let identity = [1., 0., 0., 1., 0., 0.];
+    let rect = panel(layout);
+    let size = layout.physical;
+    sprite(target, image, rect, identity, size, commands, bytes);
 }
 
 #[test]
@@ -82,4 +83,48 @@ fn pickup_notice_scales_with_the_hud() {
             assert!((a - b).abs() < 1e-6, "{screen:?}: {a} != {b}");
         }
     }
+}
+
+#[test]
+fn partial_talisman_then_pickup_preserves_rows_offsets_and_geometry() {
+    let mut screens = ItemScreens::default();
+    // Left has normal and press_big, right and up have only press, down has no art.
+    let mut images = [1, 0, 0, 2, 0, 0, 3, 0, 0, 0, 4].into_iter();
+    let warnings = screens.load_arrows(|_| images.next().filter(|&id| id != 0).ok_or("absent"));
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(warnings[0], "down direction unavailable");
+    let state = json!({
+        "cast": 1, "keys": [0, 1, 2, 3, 0], "matched": 2, "settled": 1, "wrong": false
+    });
+    screens.talisman = serde_json::from_value(state).unwrap();
+    let (mut commands, mut bytes) = (vec![77; 40], vec![88; 3]);
+    let layout = DisplayLayout::from_metrics([1600, 1200], 2., [800., 600.], true);
+    screens.emit_talisman(9, [0., 1200.], &mut commands, &mut bytes);
+    screens.emit_talisman(9, layout.physical, &mut commands, &mut bytes);
+    screens.reset();
+    screens.emit_talisman(9, layout.physical, &mut commands, &mut bytes);
+    submit(&layout, 9, 5, &mut commands, &mut bytes);
+    let small = [-52., -80., 104., 160.];
+    let big = [-81., -124., 162., 248.];
+    let arrow = |x| [1.5625, 0., 0., 1.5625, x, 342.1875];
+    let mut expected = vec![88; 3];
+    assert_eq!(&commands[..40], &[77; 40]);
+    assert_eq!(commands.len(), 240);
+    let draws = [
+        (2, small, arrow(318.75)),
+        (3, big, arrow(559.375)),
+        (4, big, arrow(800.)),
+        (1, small, arrow(1281.25)),
+        (5, [736., 400., 128., 128.], [1., 0., 0., 1., 0., 0.]),
+    ];
+    for (i, (image, rect, matrix)) in draws.into_iter().enumerate() {
+        let mut row = [0; 40];
+        row[..5].copy_from_slice(&[12, 9, image, 1, 3 + 128 * i as u32]);
+        assert_eq!(commands[40 + i * 40..80 + i * 40], row);
+        let clip = [0., 0., 1600., 1200.];
+        expected.extend(encode(rect, matrix, [0., 0., 1., 1.], [1.; 4], clip).unwrap());
+    }
+    assert_eq!(bytes, expected);
+    assert_eq!(screens.take_arrows().collect::<Vec<_>>(), [1, 2, 3, 4]);
+    assert_eq!(screens.take_arrows().count(), 0);
 }

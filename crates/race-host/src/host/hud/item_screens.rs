@@ -3,8 +3,10 @@
 use super::*;
 mod opening;
 mod pickup;
+mod talisman;
 use crate::assets::{read_pack_document, table_attr};
 use crate::item_media::ItemMedia;
+use openkart_native_ui::quads::encode;
 use openkart_rules::race_items::{Item, Talisman};
 
 #[derive(Default)]
@@ -48,24 +50,15 @@ impl ItemScreens {
                 }
             }
         }
+        self.dispose_arrows(r);
         if items.models.contains_key("talisman") {
-            for (images, dir) in self.arrows.iter_mut().zip(["left", "right", "up", "down"]) {
-                for (slot, suffix) in
-                    images
-                        .iter_mut()
-                        .zip(["normal", "normal_big", "press", "press_big"])
-                {
-                    let path = format!("item/talisman/talisman_{dir}_{suffix}.png");
-                    let Some(file) = c.find_exact(&path).ok().flatten() else {
-                        continue;
-                    };
-                    let Ok(([w, h], pixels)) = decode_image(&path, &file.bytes) else {
-                        continue;
-                    };
-                    *slot = r
-                        .port_image(w, h, &[1001, 1001, 1006, 1006], &pixels, false)
-                        .ok();
-                }
+            for warning in self.load_arrows(|path| {
+                let file = c.find_exact(path).map_err(|_| "lookup")?.ok_or("absent")?;
+                let ([w, h], pixels) = decode_image(path, &file.bytes).map_err(|_| "decode")?;
+                r.port_image(w, h, &[1001, 1001, 1006, 1006], &pixels, false)
+                    .map_err(|_| "upload")
+            }) {
+                eprintln!("talisman: {warning}");
             }
         }
     }
@@ -152,7 +145,10 @@ impl ItemScreens {
             let _ = r.panel_remove(view);
             let _ = r.remove_view(view);
         }
-        for id in self.arrows.iter_mut().flatten().filter_map(Option::take) {
+        self.dispose_arrows(r);
+    }
+    fn dispose_arrows(&mut self, r: &mut BevyRenderer) {
+        for id in self.take_arrows() {
             let _ = r.port_remove(2, id);
         }
     }
@@ -224,37 +220,7 @@ impl ItemScreens {
             }
         }
         self.playing = self.active;
-        if let Some(t) = self.talisman {
-            // item/talisman/uiEffect.bml, five centered panels with a big child.
-            let scale = (width / 1024.).min(height / 768.);
-            for (i, key) in t.keys.into_iter().enumerate() {
-                let big = (usize::from(t.settled)..=usize::from(t.matched)).contains(&i);
-                let pressed =
-                    i < usize::from(t.matched) || (i == usize::from(t.matched) && t.wrong());
-                let Some(image) =
-                    self.arrows[key as usize][usize::from(big) + 2 * usize::from(pressed)]
-                else {
-                    continue;
-                };
-                let [x, y] = [
-                    width * 0.5 + (i as f64 - 2.) * 154. * scale,
-                    height * 0.5 - 165. * scale,
-                ];
-                let [a, b] = if big { [162., 248.] } else { [104., 160.] };
-                if let Some(quad) = openkart_native_ui::quads::encode(
-                    [-a / 2., -b / 2., a, b],
-                    [scale, 0., 0., scale, x, y],
-                    [0., 0., 1., 1.],
-                    [1.; 4],
-                    [0., 0., width, height],
-                ) {
-                    let mut row = [0; 40];
-                    row[..5].copy_from_slice(&[12, target, image, 1, bytes.len() as u32]);
-                    commands.extend(row);
-                    bytes.extend(quad);
-                }
-            }
-        }
+        self.emit_talisman(target, [width, height], commands, bytes);
         Ok(())
     }
 
@@ -279,6 +245,25 @@ impl ItemScreens {
         Ok(())
     }
 }
+
+fn sprite(
+    target: u32,
+    image: u32,
+    rect: [f64; 4],
+    transform: [f64; 6],
+    [w, h]: [f64; 2],
+    commands: &mut Vec<u32>,
+    bytes: &mut Vec<u8>,
+) {
+    let clip = [0., 0., w, h];
+    if let Some(quad) = encode(rect, transform, [0., 0., 1., 1.], [1.; 4], clip) {
+        let mut row = [0; 40];
+        row[..5].copy_from_slice(&[12, target, image, 1, bytes.len() as u32]);
+        commands.extend(row);
+        bytes.extend(quad);
+    }
+}
+
 fn cloud_panel(doc: &Value, single: bool, i: usize) -> Option<&Value> {
     let children = doc["children"].as_array()?;
     if single {
