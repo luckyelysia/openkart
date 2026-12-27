@@ -157,7 +157,14 @@ impl ItemState {
             self.cars[j].contact_until = Some(c.end);
         } else if !expired && matches!(phase_impact(item, phase), Impact::Stun | Impact::Spin) {
             let remaining = c.end.saturating_sub(self.now);
-            self.cars[j].hit_until = self.step + steps(item.hit_motion_ms(phase, remaining));
+            let Some(until) = self
+                .step
+                .checked_add(steps(item.hit_motion_ms(phase, remaining)))
+            else {
+                self.history.deadline_overflow = true;
+                return;
+            };
+            self.cars[j].hit_until = until;
             c.impact_anchor = Some(target.anchor);
         }
         // Both magnets already resolve the recipient's reward on launch.

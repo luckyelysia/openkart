@@ -120,6 +120,22 @@ fn at09_missed_roll_only_pops_with_effect_one() -> Result<(), String> {
 }
 
 #[test]
+fn at09_hit_deadline_overflow_rolls_back_after_balloon_pop() -> Result<(), String> {
+    let mut rules = test_rules(Item::CokeRocket);
+    rules.balloon_lives = [1, 1];
+    let (mut game, cars) = launch_coke_rocket(&rules, Some((100, 1)))?;
+    let before = game.clone();
+    for step in [u64::MAX - 1, u64::MAX - 62] {
+        let result = game.tick(&rules, &cars, 1504, step, 0, fixed_destination);
+        assert!(matches!(result, Err("Item phase deadline overflow")));
+        assert_eq!(game, before);
+    }
+    game.tick(&rules, &cars, 1504, u64::MAX - 63, 0, fixed_destination)?;
+    assert_eq!(game.cars[0].hit_until, u64::MAX);
+    Ok(())
+}
+
+#[test]
 fn at09_balloon_deadline_overflow_rolls_back_the_tick() -> Result<(), String> {
     let rules = test_rules(Item::CokeRocket);
     let (mut game, cars) = launch_coke_rocket(&rules, Some((100, 1)))?;
