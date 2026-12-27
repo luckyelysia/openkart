@@ -3,13 +3,11 @@
 use super::{integer, Compute, Font};
 
 fn words(input: &[u8]) -> Result<Vec<u16>, String> {
-    if input.len() % 2 != 0 {
+    let (units, remainder) = input.as_chunks::<2>();
+    if !remainder.is_empty() {
         return Err("Invalid UI UTF16 packet".into());
     }
-    Ok(input
-        .chunks_exact(2)
-        .map(|v| u16::from_le_bytes(v.try_into().unwrap()))
-        .collect())
+    Ok(units.iter().copied().map(u16::from_le_bytes).collect())
 }
 
 fn output(values: Vec<f64>) -> Vec<u8> {

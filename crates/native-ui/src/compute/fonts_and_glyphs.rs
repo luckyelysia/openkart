@@ -246,7 +246,7 @@ impl Compute {
                 let n = shape(width, *height)?;
                 let mut out = vec![0; n];
                 if let Some((w, offset)) = entry.filter(|e| e.0 > 0) {
-                    let needed = (n * depth + 7) / 8;
+                    let needed = (n * depth).div_ceil(8);
                     if offset + needed > data.len() {
                         return Err("BitmapFont glyph bounds".into());
                     }
@@ -610,7 +610,7 @@ pub(super) fn font_bytes(
             }
             let mut data = vec![0; shape(width, height)? * 4];
             let background = &v[9..13];
-            for pixel in data.chunks_exact_mut(4) {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 for i in 0..4 {
                     pixel[i] = clamped(background[i]);
                 }
@@ -746,15 +746,13 @@ pub(super) fn font_bytes(
                 )
             };
             let mut evicted = u32::MAX;
-            if !glyphs.contains_key(&code) {
-                if order.len() >= 512 {
-                    let oldest = order.remove(victim(order, code, |k| *k)).unwrap();
-                    glyphs.remove(&oldest);
-                    if !advance_leases.iter().any(|lease| lease.contains(&oldest)) {
-                        advances.remove(&oldest);
-                    }
-                    evicted = oldest;
+            if !glyphs.contains_key(&code) && order.len() >= 512 {
+                let oldest = order.remove(victim(order, code, |k| *k)).unwrap();
+                glyphs.remove(&oldest);
+                if !advance_leases.iter().any(|lease| lease.contains(&oldest)) {
+                    advances.remove(&oldest);
                 }
+                evicted = oldest;
             }
             touch(order, code);
             advances.insert(code, advance);

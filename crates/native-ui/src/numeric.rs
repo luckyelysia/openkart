@@ -54,7 +54,7 @@ pub fn round(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() || x == 0.0 {
         return x;
     }
-    if x < 0.0 && x >= -0.5 {
+    if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
     if x > 0.0 && x < 0.5 {

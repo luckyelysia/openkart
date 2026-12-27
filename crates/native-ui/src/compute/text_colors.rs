@@ -74,13 +74,11 @@ fn numeric(s: &str) -> Option<Vec<f64>> {
 }
 
 pub(super) fn run(c: &mut Compute, v: &[f64], input: &[u8]) -> Result<Vec<u8>, String> {
-    if input.len() % 2 != 0 || v.is_empty() {
+    let (units, remainder) = input.as_chunks::<2>();
+    if !remainder.is_empty() || v.is_empty() {
         return Err("Invalid UI color packet".into());
     }
-    let key = input
-        .chunks_exact(2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        .collect::<Vec<_>>();
+    let key: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
     let result = match v[0] as u32 {
         0 => {
             if let Some(value) = c.text_colors.get(&key) {

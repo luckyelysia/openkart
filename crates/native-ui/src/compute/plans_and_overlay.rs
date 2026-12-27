@@ -322,7 +322,7 @@ pub(super) fn overlay_bytes(
             }
             let width = w + pad * 2;
             let height = h + pad * 2;
-            let stride = (width * 4 + 255) / 256 * 256;
+            let stride = (width * 4).div_ceil(256) * 256;
             let mut out = Vec::with_capacity(12 + stride * height);
             put_word(&mut out, width);
             put_word(&mut out, height);
@@ -342,11 +342,12 @@ pub(super) fn overlay_bytes(
             Ok(out)
         }
         5 => {
-            if input.len() % 256 != 0 || input.len() > 64 * 256 {
+            let (quads, remainder) = input.as_chunks::<256>();
+            if !remainder.is_empty() || quads.len() > 64 {
                 return Err("Invalid UI quad batch".into());
             }
             let mut out = Vec::with_capacity(input.len() / 2);
-            for quad in input.chunks_exact(256) {
+            for quad in quads {
                 let read =
                     |i: usize| f64::from_le_bytes(quad[i * 8..i * 8 + 8].try_into().unwrap());
                 let q: [f64; 30] = std::array::from_fn(read);

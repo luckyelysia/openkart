@@ -47,7 +47,7 @@ impl Navigation {
                 } else {
                     -1.
                 };
-                let fresh = self.last_wheel.map_or(true, |last| v[4] - last >= 180.);
+                let fresh = self.last_wheel.is_none_or(|last| v[4] - last >= 180.);
                 if direction != 0. {
                     self.last_wheel = Some(v[4]);
                 }
