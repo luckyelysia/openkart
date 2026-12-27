@@ -233,21 +233,18 @@ pub(crate) fn settle(
     race.new_record = false;
     let mut settlement = Settlement::new(race, &session.last, false);
     let target = race.export_path.take();
-    if target.is_some() {
-        race.export_status = Some("noSamples");
-    }
     if let Some(recorder) = recorder {
         recorder.set_origin(race.origin);
-        let saved = recorder.finish(
-            session,
-            target.as_deref(),
-            race.recording_allowed,
-            &mut race.export_status,
-        );
-        if race.recording_allowed {
-            settlement.record(&saved);
-            race.apply_save_result(saved);
+        let result = recorder.finish(session, target.as_deref(), race.recording_allowed);
+        if let Some(export) = result.export {
+            race.export_status = Some(export.status());
         }
+        if race.recording_allowed {
+            settlement.record(&result.best);
+            race.apply_save_result(result.best);
+        }
+    } else if target.is_some() {
+        race.export_status = Some("noSamples");
     }
     if let Some(observer) = observer {
         settlement.recording = race.export_status;

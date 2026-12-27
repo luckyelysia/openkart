@@ -1428,7 +1428,53 @@ pub struct BestRecorder {
     start_slot: u8,
 }
 
-fn export_new(path: &Path, bytes: &[u8]) -> &'static str {
+pub(crate) struct FinishResult {
+    pub(crate) best: Result<Option<SavedBest>, String>,
+    pub(crate) export: Option<ExportOutcome>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExportOutcome {
+    Saved,
+    Unfinished,
+    NoSamples,
+    FinishFailed,
+    ExportFailed,
+    EncodeFailed,
+    Exists,
+    WriteFailed(io::ErrorKind),
+}
+
+impl ExportOutcome {
+    // The wire protocol has a single pre-write failure status. Keep the
+    // failing stage in diagnostics without printing engine errors or paths.
+    pub(crate) fn status(self) -> &'static str {
+        match self {
+            Self::Saved => "saved",
+            Self::Unfinished => "unfinished",
+            Self::NoSamples => "noSamples",
+            Self::Exists => "exists",
+            Self::WriteFailed(kind) => {
+                eprintln!("KSV write failed: {kind}");
+                "writeFailed"
+            }
+            Self::FinishFailed => {
+                eprintln!("KSV recorder completion failed");
+                "encodeFailed"
+            }
+            Self::ExportFailed => {
+                eprintln!("KSV recorder sample export failed");
+                "encodeFailed"
+            }
+            Self::EncodeFailed => {
+                eprintln!("KSV encoding failed");
+                "encodeFailed"
+            }
+        }
+    }
+}
+
+fn export_new(path: &Path, bytes: &[u8]) -> ExportOutcome {
     let write = || -> io::Result<()> {
         let parent = path
             .parent()
@@ -1441,9 +1487,9 @@ fn export_new(path: &Path, bytes: &[u8]) -> &'static str {
         Ok(())
     };
     match write() {
-        Ok(()) => "saved",
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => "exists",
-        Err(_) => "writeFailed",
+        Ok(()) => ExportOutcome::Saved,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => ExportOutcome::Exists,
+        Err(e) => ExportOutcome::WriteFailed(e.kind()),
     }
 }
 
@@ -1452,10 +1498,28 @@ fn export_recording_new(
     path: &Path,
     best_time_ms: i64,
     stamps: &[f64],
-) -> Result<&'static str, String> {
+) -> Result<ExportOutcome, String> {
     validate_export_timestamps(stamps)?;
     let bytes = recorder.encoded(best_time_ms, stamps)?;
     Ok(export_new(path, &bytes))
+}
+
+// PB recovery can move or replace existing files. Never let it bypass
+// exclusive export creation, even if the parent directory is aliased.
+fn conflicts_with_best(target: &Path, best: &Path) -> bool {
+    let resolved = target.canonicalize().ok();
+    [
+        best,
+        &best.with_extension("json"),
+        &best.with_extension("lock"),
+    ]
+    .into_iter()
+    .any(|managed| {
+        target == managed
+            || resolved
+                .as_ref()
+                .is_some_and(|path| managed.canonicalize().as_ref().ok() == Some(path))
+    })
 }
 
 fn validate_export_timestamps(stamps: &[f64]) -> Result<(), String> {
@@ -1482,8 +1546,8 @@ fn validate_export_timestamps(stamps: &[f64]) -> Result<(), String> {
 fn standalone_export_never_replaces() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("test.ksv");
-    assert_eq!(export_new(&path, b"first"), "saved");
-    assert_eq!(export_new(&path, b"next"), "exists");
+    assert_eq!(export_new(&path, b"first"), ExportOutcome::Saved);
+    assert_eq!(export_new(&path, b"next"), ExportOutcome::Exists);
     assert_eq!(fs::read(path).unwrap(), b"first");
 }
 
@@ -1508,6 +1572,184 @@ fn export_test_competition() -> CompetitionIdentity {
 }
 
 #[test]
+fn explicit_export_finish_matrix_with_and_without_personal_bests() {
+    use ExportOutcome::*;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Command11,
+        InvalidFinish,
+        Command5,
+        Status0,
+        Status2,
+        Short,
+        BadStamp,
+        ExistingFile,
+        MissingParent,
+        BrokenBestRoot,
+        BestTarget,
+        Success,
+    }
+
+    let last = FrameObservation {
+        finished: true,
+        elapsed_ms: 500.,
+        ..Default::default()
+    };
+    for pb in [false, true] {
+        for (case, expected, status) in [
+            (Case::Command11, FinishFailed, "encodeFailed"),
+            (Case::InvalidFinish, FinishFailed, "encodeFailed"),
+            (Case::Command5, ExportFailed, "encodeFailed"),
+            (Case::Status0, Unfinished, "unfinished"),
+            (Case::Status2, NoSamples, "noSamples"),
+            (Case::Short, NoSamples, "noSamples"),
+            (Case::BadStamp, EncodeFailed, "encodeFailed"),
+            (Case::ExistingFile, Exists, "exists"),
+            (
+                Case::MissingParent,
+                WriteFailed(io::ErrorKind::NotFound),
+                "writeFailed",
+            ),
+            (Case::BrokenBestRoot, Saved, "saved"),
+            (Case::BestTarget, Exists, "exists"),
+            (Case::Success, Saved, "saved"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("pb");
+            let identity = export_test_competition().with_root(Some(root.clone()));
+            let mut path = temp.path().join("out.ksv");
+            match case {
+                Case::ExistingFile => fs::write(&path, b"original").unwrap(),
+                Case::MissingParent => path = temp.path().join("missing/out.ksv"),
+                Case::BrokenBestRoot => fs::write(&root, b"blocked").unwrap(),
+                Case::BestTarget => {
+                    path = identity.path().unwrap();
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(&path, b"original").unwrap();
+                }
+                _ => {}
+            }
+            let mut recorder = BestRecorder::new(identity.clone(), "village_R01");
+            recorder.recorder = Some(42);
+            let mut commands = Vec::new();
+            let result = recorder.finish_with(&last, Some(&path), pb, |id, op| {
+                assert_eq!(id, 42);
+                commands.push(op);
+                match (op, case) {
+                    (11, Case::Command11) | (5, Case::Command5) => {
+                        Err("private/engine/path".into())
+                    }
+                    (11, Case::InvalidFinish) => Ok(vec![1., f64::NAN]),
+                    (11, Case::Status0) => Ok(vec![0.]),
+                    (11, Case::Status2) => Ok(vec![2.]),
+                    (11, _) => Ok(vec![1., 400.]),
+                    (5, Case::Short) => Ok(vec![0.; 17]),
+                    (5, Case::BadStamp) => Ok(vec![-1.; 18]),
+                    (5, _) => Ok(export_stamps(3)),
+                    (8, _) => Ok(vec![]),
+                    _ => panic!("unexpected recording command {op}"),
+                }
+            });
+            let context = format!("{case:?}, pb={pb}");
+            assert!(!recorder.is_recording(), "{context}");
+            let calls: &[u32] = match case {
+                Case::Command11 | Case::InvalidFinish | Case::Status0 | Case::Status2 => &[11, 8],
+                _ => &[11, 5, 8],
+            };
+            assert_eq!(commands, calls, "{context}");
+            assert_eq!(result.export, Some(expected), "{context}");
+            assert_eq!(result.export.unwrap().status(), status, "{context}");
+            match expected {
+                Saved => assert_eq!(
+                    fs::read(&path).unwrap(),
+                    recorder.encoded(400, &export_stamps(3)).unwrap()
+                ),
+                Exists => assert_eq!(fs::read(&path).unwrap(), b"original"),
+                _ => assert!(!path.exists(), "{context}"),
+            }
+            assert!(!format!("{:?}", result.best).contains("private/engine/path"));
+            if !pb || case == Case::Status0 {
+                assert_eq!(result.best.unwrap(), None, "{context}");
+                assert!(
+                    !identity.path().unwrap().with_extension("lock").exists(),
+                    "{context}"
+                );
+            } else if case == Case::BestTarget {
+                assert!(result.best.is_err(), "{context}");
+                assert!(!path.with_extension("json").exists());
+            } else if matches!(
+                case,
+                Case::Command11 | Case::InvalidFinish | Case::BrokenBestRoot
+            ) {
+                assert!(result.best.is_err(), "{context}");
+                assert!(!root.is_dir(), "{context}");
+            } else {
+                let saved = result.best.unwrap().unwrap();
+                let time = if case == Case::Status2 { 500 } else { 400 };
+                assert!(saved.record_written && saved.new_record, "{context}");
+                assert_eq!(saved.best_time_ms, time, "{context}");
+                assert!(saved.path.with_extension("json").is_file(), "{context}");
+                let playable = matches!(expected, Saved | Exists | WriteFailed(_));
+                assert_eq!(saved.ghost_saved, playable, "{context}");
+                assert_eq!(saved.ghost_error.is_none(), playable, "{context}");
+                assert_eq!(
+                    identity.load_best().unwrap().is_some(),
+                    playable,
+                    "{context}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(all(feature = "desktop", unix))]
+fn explicit_export_settlement_reports_stale_recorder_with_records_off() -> Result<(), String> {
+    use crate::session::{live, Event, Observer};
+    use crate::{Race, RaceOptions, Records};
+
+    let (tmp, source) = crate::world_session::content::fixture();
+    let collection = openkart_content::Collection::open(&source).map_err(|e| e.to_string())?;
+    let mut race = Race::prepare_static(
+        &collection,
+        None,
+        None,
+        None,
+        None,
+        RaceOptions::new(1),
+        Records::Disabled,
+    )?;
+    let path = tmp.path().join("private-output.ksv");
+    race.record_to(Some(path.clone()));
+    let mut recorder = BestRecorder::new(race.competition.clone(), &race.ids[0]);
+    recorder.recorder = Some(42); // No such recorder in the fresh engine.
+    let mut session = race.start_headless(0)?;
+    session.last.finished = true;
+    let (observer, mut events) = Observer::lifecycle();
+    live::settle(
+        &mut session,
+        &mut race,
+        Some(&mut recorder),
+        &mut Some(observer),
+    );
+    let Some(Event::Settled(event)) = events.next() else {
+        panic!("expected settlement");
+    };
+    assert_eq!(event.recording, Some("encodeFailed"));
+    assert_eq!(event.reason_code, "recordsOff");
+    assert!(!event.save_attempted);
+    assert!(!serde_json::to_string(&event)
+        .unwrap()
+        .contains("private-output"));
+    assert!(race.export_path.is_none());
+    assert!(!path.exists());
+    live::settle(&mut session, &mut race, Some(&mut recorder), &mut None);
+    assert_eq!(race.export_status, event.recording);
+    Ok(())
+}
+
+#[test]
 fn long_export_last_nonnegative_i16_timestamp_round_trips() {
     let recorder = BestRecorder::new(export_test_competition(), "village_R01");
     let root = tempfile::tempdir().unwrap();
@@ -1516,7 +1758,7 @@ fn long_export_last_nonnegative_i16_timestamp_round_trips() {
 
     assert_eq!(
         export_recording_new(&recorder, &path, 3_276_700, &stamps).unwrap(),
-        "saved"
+        ExportOutcome::Saved
     );
     let playback = GhostPlayback::from_file(&path).unwrap();
     let words = playback.flat_words();
@@ -1552,13 +1794,13 @@ fn explicit_export_preserves_bytes_order_and_existing_file() {
 
     assert_eq!(
         export_recording_new(&recorder, &path, 400, &stamps).unwrap(),
-        "saved"
+        ExportOutcome::Saved
     );
     assert_eq!(fs::read(&path).unwrap(), expected);
     GhostPlayback::from_file(&path).unwrap();
     assert_eq!(
         export_recording_new(&recorder, &path, 400, &stamps).unwrap(),
-        "exists"
+        ExportOutcome::Exists
     );
     assert_eq!(fs::read(&path).unwrap(), expected);
 
@@ -1684,7 +1926,7 @@ impl BestRecorder {
         &mut self,
         session: &mut NativeSession<E>,
     ) -> Result<Option<SavedBest>, String> {
-        self.finish(session, None, true, &mut None)
+        self.finish(session, None, true).best
     }
 
     pub(crate) fn finish<E: RaceEngine>(
@@ -1692,61 +1934,68 @@ impl BestRecorder {
         session: &mut NativeSession<E>,
         output: Option<&Path>,
         pb: bool,
-        status: &mut Option<&'static str>,
-    ) -> Result<Option<SavedBest>, String> {
+    ) -> FinishResult {
+        self.finish_with(&session.last, output, pb, |id, op| {
+            session.engine.recording_command(id, op, &[])
+        })
+    }
+
+    fn finish_with(
+        &mut self,
+        last: &FrameObservation,
+        output: Option<&Path>,
+        pb: bool,
+        mut command: impl FnMut(u32, u32) -> Result<Vec<f64>, openkart_race_engine::RuntimeError>,
+    ) -> FinishResult {
         let Some(recorder) = self.recorder.take() else {
-            return Ok(None);
+            return FinishResult {
+                best: Ok(None),
+                export: output.map(|_| ExportOutcome::NoSamples),
+            };
         };
         let recorded = (|| {
-            let status = session
-                .engine
-                .recording_command(recorder, 11, &[])
-                .map_err(|err| format!("ghost recorder completion: {err}"))?;
+            let status = command(recorder, 11).map_err(|_| "ghost recorder completion failed")?;
             match status.as_slice() {
                 [0.] => Ok(None),
-                [1., elapsed] if session.last.finished && elapsed.is_finite() && *elapsed > 0. => {
-                    let export = session
-                        .engine
-                        .recording_command(recorder, 5, &[])
-                        .map_err(|err| format!("ghost recorder export: {err}"));
+                [1., elapsed] if last.finished && elapsed.is_finite() && *elapsed > 0. => {
+                    let export =
+                        command(recorder, 5).map_err(|_| "ghost recorder export failed".to_owned());
                     Ok(Some((elapsed.round() as i64, export)))
                 }
-                [2.] if session.last.finished
-                    && session.last.elapsed_ms.is_finite()
-                    && session.last.elapsed_ms > 0. =>
-                {
-                    Ok(Some((
-                        session.last.elapsed_ms.round() as i64,
-                        Err("no complete KSV sample stream was available".into()),
-                    )))
+                [2.] if last.finished && last.elapsed_ms.is_finite() && last.elapsed_ms > 0. => {
+                    Ok(Some((last.elapsed_ms.round() as i64, Ok(Vec::new()))))
                 }
                 _ => Err("ghost recorder returned an invalid finish result".to_owned()),
             }
         })();
-        let _ = session.engine.recording_command(recorder, 8, &[]);
-        let Some((best_time_ms, stamps)) = recorded? else {
-            return Ok(None);
-        };
-        if let Some(path) = output {
-            if let Ok(words) = &stamps {
-                if words.len() >= 18 {
-                    *status = Some(
-                        match export_recording_new(self, path, best_time_ms, words) {
-                            Ok(result) => result,
-                            Err(error) => {
-                                eprintln!("KSV export failed: {error}");
-                                "encodeFailed"
-                            }
-                        },
-                    );
+        let _ = command(recorder, 8);
+
+        // Settle the requested file once, before any fallible PB operations.
+        let export = output.map(|path| match &recorded {
+            Err(_) => ExportOutcome::FinishFailed,
+            Ok(None) => ExportOutcome::Unfinished,
+            Ok(Some((_, Err(_)))) => ExportOutcome::ExportFailed,
+            Ok(Some((_, Ok(words)))) if words.len() < 18 => ExportOutcome::NoSamples,
+            Ok(Some((time, Ok(words)))) => export_recording_new(self, path, *time, words)
+                .unwrap_or(ExportOutcome::EncodeFailed),
+        });
+        let best = if pb {
+            recorded.and_then(|completed| {
+                let Some((time, stamps)) = completed else {
+                    return Ok(None);
+                };
+                let root = self.competition.root()?;
+                if let Some(target) = output {
+                    if conflicts_with_best(target, &self.competition.path_in(&root)?) {
+                        return Err("recording target conflicts with local best storage".into());
+                    }
                 }
-            }
-        }
-        if !pb {
-            return Ok(None);
-        }
-        self.save_in(&self.competition.root()?, best_time_ms, stamps)
-            .map(Some)
+                self.save_in(&root, time, stamps).map(Some)
+            })
+        } else {
+            Ok(None)
+        };
+        FinishResult { best, export }
     }
 
     fn encoded(&self, best_time_ms: i64, stamps: &[f64]) -> Result<Vec<u8>, String> {
