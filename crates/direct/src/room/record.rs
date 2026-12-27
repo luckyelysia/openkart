@@ -123,14 +123,53 @@ pub(super) fn save(
         steps,
         result: result.clone(),
     };
-    let bytes = serde_json::to_vec(&record)?;
-    let tmp = Path::new(dir).join("race.okr.tmp");
-    let mut file = std::fs::File::create_new(&tmp)?;
-    writeln!(file, "{}", fingerprint(&bytes))?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(tmp, Path::new(dir).join("race.okr"))?;
+    write_record(Path::new(dir), &serde_json::to_vec(&record)?)
+}
+
+fn write_record(dir: &Path, bytes: &[u8]) -> Outcome<()> {
+    // A crash can strand a temporary file. Never reuse or remove another writer's file.
+    let tmp = dir.join(format!(
+        "race.okr.{}.tmp",
+        fingerprint(&transport::random()?)
+    ));
+    let failure = |e: std::io::Error| format!("Could not save race recording ({:?})", e.kind());
+    let mut file = std::fs::File::create_new(&tmp).map_err(failure)?;
+    let written = (|| {
+        writeln!(file, "{}", fingerprint(bytes))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, dir.join("race.okr"))
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(failure(error).into());
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_recording_cleans_up_and_retries_past_interrupted_writes() -> Outcome<()> {
+    let dir = std::env::temp_dir().join(fingerprint(&transport::random()?));
+    let target = dir.join("race.okr");
+    let stale = dir.join("race.okr.tmp");
+    std::fs::create_dir(&dir)?;
+    std::fs::write(&stale, b"interrupted")?;
+    // Force rename to fail after the temporary file has been synced.
+    std::fs::create_dir(&target)?;
+    let error = write_record(&dir, b"first").unwrap_err();
+    assert!(!error.to_string().contains(&*dir.to_string_lossy()));
+    assert_eq!(std::fs::read_dir(&dir)?.count(), 2);
+    std::fs::remove_dir(&target)?;
+    write_record(&dir, b"retry")?;
+    write_record(&dir, b"replacement")?;
+    assert_eq!(std::fs::read(&stale)?, b"interrupted");
+    assert_eq!(std::fs::read_dir(&dir)?.count(), 2);
+    assert_eq!(
+        std::fs::read(&target)?,
+        format!("{}\nreplacement", fingerprint(b"replacement")).as_bytes()
+    );
+    std::fs::remove_dir_all(dir)?;
     Ok(())
 }
 

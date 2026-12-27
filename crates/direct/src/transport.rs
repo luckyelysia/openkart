@@ -6,7 +6,11 @@ use ring::{
     digest,
     rand::{SecureRandom, SystemRandom},
 };
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, watch, Semaphore};
 
@@ -310,6 +314,7 @@ pub struct Link {
     pub conn: Connection,
     outgoing: mpsc::Sender<Reliable>,
     incoming: mpsc::Receiver<Reliable>,
+    failure: Arc<OnceLock<&'static str>>,
     latest: watch::Sender<Vec<u8>>,
     packets: mpsc::Receiver<Vec<u8>>,
 }
@@ -338,37 +343,55 @@ impl Pending {
         let (receive, incoming) = mpsc::channel(if token.is_some() { 16 } else { 64 });
         let (latest, mut updates) = watch::channel(Vec::<u8>::new());
         let (data, packets) = mpsc::channel(16);
+        // Keep the first local cause even if the reliable queue is full.
+        // Never forward peer-controlled frame contents or error text.
+        let failure = Arc::new(OnceLock::new());
+        let cause = failure.clone();
         let c = conn.clone();
         tokio::spawn(async move {
             let writer = async {
                 if let Some(ref t) = token {
-                    write(&mut s, &encode(race, t)?).await?
+                    let bytes = encode(race, t).map_err(|_| "admission reply encoding failed")?;
+                    write(&mut s, &bytes)
+                        .await
+                        .map_err(|_| "admission reply write failed")?;
                 }
                 while let Some(m) = send.recv().await {
-                    write(&mut s, &encode(race, &m)?).await?
+                    let bytes = encode(race, &m).map_err(|_| "reliable frame encoding failed")?;
+                    write(&mut s, &bytes)
+                        .await
+                        .map_err(|_| "reliable stream write failed")?;
                 }
-                Ok::<_, Error>(())
+                Err::<(), _>("reliable sender closed")
             };
             let reader = async {
                 let max = if token.is_some() { 4096 } else { MAX_STREAM };
                 loop {
-                    let msg = decode(race, &read(&mut r, max).await?)?;
+                    let bytes = read(&mut r, max)
+                        .await
+                        .map_err(|_| "reliable stream read failed")?;
+                    let msg = decode(race, &bytes).map_err(|_| "invalid reliable frame")?;
                     // A lost segment can release many ordered frames at once.
                     // Apply stream backpressure on the client. Keep the server's
                     // strict bound for untrusted commands.
                     if token.is_none() {
-                        receive.send(msg).await.map_err(|_| "receiver closed")?;
-                    } else if receive.try_send(msg).is_err() {
-                        return Err::<(), Error>("stream overflow".into());
+                        receive
+                            .send(msg)
+                            .await
+                            .map_err(|_| "reliable receiver closed")?;
+                    } else if let Err(error) = receive.try_send(msg) {
+                        return Err::<(), _>(match error {
+                            mpsc::error::TrySendError::Full(_) => "reliable stream overflow",
+                            mpsc::error::TrySendError::Closed(_) => "reliable receiver closed",
+                        });
                     }
                 }
             };
             let transmit = async {
                 while updates.changed().await.is_ok() {
                     let bytes = updates.borrow_and_update().clone();
-                    if c.send_datagram(bytes.into()).is_err() {
-                        break;
-                    }
+                    // A path MTU change or disabled datagrams must not end the stream.
+                    let _ = c.send_datagram(bytes.into());
                 }
             };
             let receive_packets = async {
@@ -378,18 +401,20 @@ impl Pending {
                     }
                 }
             };
-            tokio::select! {
-                _ = writer => (),
-                _ = reader => (),
-                _ = transmit => (),
-                _ = receive_packets => (),
-            }
-            c.close(1u32.into(), b"stream ended");
+            let reason = tokio::select! {
+                Err(reason) = writer => reason,
+                Err(reason) = reader => reason,
+                _ = transmit => "datagram sender closed",
+                _ = receive_packets => "connection closed",
+            };
+            let reason = cause.get_or_init(|| reason);
+            c.close(1u32.into(), reason.as_bytes());
         });
         Link {
             conn,
             outgoing,
             incoming,
+            failure,
             latest,
             packets,
         }
@@ -397,17 +422,39 @@ impl Pending {
 }
 impl Link {
     pub fn send(&self, m: Reliable) -> bool {
-        if self.outgoing.try_send(m).is_err() {
-            self.conn.close(2u32.into(), b"slow consumer");
+        if self.failure.get().is_some() {
             return false;
         }
-        true
+        let reason = match self.outgoing.try_send(m) {
+            Ok(()) => return true,
+            Err(mpsc::error::TrySendError::Full(_)) => "slow consumer",
+            Err(mpsc::error::TrySendError::Closed(_)) => "reliable sender closed",
+        };
+        let reason = self.failure.get_or_init(|| reason);
+        self.conn.close(2u32.into(), reason.as_bytes());
+        false
     }
     pub(crate) fn queued(&self) -> usize {
         self.outgoing.max_capacity() - self.outgoing.capacity()
     }
+    /// Drain accepted messages in order. Only an open, empty queue returns Ok(None).
+    pub fn try_poll(&mut self) -> Result<Option<Reliable>, &'static str> {
+        match self.incoming.try_recv() {
+            Ok(message) => Ok(Some(message)),
+            Err(mpsc::error::TryRecvError::Empty) => match self.failure.get() {
+                Some(reason) => Err(reason),
+                None => Ok(None),
+            },
+            Err(mpsc::error::TryRecvError::Disconnected) => Err(self.failure.get_or_init(|| {
+                let reason = "reliable channel disconnected";
+                self.conn.close(1u32.into(), reason.as_bytes());
+                reason
+            })),
+        }
+    }
+    /// Compatibility for callers that check `conn.close_reason()` separately.
     pub fn poll(&mut self) -> Option<Reliable> {
-        self.incoming.try_recv().ok()
+        self.try_poll().ok().flatten()
     }
     pub fn packet(&mut self) -> Option<Vec<u8>> {
         self.packets.try_recv().ok()
@@ -444,24 +491,83 @@ fn rotation_and_limits() {
     );
 }
 
-#[tokio::test]
-async fn stalled_writer_is_bounded() -> Outcome<()> {
-    // A current-thread runtime cannot run the writer until this test yields.
+#[cfg(test)]
+async fn loopback_link() -> Outcome<(Endpoint, Endpoint, Connection, SendStream, Link)> {
     let (ep, der) = server("127.0.0.1:0".parse()?)?;
     let mut roots = rustls::RootCertStore::empty();
     roots.add(der.into())?;
     let mut peer = Endpoint::client("127.0.0.1:0".parse()?)?;
-    peer.set_default_client_config(quinn::ClientConfig::with_root_certificates(Arc::new(
-        roots,
-    ))?);
+    let mut cfg = quinn::ClientConfig::with_root_certificates(Arc::new(roots))?;
+    let mut transport = quinn::TransportConfig::default();
+    transport.datagram_receive_buffer_size(None);
+    cfg.transport_config(Arc::new(transport));
+    peer.set_default_client_config(cfg);
     let connect = peer.connect(ep.local_addr()?, "openkart.local")?;
     let (client, host) = tokio::join!(connect, async { ep.accept().await.unwrap().await });
     let client = client?;
     let host = host?;
-    let (mut send, _recv) = client.open_bi().await?;
-    send.write_all(b"open").await?;
+    let (mut tx, _recv) = client.open_bi().await?;
+    write(&mut tx, &encode(RaceId(1), &Reliable::Resync)?).await?;
     let (send, recv) = host.accept_bi().await?;
     let link = Pending(host, send, recv).start(RaceId(1), None);
+    Ok((ep, peer, client, tx, link))
+}
+
+#[tokio::test]
+async fn reliable_poll_distinguishes_idle_from_disconnected() -> Outcome<()> {
+    let (_ep, _peer, _client, _tx, mut link) = loopback_link().await?;
+    assert_eq!(link.try_poll(), Ok(None));
+    link.incoming.close();
+    assert_eq!(link.try_poll(), Err("reliable channel disconnected"));
+    assert!(link.conn.close_reason().is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reliable_poll_drains_before_reporting_the_stream_error() -> Outcome<()> {
+    for (malformed, expected) in [
+        (true, "invalid reliable frame"),
+        (false, "reliable stream read failed"),
+    ] {
+        let (_ep, _peer, client, mut tx, mut link) = loopback_link().await?;
+        assert!(link.conn.max_datagram_size().is_none());
+        link.datagram(vec![1]);
+        tokio::task::yield_now().await;
+        if malformed {
+            write(&mut tx, &encode(RaceId(1), &"untrusted data")?).await?;
+        } else {
+            tx.finish()?;
+        }
+        let closed = tokio::time::timeout(Duration::from_secs(5), client.closed()).await?;
+        let quinn::ConnectionError::ApplicationClosed(close) = closed else {
+            panic!("expected application close");
+        };
+        assert_eq!(close.reason.as_ref(), expected.as_bytes());
+        assert_eq!(link.try_poll(), Ok(Some(Reliable::Resync)));
+        assert_eq!(link.try_poll(), Err(expected));
+        assert!(!link.send(Reliable::Saved));
+        assert_eq!(link.try_poll(), Err(expected));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reliable_write_failure_reaches_the_poller() -> Outcome<()> {
+    let (_ep, _peer, _client, _tx, mut link) = loopback_link().await?;
+    let first = tokio::time::timeout(Duration::from_secs(5), link.incoming.recv()).await?;
+    assert_eq!(first, Some(Reliable::Resync));
+    let mut oversized = Agreement::from(&crate::agreement_tests::manifest());
+    oversized.track = "x".repeat(MAX_STREAM);
+    assert!(link.send(Reliable::Loaded(Box::new(oversized))));
+    tokio::time::timeout(Duration::from_secs(5), link.conn.closed()).await?;
+    assert_eq!(link.try_poll(), Err("reliable stream write failed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn stalled_writer_is_bounded() -> Outcome<()> {
+    // A current-thread runtime cannot run the writer until this test yields.
+    let (_ep, _peer, _client, _tx, mut link) = loopback_link().await?;
     for i in 0..=255 {
         link.datagram(vec![i]);
     }
@@ -470,6 +576,7 @@ async fn stalled_writer_is_bounded() -> Outcome<()> {
         assert!(link.send(Reliable::Resync));
     }
     assert!(!link.send(Reliable::Resync));
+    assert_eq!(link.try_poll(), Err("slow consumer"));
     assert!(link.conn.close_reason().is_some());
     Ok(())
 }

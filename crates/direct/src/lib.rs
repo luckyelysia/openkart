@@ -509,23 +509,57 @@ impl NetworkSnapshot {
         }
     }
 
+    /// Capture a validated grid. Panics on an invalid grid or owner index.
+    /// Use [`Self::try_capture`] for caller-supplied seat lists.
     pub fn capture(a: &Authority, seats: &[Seat], index: usize, cursor: u64, full: bool) -> Self {
+        Self::try_capture(a, seats, index, cursor, full).expect("validated snapshot grid")
+    }
+
+    /// Seats must match every authoritative frame in starting grid order.
+    pub fn try_capture(
+        a: &Authority,
+        seats: &[Seat],
+        index: usize,
+        cursor: u64,
+        full: bool,
+    ) -> Result<Self, String> {
+        let owner = seats.get(index).ok_or("Unknown snapshot seat")?;
+        let cars = Self::try_cars(a, seats)?;
         let world = requires_baselines(a.manifest()).then(|| World::capture(a));
-        let cars = Self::cars(a, seats);
-        Self::for_owner(a, Some(&seats[index]), index, cursor, full, cars, world)
+        Ok(Self::for_owner(
+            a,
+            Some(owner),
+            index,
+            cursor,
+            full,
+            cars,
+            world,
+        ))
     }
 
     fn cars(a: &Authority, seats: &[Seat]) -> Vec<Remote> {
+        Self::try_cars(a, seats).expect("validated broadcast grid")
+    }
+
+    fn try_cars(a: &Authority, seats: &[Seat]) -> Result<Vec<Remote>, String> {
+        let roster = &a.manifest().roster;
+        if seats.len() != a.frames().len() || seats.len() != roster.entries().len() {
+            return Err("Snapshot grid length mismatch".into());
+        }
         a.frames()
             .iter()
             .zip(seats)
-            .map(|(f, s)| {
-                Remote(
+            .zip(roster.entries())
+            .map(|((f, s), entry)| {
+                if s.race != roster.race() || s.id != entry.participant {
+                    return Err("Snapshot seat does not match roster".into());
+                }
+                Ok(Remote(
                     f.position.map(|v| (v * 1000.).round() as i32),
                     f.forward.map(|v| (v * 32767.).round() as i16),
                     s.ack,
-                    a.is_dnf(s.id).unwrap(),
-                )
+                    a.is_dnf(s.id)?,
+                ))
             })
             .collect()
     }
@@ -574,6 +608,52 @@ impl NetworkSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn try_capture_requires_the_complete_ordered_grid() -> transport::Outcome<()> {
+        use openkart_race_host::PreparedRace;
+        let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+        let script = include_str!("../../../docs/content-v1/example.md")
+            .split_once("<<'PY'\n")
+            .unwrap()
+            .1
+            .split_once("\nPY\n")
+            .unwrap()
+            .0;
+        assert!(std::process::Command::new("python3")
+            .args(["-c", script])
+            .arg(&root)
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+            .output()?
+            .status
+            .success());
+        let mut race = PreparedRace::load_content(&root, "ring", "box", "pilot", None)?;
+        let a = m3::authority(&mut race, 2)?;
+        std::fs::remove_dir_all(root)?;
+        let m = a.manifest();
+        let seat = |id| Seat::new(&m.roster, ParticipantId(id), m.rules.policy);
+        let mut seats = vec![seat(1)?, seat(2)?];
+        let capture = |seats: &[Seat], i| NetworkSnapshot::try_capture(&a, seats, i, 9, true);
+        let snapshot = capture(&seats, 1)?;
+        assert_eq!(snapshot.owner, 2);
+        assert_eq!(snapshot.cars.len(), 2);
+        assert_eq!(snapshot.state, State::from(&a.frames()[1]));
+        assert!(capture(&seats, 2).is_err());
+        assert!(capture(&seats[..1], 0).is_err());
+        seats.push(seat(1)?);
+        assert!(capture(&seats, 0).is_err());
+        seats.pop();
+        seats.swap(0, 1);
+        assert!(capture(&seats, 0).is_err());
+        seats.swap(0, 1);
+        seats[1].id = ParticipantId(99);
+        assert!(capture(&seats, 0).is_err());
+        seats[1] = seat(2)?;
+        seats[1].race = RaceId(99);
+        assert!(capture(&seats, 0).is_err());
+        Ok(())
+    }
+
     #[test]
     fn m3_bound_seat_reorders_and_rejects_bad_packets() {
         let race = RaceId(7);
