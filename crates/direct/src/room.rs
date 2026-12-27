@@ -10,7 +10,8 @@ use openkart_race_host::{
     authority::{Limits, Phase},
     EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
 };
-use prediction::{Correction, Prediction};
+#[cfg(test)]
+use prediction::Prediction;
 use std::{
     collections::VecDeque,
     io::Write,
@@ -765,6 +766,9 @@ fn prepare(
         .unwrap_or_else(|| Err("Missing primary driver".into()))
         .map_err(|e| GridError(Some(0), e))?;
     let a = configure_grid(&mut p, roster, rules, drivers)?;
+    // Speed grids have at least two drivers and item grids publish item rules.
+    // Both sides of the room use ordered world baselines for every seat.
+    debug_assert!(requires_baselines(a.manifest()));
     Ok((p, a))
 }
 #[cfg(test)]
@@ -895,27 +899,19 @@ impl<'a> Broadcast<'a> {
         driver: Option<usize>,
         render: bool,
     ) -> Outcome<()> {
-        let i = driver.unwrap_or(0);
-        let mut s = self.snapshot(a, driver, true, render || requires_baselines(a.manifest()));
+        let mut s = self.snapshot(a, driver, true, true);
         if render {
             s.frames.extend_from_slice(a.frames());
             if !s.frames.iter().all(native::finite) {
                 return Err("invalid authority presentation".into());
             }
         }
-        if driver.is_some() && s.world.is_some() {
+        if let Some(i) = driver {
             let obs = a.observe(self.seats[i].id)?;
             s.ahead = Some(std::array::from_fn(|j| obs.ahead[j].map(|point| point[0])));
         }
         l.send(Reliable::Baseline(Box::new(s)));
         Ok(())
-    }
-
-    fn datagram(&self, l: &Link, a: &Authority, driver: Option<usize>, race: RaceId) {
-        let budget = l.conn.max_datagram_size().unwrap_or(0).min(MTU);
-        if let Ok(bytes) = self.snapshot(a, driver, false, false).fit(race, budget) {
-            l.datagram(bytes)
-        }
     }
 }
 
@@ -1189,8 +1185,7 @@ fn serve(
     let mut digest_bytes = Vec::new();
     let mut times = Vec::with_capacity(capacity);
     let mut peak = (Duration::ZERO, 0, [Duration::ZERO; 4]);
-    let extended = requires_baselines(&m);
-    let mut depths = Vec::with_capacity(if extended { capacity } else { 0 });
+    let mut depths = Vec::with_capacity(capacity);
     let mut predict = [false; 8];
     let mut render = [false; 8];
     let mut render_watch = false;
@@ -1286,7 +1281,7 @@ fn serve(
                 stats(&old, i + 1)
             }
             resume(&link, Some(i))?;
-            predict[i] = (extended || render[i]) && h.predict_grid && t == 0;
+            predict[i] = h.predict_grid && t == 0;
             links[i] = Some(link);
         }
         if let Some(l) = watch.as_mut() {
@@ -1443,32 +1438,23 @@ fn serve(
         if t == 0 || periodic || a.phase() == Phase::Settling {
             let update = Broadcast::new(&a, &seats, cursor, world);
             if let Some(l) = &watch {
-                if t == 0 || extended || render_watch {
-                    update.baseline(l, &mut a, None, render_watch)?;
-                } else if periodic {
-                    update.datagram(l, &a, None, race);
-                }
+                update.baseline(l, &mut a, None, render_watch)?;
             }
             for (i, l) in links.iter().enumerate() {
-                let Some(l) = l else { continue };
-                if extended || render[i] {
+                if let Some(l) = l {
                     update.baseline(l, &mut a, Some(i), render[i])?;
-                } else if periodic && !a.is_dnf(seats[i].id)? {
-                    update.datagram(l, &a, Some(i), race);
                 }
             }
         }
-        if extended {
-            depths.push(
-                links
-                    .iter()
-                    .flatten()
-                    .chain(&watch)
-                    .map(Link::queued)
-                    .max()
-                    .unwrap_or(0),
-            );
-        }
+        depths.push(
+            links
+                .iter()
+                .flatten()
+                .chain(&watch)
+                .map(Link::queued)
+                .max()
+                .unwrap_or(0),
+        );
         let end = Instant::now();
         if end - begin > peak.0 {
             peak = (
@@ -1644,7 +1630,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     }
     #[cfg(test)]
     let loading = Instant::now();
-    let (mut p, a) = preflight(&rules, source, &track, invite.count, race)?;
+    let (p, a) = preflight(&rules, source, &track, invite.count, race)?;
     #[cfg(test)]
     let loaded = loading.elapsed();
     if let Some(grid) = grid {
@@ -1684,23 +1670,21 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
         published: lobby_ready,
     };
     let render_grid = published.is_some();
-    let mut display = match mode {
+    let display = match mode {
         ClientMode::Automatic => None,
         ClientMode::Console { keyboard } => Some(Display::new(&p, a, keyboard)?),
         ClientMode::Native(output) => Some(Display::native(a, output)?),
     };
-    let extended = requires_baselines(m) || render_grid;
     let watching = invite.seat == 0;
-    let id = ParticipantId(invite.seat as u64);
     let rt = runtime()?;
     let hello = Hello {
-        predict_grid: display.is_some() && !watching && extended,
+        predict_grid: display.is_some() && !watching,
         render_grid,
         seat: invite.seat,
         token: invite.token,
         loaded: Agreement::from(m),
     };
-    let (_ep, mut l, token) = rt.block_on(async {
+    let (_ep, l, token) = rt.block_on(async {
         let connect = transport::connect(addr, &invite.cert, &pin, race, hello);
         if let Some(output) = display.as_ref().and_then(|d| d.output.as_ref()) {
             tokio::select! {
@@ -1718,141 +1702,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     invite.reconnect = !watching;
     invite.save(&file)?;
     l.send(Reliable::Saved);
-    if watching || extended {
-        return follow(&rt, l, &m.roster, invite.seat, extended, display, lobby);
-    }
-    let mut pred = Prediction::new(&mut p, m, id)?;
-    let mut clock = None;
-    let mut commands = InputSender::default();
-    let mut prior = Action::default();
-    let mut cursor = EventCursor::default();
-    let mut corrections = vec![];
-    let mut bases = 0;
-    let mut result = None;
-    let mut waiting = false;
-    let mut latest = 0;
-    let mut retired = false;
-    loop {
-        while let Some(msg) = l.try_poll()? {
-            match msg {
-                Reliable::Lobby {
-                    ready,
-                    total,
-                    remaining_ms,
-                } if clock.is_none() => lobby.report(ready, total, remaining_ms)?,
-                Reliable::Start { first, go } => {
-                    lobby.started();
-                    println!("start first={first} go={go}");
-                    clock = Some(Instant::now())
-                }
-                Reliable::Gate(e) => {
-                    cursor.admit(e.id);
-                }
-                Reliable::Baseline(s) => {
-                    pred.baseline(&mut p, m, &s)?;
-                    retired = s.cars.get(id.0 as usize - 1).ok_or("missing car")?.3;
-                    prior = Action::from_mask(s.held);
-                    cursor.admit(s.cursor);
-                    commands.rows.clear();
-                    latest = s.end;
-                    clock = Some(Instant::now());
-                    waiting = false;
-                    bases += 1;
-                    println!("baseline={latest}");
-                }
-                Reliable::Result(r) => result = Some(r),
-                Reliable::Receipt(r) if result.as_ref() == Some(&r) => {
-                    stats(&l, invite.seat.into());
-                    println!(
-                        "corrections={} sum_m={} max_m={} bases={bases}",
-                        corrections.len(),
-                        corrections.iter().sum::<f64>(),
-                        corrections.iter().copied().fold(0., f64::max)
-                    );
-                    println!("result={}", serde_json::to_string(&r)?);
-                    l.send(Reliable::Receipt(r));
-                    rt.block_on(async {
-                        let _ = tokio::time::timeout(Duration::from_secs(5), l.conn.closed()).await;
-                    });
-                    return Ok(());
-                }
-                _ => return Err("unexpected server message".into()),
-            }
-        }
-        while let Some(b) = l.packet() {
-            if waiting || clock.is_none() {
-                continue;
-            }
-            let s: NetworkSnapshot = decode(race, &b)?;
-            let me = s.cars.get(id.0 as usize - 1).ok_or("missing car")?;
-            // A late wake-up may leave the authority a few steps ahead.
-            // Fill the gap before reconciliation so queued packets can
-            // catch up without recursively replaying full baselines.
-            if s.end > pred.steps() && s.end - pred.steps() <= 18 {
-                while pred.steps() < s.end {
-                    pred.predict(None)?;
-                }
-            }
-            match pred.reconcile(&s)? {
-                Correction::NeedBaseline => {
-                    l.send(Reliable::Resync);
-                    waiting = true;
-                    continue;
-                }
-                Correction::Stale => continue,
-                Correction::Replayed(d) => corrections.push(d),
-                Correction::Verified => (),
-            }
-            retired = me.3;
-            commands.rows.retain(|&(_, seq, _)| seq > me.2);
-            if display.is_some() {
-                println!("view={}", serde_json::to_string(&s)?);
-            }
-            latest = s.end;
-            clock = Some(Instant::now());
-        }
-        if let Some(at) = clock {
-            let target =
-                latest + l.ahead() + (at.elapsed().as_millis() / TICK.as_millis()).min(32) as u32;
-            while !waiting && !retired && pred.steps() < target {
-                let t = pred.steps();
-                let x = if t == 0 {
-                    0.
-                } else {
-                    let obs = pred.observe()?;
-                    obs.ahead[1]
-                        .or(obs.ahead[0])
-                        .or(obs.ahead[2])
-                        .unwrap_or_default()[0]
-                };
-                let held = Action {
-                    forward: true,
-                    left: x > 2.,
-                    right: x < -2.,
-                    ..Default::default()
-                };
-                let mut buf = [InputEdge::default(); 8];
-                let (held, c) = if let Some(d) = &mut display {
-                    d.control(held, prior, t + REDUNDANCY as u32 >= target)?
-                } else {
-                    (
-                        held,
-                        Controls::from_edges(held, held.edges(prior, &mut buf))?,
-                    )
-                };
-                prior = held;
-                pred.predict(Some(c.clone()))?;
-                if display.is_some() {
-                    if let (Some(pos), Some(f)) = (pred.display(), pred.frame()) {
-                        println!("pose={}", serde_json::to_string(&(pos, f.forward))?);
-                    }
-                }
-                commands.push(t, c);
-                l.datagram(commands.packet(race, id.0)?);
-            }
-        }
-        sleep(Duration::from_millis(2));
-    }
+    follow(&rt, l, &m.roster, invite.seat, display, lobby)
 }
 
 #[derive(Default)]
@@ -1919,7 +1769,6 @@ fn follow(
     mut l: Link,
     roster: &Roster,
     seat: u8,
-    extended: bool,
     mut display: Option<Display>,
     lobby: Lobby,
 ) -> Outcome<()> {
@@ -1933,7 +1782,7 @@ fn follow(
     let mut driver = FollowDriver::default();
     let mut route = None;
     let mut pacing = None;
-    let mut state = None;
+    let mut last_world = None;
     let mut cursor = EventCursor::default();
     let mut result = None;
     loop {
@@ -1963,36 +1812,32 @@ fn follow(
                     if s.end <= end {
                         continue;
                     }
-                    if s.world.is_some() != extended {
-                        return Err("unexpected snapshot mode".into());
-                    }
+                    let world = s.world.as_ref().ok_or("unexpected snapshot mode")?;
                     if let Some(d) = &mut display {
                         d.baseline(&s, seat)?;
                     }
                     let initial = end == 0;
                     end = s.end;
-                    if let Some(world) = &s.world {
-                        if seat != 0 {
-                            if s.owner != seat as u64 {
-                                return Err("wrong baseline owner".into());
-                            }
-                            let [a, b, c] = s.ahead.ok_or("missing route samples")?;
-                            route = Some((
-                                Instant::now(),
-                                l.ahead(),
-                                s.held,
-                                b.or(a).or(c).unwrap_or_default(),
-                                world.items.is_some(),
-                            ));
+                    if seat != 0 {
+                        if s.owner != seat as u64 {
+                            return Err("wrong baseline owner".into());
                         }
-                        log!(
-                            "snapshot={end} race={} cursor={} cars={:?} world={}",
-                            race.0,
-                            s.cursor,
-                            s.cars,
-                            serde_json::to_string(world)?
-                        );
+                        let [a, b, c] = s.ahead.ok_or("missing route samples")?;
+                        route = Some((
+                            Instant::now(),
+                            l.ahead(),
+                            s.held,
+                            b.or(a).or(c).unwrap_or_default(),
+                            world.items.is_some(),
+                        ));
                     }
+                    log!(
+                        "snapshot={end} race={} cursor={} cars={:?} world={}",
+                        race.0,
+                        s.cursor,
+                        s.cars,
+                        serde_json::to_string(world)?
+                    );
                     cursor.admit(s.cursor);
                     if initial {
                         log!(
@@ -2002,7 +1847,7 @@ fn follow(
                             s.cars
                         );
                     }
-                    state = Some(s);
+                    last_world = s.world;
                 }
                 Reliable::Gate(e) => {
                     if cursor.admit(e.id) {
@@ -2015,16 +1860,13 @@ fn follow(
                     }
                 }
                 Reliable::Result(r) => {
-                    if extended {
-                        let s = state.as_ref().ok_or("missing final snapshot")?;
-                        let w = s.world.as_ref().ok_or("missing world")?;
-                        if s.end != r.steps
-                            || w.scores != r.teams
-                            || w.ranked != r.ranked
-                            || TeamScore::winner(&w.scores) != r.winning_team
-                        {
-                            return Err("inconsistent final snapshot".into());
-                        }
+                    let world = last_world.as_ref().ok_or("missing final snapshot")?;
+                    if end != r.steps
+                        || world.scores != r.teams
+                        || world.ranked != r.ranked
+                        || TeamScore::winner(&world.scores) != r.winning_team
+                    {
+                        return Err("inconsistent final snapshot".into());
                     }
                     r.validated_ranks(roster)?;
                     result = Some(r)
@@ -2045,18 +1887,8 @@ fn follow(
                 _ => return Err("unexpected authority message".into()),
             }
         }
-        while let Some(b) = l.packet() {
-            if extended {
-                return Err("server does not support ordered race frames".into());
-            }
-            let s: NetworkSnapshot = decode(race, &b)?;
-            if end != 0 && s.end > end {
-                end = s.end;
-                if display.is_some() {
-                    log!("view={}", serde_json::to_string(&s)?);
-                }
-                log!("snapshot={end} cars={:?}", s.cars);
-            }
+        if l.packet().is_some() {
+            return Err("server does not support ordered race frames".into());
         }
         // Send once per step between the three-step baselines. Stop
         // extrapolating if the next baseline stalls.
@@ -2100,6 +1932,135 @@ fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Start from the wire fixture, stripping optional reasons for requiring a
+    // world so a static, shared grid without drafting or contact is sufficient.
+    fn room_manifest(rules: &Rules, count: u8) -> Outcome<Manifest> {
+        let mut m = crate::agreement_tests::manifest();
+        m.roster = rules.roster(count, m.roster.race())?;
+        m.dynamic = false;
+        m.rules.peers.clear();
+        m.rules.mode = rules.options().mode;
+        m.rules.kart_draft = false;
+        m.rules.contact = None;
+        if let Some(ids) = &rules.teams {
+            m.rules.teams.as_mut().unwrap().ids.clone_from(ids);
+        } else {
+            m.rules.teams = None;
+        }
+        if rules.items.is_none() {
+            m.rules.items = None;
+        }
+        Ok(m)
+    }
+
+    fn headless_hello(m: &Manifest, seat: u8, ticket: &Ticket) -> Hello {
+        Hello {
+            seat,
+            token: ticket.initial(),
+            loaded: Agreement::from(m),
+            render_grid: false,
+            predict_grid: false,
+        }
+    }
+
+    #[test]
+    fn room_admission_requires_extended_snapshots_for_drivers_and_spectators() -> Outcome<()> {
+        for (mode, items, teams) in [
+            (RaceMode::SpeedSolo, false, false),
+            (RaceMode::SpeedTeam, false, true),
+            (RaceMode::ItemSolo, true, false),
+            (RaceMode::ItemTeam, true, true),
+        ] {
+            for count in 2..=8 {
+                let rules = Rules {
+                    teams: teams.then(|| (0..count).map(|i| i % 2 + 1).collect()),
+                    items: items.then(|| ItemRules {
+                        seed: 0,
+                        boxes: vec![],
+                    }),
+                    ..Rules::default()
+                };
+                let m = room_manifest(&rules, count)?;
+                assert_eq!(m.rules.mode, mode);
+                for seat in [0, count] {
+                    let mut ticket = Ticket::new(seat)?;
+                    let hello = headless_hello(&m, seat, &ticket);
+                    ticket.admit(&hello, false, true, &m)?;
+                    let extended = requires_baselines(&m);
+                    assert!(extended, "{mode:?} count={count} seat={seat}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn room_follow_rejects_legacy_snapshots_and_unexpected_messages() -> Outcome<()> {
+        let m = room_manifest(&Rules::default(), 2)?;
+        let race = m.roster.race();
+        let rt = runtime()?;
+        let _guard = rt.enter();
+        let (ep, cert) = transport::server("127.0.0.1:0".parse()?)?;
+        let addr = ep.local_addr()?;
+        let pin = transport::fingerprint(&cert);
+        let mut incoming = transport::listen(ep, race);
+        let legacy = NetworkSnapshot {
+            frames: vec![],
+            world: None,
+            ahead: None,
+            owner: 0,
+            end: 1,
+            cursor: 0,
+            cars: vec![Remote([0; 3], [0; 3], 0, false); 2],
+            state: State::from(&RolloutFrame::default()),
+            held: 0,
+            history: vec![],
+        };
+        for (seat, message, expected) in [
+            (0, None, "server does not support ordered race frames"),
+            (2, None, "server does not support ordered race frames"),
+            (
+                0,
+                Some(Reliable::Baseline(Box::new(legacy.clone()))),
+                "unexpected snapshot mode",
+            ),
+            (2, Some(Reliable::Saved), "unexpected authority message"),
+        ] {
+            let mut ticket = Ticket::new(seat)?;
+            let hello = headless_hello(&m, seat, &ticket);
+            let server = async {
+                let (h, pending) = incoming.recv().await.unwrap();
+                let token = ticket.admit(&h, false, true, &m).unwrap();
+                pending.start(race, Some(token))
+            };
+            let (host, client) = rt
+                .block_on(tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(server, transport::connect(addr, &cert, &pin, race, hello))
+                }))?;
+            let (_ep, client, _) = client?;
+            assert!(host.send(Reliable::Start { first: 1, go: 10 }));
+            if let Some(message) = message {
+                assert!(host.send(message));
+            } else {
+                host.datagram(legacy.clone().datagram(race)?);
+            }
+            // Bound the synchronous follow loop even if it accepts a bad packet.
+            let conn = host.conn.clone();
+            let timeout = rt.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                conn.close(1u32.into(), b"follow timeout");
+            });
+            let lobby = Lobby {
+                count: 2,
+                published: None,
+            };
+            let error = follow(&rt, client, &m.roster, seat, None, lobby).unwrap_err();
+            timeout.abort();
+            assert_eq!(error.to_string(), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires P3563 and isolated ghost storage"]
@@ -2763,9 +2724,8 @@ mod tests {
         }
         let mut baseline = false;
         let mut attempted = false;
-        // Shared-world rooms send periodic reliable baselines instead of
-        // datagrams. Exercise the same spectator restriction on either path.
-        let mut inspect = |i: usize, link: &Link, s: &NetworkSnapshot, full: bool| -> Outcome<()> {
+        let mut inspect = |i: usize, link: &Link, s: &NetworkSnapshot| -> Outcome<()> {
+            assert!(s.world.is_some());
             assert_eq!(s.cars.len(), 2);
             assert!(s.cars.iter().all(|c| c.2 == 0));
             if i == 2 {
@@ -2782,7 +2742,7 @@ mod tests {
                     )?);
                     attempted = true;
                 }
-                baseline |= full;
+                baseline = true;
             }
             Ok(())
         };
@@ -2793,14 +2753,12 @@ mod tests {
             for (i, (_, link, _)) in peers.iter_mut().enumerate() {
                 while let Some(m) = link.poll() {
                     match m {
-                        Reliable::Baseline(s) => inspect(i, link, &s, true)?,
+                        Reliable::Baseline(s) => inspect(i, link, &s)?,
                         Reliable::Result(r) => results[i] = Some(r),
                         _ => (),
                     }
                 }
-                while let Some(b) = link.packet() {
-                    inspect(i, link, &decode(race, &b)?, false)?;
-                }
+                assert!(link.packet().is_none(), "unexpected server datagram");
             }
             sleep(Duration::from_millis(2));
         }
