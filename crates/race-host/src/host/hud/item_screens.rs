@@ -10,6 +10,7 @@ use openkart_rules::race_items::{Item, Talisman};
 #[derive(Default)]
 pub(crate) struct ItemScreens {
     opening: opening::Opening,
+    reset_sample: Option<(u32, u32, u32)>,
     pickup: Option<u8>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     panels: [Option<u32>; 3],
@@ -71,8 +72,16 @@ impl ItemScreens {
     pub(crate) fn observe(&mut self, items: &ItemMedia, obs: &FrameObservation) {
         self.cloud_crop = None;
         let view = &items.view;
+        // A held draw can resample the same item view after the reset pulse
+        // has been consumed. Keep its old overlays out of the retry.
+        let sample = (obs.revision.generation, obs.revision.simulation, view.now);
+        if self.reset_sample == Some(sample) {
+            return;
+        }
+        self.reset_sample = None;
         if items.spectator || obs.finished || obs.reset_kart_action {
             self.reset();
+            self.reset_sample = obs.reset_kart_action.then_some(sample);
             return;
         }
         if view.now < self.now {
@@ -124,6 +133,7 @@ impl ItemScreens {
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }
     pub(crate) fn reset(&mut self) {
+        self.reset_sample = None;
         self.opening.elapsed = None;
         self.pickup = None;
         self.slot_lock = None;
@@ -331,6 +341,66 @@ fn cloud_scene(c: &mut Client<'_>, scene: &str) -> Result<String, String> {
         return Err("Missing cloud scene".into());
     }
     Ok(path)
+}
+
+#[test]
+fn desktop_reset_clears_item_screens_once_across_a_surface_retry() -> Result<(), String> {
+    use crate::desktop::dispatch_item_displays;
+    use openkart_rules::race_items::{LockArt, SlotLockView};
+
+    let mut media = ItemMedia::default();
+    media.view.pickups[0] = Some(7);
+    media.view.slot_locks[0] = Some(SlotLockView {
+        art: LockArt::Freeze,
+        covered: [true; 3],
+        opacity: 255,
+    });
+    let mut screens = ItemScreens::default();
+    let mut last = FrameObservation::default();
+    screens.observe(&media, &last);
+    assert_eq!(screens.pickup, Some(7));
+    assert!(screens.slot_lock.is_some());
+
+    let frame = crate::RolloutFrame {
+        phase: 2,
+        reset_kart_action: true,
+        ..Default::default()
+    };
+    let original = frame;
+    last.project(&frame, 10, false);
+    let mut audio_pending = false;
+    // The first draw fails after dispatch. Refresh the held observation
+    // without advancing the feed or draining the pending audio.
+    for first in [true, false] {
+        dispatch_item_displays(&mut last, &mut audio_pending, |obs| {
+            assert_eq!(obs.reset_kart_action, first);
+            screens.observe(&media, obs);
+            Ok(())
+        })?;
+        assert!(!last.reset_kart_action);
+        assert!(audio_pending);
+        assert_eq!(screens.pickup, None);
+        assert!(screens.slot_lock.is_none());
+    }
+    assert!(std::mem::take(&mut audio_pending));
+    assert_eq!(frame, original);
+
+    last.project(
+        &crate::RolloutFrame {
+            reset_kart_action: false,
+            ..frame
+        },
+        11,
+        false,
+    );
+    dispatch_item_displays(&mut last, &mut audio_pending, |obs| {
+        screens.observe(&media, obs);
+        Ok(())
+    })?;
+    assert_eq!(screens.pickup, Some(7));
+    assert!(screens.slot_lock.is_some());
+    assert!(!audio_pending);
+    Ok(())
 }
 
 #[test]

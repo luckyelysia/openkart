@@ -305,6 +305,17 @@ fn display_event(
     update
 }
 
+pub(crate) fn dispatch_item_displays(
+    last: &mut crate::FrameObservation,
+    audio_reset_pending: &mut bool,
+    dispatch: impl FnOnce(&mut crate::FrameObservation) -> Result<(), String>,
+) -> Result<(), String> {
+    dispatch(last)?;
+    // A surface retry redraws this observation. Only audio waits for a successful draw.
+    *audio_reset_pending |= std::mem::take(&mut last.reset_kart_action);
+    Ok(())
+}
+
 impl Desktop {
     fn pause_menu_open(&self) -> bool {
         self.session.as_ref().is_some_and(|session| {
@@ -2017,41 +2028,36 @@ impl Desktop {
             }
             self.story_result_at = Some(Instant::now());
         }
-        if session.last.reset_kart_action {
-            self.audio_reset_pending = true;
-            session.last.reset_kart_action = false;
-        }
-        if let Some(m) = &mut race.story {
-            // Feedback expires independently of the frozen verdict time.
-            let presentation_ms = match (m.report.finish_ms, self.story_result_at) {
-                (Some(finish), Some(at)) => finish.saturating_add(at.elapsed().as_millis() as u32),
-                _ => session.last.elapsed_ms as u32,
-            };
-            world.legacy()?.update_story(
-                &mut session.engine,
-                session.story_fleet,
-                m,
-                presentation_ms,
-                &session.last,
-            )?;
-        }
-        {
+        dispatch_item_displays(&mut session.last, &mut self.audio_reset_pending, |last| {
+            if let Some(m) = &mut race.story {
+                // Feedback expires independently of the frozen verdict time.
+                let presentation_ms = match (m.report.finish_ms, self.story_result_at) {
+                    (Some(finish), Some(at)) => {
+                        finish.saturating_add(at.elapsed().as_millis() as u32)
+                    }
+                    _ => last.elapsed_ms as u32,
+                };
+                world.legacy()?.update_story(
+                    &mut session.engine,
+                    session.story_fleet,
+                    m,
+                    presentation_ms,
+                    last,
+                )?;
+            }
             let mut field = race
                 .feed
                 .as_mut()
                 .and_then(|feed| {
                     let items = feed.items.as_mut()?;
-                    feed.opening_cue.observe(items, &session.last);
+                    feed.opening_cue.observe(items, last);
                     Some(items)
                 })
                 .or_else(|| self.lesson.as_mut()?.items.as_mut());
             if let Some(items) = field.as_deref_mut() {
-                world.legacy()?.update_items(
-                    &mut session.engine,
-                    items,
-                    items.view.now,
-                    &session.last,
-                )?;
+                world
+                    .legacy()?
+                    .update_items(&mut session.engine, items, items.view.now, last)?;
             }
             if let Some(items) = field.or_else(|| {
                 race.story
@@ -2062,11 +2068,12 @@ impl Desktop {
             }) {
                 for cue in items.cues.drain(..) {
                     if let Some(i) = items.sounds.keys().position(|s| s == &cue) {
-                        session.last.map_audio_cues.push((u32::MAX, i as u32));
+                        last.map_audio_cues.push((u32::MAX, i as u32));
                     }
                 }
             }
-        }
+            Ok(())
+        })?;
         let mut finished_obs = session.last.clone();
         if story_failed {
             finished_obs.finished = true;
