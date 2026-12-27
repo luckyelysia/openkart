@@ -647,6 +647,116 @@ mod tests {
         }
     }
 
+    const STAMP_CASES: [(f64, i32, usize); 2] = [(1500., -32768, 18), (1501., -70000, 20)];
+
+    fn multi_record_replay(version: i32, ceiling: f64, z: i32) -> Vec<u8> {
+        let mut header = replay(version, 1, 3);
+        // Keep the first two frames and put an empty record between trajectories.
+        header["records"][1]["stamps"] = json!([]);
+        header["records"][2]["stamps"] = json!([
+            {"time":1, "x":-12, "y":-34, "z":z, "status":0xffff},
+            {"time":2, "z":17, "status":0x8001}
+        ]);
+        encode(&header, ceiling).unwrap()
+    }
+
+    #[test]
+    fn shares_frame_budget_across_records_including_empty_ones() {
+        for version in [8, 9, 11, 12] {
+            for (ceiling, z, _) in STAMP_CASES {
+                let bytes = multi_record_replay(version, ceiling, z);
+                let decoded = decode_bounded(&bytes, ceiling, 4).unwrap();
+                assert_eq!(decoded, decode(&bytes, ceiling).unwrap());
+                assert_eq!(decoded["players"].as_array().unwrap().len(), 1);
+                let records = decoded["records"].as_array().unwrap();
+                assert_eq!(records.len(), 3);
+                assert_eq!(records[0]["stamps"].as_array().unwrap().len(), 2);
+                assert_eq!(records[1]["stamps"], json!([]));
+                let last = records[2]["stamps"].as_array().unwrap();
+                assert_eq!(last.len(), 2);
+                assert_eq!(last[0]["x"], -12);
+                assert_eq!(last[0]["y"], -34);
+                assert_eq!(last[0]["z"], z);
+                assert_eq!(last[0]["status"], 0xffff);
+                assert_eq!(last[1]["status"], 0x8001);
+                assert_eq!(encode(&decoded, ceiling).unwrap(), bytes);
+                for budget in [0, 2, 3] {
+                    assert_eq!(
+                        decode_bounded(&bytes, ceiling, budget).unwrap_err(),
+                        "invalid KSV frame count."
+                    );
+                }
+
+                let mut empty = replay(version, 1, 3);
+                empty["records"] = json!(vec![json!({"stamps":[]}); 3]);
+                let bytes = encode(&empty, ceiling).unwrap();
+                let decoded = decode_bounded(&bytes, ceiling, 0).unwrap();
+                assert_eq!(decoded["records"], empty["records"]);
+                assert_eq!(encode(&decoded, ceiling).unwrap(), bytes);
+            }
+        }
+    }
+
+    #[test]
+    fn checks_last_frame_count_before_reading_truncated_stamps() {
+        for version in [8, 9, 11, 12] {
+            for (ceiling, z, stamp_size) in STAMP_CASES {
+                let bytes = multi_record_replay(version, ceiling, z);
+                let start = bytes.len() - (4 + 2 * stamp_size);
+                let record = decode_record(&bytes[start..], ceiling).unwrap();
+                assert_eq!(record.stamps.len(), 2);
+                assert_eq!(record.stamps[0].z, z);
+
+                for end in start..bytes.len() {
+                    let truncated = &bytes[..end];
+                    let bounds = "KSV read out of bounds.";
+                    let expected = if end < start + 4 {
+                        bounds
+                    } else {
+                        "invalid KSV frame count."
+                    };
+                    assert_eq!(decode_bounded(truncated, ceiling, 3).unwrap_err(), expected);
+                    assert_eq!(decode_bounded(truncated, ceiling, 4).unwrap_err(), bounds);
+                    assert_eq!(decode(truncated, ceiling).unwrap_err(), bounds);
+                    assert_eq!(
+                        decode_record(&truncated[start..], ceiling).unwrap_err(),
+                        bounds
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_standalone_and_full_replay_errors_on_last_record() {
+        for version in [8, 9, 11, 12] {
+            for (ceiling, z, stamp_size) in STAMP_CASES {
+                let mut bytes = multi_record_replay(version, ceiling, z);
+                let start = bytes.len() - (4 + 2 * stamp_size);
+                bytes.push(1);
+                assert_eq!(
+                    decode_record(&bytes[start..], ceiling).unwrap_err(),
+                    "trailing bytes after KSV record."
+                );
+                assert_eq!(
+                    decode(&bytes, ceiling).unwrap_err(),
+                    "trailing bytes after KSV header."
+                );
+
+                bytes.pop();
+                bytes[start..start + 4].copy_from_slice(&(-1_i32).to_le_bytes());
+                assert_eq!(
+                    decode_record(&bytes[start..], ceiling).unwrap_err(),
+                    "invalid KSV record frame count."
+                );
+                assert_eq!(
+                    decode(&bytes, ceiling).unwrap_err(),
+                    "invalid KSV frame count."
+                );
+            }
+        }
+    }
+
     #[test]
     fn standalone_record_command_needs_no_header() {
         let segment = json!({"stamps":vec![json!({"status":7}); 9]});
