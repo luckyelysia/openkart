@@ -56,6 +56,7 @@ impl BevyRenderer {
     ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError> {
         crate::race_modes::scenario_command(&mut *self.main_world()?, id, cmd)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn story_route_drop(&mut self, pose: u32, route: u32) -> Result<(), RuntimeError> {
         self.ghost_route_owner_remove(route);
         self.ghost_owner_remove(pose);
@@ -241,6 +242,7 @@ impl BevyRenderer {
     ) -> Result<String, RuntimeError> {
         race_lifecycle::closed::advance_multiplayer(&mut *self.main_world()?, session, id, values)
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn race_attach_drivers(
         &mut self,
         session: u32,
@@ -259,6 +261,7 @@ impl BevyRenderer {
         )
     }
     /// Enable kart contact on a newly attached multiplayer field before its first step.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn race_enable_car_contact(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
         crate::race_lifecycle::closed::grid::RaceField::enable_car_contact(
             &mut *self.main_world()?,
@@ -267,6 +270,7 @@ impl BevyRenderer {
         )
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn race_peer_inputs(
         &mut self,
         session: u32,
@@ -280,6 +284,7 @@ impl BevyRenderer {
             inputs,
         )
     }
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn race_driver_ranks(
         &mut self,
         session: u32,
@@ -288,6 +293,7 @@ impl BevyRenderer {
         crate::race_lifecycle::closed::grid::RaceField::ranks(&*self.main_world()?, session, race)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn race_driver_frames(
         &mut self,
         session: u32,

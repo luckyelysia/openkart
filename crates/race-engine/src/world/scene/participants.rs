@@ -1,6 +1,8 @@
 //! Resident replay/remote pose bindings. Resource identities cross once; frame
 //! transforms, controller inputs and booster clocks remain in the same World.
 use super::{error, frame, resolve_camera, ModelRead};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::race_lifecycle::closed::grid::RaceField;
 use crate::RuntimeError;
 use bevy::prelude::*;
 use openkart_race_hud::presentation::ObserverView;
@@ -107,9 +109,8 @@ impl Participants {
         &self,
         actor: usize,
         projection: Option<&Projection>,
-        fields: &Query<&crate::race_lifecycle::closed::grid::RaceField>,
+        #[cfg(not(target_arch = "wasm32"))] fields: &Query<&RaceField>,
     ) -> Option<(bool, bool)> {
-        let owner = self.field?;
         let slot = if actor == 0 {
             0
         } else {
@@ -120,10 +121,13 @@ impl Participants {
                     _ => None,
                 })?
         };
-        if let Some(projection) = projection {
-            return projection.drafts.get(slot).copied();
+        match (self.field?, projection) {
+            (_, Some(sample)) => sample.drafts.get(slot).copied(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (owner, None) => fields.get(owner).ok()?.frames().get(slot).map(draft_flags),
+            #[cfg(target_arch = "wasm32")]
+            (_, None) => None,
         }
-        fields.get(owner).ok()?.frames().get(slot).map(draft_flags)
     }
 
     pub(super) fn contains(&self, actor: usize) -> bool {
@@ -482,7 +486,8 @@ pub(crate) struct ParticipantPreparation<'w, 's> {
         ),
     >,
     actors: Query<'w, 's, &'static mut crate::actor_model::Actor>,
-    fields: Query<'w, 's, &'static crate::race_lifecycle::closed::grid::RaceField>,
+    #[cfg(not(target_arch = "wasm32"))]
+    fields: Query<'w, 's, &'static RaceField>,
     drivers: crate::race_lifecycle::DriverParams<'w, 's>,
     replay: crate::replay_runtime::MutableReplayPresentationParams<'w>,
     modes: crate::race_modes::ModeParams<'w, 's>,
@@ -507,16 +512,16 @@ impl ParticipantPreparation<'_, '_> {
         };
         let session = identity.session;
         let mut inputs = Vec::with_capacity(instance.actors.len());
-        let drivers = if let Some(projected) = &instance.projection {
-            projected.peers.as_slice()
-        } else if let Some(owner) = participants.field {
-            self.fields
+        let drivers = match (&instance.projection, participants.field) {
+            (Some(projected), _) => projected.peers.as_slice(),
+            #[cfg(not(target_arch = "wasm32"))]
+            (None, Some(owner)) => self
+                .fields
                 .get(owner)
                 .map_err(|_| error("Stale race field"))?
                 .actors
-                .as_slice()
-        } else {
-            &[]
+                .as_slice(),
+            _ => &[],
         };
         for binding in &participants.bindings {
             let available = match binding.pose {

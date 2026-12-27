@@ -186,10 +186,15 @@ fn prepare_kart(
     let pose = body_pose(&v);
     if let Some(mount) = &rigid {
         if mount.roots.len() > 1 && sample.is_none() {
-            let frames = crate::race_lifecycle::closed::grid::RaceField::snapshot(
-                world, session, mount.race,
-            )?;
-            mount.peers(&mut model_mut(world, view)?, &frames)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let frames = crate::race_lifecycle::closed::grid::RaceField::snapshot(
+                    world, session, mount.race,
+                )?;
+                mount.peers(&mut model_mut(world, view)?, &frames)?;
+            }
+            #[cfg(target_arch = "wasm32")]
+            return Err(error("Missing projected rigid roster"));
         }
         mount.place(&mut model_mut(world, view)?, 0, pose, packet[5] != 0.);
     } else {
@@ -1014,16 +1019,23 @@ mod tests {
         };
         let before = physics(&mut world);
         let project = crate::world_scene::participants::project;
+        #[cfg(not(target_arch = "wasm32"))]
         let mut query = bevy::ecs::system::SystemState::<
             Query<&race_lifecycle::closed::grid::RaceField>,
         >::new(&mut world);
         let mut drafts = |world: &World| {
+            #[cfg(not(target_arch = "wasm32"))]
             let fields = query.get(world);
             let model = get_model(world, view).unwrap();
             let roster = model.instance.participants.as_ref().unwrap();
             [0, 1].map(|actor| {
                 roster
-                    .draft(actor, model.instance.projection.as_ref(), &fields)
+                    .draft(
+                        actor,
+                        model.instance.projection.as_ref(),
+                        #[cfg(not(target_arch = "wasm32"))]
+                        &fields,
+                    )
                     .unwrap()
             })
         };

@@ -531,6 +531,7 @@ fn kart_coating(
     }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn driver_topology(
     kart: &AssetGraph,
     character: &AssetGraph,
@@ -1408,7 +1409,7 @@ pub(crate) fn attach_head_band(
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod driver_topology_tests {
     use super::*;
 

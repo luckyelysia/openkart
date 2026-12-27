@@ -34,8 +34,14 @@ impl Vehicles {
 }
 
 pub(crate) fn local_wind_draw(instance: &SceneInstance) -> Option<usize> {
-    instance.vehicle_fx.as_ref()?.rows.iter()
-        .find(|row| row.actor == 0 && row.pose == 0)?.driving.wind_draw()
+    instance
+        .vehicle_fx
+        .as_ref()?
+        .rows
+        .iter()
+        .find(|row| row.actor == 0 && row.pose == 0)?
+        .driving
+        .wind_draw()
 }
 
 pub(crate) fn local_vehicle_evidence(
@@ -44,7 +50,9 @@ pub(crate) fn local_vehicle_evidence(
 ) -> serde_json::Value {
     let mut draws = Vec::new();
     let mut sources = Vec::new();
-    if let Some(row) = instance.vehicle_fx.as_ref()
+    if let Some(row) = instance
+        .vehicle_fx
+        .as_ref()
         .and_then(|fx| fx.rows.iter().find(|row| row.actor == 0 && row.pose == 0))
     {
         draws.extend(row.lamps.iter().map(|binding| ("lampFlare", binding.draw)));
@@ -52,7 +60,9 @@ pub(crate) fn local_vehicle_evidence(
         row.driving.evidence_draws(&mut draws);
         row.driving.evidence_sources(&mut sources);
     }
-    sources.extend(super::effects_owner::local_charger_sources(instance).map(|source| ("charger", source)));
+    sources.extend(
+        super::effects_owner::local_charger_sources(instance).map(|source| ("charger", source)),
+    );
     let mut counts = std::collections::BTreeMap::new();
     for (name, draw) in draws {
         *counts.entry(name).or_insert(0) += submitted(draw);
@@ -61,9 +71,13 @@ pub(crate) fn local_vehicle_evidence(
     for (name, source) in sources {
         let enabled = instance.sources[source].visible;
         *visible.entry(name).or_insert(0) += usize::from(enabled);
-        *counts.entry(name).or_insert(0) += instance.draws.iter().enumerate()
+        *counts.entry(name).or_insert(0) += instance
+            .draws
+            .iter()
+            .enumerate()
             .filter(|(_, draw)| draw.source.scene() == Some(source))
-            .map(|(draw, _)| submitted(draw)).sum::<u32>();
+            .map(|(draw, _)| submitted(draw))
+            .sum::<u32>();
     }
     serde_json::json!({"indices":counts,"visibleSources":visible})
 }
@@ -199,6 +213,7 @@ pub(crate) struct VehiclePreparation<'w, 's> {
         ),
     >,
     actors: Query<'w, 's, &'static crate::actor_model::Actor>,
+    #[cfg(not(target_arch = "wasm32"))]
     fields: Query<'w, 's, &'static crate::race_lifecycle::closed::grid::RaceField>,
     effects: Option<ResMut<'w, crate::process_fx::FxOwners>>,
     physics: core::physics::DrivingFxParams<'w, 's>,
@@ -302,6 +317,7 @@ impl VehiclePreparation<'_, '_> {
                         participants.draft(
                             vehicle.actor,
                             instance.projection.as_ref(),
+                            #[cfg(not(target_arch = "wasm32"))]
                             &self.fields,
                         )
                     })
