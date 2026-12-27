@@ -21,11 +21,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 mod boost;
+mod digest;
+mod event_packet;
 mod geometry;
+mod spawn;
 use boost::BoostParameters;
 use geometry::{
-    dynamic_centroid, dynamic_point, event_triangle_normal, obstacle_radius_from_bounds,
-    obstacle_triangle_normal, parse_local_vertex,
+    dynamic_centroid, dynamic_point, obstacle_radius_from_bounds, obstacle_triangle_normal,
 };
 
 /// Z-up authored client space -> Y-up world space (`Rx(-pi/2)`).
@@ -2642,89 +2644,30 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         race_kart_identity(client, kart_id, resource_version, selected_kart, equipment)?;
     let driving_grade = driving_identity.driving_grade;
     let classic_physics = era.resolve(driving_grade)?.classic_physics();
-    let first = sections_json
-        .get(first_section)
-        .and_then(|section| section["frames"].as_array())
-        .and_then(|frames| frames.first())
-        .ok_or("route first section lacks an authored start frame")?;
-    let route_start = if route["start"].is_object() {
-        &route["start"]
-    } else {
-        first
-    };
-    // The result scene always uses frame zero. Only the classic grid uses
-    // the earlier, authored start position instead of this 5 cm offset.
-    let first_position = vec3(&first["position"]);
-    let first_forward = vec3(&first["forward"]);
-    let base =
-        std::array::from_fn(|i| f32_round(first_position[i] - f32_round(0.05 * first_forward[i])));
-    let grid_origin = if classic_physics {
-        vec3(&route_start["position"])
-    } else {
-        base
-    };
-    let spawn_forward = vec3(&route_start["forward"]);
-    let spawn_up = vec3(&route_start["up"]);
-    let spawn_right = track_right_axis(spawn_forward, spawn_up);
-    let ground = |[x, y, z]: [f64; 3]| {
-        raycast_down_road(&road_verts, x, y + 10., z).map(|hit| [x, f32_round(hit), z])
-    };
-    // A normal grid and the podium use the same ray at slot zero.
-    let base_ground = std::cell::OnceCell::new();
-    let snap_base = || *base_ground.get_or_init(|| ground(base));
-    let grid_position = |start_slot: u8| {
-        let mut spawn_position = grid_origin;
-        // Grid slots alternate to either side of slot zero at two-metre intervals.
-        if start_slot != 0 {
-            let column = f64::from(start_slot / 2);
-            let offset = if start_slot % 2 == 0 {
-                column
-            } else {
-                -column - 1.
-            } * 2.;
-            for (axis, right) in spawn_position.iter_mut().zip(spawn_right) {
-                *axis = f32_round(*axis + f32_round(right * offset));
-            }
-        }
-        if start_slot == 0 && !classic_physics {
-            ground_or(snap_base(), spawn_position, None, &cache.warnings)
-        } else {
-            ground_or(
-                ground(spawn_position),
-                spawn_position,
-                Some(start_slot),
-                &cache.warnings,
-            )
-        }
+    let grid = spawn::Grid::new(
+        route,
+        sections_json,
+        first_section,
+        classic_physics,
+        &road_verts,
+    )?;
+    let grid_position = |slot| {
+        let projection = grid.project(slot);
+        ground_or(
+            projection.hit,
+            projection.fallback,
+            projection.grid_slot,
+            &cache.warnings,
+        )
     };
     let spawn_position = grid_position(start_slot);
     #[cfg(feature = "desktop")]
     let (podium_grid, observer_spot) = {
-        let origin = ground_or(snap_base(), [0.; 3], None, &cache.warnings);
-        let start = start_basis(origin, first_forward, false);
-        let podium = if route["reversePodium"] == true {
-            start_basis(origin, first_forward, true)
-        } else {
-            start
-        };
-        (podium, observer_spot(start))
+        let origin = ground_or(grid.snap_base(), [0.; 3], None, &cache.warnings);
+        grid.podium_and_observer(origin, route["reversePodium"] == true)
     };
     #[cfg(feature = "desktop")]
-    let grid_lines = if extra_grid.len() == 1 {
-        sections_json
-            .iter()
-            .map(|s| {
-                s["frames"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|f| vec3(&f["position"]))
-                    .collect()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let grid_lines = spawn::grid_lines(sections_json, extra_grid.len());
     for (slot, position) in extra_grid {
         *position = grid_position(*slot);
     }
@@ -2800,14 +2743,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
 
     // Event geometry capacity is a track-owner input consumed by track_configure.
     if !admitted_events.is_empty() {
-        let event_capacities: Vec<f64> = admitted_events
-            .iter()
-            .map(|event| {
-                event["admission"]["triangleBindings"]
-                    .as_array()
-                    .map_or(0.0, |bindings| bindings.len() as f64)
-            })
-            .collect();
+        let event_capacities = event_packet::capacities(admitted_events);
         engine
             .simulation_write(session, 8, 0, 0, 0, &event_capacities)
             .map_err(|err| err.to_string())?;
@@ -3308,9 +3244,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         neg_damp,
     );
     a[0..3].copy_from_slice(&spawn_position);
-    a[9..12].copy_from_slice(&spawn_right);
-    a[12..15].copy_from_slice(&spawn_forward);
-    a[15..18].copy_from_slice(&spawn_up);
+    a[9..12].copy_from_slice(&grid.right);
+    a[12..15].copy_from_slice(&grid.forward);
+    a[15..18].copy_from_slice(&grid.up);
     let restore_opposite = matches!(
         mapped["inputProfile"].as_str(),
         Some("p1141" | "p1141-later")
@@ -3326,197 +3262,36 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         restrict_race_records,
     )?;
 
-    let mut event_rows: Vec<f64> = Vec::new();
+    let mut event_rows = Vec::with_capacity(admitted_events.len());
     let mut event_capabilities: Vec<Value> = Vec::new();
     for (index, event) in admitted_events.iter().enumerate() {
-        let admission = &event["admission"];
-        if admission["status"] != "parsed" {
-            return Err(format!(
-                "track event {} was not admitted: {}",
-                event["name"],
-                admission["reason"].as_str().unwrap_or("blocked")
-            ));
-        }
-        let render_root_obj = object_id_field(event, "renderRootObjectId", "track event")?;
-        let root_node = require_scene_node(&object_to_node, render_root_obj, "event root")?;
-        let scale = admission["scalePercent"].as_f64();
-        let gravity = admission["gravity"].as_f64();
-        event_rows.extend_from_slice(&[
-            index as f64,
-            f64::from(scale.is_some()),
-            scale.unwrap_or(0.0),
-            f64::from(gravity.is_some()),
-            gravity.unwrap_or(0.0),
-        ]);
-        let tri_bindings = admission["triangleBindings"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let binding_objects = event["bindingObjectIds"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        if tri_bindings.len() != binding_objects.len() {
-            return Err(format!(
-                "track event {} binding object id count mismatch ({} vs {})",
-                event["name"],
-                binding_objects.len(),
-                tri_bindings.len()
-            ));
-        }
-        let mut bindings_json: Vec<Value> = Vec::with_capacity(tri_bindings.len());
-        let mut event_geometry: Vec<f64> = Vec::with_capacity(tri_bindings.len() * 9);
-        let mut center_sum = [0.0; 3];
-        for (binding, obj_value) in tri_bindings.iter().zip(binding_objects.iter()) {
-            let binding_obj = obj_value
-                .as_u64()
-                .and_then(|id| u16::try_from(id).ok())
-                .ok_or("event binding missing authored object id")?;
-            let node_id = require_scene_node(&object_to_node, binding_obj, "event binding")?;
-            let bits = binding["localVertexBits"]
-                .as_array()
-                .filter(|rows| rows.len() == 3)
-                .ok_or("event binding missing local vertex bits")?;
-            let local_a = parse_local_vertex(&bits[0])?;
-            let local_b = parse_local_vertex(&bits[1])?;
-            let local_c = parse_local_vertex(&bits[2])?;
-            let matrix = read_scene_client_matrix(
+        let packet = event_packet::build(index, event, track_scene, &object_to_node, |node| {
+            read_scene_client_matrix(
                 engine,
                 session,
                 track_scene,
                 track_scene_nodes,
-                node_id,
+                node,
                 &mut matrix_cache,
-            )?;
-            let a = dynamic_point(local_a, &matrix);
-            let b = dynamic_point(local_b, &matrix);
-            let c = dynamic_point(local_c, &matrix);
-            event_geometry.extend_from_slice(&a);
-            event_geometry.extend_from_slice(&b);
-            event_geometry.extend_from_slice(&c);
-            let normal = event_triangle_normal(a, b, c).unwrap_or([0.0; 3]);
-            let tri_center = dynamic_centroid(a, b, c);
-            for axis in 0..3 {
-                center_sum[axis] = f32_round(center_sum[axis] + tri_center[axis]);
-            }
-            bindings_json.push(json!({
-                "node": node_id,
-                "localA": [local_a[0], local_a[1], local_a[2]],
-                "localB": [local_b[0], local_b[1], local_b[2]],
-                "localC": [local_c[0], local_c[1], local_c[2]],
-                "normal": [normal[0], normal[1], normal[2]],
-                "motion": [0.0, 0.0, 0.0],
-                "previousCenter": [tri_center[0], tri_center[1], tri_center[2]],
-            }));
-        }
-        let event_center = if !bindings_json.is_empty() {
-            let denom = f32_round(bindings_json.len() as f64);
-            [
-                f32_round(center_sum[0] / denom),
-                f32_round(center_sum[1] / denom),
-                f32_round(center_sum[2] / denom),
-            ]
-        } else {
-            [0.0; 3]
-        };
-        let mut model_points: Vec<Value> = Vec::new();
-        let mut bounds: Option<([f64; 3], [f64; 3])> = None;
-        for mp in event["modelPoints"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
-        {
-            let mp_obj = object_id_field(mp, "nodeObjectId", "event model point")?;
-            let mp_node = require_scene_node(&object_to_node, mp_obj, "event model point")?;
-            let pos = vec3(&mp["position"]);
-            let matrix = read_scene_client_matrix(
-                engine,
-                session,
-                track_scene,
-                track_scene_nodes,
-                mp_node,
-                &mut matrix_cache,
-            )?;
-            let world = dynamic_point(pos, &matrix);
-            if let Some((low, high)) = &mut bounds {
-                for axis in 0..3 {
-                    low[axis] = low[axis].min(world[axis]);
-                    high[axis] = high[axis].max(world[axis]);
-                }
-            } else {
-                bounds = Some((world, world));
-            }
-            model_points.push(json!({
-                "node": mp_node,
-                "position": [pos[0], pos[1], pos[2]],
-            }));
-        }
-        let event_radius = bounds.map_or(0.0, |(low, high)| {
-            let diff = [
-                f32_round(high[0] - low[0]),
-                f32_round(high[1] - low[1]),
-                f32_round(high[2] - low[2]),
-            ];
-            let len = f32_round(
-                f32_round(diff[0] * diff[0])
-                    + f32_round(f32_round(diff[1] * diff[1]) + f32_round(diff[2] * diff[2])),
-            );
-            f32_round(f32_round(len.sqrt()) * f32_round(0.5))
-        });
-
-        // Upload initial event state (domain 3, kind 7, 262 words), geometry
-        // (domain 3, kind 8), and active triangle count.
-        let armed_initial = admission["armedInitial"].as_u64().unwrap_or(1) != 0;
-        let rearm_anchor_initial = admission["rearmAnchorInitial"].as_u64();
-        let mut event_state = [0.0; 262];
-        event_state[0] = f64::from(armed_initial);
-        event_state[1] = f64::from(rearm_anchor_initial.is_some());
-        event_state[2] = rearm_anchor_initial.map_or(0.0, |v| v as f64);
-        event_state[3] = 0.0; // unresolvedResidueSince present
-        event_state[4] = 0.0; // unresolvedResidueSince
-        event_state[5] = 0.0; // effectTimesMs.len()
+            )
+        })?;
         engine
-            .simulation_write(session, 3, 7, index as u32, 0, &event_state)
+            .simulation_write(session, 3, 7, index as u32, 0, &packet.state)
             .map_err(|err| err.to_string())?;
-        if !event_geometry.is_empty() {
+        if !packet.geometry.is_empty() {
             engine
-                .simulation_write(session, 3, 8, index as u32, 0, &event_geometry)
+                .simulation_write(session, 3, 8, index as u32, 0, &packet.geometry)
                 .map_err(|err| err.to_string())?;
         }
         call_sim(
             engine,
             session,
             "track_event_geometry_count",
-            &[index as f64, bindings_json.len() as f64],
+            &[index as f64, packet.binding_count as f64],
         )?;
-
-        let effect = &admission["effect"];
-        let has_effect = effect.is_object();
-        event_capabilities.push(json!({
-            "event": index,
-            "name": event["name"],
-            "scene": track_scene,
-            "root": root_node,
-            "rearmAnchorInitial": rearm_anchor_initial.map(Value::from).unwrap_or(Value::Null),
-            "lastUpdateMs": 0,
-            "center": [event_center[0], event_center[1], event_center[2]],
-            "radius": event_radius,
-            "cachedPosition": Value::Null,
-            "ready": !bindings_json.is_empty(),
-            "active": false,
-            "hasEffect": has_effect,
-            "effectTickMs": if has_effect {
-                json_f64(&effect["tickMs"], 0.0)
-            } else {
-                0.0
-            },
-            "scalePercent": scale,
-            "gravity": gravity,
-            "bindings": bindings_json,
-            "modelPoints": model_points,
-        }));
+        event_rows.push(packet.row);
+        event_capabilities.push(packet.capability);
     }
-    let event_row_count = event_rows.len() / 5;
     let (dual_auto, dual_auto_arm) = super::race_equipment::dual_boost_policy(
         mode,
         driving_grade,
@@ -3526,62 +3301,21 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         json_f64(&spec["dualBoosterSetAuto"], 0.) != 0.,
         true, // Captured desktop speed-race option.
     );
-    let mut packet = Vec::with_capacity(43 + (rail_rows.len() + event_row_count) * 5);
-    let obstacle_packet_handle =
-        configured_obstacles.map_or(-1.0, |(snapshot, _, _)| f64::from(snapshot));
-    // [0..4]: actor=0, obstacle=snapshot|-1, poseRevision=0, checkFramerate=0
-    packet.extend_from_slice(&[0.0, obstacle_packet_handle, 0.0, 0.0]);
-    // Outer driver packet (38 header words + rail_rows * 5)
-    packet.extend_from_slice(&[
-        0.0, // now
-        0.0, // forward
-        0.0, // reverse
-        0.0, // steer
-        0.0, // rawSteer
-        0.0, // steeringInverted
-        1.0, // scaleX
-        1.0, // scaleY
-        raw_height,
-        wheel_position,
-        spring,
-        pos_damp,
-        neg_damp,
-        0.0, // boosterHeld
-        f64::from(dual_auto_arm),
-        f64::from(dual_auto),
-        0.0, // teamGaugeQueueLen
-        0.0, // teamGaugeQueueHead
-        1.0,
-        1.0,
-        1.0, // visualScaleA
-        0.0,
-        0.0, // visualScaleTransitionAnchor
-        1.0,
-        1.0,
-        1.0, // eventScalePrimary
-        1.0,
-        1.0,
-        1.0, // eventScaleSecondary
-        1.0,
-        1.0,
-        1.0, // eventScaleTarget
-        1.0,
-        1.0,
-        1.0, // eventScaleStart
-        0.0, // scaleResetPending
-        rail_rows.len() as f64,
-        event_row_count as f64,
-    ]);
-    for row in &rail_rows {
-        packet.extend_from_slice(row);
-    }
-    packet.extend_from_slice(&event_rows);
-    // Trailing map-item section: admitted view count followed by authored rows.
-    packet.push(map_item_count as f64);
-    for row in &map_item_rows {
-        packet.push(row.len() as f64);
-        packet.extend_from_slice(row);
-    }
+    let packet = event_packet::driver_packet(
+        event_packet::DriverHeader {
+            obstacle_snapshot: configured_obstacles.map(|(snapshot, _, _)| snapshot),
+            raw_height,
+            wheel_position,
+            spring,
+            pos_damp,
+            neg_damp,
+            dual_auto_arm,
+            dual_auto,
+        },
+        &rail_rows,
+        &event_rows,
+        &map_item_rows,
+    );
 
     configure_native_race(
         engine,
@@ -3610,44 +3344,25 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             None
         };
         digests.get_or_init(|| {
-            fn digest(tables: &[&[f64]]) -> [u8; 32] {
-                use sha2::{Digest, Sha256};
-                let mut hash = Sha256::new();
-                for table in tables {
-                    hash.update((table.len() as u64).to_le_bytes());
-                    for n in *table {
-                        hash.update(n.to_le_bytes());
-                    }
-                }
-                hash.finalize().into()
-            }
-            let mut tables = [
-                digest(&[
+            let tables = digest::authority(
+                [
                     &road_verts,
                     &tri_descriptors,
                     &encoded_roads,
                     &[rail_capture_distance.unwrap_or(-1.)],
-                ]),
-                digest(&[
+                ],
+                [
                     &section_words,
                     &frame_words,
                     &gate_words,
                     &edge_words,
                     &route_io[120..125],
-                    &a[9..18],
-                ]),
-                // Spawn position is a function of grid slot. Skip the pose
-                // and include the footprint, suspension and driving packet.
-                digest(&[&a[18..], &flags, &packet]),
-            ];
-            if let Some(scene) = scene {
-                use sha2::{Digest, Sha256};
-                tables[0] = Sha256::new()
-                    .chain_update(tables[0])
-                    .chain_update(scene)
-                    .finalize()
-                    .into();
-            }
+                ],
+                &a,
+                &flags,
+                &packet,
+                scene.as_deref(),
+            );
             (tables, has_dynamic_track)
         });
     }
@@ -3730,8 +3445,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                     } else {
                         spawn_position
                     }),
-                    forward: V::read(&spawn_forward),
-                    up: V::read(&spawn_up),
+                    forward: V::read(&grid.forward),
+                    up: V::read(&grid.up),
                 },
             }
         }),
