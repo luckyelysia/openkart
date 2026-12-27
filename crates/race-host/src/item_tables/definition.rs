@@ -1,6 +1,6 @@
 //! Select authored item states once for rules, hit motion and optional media.
 //! A variant is the same occurrence of each raw state name, in document order.
-use super::{attr, number, rows, table, variant, BTreeMap, Client, Item, Value};
+use super::{attr, override_value, rows, table, variant, BTreeMap, Client, Item, Value};
 use openkart_rules::race_items::Definition;
 
 pub(crate) fn sources<'a>(
@@ -127,7 +127,9 @@ pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, 
     let mut d = Definition::default();
     for profile in profiles {
         for (ph, row) in profile.stages(name) {
-            let life = number(row, "life");
+            let life = override_value(attr(row, "life"), format_args!("{name} {ph} life"), |s| {
+                s.parse().ok()
+            });
             let duration = if ph == "escape" && matches!(item, Item::WaterBomb | Item::PrisonBomb) {
                 life.filter(|&ms| ms > 0)
                     .ok_or_else(|| format!("{name}: missing or invalid escape life"))?
@@ -136,9 +138,10 @@ pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, 
             };
             d.duration.insert(ph, duration);
             let size = || {
-                attr(row, "size")
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or_default()
+                override_value(attr(row, "size"), format_args!("{name} {ph} size"), |s| {
+                    s.parse().ok()
+                })
+                .unwrap_or_default()
             };
             if ph == "use" && item.barrier() {
                 d.use_size = size();
@@ -160,6 +163,7 @@ pub(crate) fn parse(name: &str, profiles: &[Profile<'_>]) -> Result<Definition, 
 
 #[cfg(test)]
 mod tests {
+    use super::super::number;
     use super::*;
     use serde_json::json;
 

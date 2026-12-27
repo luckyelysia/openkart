@@ -1,6 +1,6 @@
 //! Kart and rider bonuses from base and regional ItemTable rows.
 //! Keep the effective chances in the race, independent of model and scene handles.
-use super::{attr, number, probability, BTreeMap, Bonus, Value};
+use super::{attr, number, override_value, probability, BTreeMap, Bonus, Value};
 
 use openkart_resources::equipment::catalog::EquipmentRow;
 use openkart_rules::race_items::{Accessories, Goggles, ItemRules};
@@ -14,11 +14,10 @@ fn fraction(value: &str) -> Option<f32> {
 }
 
 fn lens<'a>(previous: Goggles, field: impl Fn(&str) -> Option<&'a str>) -> Goggles {
+    let get = |key| override_value(field(key), format_args!("goggle {key}"), fraction);
     Goggles {
-        trans: field("trans").and_then(fraction).unwrap_or(previous.trans),
-        cloud_time: field("cloudTime")
-            .and_then(fraction)
-            .unwrap_or(previous.cloud_time),
+        trans: get("trans").unwrap_or(previous.trans),
+        cloud_time: get("cloudTime").unwrap_or(previous.cloud_time),
     }
 }
 
@@ -121,8 +120,12 @@ pub(crate) struct RiderTable {
     goggles: BTreeMap<u16, Goggles>,
 }
 
-fn merge_kart(row: &Value, bonus: &mut Bonus) {
-    if let Some(alpha) = attr(row, "trans").and_then(fraction) {
+fn merge_kart(id: u16, row: &Value, bonus: &mut Bonus) {
+    if let Some(alpha) = override_value(
+        attr(row, "trans"),
+        format_args!("kart {id} trans"),
+        fraction,
+    ) {
         bonus.cloud_alpha = Some(alpha);
     }
     for key in [
@@ -148,7 +151,8 @@ fn merge_kart(row: &Value, bonus: &mut Bonus) {
     ] {
         if let Some(raw) = attr(row, key) {
             // Missing inherits, an invalid override clears, and zero is authored.
-            if let Some(p) = probability(raw) {
+            if let Some(p) = override_value(Some(raw), format_args!("kart {id} {key}"), probability)
+            {
                 bonus.chance.insert(key.into(), p);
             } else {
                 bonus.chance.remove(key);
@@ -172,11 +176,15 @@ pub(super) fn merge_equipment(
             continue;
         };
         match kind {
-            "kart" => merge_kart(row, bonuses.entry(id).or_default()),
+            "kart" => merge_kart(id, row, bonuses.entry(id).or_default()),
             "character" => {
                 let mut gear = riders.character(Some(id));
                 for (key, chance) in character_fields(&mut gear) {
-                    if let Some(p) = attr(row, key).and_then(probability) {
+                    if let Some(p) = override_value(
+                        attr(row, key),
+                        format_args!("character {id} {key}"),
+                        probability,
+                    ) {
                         *chance = p;
                     }
                 }
@@ -191,7 +199,11 @@ pub(super) fn merge_equipment(
                 *entry = lens(*entry, |key| attr(row, key));
             }
             "headBand" => {
-                if let Some(p) = attr(row, "probability").and_then(probability) {
+                if let Some(p) = override_value(
+                    attr(row, "probability"),
+                    format_args!("headBand {id} probability"),
+                    probability,
+                ) {
                     riders.bands.insert(id, p);
                 }
             }

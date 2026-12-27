@@ -1,6 +1,6 @@
 use super::*;
 use crate::item_media::{kart_pose, matrix, Purpose, RaceItems};
-use crate::item_tables::{canonical, number, table, ItemTables};
+use crate::item_tables::{canonical, override_value, table, ItemTables};
 use openkart_rules::item_presentation::{FlightKind, ItemFlightState};
 use openkart_rules::race_items::{
     self as game, diff, validation, Action, Cast, Draws, ItemState, Racer,
@@ -188,13 +188,69 @@ pub(crate) struct StoryItems {
     pickup_ms: Vec<u32>,
 }
 
+pub(super) struct Source<'a> {
+    level: &'a Value,
+    game_type: &'a str,
+    attack: bool,
+}
+
+pub(super) fn source<'a>(kind: &str, mode: &Value, level: &'a Value) -> Option<Source<'a>> {
+    let attack = kind.starts_with("ItemAttack");
+    if !attack && kind != "AiKart" {
+        return None;
+    }
+    let game_type = attr(level, "gameType");
+    // Only AI admission inherits the mode. Reward rows use the exact level
+    // key (even an empty string), defaulting to ItemIndi when absent.
+    if !attack && game_type.or_else(|| attr(mode, "gameType")) != Some("item") {
+        return None;
+    }
+    Some(Source {
+        level,
+        game_type: game_type.unwrap_or("ItemIndi"),
+        attack,
+    })
+}
+
+#[test]
+fn item_admission_and_reward_scope_preserve_their_own_defaults() {
+    fn resolve<'a>(kind: &str, mode: &Value, level: &'a Value) -> Option<(bool, &'a str)> {
+        source(kind, mode, level).map(|s| (s.attack, s.game_type))
+    }
+    let row = |key| json!({"attributes":[{"name":"gameType","value":key}]});
+    let item = row("item");
+    let team = row("ItemTeam");
+    let absent = Value::Null;
+    assert_eq!(resolve("AiKart", &absent, &absent), None);
+    assert_eq!(resolve("AiKart", &item, &absent), Some((false, "ItemIndi")));
+    assert_eq!(resolve("AiKart", &team, &item), Some((false, "item")));
+    for level in [&team, &row(""), &row("Item")] {
+        assert_eq!(resolve("AiKart", &item, level), None);
+    }
+    assert_eq!(resolve("TimeAttack", &item, &item), None);
+    assert_eq!(
+        resolve("ItemAttack", &team, &absent),
+        Some((true, "ItemIndi"))
+    );
+    for key in ["", "72", "0x48", "CrossoverIndi", "DeathMatchTeam"] {
+        assert_eq!(
+            resolve("ItemAttackCheckPoint", &team, &row(key)),
+            Some((true, key))
+        );
+    }
+}
+
 impl StoryItems {
-    pub(crate) fn load(
+    pub(super) fn load(
         c: &mut Client<'_>,
-        level: &Value,
+        source: Source<'_>,
         track: &str,
-        attack: bool,
     ) -> Result<Self, String> {
+        let Source {
+            level,
+            game_type,
+            attack,
+        } = source;
         let mut karts = vec![0];
         for actor in rows(level, "AiKart") {
             karts.push(
@@ -203,10 +259,14 @@ impl StoryItems {
                     .map_err(|_| "invalid AI kart")?,
             );
         }
-        let game_type = attr(level, "gameType").unwrap_or("ItemIndi");
         let tables = ItemTables::load(c, track, game_type, None)?;
-        let ammo = number(level, "RocketCount").unwrap_or_default();
-        let attack_slot = AttackSlot::new(ammo, number(level, "useItemId"));
+        let count = |key| {
+            override_value(attr(level, key), format_args!("story {key}"), |s| {
+                s.parse().ok()
+            })
+        };
+        let ammo = count("RocketCount").unwrap_or_default();
+        let attack_slot = AttackSlot::new(ammo, count("useItemId"));
         let list = if attack {
             if attack_slot.pickup_id == 7 || ammo > 0 {
                 "Rocket"

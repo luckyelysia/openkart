@@ -386,7 +386,8 @@ mod tests {
             if number < 30 {
                 assert_eq!(player, 84);
             }
-            let item_media = items::StoryItems::load(c, level, track, false).and_then(|items| {
+            let source = items::source("AiKart", mode, level).ok_or("missing item mission")?;
+            let item_media = items::StoryItems::load(c, source, track).and_then(|items| {
                 if items.bank.media.models.contains_key("cube") {
                     Ok(())
                 } else {

@@ -109,6 +109,27 @@ fn probability(raw: &str) -> Option<u32> {
         .filter(|n| *n <= 100)
 }
 
+// Some shipped tables contain malformed overrides for unselected karts.
+// Keep pack diagnostics out of the normal host warning count.
+fn trace_source(message: std::fmt::Arguments<'_>) {
+    if cfg!(any(test, feature = "capture-fixtures")) {
+        eprintln!("{message}");
+    }
+}
+
+// Missing fields inherit silently. An authored zero is a successful parse,
+// even where its effect (clearing a reward) matches an invalid override.
+pub(crate) fn override_value<T>(
+    raw: Option<&str>,
+    field: std::fmt::Arguments<'_>,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    parse(raw?).or_else(|| {
+        trace_source(format_args!("invalid item override: {field}"));
+        None
+    })
+}
+
 pub(crate) fn number(v: &Value, key: &str) -> Option<u32> {
     attr(v, key)?.parse().ok()
 }
@@ -160,8 +181,12 @@ pub(crate) fn model_path(
         };
         for root in [kind, "common"] {
             let path = format!("item/{root}/{name}.1s");
-            if c.find_exact(&path).ok().flatten().is_some() {
-                return Some(path);
+            match c.find_exact(&path) {
+                Ok(Some(_)) => return Some(path),
+                Ok(None) => {}
+                Err(error) => trace_source(format_args!(
+                    "item {kind}: failed to look up {key}: {error}"
+                )),
             }
         }
     }
@@ -307,47 +332,58 @@ pub(crate) fn gains(
     let mut unresolved = UnresolvedRewards::default();
     // Overlay regional rows within each scope. An explicit mode override
     // wins even when a regional default or a later row names the same kart.
-    for scope in [None, Some(game_type)] {
-        for &(kind, ref doc) in docs {
-            for row in rows(doc, "item").filter(|r| attr(r, "gameType") == scope) {
-                let id = required(row, "kartId")?
-                    .parse()
-                    .map_err(|_| "invalid reward kart id")?;
-                let b = bonuses.entry(id).or_default();
-                let m = if kind == "firing" {
-                    &mut b.firing
-                } else {
-                    &mut b.fired
-                };
-                let src = required(row, &format!("{kind}ItemIdx"))?;
-                let dst = token(required(row, "gainItemIdx")?)?;
-                let mut raw = attr(row, "probability");
-                if kind == "fired" {
-                    let key = (id, src.to_owned());
-                    unresolved.0.remove(&key);
-                    if let (None, Some(legacy)) = (raw, attr(row, "probabiliity")) {
-                        // Only accept the legacy spelling where the stored
-                        // value and the original missing-key default agree.
-                        // Other interpretations can change an actual roll.
-                        if legacy != "100" {
-                            unresolved.0.insert(key, legacy.to_owned());
-                            m.remove(src);
-                            continue;
-                        }
-                        raw = Some(legacy);
-                    }
+    let mut defaults = Vec::new();
+    let mut overrides = Vec::new();
+    for &(kind, ref doc) in docs {
+        for row in rows(doc, "item") {
+            match attr(row, "gameType") {
+                None => defaults.push((kind, row)),
+                Some(mode) if mode == game_type => overrides.push((kind, row)),
+                _ => {}
+            }
+        }
+    }
+    for (kind, row) in defaults.into_iter().chain(overrides) {
+        let id = required(row, "kartId")?
+            .parse()
+            .map_err(|_| "invalid reward kart id")?;
+        let b = bonuses.entry(id).or_default();
+        let m = if kind == "firing" {
+            &mut b.firing
+        } else {
+            &mut b.fired
+        };
+        let src = required(row, &format!("{kind}ItemIdx"))?;
+        let dst = token(required(row, "gainItemIdx")?)?;
+        let mut raw = attr(row, "probability");
+        if kind == "fired" {
+            let key = (id, src.to_owned());
+            unresolved.0.remove(&key);
+            if let (None, Some(legacy)) = (raw, attr(row, "probabiliity")) {
+                // Only accept the legacy spelling where the stored
+                // value and the original missing-key default agree.
+                // Other interpretations can change an actual roll.
+                if legacy != "100" {
+                    unresolved.0.insert(key, legacy.to_owned());
+                    m.remove(src);
+                    continue;
                 }
-                let raw = raw.ok_or_else(|| {
-                    format!("{kind}2Gain: kart {id} missing probability for {src}")
-                })?;
-                match probability(raw) {
-                    Some(p @ 1..=100) => {
-                        m.insert(src.into(), (dst.into(), p));
-                    }
-                    _ => {
-                        m.remove(src);
-                    }
-                }
+                raw = Some(legacy);
+            }
+        }
+        let raw =
+            raw.ok_or_else(|| format!("{kind}2Gain: kart {id} missing probability for {src}"))?;
+        let field = format_args!("{kind}2Gain kart {id} {src} probability");
+        match override_value(Some(raw), field, probability) {
+            Some(0) => {
+                trace_source(format_args!("zero item override: {field}"));
+                m.remove(src);
+            }
+            None => {
+                m.remove(src);
+            }
+            Some(p) => {
+                m.insert(src.into(), (dst.into(), p));
             }
         }
     }
@@ -374,11 +410,18 @@ fn effective_reward_rows_preserve_regional_zero_and_reject_ambiguous_rolls() {
         row("2", "probabiliity", "50", None),
         row("3", "probability", "33", None),
         row("4", "probabiliity", "50", None),
+        row("5", "probability", "42", None),
+        row("6", "probability", "15", Some("ItemTeam")),
+        row("7", "probability", "65", Some("ItemTeam")),
+        row("8", "probability", "15", Some("")),
         row("2", "probability", "25", Some("ItemTeam"))
     ]});
     let region = json!({"children":[
         row("3", "probability", "0", None),
-        row("4", "probability", "0", None)
+        row("4", "probability", "0", None),
+        row("5", "probability", "101", None),
+        row("6", "probability", "90", None),
+        row("7", "probability", "0,80", Some("ItemTeam"))
     ]});
     let docs = [("fired", base), ("fired", region)];
     let mut table = BTreeMap::new();
@@ -388,17 +431,21 @@ fn effective_reward_rows_preserve_regional_zero_and_reject_ambiguous_rolls() {
     issues
         .check(&[2], &BTreeSet::from(["rocket".to_string()]))
         .unwrap();
-    assert!(issues
-        .check(&[1, 2], &needed)
-        .unwrap_err()
-        .contains("kart 2"));
+    assert_eq!(
+        issues.check(&[1, 2], &needed).unwrap_err(),
+        r#"fired2Gain: kart 2 hit by banana has no probability (ambiguous probabiliity="50")"#
+    );
     assert_eq!(table[&1].fired["banana"], ("booster".into(), 100));
-    for id in 2..=4 {
+    for id in 2..=5 {
         assert!(table[&id].fired.is_empty());
     }
+    assert_eq!(table[&6].fired["banana"].1, 90);
+    assert!(!table.contains_key(&8));
     let issues = gains(&docs, "ItemTeam", &mut table).unwrap();
     issues.check(&[2], &needed).unwrap();
     assert_eq!(table[&2].fired["banana"], ("booster".into(), 25));
+    assert_eq!(table[&6].fired["banana"].1, 15);
+    assert!(table[&7].fired.is_empty());
     let mut wrong = row("1", "probabiliity", "100", None);
     wrong["attributes"][1]["name"] = json!("firingItemIdx");
     assert!(gains(

@@ -982,18 +982,9 @@ impl RacePack {
         } else {
             None
         };
-        let items = if kind == "AiKart" && get("gameType") == Some("item")
-            || kind.starts_with("ItemAttack")
-        {
-            Some(items::StoryItems::load(
-                c,
-                row,
-                &track,
-                kind.starts_with("ItemAttack"),
-            )?)
-        } else {
-            None
-        };
+        let items = items::source(kind, mode, row)
+            .map(|source| items::StoryItems::load(c, source, &track))
+            .transpose()?;
         let report = Report {
             zone: None,
             items: items.as_ref().map(|_| items::Stats::default()),
