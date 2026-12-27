@@ -4,9 +4,10 @@
 //! Each RGBA8 weight channel holds unsigned coverage, with exact zero for no blend.
 //! The world and target store sRGB-encoded RGB in RGBA8Unorm. Edges use
 //! those encoded values, while the neighborhood resolve filters linear RGB.
+use super::fxaa::{copy_panel, fragment_sampler, fragment_texture};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const SMAA_EDGE_WGSL: &str = r#"
+const SMAA_PREFIX: &str = r#"
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -29,7 +30,9 @@ fn fullscreen_vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
 }
 
 @group(0) @binding(0) var source_texture: texture_2d<f32>;
-@group(0) @binding(1) var source_sampler: sampler;
+@group(0) @binding(1) var source_sampler: sampler;"#;
+
+const EDGE_FRAGMENT: &str = r#"
 
 fn luma(p: vec2<i32>) -> f32 {
     let limit = vec2<i32>(textureDimensions(source_texture)) - vec2<i32>(1);
@@ -59,30 +62,7 @@ fn edge_fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-pub(crate) const SMAA_WEIGHT_WGSL: &str = r#"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
-@vertex
-fn fullscreen_vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
-    var points = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(3.0, -1.0),
-        vec2<f32>(-1.0, 3.0),
-    );
-    var out: VertexOutput;
-    out.position = vec4<f32>(points[index], 0.0, 1.0);
-    out.uv = vec2<f32>(
-        (points[index].x + 1.0) * 0.5,
-        (1.0 - points[index].y) * 0.5,
-    );
-    return out;
-}
-
-@group(0) @binding(0) var source_texture: texture_2d<f32>;
-@group(0) @binding(1) var source_sampler: sampler;
+const WEIGHT_FRAGMENT: &str = r#"
 @group(0) @binding(2) var edges_texture: texture_2d<f32>;
 @group(0) @binding(3) var edges_sampler: sampler;
 
@@ -199,30 +179,7 @@ fn weight_fragment(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 "#;
 
-pub(crate) const SMAA_BLEND_WGSL: &str = r#"
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
-@vertex
-fn fullscreen_vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
-    var points = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(3.0, -1.0),
-        vec2<f32>(-1.0, 3.0),
-    );
-    var out: VertexOutput;
-    out.position = vec4<f32>(points[index], 0.0, 1.0);
-    out.uv = vec2<f32>(
-        (points[index].x + 1.0) * 0.5,
-        (1.0 - points[index].y) * 0.5,
-    );
-    return out;
-}
-
-@group(0) @binding(0) var source_texture: texture_2d<f32>;
-@group(0) @binding(1) var source_sampler: sampler;
+const BLEND_FRAGMENT: &str = r#"
 @group(0) @binding(2) var blend_texture: texture_2d<f32>;
 @group(0) @binding(3) var blend_sampler: sampler;
 
@@ -293,24 +250,7 @@ pub struct Smaa {
 fn source_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("SMAA source layout"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
+        entries: &[fragment_texture(0), fragment_sampler(1)],
     })
 }
 
@@ -318,52 +258,28 @@ fn stages_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("SMAA stages layout"),
         entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
+            fragment_texture(0),
+            fragment_sampler(1),
+            fragment_texture(2),
+            fragment_sampler(3),
         ],
     })
+}
+
+fn shader_source(fragment: &str) -> String {
+    [SMAA_PREFIX, fragment].concat()
 }
 
 fn pipeline(
     device: &wgpu::Device,
     label: &str,
-    source: &'static str,
+    fragment: &str,
     entry_point: &str,
     layout: &wgpu::BindGroupLayout,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: wgpu::ShaderSource::Wgsl(shader_source(fragment).into()),
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
@@ -404,21 +320,21 @@ impl Smaa {
         let edge_pipeline = pipeline(
             device,
             "SMAA edge detection",
-            SMAA_EDGE_WGSL,
+            EDGE_FRAGMENT,
             "edge_fragment",
             &source_layout,
         );
         let weight_pipeline = pipeline(
             device,
             "SMAA blend weights",
-            SMAA_WEIGHT_WGSL,
+            WEIGHT_FRAGMENT,
             "weight_fragment",
             &stages_layout,
         );
         let blend_pipeline = pipeline(
             device,
             "SMAA neighborhood blend",
-            SMAA_BLEND_WGSL,
+            BLEND_FRAGMENT,
             "blend_fragment",
             &stages_layout,
         );
@@ -613,19 +529,9 @@ impl Smaa {
         target: u32,
         rect: [u32; 4],
     ) {
-        let [x, y, width, height] = rect;
+        let [_, _, width, height] = rect;
         let capture = &self.captures[&[target, width, height]];
-        let mut source = texture.as_image_copy();
-        source.origin = wgpu::Origin3d { x, y, z: 0 };
-        encoder.copy_texture_to_texture(
-            source,
-            capture.texture.as_image_copy(),
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        copy_panel(encoder, texture, &capture.texture, rect);
         // Pass 1: luma/color edge detection -> edges_tex.
         Self::draw_fullscreen(
             encoder,
@@ -651,7 +557,7 @@ impl Smaa {
             view,
             &self.blend_pipeline,
             &capture.blend_group,
-            Some([x, y, width, height]),
+            Some(rect),
         );
     }
 }
@@ -673,10 +579,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn smaa_three_pass_shaders_compile_and_port_mode_is_distinct_from_fxaa() {
-        for source in [SMAA_EDGE_WGSL, SMAA_WEIGHT_WGSL, SMAA_BLEND_WGSL] {
-            validate_wgsl(source).expect("valid SMAA WGSL");
+    fn smaa_shaders_compile_with_the_expected_bindings_and_entry_points() {
+        for (fragment, entry, extra) in [
+            (EDGE_FRAGMENT, "edge_fragment", None),
+            (WEIGHT_FRAGMENT, "weight_fragment", Some("edges")),
+            (BLEND_FRAGMENT, "blend_fragment", Some("blend")),
+        ] {
+            let source = shader_source(fragment);
+            validate_wgsl(&source).expect("valid SMAA WGSL");
+            let mut expected = vec![
+                "@group(0) @binding(0) var source_texture: texture_2d<f32>;".to_owned(),
+                "@group(0) @binding(1) var source_sampler: sampler;".to_owned(),
+            ];
+            if let Some(name) = extra {
+                expected.push(format!(
+                    "@group(0) @binding(2) var {name}_texture: texture_2d<f32>;"
+                ));
+                expected.push(format!(
+                    "@group(0) @binding(3) var {name}_sampler: sampler;"
+                ));
+            }
+            let bindings: Vec<_> = source
+                .lines()
+                .filter(|line| line.starts_with("@group"))
+                .collect();
+            assert_eq!(bindings, expected, "{entry}");
+            assert!(source.contains(
+                "@vertex\nfn fullscreen_vertex(@builtin(vertex_index) index: u32) -> VertexOutput"
+            ));
+            assert!(source.contains(&format!(
+                "@fragment\nfn {entry}(input: VertexOutput) -> @location(0) vec4<f32>"
+            )));
         }
+    }
+
+    #[test]
+    fn smaa_port_mode_is_distinct_from_fxaa() {
         assert_eq!(PostProcess::for_row_kind(10), Some(PostProcess::Fxaa));
         assert_eq!(PostProcess::for_row_kind(23), Some(PostProcess::Smaa));
         assert_eq!(PostProcess::for_row_kind(14), None);
@@ -722,17 +660,14 @@ pub(crate) mod tests {
         assert_eq!(data.len(), 2 * SIZE * fixtures.len());
         // Feed independent images through the same cached attachment views.
         let mut smaa = Smaa::new(&device);
+        let [w, h] = [WIDTH as u32, HEIGHT as u32];
         for ((name, blends), fixture) in fixtures.into_iter().zip(data.chunks_exact(2 * SIZE)) {
             let (source, expected) = fixture.split_at(SIZE);
             assert_eq!(source != expected, blends, "{name} reference coverage");
-            let actual = gpu_apply(
-                &mut smaa,
-                &device,
-                &queue,
-                WIDTH as u32,
-                HEIGHT as u32,
-                source,
-            );
+            smaa.prepare(&device, &BTreeSet::from([[1, w, h]]));
+            let actual = gpu_apply(&device, &queue, [w, h], source, |encoder, target, view| {
+                smaa.render(encoder, target, view, 1, [0, 0, w, h]);
+            });
             for (byte, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
                 let tolerance = u8::from(source[byte] != expected);
                 assert!(
@@ -749,13 +684,39 @@ pub(crate) mod tests {
         assert!(smaa.captures.is_empty());
     }
 
+    #[test]
+    fn gpu_smaa_and_fxaa_preserve_texel_coordinates_in_offset_wide_and_tall_panels() {
+        let (device, queue) = headless_device().expect("SMAA GPU test needs a wgpu adapter");
+        let mut smaa = Smaa::new(&device);
+        let mut fxaa = crate::fxaa::Fxaa::new(&device);
+        // Constant luma disables blending. Unique alpha values expose UV or copy offsets.
+        let size = [20, 12];
+        let source: Vec<_> = (0..size[0] * size[1])
+            .flat_map(|i| [0, 0, 0, i as u8])
+            .collect();
+        for rect in [[2, 3, 15, 5], [7, 1, 3, 10]] {
+            let keys = BTreeSet::from([[1, rect[2], rect[3]]]);
+            smaa.prepare(&device, &keys);
+            fxaa.prepare(&device, &keys);
+            let actual = gpu_apply(&device, &queue, size, &source, |encoder, target, view| {
+                smaa.render(encoder, target, view, 1, rect);
+            });
+            assert_eq!(actual, source, "SMAA panel {rect:?}");
+            let actual = gpu_apply(&device, &queue, size, &source, |encoder, target, view| {
+                fxaa.render(encoder, target, view, 1, rect);
+            });
+            assert_eq!(actual, source, "FXAA panel {rect:?}");
+        }
+        fxaa.prepare(&device, &BTreeSet::new());
+        assert_eq!(fxaa.stats(), [0., 0.]);
+    }
+
     fn gpu_apply(
-        smaa: &mut Smaa,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        width: u32,
-        height: u32,
+        [width, height]: [u32; 2],
         source: &[u8],
+        render: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::Texture, &wgpu::TextureView),
     ) -> Vec<u8> {
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("SMAA test target"),
@@ -788,11 +749,9 @@ pub(crate) mod tests {
                 depth_or_array_layers: 1,
             },
         );
-        let key = [1u32, width, height];
-        smaa.prepare(device, &std::collections::BTreeSet::from([key]));
         let view = target.create_view(&Default::default());
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        smaa.render(&mut encoder, &target, &view, 1, [0, 0, width, height]);
+        render(&mut encoder, &target, &view);
         queue.submit(Some(encoder.finish()));
         let padded = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
             * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;

@@ -2,6 +2,47 @@
 //! bindings are Rust-owned; an ordered panel command replaces legacy host quads.
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(crate) fn fragment_texture(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn fragment_sampler(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+pub(super) fn copy_panel(
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    capture: &wgpu::Texture,
+    [x, y, width, height]: [u32; 4],
+) {
+    let mut source = texture.as_image_copy();
+    source.origin = wgpu::Origin3d { x, y, z: 0 };
+    encoder.copy_texture_to_texture(
+        source,
+        capture.as_image_copy(),
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
 pub type Key = [u32; 3]; // destination identity, panel width, panel height
 struct Capture {
     texture: wgpu::Texture,
@@ -17,24 +58,7 @@ impl Fxaa {
     pub fn new(device: &wgpu::Device) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Bevy FXAA source layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &[fragment_texture(0), fragment_sampler(1)],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Bevy 0.17.3 official FXAA High"),
@@ -139,17 +163,7 @@ impl Fxaa {
     ) {
         let [x, y, width, height] = rect;
         let capture = &self.captures[&[target, width, height]];
-        let mut source = texture.as_image_copy();
-        source.origin = wgpu::Origin3d { x, y, z: 0 };
-        encoder.copy_texture_to_texture(
-            source,
-            capture.texture.as_image_copy(),
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
+        copy_panel(encoder, texture, &capture.texture, rect);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Bevy FXAA High"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
