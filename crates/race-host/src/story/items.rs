@@ -71,6 +71,15 @@ impl AttackSlot {
             target.is_some()
         }
     }
+    fn prepare_pickups(&self, cube_count: usize) -> Result<Vec<u32>, String> {
+        if cube_count > 0 && !matches!(self.pickup_id, 6 | 7) {
+            return Err(format!(
+                "unsupported ItemAttack pickup useItemId={}",
+                self.pickup_id
+            ));
+        }
+        Ok(vec![0; cube_count])
+    }
     fn pickup(&mut self) {
         self.id = self.pickup_id;
         self.count = self.count.saturating_add(1);
@@ -132,6 +141,38 @@ fn story_attack_slot() {
         }
     }
 }
+
+#[test]
+fn as07_attack_cubes_reject_unusable_pickups_even_with_initial_rockets() {
+    for ammo in [0, 3] {
+        for id in [138, 1, 5, 8] {
+            let slot = AttackSlot::new(ammo, Some(id));
+            let err = slot.prepare_pickups(1).unwrap_err();
+            assert!(err.contains(&format!("useItemId={id}")), "{err}");
+        }
+    }
+}
+
+#[test]
+fn as07_attack_without_cubes_preserves_unused_mapping() {
+    for ammo in [0, 3] {
+        let slot = AttackSlot::new(ammo, Some(138));
+        assert!(slot.prepare_pickups(0).unwrap().is_empty());
+        assert_eq!((slot.id, slot.count, slot.pickup_id), (7, ammo, 138));
+    }
+}
+
+#[test]
+fn as07_attack_cubes_allow_booster_rocket_and_default_fallbacks() {
+    for id in [Some(6), Some(7), None, Some(0), Some(139)] {
+        let mut slot = AttackSlot::new(0, id);
+        assert_eq!(slot.prepare_pickups(2).unwrap(), [0, 0]);
+        slot.pickup();
+        assert_eq!(slot.id, if id == Some(6) { 6 } else { 7 });
+        assert!(slot.trigger(true, false, false, Some(1)));
+    }
+}
+
 fn npc_parameters(actor: &ScenarioObservation) -> game::ItemParameters {
     game::ItemParameters::story_npc(actor.ex)
 }
@@ -386,7 +427,9 @@ impl StoryItems {
     pub fn prepare(&mut self, g: &openkart_resources::AssetGraph) -> Result<(), String> {
         self.bank.prepare(g)?;
         if self.attack {
-            self.pickup_ms = vec![0; self.bank.rules.cubes.len()];
+            self.pickup_ms = self
+                .attack_slot
+                .prepare_pickups(self.bank.rules.cubes.len())?;
         }
         if self.target_radius > 0. {
             let points = openkart_resources::track_admission::story_targets(g)?;
