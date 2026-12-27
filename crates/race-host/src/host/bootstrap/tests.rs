@@ -1,5 +1,138 @@
 use super::*;
 
+#[test]
+fn invisible_nodes_allow_absence_and_keep_valid_ids_in_order() {
+    let warning = OnceLock::new();
+    for features in [json!({}), json!({"invisibleNodes":[]})] {
+        assert!(invisible_nodes(&features, &warning).is_empty());
+    }
+    let valid = json!({"invisibleNodes":[65535, 0, 7, 7]});
+    assert_eq!(invisible_nodes(&valid, &warning), [65535, 0, 7, 7]);
+    assert!(warning.get().is_none());
+
+    for (bad, kind) in [(json!(null), "null"), (json!("private-value"), "string")] {
+        let warning = OnceLock::new();
+        assert!(invisible_nodes(&json!({"invisibleNodes":bad}), &warning).is_empty());
+        let message = warning.get().unwrap();
+        assert!(message.contains("invisibleNodes") && message.contains(kind));
+        assert!(!message.contains("private-value"));
+    }
+}
+
+#[test]
+fn invisible_nodes_report_only_the_first_rejected_index() {
+    for (bad, kind) in [
+        (json!(-1), "negative number"),
+        (json!(65536), "unsigned integer"),
+        (json!(0.5), "floating-point number"),
+        (json!("private-value"), "string"),
+    ] {
+        let warning = OnceLock::new();
+        let features = json!({"invisibleNodes":[4, bad, 5, null, -3, 65536, 4]});
+        assert_eq!(invisible_nodes(&features, &warning), [4, 5, 4]);
+        let message = warning.get().unwrap();
+        assert!(message.contains("invisibleNodes[1]") && message.contains(kind));
+        assert!(!message.contains("private-value"));
+    }
+}
+
+#[test]
+fn minimap_allows_absence_and_preserves_the_first_projection() {
+    let warning = OnceLock::new();
+    for display in [json!({}), json!({"minimap":[]})] {
+        assert!(minimap_projection(Ok(display), &warning).is_none());
+    }
+    let display = json!({"minimap":[
+        {"scale":{"$float32":2.5_f32.to_bits()}, "canvasWidth":128, "canvasHeight":64,
+         "centerX":-0.0}, null
+    ]});
+    let map = minimap_projection(Ok(display), &warning).unwrap();
+    assert_eq!(
+        (map.scale, map.canvas_width, map.canvas_height),
+        (2.5, 128., 64.)
+    );
+    assert_eq!(map.center_x.to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(map.center_y, 0.);
+    assert!(warning.get().is_none());
+}
+
+#[test]
+fn minimap_reports_bad_display_and_invalid_projection_fields_without_raw_data() {
+    for (display, field, reason) in [
+        (Err("private-value".into()), "display", "parse"),
+        (Ok(json!(null)), "display", "null"),
+        (
+            Ok(json!({"minimap":"private-value"})),
+            "display.minimap",
+            "string",
+        ),
+        (
+            Ok(json!({"minimap":[false]})),
+            "display.minimap[0]",
+            "boolean",
+        ),
+        (Ok(json!({"minimap":[{}]})), "[0].scale", "missing"),
+        (
+            Ok(json!({"minimap":[{"scale":{"$float32":f32::INFINITY.to_bits()}}]})),
+            "[0].scale",
+            "non-finite",
+        ),
+        (
+            Ok(json!({"minimap":[{"scale":1,"canvasWidth":0}]})),
+            "[0].canvasWidth",
+            "zero",
+        ),
+        (
+            Ok(json!({"minimap":[{"scale":1,"canvasWidth":2,"canvasHeight":-3}]})),
+            "[0].canvasHeight",
+            "negative",
+        ),
+    ] {
+        let warning = OnceLock::new();
+        assert!(minimap_projection(display, &warning).is_none());
+        let message = warning.get().unwrap();
+        assert!(
+            message.contains(field) && message.contains(reason),
+            "{message}"
+        );
+        assert!(!message.contains("private-value"));
+    }
+    let warning = OnceLock::new();
+    let display = json!({"minimap":[{"scale":1,"canvasWidth":2,"canvasHeight":3,
+                                      "centerX":null,"centerY":-2}]});
+    let map = minimap_projection(Ok(display), &warning).unwrap();
+    assert_eq!((map.center_x, map.center_y), (0., -2.));
+    assert!(warning.get().unwrap().contains("[0].centerX"));
+}
+
+#[test]
+fn ground_misses_preserve_grid_and_podium_fallbacks_and_warn_once_per_track() {
+    let track = TrainingPreparation::default();
+    let warnings = &track.warnings;
+    let spawn = [1.5, -0., -3.5];
+    let hit = [1.5, 7., -3.5];
+    assert_eq!(ground_or(Some(hit), spawn, None, warnings), hit);
+    assert!(warnings.base_ground.get().is_none());
+    let miss =
+        raycast_down_road(&[], spawn[0], spawn[1] + 10., spawn[2]).map(|y| [spawn[0], y, spawn[2]]);
+    assert_eq!(
+        ground_or(miss, spawn, None, warnings).map(f64::to_bits),
+        spawn.map(f64::to_bits)
+    );
+    assert!(warnings.base_ground.get().unwrap().contains("snap_base"));
+    assert_eq!(ground_or(miss, [0.; 3], None, warnings), [0.; 3]);
+    assert_eq!(ground_or(miss, spawn, Some(2), warnings), spawn);
+    let driver = track.next_driver();
+    assert_eq!(ground_or(miss, spawn, Some(3), &driver.warnings), spawn);
+    assert!(driver
+        .warnings
+        .grid_ground
+        .get()
+        .unwrap()
+        .contains("grid[2]"));
+    warn_once(&driver.warnings.base_ground, || panic!("duplicate warning"));
+}
+
 #[cfg(feature = "desktop")]
 #[test]
 fn reversing_the_podium_preserves_the_projected_base_and_up_axis() {

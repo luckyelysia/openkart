@@ -18,6 +18,7 @@ use openkart_rules::race_items::ItemMode;
 use openkart_simulation::{peer_driving, race_driver::StartBoost};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 mod boost;
 use boost::BoostParameters;
@@ -104,6 +105,140 @@ fn json_switch(value: &Value, fallback: f64) -> f64 {
         .as_bool()
         .map(|value| if value { 1.0 } else { 0.0 })
         .unwrap_or_else(|| json_f64(value, fallback))
+}
+
+// Report only the first example per fallback for a prepared track, including
+// subsequent drivers and rematches. Never interpolate resource values or errors.
+#[derive(Default)]
+struct TrackWarnings {
+    invisible_nodes: OnceLock<String>,
+    minimap: OnceLock<String>,
+    base_ground: OnceLock<String>,
+    grid_ground: OnceLock<String>,
+}
+
+fn warn_once(slot: &OnceLock<String>, message: impl FnOnce() -> String) {
+    slot.get_or_init(|| {
+        let message = message();
+        eprintln!("openkart: warning: {message}");
+        message
+    });
+}
+
+fn json_kind(value: &Value) -> &'static str {
+    match (value, resource_number(value)) {
+        (_, Some(n)) if !n.is_finite() => "non-finite float32",
+        (_, Some(0.)) => "zero",
+        (_, Some(n)) if n < 0. => "negative number",
+        (Value::Number(n), _) if n.is_u64() => "unsigned integer",
+        (Value::Number(_), _) => "floating-point number",
+        (Value::Object(_), Some(_)) => "float32",
+        (Value::Object(_), None) => "object",
+        (Value::Null, _) => "null",
+        (Value::Bool(_), _) => "boolean",
+        (Value::String(_), _) => "string",
+        (Value::Array(_), _) => "array",
+    }
+}
+
+fn invisible_nodes(features: &Value, warning: &OnceLock<String>) -> Vec<u16> {
+    let Some(nodes) = features.get("invisibleNodes") else {
+        return Vec::new();
+    };
+    let Some(nodes) = nodes.as_array() else {
+        warn_once(warning, || {
+            format!(
+                "ignoring invisibleNodes: expected array, got {}",
+                json_kind(nodes)
+            )
+        });
+        return Vec::new();
+    };
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| {
+            let id = value.as_u64().and_then(|id| u16::try_from(id).ok());
+            if id.is_none() {
+                warn_once(warning, || {
+                    let kind = if value.is_u64() {
+                        "out-of-range unsigned integer"
+                    } else {
+                        json_kind(value)
+                    };
+                    format!(
+                        "ignoring invisibleNodes[{index}]: {kind}, expected integer in 0..=65535"
+                    )
+                });
+            }
+            id
+        })
+        .collect()
+}
+
+fn minimap_projection(
+    display: Result<Value, String>,
+    warning: &OnceLock<String>,
+) -> Option<MinimapProjection> {
+    let Ok(display) = display else {
+        warn_once(warning, || {
+            "cannot parse track display, skipping minimap".into()
+        });
+        return None;
+    };
+    let malformed = |field: &str, expected: &str, value: &Value| {
+        warn_once(warning, || {
+            let kind = json_kind(value);
+            format!("skipping minimap: {field} expected {expected}, got {kind}")
+        });
+        None
+    };
+    if !display.is_object() {
+        return malformed("display", "object", &display);
+    }
+    let maps = display.get("minimap")?;
+    let Some(maps) = maps.as_array() else {
+        return malformed("display.minimap", "array", maps);
+    };
+    let first = maps.first()?;
+    if !first.is_object() {
+        return malformed("display.minimap[0]", "object", first);
+    }
+    let positive = |key: &str| {
+        let number = json_f64(&first[key], 0.);
+        if number > 0. {
+            return Some(number);
+        }
+        warn_once(warning, || {
+            format!(
+                "skipping minimap: display.minimap[0].{key} expected positive finite number, got {}",
+                first.get(key).map_or("missing field", json_kind)
+            )
+        });
+        None
+    };
+    let center = |key: &str| {
+        let Some(value) = first.get(key) else {
+            return 0.;
+        };
+        if let Some(number) = resource_number(value).filter(|n| n.is_finite()) {
+            return number;
+        }
+        warn_once(warning, || {
+            let kind = json_kind(value);
+            format!(
+                "defaulting display.minimap[0].{key} to zero: expected finite number, got {kind}"
+            )
+        });
+        0.
+    };
+    Some(MinimapProjection {
+        scale: positive("scale")?,
+        canvas_width: positive("canvasWidth")?,
+        canvas_height: positive("canvasHeight")?,
+        center_x: center("centerX"),
+        center_y: center("centerY"),
+    })
 }
 
 /// The complete parameter row consumed by the desktop single-player kart
@@ -692,6 +827,28 @@ fn raycast_down_road(road_verts: &[f64], ox: f64, oy: f64, oz: f64) -> Option<f6
         }
     }
     best_y
+}
+
+// The shared base ray has two different fallbacks: the unprojected grid
+// position for a normal start, and the world origin for the podium.
+fn ground_or(
+    hit: Option<[f64; 3]>,
+    fallback: [f64; 3],
+    grid_slot: Option<u8>,
+    warnings: &TrackWarnings,
+) -> [f64; 3] {
+    hit.unwrap_or_else(|| {
+        if let Some(slot) = grid_slot {
+            warn_once(&warnings.grid_ground, || {
+                format!("grid[{slot}] ground projection missed the road, keeping spawn position")
+            });
+        } else {
+            warn_once(&warnings.base_ground, || {
+                "snap_base ground projection missed, keeping grid position or podium origin".into()
+            });
+        }
+        fallback
+    })
 }
 
 #[cfg(feature = "desktop")]
@@ -1319,6 +1476,7 @@ fn install_authored_track_scene<E: RaceEngine>(
     features: &Value,
     matrix_only: &[u16],
     spawn_position: [f64; 3],
+    warnings: &TrackWarnings,
 ) -> Result<(u32, usize, HashMap<u16, u32>, ResourceAsset), String> {
     let scene_root_id = object_id_field(features, "sceneObjectId", "track features")?;
     let mut roots: Vec<u16> = vec![scene_root_id];
@@ -1351,13 +1509,7 @@ fn install_authored_track_scene<E: RaceEngine>(
             }
         }
     }
-    let invisible: Vec<u16> = features["invisibleNodes"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-        .iter()
-        .filter_map(|v| v.as_u64().and_then(|id| u16::try_from(id).ok()))
-        .collect();
+    let invisible = invisible_nodes(features, &warnings.invisible_nodes);
 
     let track_base = ResourceAsset::from_shared_graph(track_graph.clone(), track_len)
         .map_err(|err| err.to_string())?;
@@ -1612,6 +1764,7 @@ pub(crate) struct TrainingPreparation {
     pub(crate) authority: Option<std::sync::OnceLock<([[u8; 32]; 3], bool)>>,
     summary: std::sync::Arc<std::sync::OnceLock<Value>>,
     features: std::sync::Arc<std::sync::OnceLock<Value>>,
+    warnings: std::sync::Arc<TrackWarnings>,
     kart: std::sync::OnceLock<KartConfiguration>,
 }
 
@@ -1622,6 +1775,7 @@ impl TrainingPreparation {
         Self {
             summary: self.summary.clone(),
             features: self.features.clone(),
+            warnings: self.warnings.clone(),
             ..Self::default()
         }
     }
@@ -2612,15 +2766,20 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             }
         }
         if start_slot == 0 && !classic_physics {
-            snap_base().unwrap_or(spawn_position)
+            ground_or(snap_base(), spawn_position, None, &cache.warnings)
         } else {
-            ground(spawn_position).unwrap_or(spawn_position)
+            ground_or(
+                ground(spawn_position),
+                spawn_position,
+                Some(start_slot),
+                &cache.warnings,
+            )
         }
     };
     let spawn_position = grid_position(start_slot);
     #[cfg(feature = "desktop")]
     let (podium_grid, observer_spot) = {
-        let origin = snap_base().unwrap_or_default();
+        let origin = ground_or(snap_base(), [0.; 3], None, &cache.warnings);
         let start = start_basis(origin, first_forward, false);
         let podium = if route["reversePodium"] == true {
             start_basis(origin, first_forward, true)
@@ -2650,22 +2809,10 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     }
 
     // Extract minimap projection from track display metadata if available.
-    let minimap = track_summary::run(track_graph, "display", None, false, false)
-        .ok()
-        .and_then(|display| {
-            let list = display["minimap"].as_array()?;
-            let first = list.first()?;
-            let scale = json_f64(&first["scale"], 0.0);
-            let cw = json_f64(&first["canvasWidth"], 0.0);
-            let ch = json_f64(&first["canvasHeight"], 0.0);
-            (scale > 0.0 && cw > 0.0 && ch > 0.0).then_some(MinimapProjection {
-                canvas_width: cw,
-                canvas_height: ch,
-                center_x: json_f64(&first["centerX"], 0.0),
-                center_y: json_f64(&first["centerY"], 0.0),
-                scale,
-            })
-        });
+    let minimap = minimap_projection(
+        track_summary::run(track_graph, "display", None, false, false),
+        &cache.warnings.minimap,
+    );
 
     // 3. Compile authentic kart tuning & presentation from client pack data +
     // clean-room speed baseline descriptors and the kart's authored engine grade.
@@ -2824,6 +2971,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             features,
             &matrix_only,
             spawn_position,
+            &cache.warnings,
         )?;
     let mut matrix_cache: HashMap<u32, [f64; 16]> = HashMap::new();
 
