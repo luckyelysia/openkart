@@ -915,6 +915,19 @@ fn validate(op: u32, args: &[f64]) -> Result<()> {
                 return Err("Command arity mismatch");
             }
         }
+        64 | 65 => {
+            if args.len() != 3 {
+                return Err("Command arity mismatch");
+            }
+            <u32 as Word>::decode(args[0])?;
+            <u32 as Word>::decode(args[2])?;
+        }
+        66 => {
+            if args.len() != 2 {
+                return Err("Command arity mismatch");
+            }
+            <u32 as Word>::decode(args[0])?;
+        }
         _ => return Err("Unknown simulation command"),
     }
     Ok(())
@@ -1512,26 +1525,99 @@ mod world_command_tests {
     }
 
     #[test]
-    fn retired_vehicle_dispatch_rejects_the_whole_batch_without_shifting_ids() {
-        let mut world = World::new();
+    fn dynamic_obstacle_commands_pass_batch_validation() {
+        assert_eq!(
+            [
+                validate_batch(&[64], &[0., 0., 0.]),
+                validate_batch(&[65], &[0., 0., 0.]),
+                validate_batch(&[66], &[0., 0.]),
+            ],
+            [Ok(()); 3]
+        );
+    }
+
+    #[test]
+    fn validation_matches_every_operation_slot() {
         let ops: Vec<serde_json::Value> = serde_json::from_str(OPERATIONS).unwrap();
+        assert_eq!(ops.len(), 67);
         assert_eq!(ops.len(), ARITIES.len());
-        assert!(ops[23].is_null());
-        for (id, spec) in ops.iter().enumerate().filter(|(_, spec)| !spec.is_null()) {
-            assert_eq!(spec["arity"].as_u64(), Some(ARITIES[id] as u64));
-        }
         assert_eq!(ops[24]["name"], "kart_runtime_layout");
         assert_eq!(ops[51]["name"], "track_configure");
+        assert_eq!(ops[64]["name"], "dynamic_obstacle_prepare");
+        assert_eq!(ops[65]["name"], "dynamic_obstacle_throttle");
+        assert_eq!(ops[66]["name"], "dynamic_obstacle_update");
+        for (id, spec) in ops.iter().enumerate() {
+            let op = id as u32;
+            assert_eq!(spec.is_null(), id == 23, "op {op}");
+            if id == 23 {
+                assert_eq!(
+                    validate_batch(&[op], &[]),
+                    Err("Unknown simulation command")
+                );
+                continue;
+            }
+            let arity = ARITIES[id];
+            assert_eq!(spec["arity"].as_u64(), Some(arity as u64), "op {op}");
+            let mut args = vec![u32::MAX as f64; arity];
+            assert_eq!(validate_batch(&[op], &args), Ok(()), "op {op}");
+            if arity > 0 {
+                let short = &args[..arity - 1];
+                assert_eq!(
+                    validate(op, short),
+                    Err("Command arity mismatch"),
+                    "op {op}"
+                );
+                assert_eq!(
+                    validate_batch(&[op], short),
+                    Err("Missing command arguments"),
+                    "op {op}"
+                );
+            }
+            for index in 0..arity {
+                // Frame/step and individual obstacle clocks are raw f64 values.
+                let time = matches!((op, index), (48 | 49, 0) | (64..=66, 1));
+                for value in [-1., 0.5, u32::MAX as f64 + 1., f64::NAN, f64::INFINITY] {
+                    args[index] = value;
+                    let expected = if time {
+                        Ok(())
+                    } else {
+                        Err("Invalid integer buffer value")
+                    };
+                    assert_eq!(
+                        validate_batch(&[op], &args),
+                        expected,
+                        "op {op} arg {index} = {value}"
+                    );
+                }
+                args[index] = 0.;
+            }
+            args.push(0.);
+            assert_eq!(
+                validate(op, &args),
+                Err("Command arity mismatch"),
+                "op {op}"
+            );
+            assert_eq!(
+                validate_batch(&[op], &args),
+                Err("Extra command arguments"),
+                "op {op}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_commands_reject_the_whole_batch_before_world_setup() {
+        let mut world = World::new();
         let before = owned_roots_in_world(&world);
         assert_eq!(
             batch_in_world(&mut world, &[0, 23], &[77., 7., 1.]),
             Err("Unknown simulation command")
         );
-        assert_eq!(owned_roots_in_world(&world), before);
         assert_eq!(
-            validate_batch(&[23], &[]),
-            Err("Unknown simulation command")
+            batch_in_world(&mut world, &[0, 64, 65], &[0., 0.5, 1., 0., 0.5, -1.]),
+            Err("Invalid integer buffer value")
         );
+        assert_eq!(owned_roots_in_world(&world), before);
         assert_eq!(
             batch_in_world(&mut world, &[24], &[]).unwrap(),
             [kart::kart_runtime_layout() as f64]
@@ -1628,6 +1714,10 @@ mod world_command_tests {
                 &[
                     2., 0., 1., 1., 1., 1., 1., 0., 1., 1., 0., 0., 0., 1., 0., 0., 1., 1., 0., 0.,
                 ][..],
+            ),
+            (
+                &[64, 65, 66][..],
+                &[1., 1.25, 0., 1., 1.5, 1., 1., 1.75][..],
             ),
             (
                 &[33, 57, 56, 58, 48, 45, 49][..],
