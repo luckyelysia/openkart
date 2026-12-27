@@ -600,6 +600,23 @@ mod tests {
 
     #[test]
     fn at14_bad_scale_preserves_growth_and_consumes_only_through_the_error() {
+        reject_scale_during_growth(
+            json!({"kind":"scale","atMs":1000}),
+            "Invalid remote motion snapshot",
+        );
+    }
+
+    #[test]
+    fn at14_curve_overflow_is_rejected_before_advancing_the_scale_clock() {
+        for start in [[3e38, 1., 1.], [1., 1., -3e38]] {
+            reject_scale_during_growth(
+                json!({"kind":"scale","atMs":1000,"start":start,"target":200}),
+                "Invalid remote scale growth",
+            );
+        }
+    }
+
+    fn reject_scale_during_growth(bad_effect: Value, message: &str) {
         let mut world = World::new();
         let (id, dependencies) = fixture(&mut world);
         let scale = dependencies[1];
@@ -620,7 +637,7 @@ mod tests {
 
             for (sequence, effect) in [
                 (2, json!({"kind":"map-item","atMs":900})),
-                (3, json!({"kind":"scale","atMs":1000})),
+                (3, bad_effect),
                 (4, json!({"kind":"flatten","atMs":1000,"mode":1})),
             ] {
                 frame.command(2, &[1000.], &packet(sequence, effect), &scales)?;
@@ -628,7 +645,7 @@ mod tests {
             let queued = frame.command(7, &[], "", &scales)?;
             assert_eq!(
                 frame.advance(1000., FleetAdvance::default()).unwrap_err(),
-                "Invalid remote motion snapshot"
+                message
             );
             assert_eq!(frame_scale(frame.entries, scale)?.snapshot(), before);
             let after = frame.command(7, &[], "", &scales)?;

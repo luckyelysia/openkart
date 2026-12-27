@@ -18,6 +18,14 @@ pub(super) fn from_wire(event: &Value) -> Result<ScaleEffect, String> {
             if !(percent as f32).is_finite() || start.iter().any(|&v| !(v as f32).is_finite()) {
                 return Err(error("Invalid remote scale growth"));
             }
+            // The 500–600 ms segment uses both peak multipliers (9,7,5)
+            // and (5,7,9). Its midpoint exercises both rounded products on
+            // every axis, including overflow before adding the start value.
+            let target = (percent as f32 / 100.) as f64;
+            let peak = openkart_simulation::event_scale(start, [target; 3], 550.);
+            if !peak.into_iter().all(f64::is_finite) {
+                return Err(error("Invalid remote scale growth"));
+            }
             Ok(ScaleEffect::Grow { start, percent })
         }
     }
