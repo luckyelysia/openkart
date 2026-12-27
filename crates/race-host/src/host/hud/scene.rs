@@ -464,227 +464,90 @@ fn load_scene_view(
     Ok(view)
 }
 
-fn finish_boost(
-    renderer: &mut BevyRenderer,
-    views: Vec<u32>,
-    widgets: Vec<u32>,
-    result: Result<u32, String>,
-) -> Result<BoostHud, String> {
-    match result {
-        Ok(group_id) => Ok(BoostHud {
-            group_id,
-            views,
-            widgets,
-        }),
-        Err(error) => {
-            for widget in widgets.into_iter().rev() {
-                let _ = renderer.ui_widget_command(17, &[f64::from(widget)]);
+enum BoostCharge {
+    Classic {
+        charge: usize,
+        pose: Vec<f64>,
+        duration_ms: u32,
+    },
+    Modern {
+        marker: usize,
+        fill: usize,
+    },
+}
+
+impl BoostCharge {
+    fn resolve(
+        style: HudStyle,
+        manifest: &SceneManifest,
+        pose: impl FnOnce(u16) -> Result<Vec<f64>, String>,
+    ) -> Result<Self, String> {
+        let find = |name: &str| manifest.nodes.iter().find(|node| node.name == name);
+        match style {
+            HudStyle::Classic => {
+                let node =
+                    find(CLASSIC_BOOST_ASSETS.charge_nodes[0]).ok_or("charge node missing")?;
+                Ok(Self::Classic {
+                    charge: node.node,
+                    pose: pose(node.object)?,
+                    duration_ms: 1000,
+                })
             }
-            for view in views.into_iter().rev() {
-                let _ = renderer.remove_view(view);
+            HudStyle::Modern => {
+                let lookup = |name: &str| {
+                    find(name)
+                        .map(|node| node.node)
+                        .ok_or_else(|| format!("boost node {name} missing"))
+                };
+                let names = MODERN_BOOST_ASSETS.charge_nodes;
+                Ok(Self::Modern {
+                    marker: lookup(names[0])?,
+                    fill: lookup(names[1])?,
+                })
             }
-            Err(error)
         }
     }
-}
 
-fn load_classic_boost_hud(
-    renderer: &mut BevyRenderer,
-    client: &mut Client<'_>,
-    session: u32,
-    diagnostics: bool,
-) -> Result<BoostHud, String> {
-    let mut views = Vec::new();
-    let mut widgets = Vec::new();
-    let result = build_classic_boost(
-        renderer,
-        client,
-        session,
-        diagnostics,
-        &mut views,
-        &mut widgets,
-    );
-    finish_boost(renderer, views, widgets, result)
-}
-
-fn build_classic_boost(
-    renderer: &mut BevyRenderer,
-    client: &mut Client<'_>,
-    session: u32,
-    diagnostics: bool,
-    views: &mut Vec<u32>,
-    widgets: &mut Vec<u32>,
-) -> Result<u32, String> {
-    let descriptor = &CLASSIC_BOOST_ASSETS;
-    let pack = client.resource_version()?.to_owned();
-    let directories = descriptor
-        .texture_roots
-        .iter()
-        .map(|path| (*path).to_owned())
-        .collect::<Vec<_>>();
-    let mut cameras = Vec::new();
-    let mut charge_node = None;
-    let mut charge_pose = None;
-    let mut duration_ms = 1000u32;
-    for (index, path) in descriptor.scenes.iter().enumerate() {
-        let (path, asset) = load_scene(client, &pack, "classic boost", &[*path])?;
-        let contextual = |err| scene_error(&pack, "classic boost", &path, err);
-        let manifest = scene_manifest(&asset).map_err(contextual)?;
-        let root = manifest
-            .root_object
-            .ok_or_else(|| contextual("root object missing".into()))?;
-        let variant = hud_variant(&asset, &[root], &[])?;
-        let variant_manifest = scene_manifest(&variant).map_err(contextual)?;
-        cameras.push(scene_camera(&variant_manifest).map_err(contextual)?);
-        if index == 0 {
-            let node = variant_manifest
-                .nodes
-                .iter()
-                .find(|node| node.name == descriptor.charge_nodes[0])
-                .ok_or_else(|| contextual("charge node missing".into()))?;
-            charge_node = Some(node.node);
-            charge_pose = Some(scene_node_pose(&variant, node.object).map_err(contextual)?);
-        } else {
-            duration_ms = classic_widget_duration_ms(variant_manifest.duration);
+    fn set_full_duration(&mut self, authored_ms: f64) {
+        if let Self::Classic { duration_ms, .. } = self {
+            *duration_ms = classic_widget_duration_ms(authored_ms);
         }
-        views.push(load_scene_view(
-            renderer,
-            client,
-            session,
-            &variant,
-            &path,
-            &variant_manifest,
-            &directories,
-        )?);
     }
-    let widget_values = renderer
-        .ui_widget_command(13, &[f64::from(duration_ms)])
-        .map_err(msg)?;
-    let widget = widget_values
-        .first()
-        .copied()
-        .ok_or("boost widget allocation failed")? as u32;
-    widgets.push(widget);
-    let config = SceneConfig::ClassicBoost {
-        views,
-        cameras: &cameras,
-        widget,
-        charge: charge_node.ok_or("classic boost charge node missing")?,
-        pose: &charge_pose.ok_or("classic boost charge pose missing")?,
-    }
-    .port_config();
-    let group_id = renderer
-        .hud_scene_create(session, &config.to_string())
-        .map_err(msg)?;
-    if diagnostics {
-        eprintln!("classic boost hud views={views:?} duration={duration_ms}");
-    }
-    Ok(group_id)
-}
 
-fn load_ht_boost_hud(
-    renderer: &mut BevyRenderer,
-    client: &mut Client<'_>,
-    session: u32,
-    diagnostics: bool,
-) -> Result<BoostHud, String> {
-    let mut views = Vec::new();
-    let mut widgets = Vec::new();
-    let result = build_ht_boost(
-        renderer,
-        client,
-        session,
-        diagnostics,
-        &mut views,
-        &mut widgets,
-    );
-    finish_boost(renderer, views, widgets, result)
-}
-
-fn build_ht_boost(
-    renderer: &mut BevyRenderer,
-    client: &mut Client<'_>,
-    session: u32,
-    diagnostics: bool,
-    views: &mut Vec<u32>,
-    widgets: &mut Vec<u32>,
-) -> Result<u32, String> {
-    let descriptor = &MODERN_BOOST_ASSETS;
-    let pack = client.resource_version()?.to_owned();
-    let directories = descriptor
-        .texture_roots
-        .iter()
-        .map(|path| (*path).to_owned())
-        .collect::<Vec<_>>();
-    let mut cameras = Vec::new();
-    let mut marker_node = None;
-    let mut fill_node = None;
-    for (index, path) in descriptor.scenes.iter().enumerate() {
-        let (path, asset) = load_scene(client, &pack, "modern boost", &[*path])?;
-        let contextual = |err| scene_error(&pack, "modern boost", &path, err);
-        let manifest = scene_manifest(&asset).map_err(contextual)?;
-        let root = manifest
-            .root_object
-            .ok_or_else(|| contextual("root object missing".into()))?;
-        let hidden = if index == 0 {
-            hidden_subtree_objects(&manifest, descriptor.hidden_charge_nodes)
-        } else {
-            Vec::new()
+    fn config(
+        &self,
+        views: &[u32],
+        cameras: &[SceneCamera],
+        widgets: &mut Vec<u32>,
+        mut allocate: impl FnMut(u32) -> Result<Vec<f64>, String>,
+    ) -> Result<Value, String> {
+        let (duration, missing) = match self {
+            Self::Classic { duration_ms, .. } => (*duration_ms, "boost widget allocation failed"),
+            Self::Modern { .. } => (HT_WIDGET_DURATION_MS, "HT boost widget allocation failed"),
         };
-        let variant = hud_variant(&asset, &[root], &hidden)?;
-        let variant_manifest = scene_manifest(&variant).map_err(contextual)?;
-        cameras.push(scene_camera(&variant_manifest).map_err(contextual)?);
-        if index == 0 {
-            let lookup = |name: &str| -> Result<usize, String> {
-                variant_manifest
-                    .nodes
-                    .iter()
-                    .find(|node| node.name == name)
-                    .map(|node| node.node)
-                    .ok_or_else(|| contextual(format!("boost node {name} missing")))
-            };
-            marker_node = Some(lookup(descriptor.charge_nodes[0])?);
-            fill_node = Some(lookup(descriptor.charge_nodes[1])?);
-        }
-        views.push(load_scene_view(
-            renderer,
-            client,
-            session,
-            &variant,
-            &path,
-            &variant_manifest,
-            &directories,
-        )?);
+        let mut register_widget = || -> Result<u32, String> {
+            let widget = *allocate(duration)?.first().ok_or(missing)? as u32;
+            widgets.push(widget);
+            Ok(widget)
+        };
+        let config = match self {
+            Self::Classic { charge, pose, .. } => SceneConfig::ClassicBoost {
+                views,
+                cameras,
+                widget: register_widget()?,
+                charge: *charge,
+                pose,
+            },
+            Self::Modern { marker, fill } => SceneConfig::ModernBoost {
+                views,
+                cameras,
+                widgets: [register_widget()?, register_widget()?],
+                marker: *marker,
+                fill: *fill,
+            },
+        };
+        Ok(config.port_config())
     }
-    let widget0 = renderer
-        .ui_widget_command(13, &[f64::from(HT_WIDGET_DURATION_MS)])
-        .map_err(msg)?
-        .first()
-        .copied()
-        .ok_or("HT boost widget allocation failed")? as u32;
-    widgets.push(widget0);
-    let widget1 = renderer
-        .ui_widget_command(13, &[f64::from(HT_WIDGET_DURATION_MS)])
-        .map_err(msg)?
-        .first()
-        .copied()
-        .ok_or("HT boost widget allocation failed")? as u32;
-    widgets.push(widget1);
-    let config = SceneConfig::ModernBoost {
-        views,
-        cameras: &cameras,
-        widgets: [widget0, widget1],
-        marker: marker_node.ok_or("HT boost marker missing")?,
-        fill: fill_node.ok_or("HT boost fill missing")?,
-    }
-    .port_config();
-    let group_id = renderer
-        .hud_scene_create(session, &config.to_string())
-        .map_err(msg)?;
-    if diagnostics {
-        eprintln!("HT boost hud views={views:?}");
-    }
-    Ok(group_id)
 }
 
 pub(super) fn load_boost_hud(
@@ -694,10 +557,173 @@ pub(super) fn load_boost_hud(
     modern_layout: bool,
     diagnostics: bool,
 ) -> Result<Option<BoostHud>, String> {
-    if modern_layout {
-        load_ht_boost_hud(renderer, client, session, diagnostics).map(Some)
-    } else {
-        load_classic_boost_hud(renderer, client, session, diagnostics).map(Some)
+    let mut views = Vec::new();
+    let mut widgets = Vec::new();
+    let group_id = build_boost(
+        renderer,
+        client,
+        session,
+        HudStyle::from_modern_layout(modern_layout),
+        diagnostics,
+        &mut views,
+        &mut widgets,
+    )
+    .inspect_err(|_| {
+        for &widget in widgets.iter().rev() {
+            let _ = renderer.ui_widget_command(17, &[f64::from(widget)]);
+        }
+        for &view in views.iter().rev() {
+            let _ = renderer.remove_view(view);
+        }
+    })?;
+    Ok(Some(BoostHud {
+        group_id,
+        views,
+        widgets,
+    }))
+}
+
+fn build_boost(
+    renderer: &mut BevyRenderer,
+    client: &mut Client<'_>,
+    session: u32,
+    style: HudStyle,
+    diagnostics: bool,
+    views: &mut Vec<u32>,
+    widgets: &mut Vec<u32>,
+) -> Result<u32, String> {
+    let (descriptor, component) = match style {
+        HudStyle::Classic => (&CLASSIC_BOOST_ASSETS, "classic boost"),
+        HudStyle::Modern => (&MODERN_BOOST_ASSETS, "modern boost"),
+    };
+    let pack = client.resource_version()?.to_owned();
+    let directories = descriptor
+        .texture_roots
+        .iter()
+        .map(|path| (*path).to_owned())
+        .collect::<Vec<_>>();
+    let mut cameras = Vec::new();
+    let mut charge: Option<BoostCharge> = None;
+    // The charge scene comes first, followed by the full-gauge animations.
+    for &path in descriptor.scenes {
+        let (path, asset) = load_scene(client, &pack, component, &[path])?;
+        let contextual = |err| scene_error(&pack, component, &path, err);
+        let manifest = scene_manifest(&asset).map_err(contextual)?;
+        let root = manifest
+            .root_object
+            .ok_or_else(|| contextual("root object missing".into()))?;
+        let hidden = if charge.is_none() && !descriptor.hidden_charge_nodes.is_empty() {
+            hidden_subtree_objects(&manifest, descriptor.hidden_charge_nodes)
+        } else {
+            Vec::new()
+        };
+        let variant = hud_variant(&asset, &[root], &hidden)?;
+        let variant_manifest = scene_manifest(&variant).map_err(contextual)?;
+        cameras.push(scene_camera(&variant_manifest).map_err(contextual)?);
+        if let Some(charge) = &mut charge {
+            charge.set_full_duration(variant_manifest.duration);
+        } else {
+            let pose = |object| scene_node_pose(&variant, object);
+            charge =
+                Some(BoostCharge::resolve(style, &variant_manifest, pose).map_err(contextual)?);
+        }
+        views.push(load_scene_view(
+            renderer,
+            client,
+            session,
+            &variant,
+            &path,
+            &variant_manifest,
+            &directories,
+        )?);
+    }
+    let charge = charge.ok_or("boost charge scene missing")?;
+    let config = charge.config(views, &cameras, widgets, |duration| {
+        renderer
+            .ui_widget_command(13, &[f64::from(duration)])
+            .map_err(msg)
+    })?;
+    let group_id = renderer
+        .hud_scene_create(session, &config.to_string())
+        .map_err(msg)?;
+    if diagnostics {
+        match charge {
+            BoostCharge::Classic { duration_ms, .. } => {
+                eprintln!("classic boost hud views={views:?} duration={duration_ms}")
+            }
+            BoostCharge::Modern { .. } => eprintln!("HT boost hud views={views:?}"),
+        }
+    }
+    Ok(group_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classic_boost_uses_the_charge_pose_and_one_authored_duration() {
+        let manifest = serde_json::from_value(json!({"textures": [], "nodes": [
+            {"node": 4, "object": 27, "name": CLASSIC_BOOST_ASSETS.charge_nodes[0]}
+        ]}))
+        .unwrap();
+        let mut charge = BoostCharge::resolve(HudStyle::Classic, &manifest, |object| {
+            assert_eq!(object, 27);
+            Ok(vec![1.; 15])
+        })
+        .unwrap();
+        charge.set_full_duration(752.6);
+        let mut widgets = Vec::new();
+        let config = charge
+            .config(&[8, 6], &[], &mut widgets, |duration| {
+                assert_eq!(duration, 753);
+                Ok(vec![23.])
+            })
+            .unwrap();
+        assert_eq!(widgets, [23]);
+        assert_eq!(config["views"], json!([8, 6]));
+        assert_eq!(config["charge"], 4);
+        assert_eq!(config["pose"], json!(vec![1.; 15]));
+        assert_eq!(config["widget"], 23);
+    }
+
+    #[test]
+    fn modern_boost_preserves_marker_fill_order_and_registers_each_fixed_widget() {
+        let manifest = serde_json::from_value(json!({"textures": [], "nodes": [
+            {"node": 0, "object": 11, "name": "5", "parent": -1},
+            {"node": 1, "object": 14, "name": "child", "parent": 0},
+            {"node": 2, "object": 15, "name": "3_Geom", "parent": -1},
+            {"node": 3, "object": 16, "name": "2_Geom", "parent": -1}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            hidden_subtree_objects(&manifest, MODERN_BOOST_ASSETS.hidden_charge_nodes),
+            [11, 14]
+        );
+        let mut charge =
+            BoostCharge::resolve(HudStyle::Modern, &manifest, |_| unreachable!()).unwrap();
+        charge.set_full_duration(752.6);
+        let mut widgets = Vec::new();
+        let mut ids = [31., 19.].into_iter();
+        let config = charge
+            .config(&[8, 6, 2], &[], &mut widgets, |duration| {
+                assert_eq!(duration, HT_WIDGET_DURATION_MS);
+                Ok(vec![ids.next().unwrap()])
+            })
+            .unwrap();
+        assert_eq!(widgets, [31, 19]);
+        assert_eq!(config["ht"]["widgets"], json!([31, 19]));
+        assert_eq!(config["ht"]["charges"], json!([{"marker": 3, "fill": 2}]));
+    }
+
+    #[test]
+    fn failed_second_widget_leaves_the_first_registered_for_cleanup() {
+        let charge = BoostCharge::Modern { marker: 4, fill: 2 };
+        let mut widgets = Vec::new();
+        let mut allocations = [Ok(vec![7.]), Err("allocation failed".into())].into_iter();
+        let result = charge.config(&[], &[], &mut widgets, |_| allocations.next().unwrap());
+        assert_eq!(result.unwrap_err(), "allocation failed");
+        assert_eq!(widgets, [7]);
     }
 }
 

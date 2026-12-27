@@ -221,6 +221,31 @@ fn resolve_explicit_image_into(
     Ok(Some((id, size)))
 }
 
+fn query_hud_bounds(
+    geometry: &[f64],
+    node: u32,
+    ancestors: &[u32],
+    logical_size: [f64; 2],
+    mut rectangle: impl FnMut(u32, &[f64; 4]) -> Result<Vec<f64>, RuntimeError>,
+) -> Result<Option<[f64; 4]>, String> {
+    // The native resolver accepts only Option and may keep walking ancestors
+    // after a miss. A failed query must take precedence over any partial bounds.
+    let mut error = None;
+    let bounds = resolve_node_bounds(geometry, node, ancestors, logical_size, |id, parent| {
+        if error.is_some() {
+            return None;
+        }
+        match rectangle(id, parent) {
+            Ok(rect) => Some(rect),
+            Err(err) => {
+                error = Some(msg(err));
+                None
+            }
+        }
+    });
+    error.map_or(Ok(bounds), Err)
+}
+
 fn resolve_hud_groups(
     renderer: &mut BevyRenderer,
     tree_id: u32,
@@ -235,21 +260,17 @@ fn resolve_hud_groups(
         .map_err(|err| format!("{pack} HUD groups [{path}]: {err}"))?;
     let mut groups = Vec::new();
     for meta in metas {
-        let bounds = resolve_node_bounds(
-            &geometry,
-            meta.bounds_node
-                .as_ref()
-                .map_or(meta.node, |(node, _)| *node),
-            meta.bounds_node
-                .as_ref()
-                .map_or(meta.ancestors.as_slice(), |(_, ancestors)| {
-                    ancestors.as_slice()
-                }),
-            logical_size,
-            |id, parent| renderer.ui_tree_rectangle(tree_id, id, parent, "").ok(),
-        )
-        .filter(|rect| rect.iter().all(|v| v.is_finite()) && rect[2] > 0. && rect[3] > 0.);
-        if let Some(bounds) = resolve(meta.requirement, pack, &meta.name, path, Ok(bounds))
+        let (node, ancestors) = match &meta.bounds_node {
+            Some((node, ancestors)) => (*node, ancestors),
+            None => (meta.node, &meta.ancestors),
+        };
+        let bounds = query_hud_bounds(&geometry, node, ancestors, logical_size, |id, parent| {
+            renderer.ui_tree_rectangle(tree_id, id, parent, "")
+        })
+        .map(|bounds| {
+            bounds.filter(|rect| rect.iter().all(|v| v.is_finite()) && rect[2] > 0. && rect[3] > 0.)
+        });
+        if let Some(bounds) = resolve(meta.requirement, pack, &meta.name, path, bounds)
             .map_err(|err| err.to_string())?
         {
             groups.push(HudGroup {
@@ -1720,18 +1741,37 @@ fn resolve_hud_node_bounds(
         return Ok(None);
     };
     let geometry = renderer.ui_tree_geometry(tree_id).map_err(msg)?;
-    Ok(resolve_node_bounds(
-        &geometry,
-        target,
-        ancestors,
-        logical_size,
-        |id, parent| renderer.ui_tree_rectangle(tree_id, id, parent, "").ok(),
-    ))
+    query_hud_bounds(&geometry, target, ancestors, logical_size, |id, parent| {
+        renderer.ui_tree_rectangle(tree_id, id, parent, "")
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_bounds_distinguish_missing_geometry_from_a_failed_query() {
+        let size = [800., 600.];
+        let group = |requirement, bounds| resolve(requirement, "pack", "group", "path", bounds);
+        let missing = query_hud_bounds(&[], 3, &[], size, |_, _| unreachable!());
+        assert_eq!(missing, Ok(None));
+        assert_eq!(group(Requirement::Optional, missing.clone()), Ok(None));
+        assert!(group(Requirement::Required, missing).is_err());
+
+        let failed = query_hud_bounds(&[], 3, &[1, 2, 3], size, |id, parent| match id {
+            1 => Ok(vec![4., 5., 60., 70.]),
+            2 => {
+                assert_eq!(*parent, [4., 5., 60., 70.]);
+                Err("rectangle failure".into())
+            }
+            _ => panic!("queried past first error"),
+        });
+        for requirement in [Requirement::Required, Requirement::Optional] {
+            let err = group(requirement, failed.clone()).unwrap_err();
+            assert_eq!(err.to_string(), "pack HUD group [path]: rectangle failure");
+        }
+    }
 
     #[test]
     fn pickup_notice_uses_itemd_and_only_kart_specific_animal_art() {
