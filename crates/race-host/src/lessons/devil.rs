@@ -251,30 +251,41 @@ impl Script {
         let start = driver.time_ms as u32;
         // The recipient's pre-effect starts immediately, in parallel with Use.
         // The ordinary item resolver owns resistance, reversal and expiry.
-        Some(Cast {
-            id: gate.id | (1 << 31),
-            item: Item::Devil,
-            owner: 0,
-            target: 0,
-            from: driver.position,
-            start,
-            impact: start,
-            end: start + self.delay,
-            phase: "pre",
-            launched: true,
-            hit: true,
-            warned: false,
-            contacts: 0,
-            siren_guarded: 0,
-            flight: None,
-            impact_anchor: None,
-            headband_pending: false,
-            owner_trigger_at: None,
-            mine_up: None,
-            mine_launch: None,
-            banana_pose: None,
-            cloud: None,
-        })
+        Some(cast(gate, 0, driver.position, start, "pre", self.delay))
+    }
+}
+
+pub(super) fn cast(
+    gate: &crate::GateEvent,
+    owner: usize,
+    from: [f64; 3],
+    start: u32,
+    phase: &'static str,
+    duration: u32,
+) -> Cast {
+    Cast {
+        id: gate.id | (1 << 31),
+        item: Item::Devil,
+        owner,
+        target: owner,
+        from,
+        start,
+        impact: start,
+        end: start + duration,
+        phase,
+        launched: true,
+        hit: true,
+        warned: false,
+        contacts: 0,
+        siren_guarded: 0,
+        flight: None,
+        impact_anchor: None,
+        headband_pending: false,
+        owner_trigger_at: None,
+        mine_up: None,
+        mine_launch: None,
+        banana_pose: None,
+        cloud: None,
     }
 }
 

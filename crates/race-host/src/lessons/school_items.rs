@@ -4,13 +4,10 @@
 use super::*;
 use crate::{
     assets::{table_attr as attr, Client},
-    item_media::{kart_pose, Purpose, RaceItems},
+    item_media::{Purpose, RaceItems},
     item_tables::ItemTables,
-    session::{Observation, DISTANCES},
 };
-use openkart_race_engine::{GridCheckpoint, StaticGrid};
-use openkart_rules::race_items::{self as game, Draws, Item, ItemParameters, ItemState, Racer};
-use openkart_simulation::race_driver::ItemReaction;
+use openkart_rules::race_items::{self as game, Draws};
 use serde_json::Value;
 
 pub(super) fn select(key: Id, row: &Value) -> Kind {
@@ -219,30 +216,7 @@ impl State {
         }
         self.goal = true;
         // The caster's Use and the rider's Preaffect begin together.
-        let launch = game::Cast {
-            id: gate.id | (1 << 31),
-            item: Item::Devil,
-            owner: 1,
-            target: 1,
-            from: caster.pos,
-            start: now,
-            impact: now,
-            end: now + def.use_ms,
-            phase: "use",
-            launched: true,
-            hit: true,
-            warned: false,
-            contacts: 0,
-            siren_guarded: 0,
-            flight: None,
-            impact_anchor: None,
-            headband_pending: false,
-            owner_trigger_at: None,
-            mine_up: None,
-            mine_launch: None,
-            banana_pose: None,
-            cloud: None,
-        };
+        let launch = devil::cast(gate, 1, caster.pos, now, "use", def.use_ms);
         self.items.casts.push(launch.clone());
         self.items.casts.push(game::Cast {
             target: 0,
@@ -381,41 +355,11 @@ impl Field {
         } else if bank.rules.defs.get(Item::Magnet.name()).map(|d| d.use_ms) != Some(3000) {
             return Err("Unexpected magnet duration".into());
         }
-        let roster = Roster::new(
-            RaceId(1),
-            vec![Entry {
-                participant: DRIVER,
-                vehicle: VehicleId(1),
-                slot: 0,
-            }],
-        )?;
-        let mut grid = session
-            .engine
-            .into_static_grid(session.session, session.race, &[])
-            .map_err(|e| e.to_string())?;
-        grid.configure_item_start(session.item_start)?;
-        bank.motion.install(&mut grid)?;
-        let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
-        grid.advance(std::iter::once(neutral.frame()))?;
-        let initial = grid.checkpoint()?;
-        let actor = iron.unwrap_or_else(|| {
-            let f = grid.frames()[0];
-            Racer {
-                slot: 1,
-                team: None,
-                pos: f.position,
-                anchor: kart_pose(f.position, f.right, f.forward, f.up),
-                distance: 0.,
-                finish_ms: None,
-                active: true,
-                pressed: false,
-                booster_ready: false,
-                held: false,
-                cancel: false,
-                parameters: ItemParameters::STORY_NPC,
-                balloon: None,
-            }
-        });
+        let roster = driver_roster()?;
+        let (grid, initial) =
+            prime_grid(session, GridMode::StaticItems, &roster, &mut bank.motion)?;
+        let actor =
+            iron.unwrap_or_else(|| targets::Target::at_driver(&grid.frames()[0]).racer(0, true));
         Ok(Self {
             roster,
             grid,
@@ -459,22 +403,16 @@ impl Field {
     }
 
     fn driver(&self) -> crate::RolloutFrame {
-        let mut f = self.grid.frames()[0];
-        f.slot_count = self.parameters.capacity as u32;
-        (f.slots, f.slot_disabled) = self.state.items.presentation().slots[0];
-        if let Some(item) = self.state.reserve {
-            f.slots[1] = item.slot_id().into();
-            f.slot_disabled[1] = f.slot_disabled[0];
-        }
-        f
+        item_driver(
+            self.grid.frames()[0],
+            self.parameters.capacity,
+            &self.state.items,
+            self.state.reserve,
+        )
     }
 
     pub(super) fn observe(&mut self, participant: ParticipantId) -> Result<Observation, String> {
-        let index = self.roster.index(self.roster.race(), participant)?;
-        Ok(Observation::project(
-            &self.driver(),
-            self.grid.sample_ahead(index, DISTANCES)?,
-        ))
+        observe_driver(&self.roster, participant, self.driver(), &mut self.grid)
     }
 
     pub(super) fn advance(
@@ -511,19 +449,11 @@ impl Field {
                     && !f.left_course
                     && !left;
                 let driver = Racer {
-                    slot: 0,
-                    team: None,
-                    pos: f.position,
-                    anchor: kart_pose(f.position, f.right, f.forward, f.up),
-                    distance: f.continuous_distance,
-                    finish_ms: f.finish_ms,
                     active,
                     pressed: use_item,
                     held: action.boost,
-                    booster_ready: f.item_booster_ready,
                     cancel: frame.cancel,
-                    parameters: self.parameters,
-                    balloon: None,
+                    ..driver_racer(&f, self.parameters)
                 };
                 let actors = [driver, Racer { ..self.actor }];
                 // The school spends a ready booster even if the kart cannot
@@ -566,37 +496,18 @@ impl Field {
                 {
                     state.apply_cards(now, swap, self.kind == Kind::ChangeItem && change);
                 }
-                let mut reactions = Vec::new();
-                for reaction in actions {
-                    match reaction {
-                        game::Action::Pull(0, force) => {
-                            reactions.push((0, ItemReaction::Pull { force }))
-                        }
-                        game::Action::Boost(0, life_ms) => {
-                            reactions.push((0, ItemReaction::Boost { life_ms }))
-                        }
-                        game::Action::Impact(index) => {
-                            let cast = state
-                                .items
-                                .casts
-                                .get(index)
-                                .ok_or("Missing school impact")?;
-                            if cast.target == 0 {
-                                reactions.push((
-                                    0,
-                                    self.bank.motion.command(
-                                        cast.item,
-                                        cast.phase,
-                                        now,
-                                        cast.end.saturating_sub(now),
-                                    ),
-                                ));
-                            }
-                        }
-                        _ => return Err("Unexpected school reaction"),
-                    }
-                }
-                Ok(reactions)
+                driver_reactions(
+                    actions,
+                    &state.items,
+                    &self.bank.motion,
+                    now,
+                    "Missing school impact",
+                    |action| match action {
+                        ItemAction::Pull(0, force) => Ok(ItemReaction::Pull { force }),
+                        ItemAction::Boost(0, life_ms) => Ok(ItemReaction::Boost { life_ms }),
+                        _ => Err("Unexpected school reaction"),
+                    },
+                )
             },
         )?;
         state.previous = action;

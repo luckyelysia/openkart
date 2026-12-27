@@ -3,17 +3,14 @@
 use super::*;
 use crate::{
     assets::{table_attr as attr, Client},
-    item_media::{kart_pose, Purpose, RaceItems},
+    item_media::{Purpose, RaceItems},
     item_tables::ItemTables,
-    session::{Observation, DISTANCES},
 };
-use openkart_race_engine::{GridCheckpoint, StaticGrid};
 use openkart_resources::{parse_track, AssetGraph};
 use openkart_rules::{
     lesson::targets::{Drill, Script},
-    race_items::{self as game, Draws, Item, ItemParameters, ItemState, Racer},
+    race_items::{self as game, Draws},
 };
-use openkart_simulation::race_driver::ItemReaction;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -149,6 +146,13 @@ pub(super) struct Target {
 }
 
 impl Target {
+    pub(super) fn at_driver(f: &crate::RolloutFrame) -> Self {
+        Self {
+            pos: f.position,
+            anchor: kart_pose(f.position, f.right, f.forward, f.up),
+        }
+    }
+
     pub(super) fn read(row: &Value) -> Result<Self, String> {
         #[derive(serde::Deserialize)]
         struct Pose {
@@ -426,14 +430,7 @@ impl Field {
                 return Err("Unexpected school water bomb".into());
             }
         }
-        let roster = Roster::new(
-            RaceId(1),
-            vec![Entry {
-                participant: DRIVER,
-                vehicle: VehicleId(1),
-                slot: 0,
-            }],
-        )?;
+        let roster = driver_roster()?;
         let session = race.session_for_grid(0, &mut [])?;
         if course.p2626 || legacy || is_exam && drill != Drill::ExamSeries {
             let expected: &[&str] = match drill {
@@ -467,25 +464,8 @@ impl Field {
         let mut parameters = session.item_parameters?;
         // Only the multi-target exams omit the single-slot override.
         parameters.capacity = if is_exam && drill.series() { 2 } else { 1 };
-        let scene = (session.step_track_scene && session.track_scene_nodes > 0).then(|| {
-            (
-                session.track_scene,
-                crate::host::session::track_scene_packet(
-                    session.track_scene_nodes,
-                    0.,
-                    session.last.position,
-                ),
-            )
-        });
-        let mut grid = session
-            .engine
-            .into_course_grid(session.session, session.race, &[], &[0], scene)
-            .map_err(|e| e.to_string())?;
-        grid.configure_item_start(session.item_start)?;
-        bank.motion.install(&mut grid)?;
-        let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
-        grid.advance(std::iter::once(neutral.frame()))?;
-        let initial = grid.checkpoint()?;
+        let (grid, initial) =
+            prime_grid(session, GridMode::DynamicItems, &roster, &mut bank.motion)?;
         Ok(Self {
             roster,
             grid,
@@ -513,16 +493,16 @@ impl Field {
     }
 
     fn driver(&self) -> crate::RolloutFrame {
-        let mut driver = self.grid.frames()[0];
-        driver.slot_count = self.parameters.capacity as u32;
-        (driver.slots, driver.slot_disabled) = self.items.presentation().slots[0];
-        driver
+        item_driver(
+            self.grid.frames()[0],
+            self.parameters.capacity,
+            &self.items,
+            None,
+        )
     }
 
     pub(super) fn observe(&mut self, participant: ParticipantId) -> Result<Observation, String> {
-        let index = self.roster.index(self.roster.race(), participant)?;
-        let points = self.grid.sample_ahead(index, DISTANCES)?;
-        Ok(Observation::project(&self.driver(), points))
+        observe_driver(&self.roster, participant, self.driver(), &mut self.grid)
     }
 
     pub(super) fn advance(&mut self, action: Action, left: bool) -> Result<Frame, String> {
@@ -559,27 +539,20 @@ impl Field {
                 let f = frames[0];
                 let now = f.time_ms as u32;
                 let mut actors = Vec::with_capacity(self.layout.targets.len() + 1);
+                let active = eligible[0]
+                    && (!self.drill.p2626()
+                        || (f.phase == 2
+                            && f.elapsed_ms as u32 <= self.drill.limit_ms()
+                            && !left
+                            && !f.left_course
+                            && !f.reset_kart_action
+                            && (self.drill == Drill::P2626Missile || f.lap <= 1)));
                 actors.push(Racer {
-                    slot: 0,
-                    team: None,
-                    pos: f.position,
-                    anchor: kart_pose(f.position, f.right, f.forward, f.up),
-                    distance: f.continuous_distance,
-                    finish_ms: f.finish_ms,
-                    active: eligible[0]
-                        && (!self.drill.p2626()
-                            || (f.phase == 2
-                                && f.elapsed_ms as u32 <= self.drill.limit_ms()
-                                && !left
-                                && !f.left_course
-                                && !f.reset_kart_action
-                                && (self.drill == Drill::P2626Missile || f.lap <= 1))),
+                    active,
                     pressed,
                     held: action.boost || (slot_uses_item && action.swap),
-                    booster_ready: f.item_booster_ready,
                     cancel: frame.cancel,
-                    parameters: self.parameters,
-                    balloon: None,
+                    ..driver_racer(&f, self.parameters)
                 });
                 actors.extend(
                     self.layout
@@ -611,32 +584,20 @@ impl Field {
                         &mut self.items.cars[0].slot,
                     );
                 }
-                let mut reactions = Vec::new();
-                for reaction in actions {
-                    match reaction {
-                        game::Action::Pull(0, force) => {
+                driver_reactions(
+                    actions,
+                    &self.items,
+                    &self.bank.motion,
+                    now,
+                    "Missing lesson impact",
+                    |action| match action {
+                        ItemAction::Pull(0, force) => {
                             pulling = true;
-                            reactions.push((0, ItemReaction::Pull { force }));
+                            Ok(ItemReaction::Pull { force })
                         }
-                        game::Action::Impact(index) => {
-                            let cast =
-                                self.items.casts.get(index).ok_or("Missing lesson impact")?;
-                            if cast.target == 0 {
-                                reactions.push((
-                                    0,
-                                    self.bank.motion.command(
-                                        cast.item,
-                                        cast.phase,
-                                        now,
-                                        cast.end.saturating_sub(now),
-                                    ),
-                                ));
-                            }
-                        }
-                        _ => return Err("Unexpected target lesson reaction"),
-                    }
-                }
-                Ok(reactions)
+                        _ => Err("Unexpected target lesson reaction"),
+                    },
+                )
             },
         )?;
         self.previous = action;

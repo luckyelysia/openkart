@@ -12,16 +12,23 @@ mod swap;
 mod targets;
 use crate::{
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
-    session::Action,
+    item_media::kart_pose,
+    item_motion::MotionBank,
+    session::{Action, Observation, DISTANCES},
     InputEdge, PreparedRace, RaceCheckpoint, RaceOptions, Region, WorldSession,
 };
 pub use catalog::{list, Course, Id, Kind};
+use openkart_race_engine::{GridCheckpoint, StaticGrid};
 use openkart_rules::lesson::{
     course::{CourseDecision, CourseFrame},
     items::Exercise,
     Lesson, LessonAction, LessonObservation, LessonProfile, LicenseObjective,
     LicenseObjectiveObservation,
 };
+use openkart_rules::race_items::{
+    Action as ItemAction, Cast, Item, ItemParameters, ItemState, Racer,
+};
+use openkart_simulation::race_driver::ItemReaction;
 pub use progress::Progress;
 use std::path::{Path, PathBuf};
 
@@ -161,6 +168,141 @@ pub struct Frame {
 
 const DRIVER: ParticipantId = ParticipantId(1);
 
+fn driver_roster() -> Result<Roster, &'static str> {
+    Roster::new(
+        RaceId(1),
+        vec![Entry {
+            participant: DRIVER,
+            vehicle: VehicleId(1),
+            slot: 0,
+        }],
+    )
+}
+
+enum GridMode {
+    StaticItems,
+    StaticSpeed,
+    DynamicItems,
+}
+
+fn initial_scene(session: &crate::HeadlessSession) -> Option<(u32, [f64; 36])> {
+    if !session.step_track_scene || session.track_scene_nodes == 0 {
+        return None;
+    }
+    let packet = crate::host::session::track_scene_packet(
+        session.track_scene_nodes,
+        0.,
+        session.last.position,
+    );
+    Some((session.track_scene, packet))
+}
+
+fn prime_grid(
+    session: crate::HeadlessSession,
+    mode: GridMode,
+    roster: &Roster,
+    motion: &mut MotionBank,
+) -> Result<(StaticGrid, GridCheckpoint), String> {
+    let mut grid = match mode {
+        GridMode::StaticItems | GridMode::StaticSpeed => {
+            session
+                .engine
+                .into_static_grid(session.session, session.race, &[])
+        }
+        GridMode::DynamicItems => {
+            let scene = initial_scene(&session);
+            session
+                .engine
+                .into_course_grid(session.session, session.race, &[], &[0], scene)
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    if !matches!(mode, GridMode::StaticSpeed) {
+        grid.configure_item_start(session.item_start)?;
+    }
+    motion.install(&mut grid)?;
+    let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
+    grid.advance(std::iter::once(neutral.frame()))?;
+    let initial = grid.checkpoint()?;
+    Ok((grid, initial))
+}
+
+fn driver_racer(f: &crate::RolloutFrame, parameters: ItemParameters) -> Racer {
+    Racer {
+        slot: 0,
+        team: None,
+        pos: f.position,
+        anchor: kart_pose(f.position, f.right, f.forward, f.up),
+        distance: f.continuous_distance,
+        finish_ms: f.finish_ms,
+        active: false,
+        pressed: false,
+        booster_ready: f.item_booster_ready,
+        held: false,
+        cancel: false,
+        parameters,
+        balloon: None,
+    }
+}
+
+fn impact(motion: &MotionBank, cast: &Cast, now: u32) -> (usize, ItemReaction) {
+    (
+        cast.target,
+        motion.command(cast.item, cast.phase, now, cast.end.saturating_sub(now)),
+    )
+}
+
+// Stationary actors can receive hits, but only the driver has a grid body.
+fn driver_reactions(
+    actions: Vec<ItemAction>,
+    items: &ItemState,
+    motion: &MotionBank,
+    now: u32,
+    missing: &'static str,
+    mut other: impl FnMut(ItemAction) -> Result<ItemReaction, &'static str>,
+) -> Result<Vec<(usize, ItemReaction)>, &'static str> {
+    let mut reactions = Vec::new();
+    for action in actions {
+        if let ItemAction::Impact(index) = action {
+            let cast = items.casts.get(index).ok_or(missing)?;
+            if cast.target == 0 {
+                reactions.push(impact(motion, cast, now));
+            }
+        } else {
+            reactions.push((0, other(action)?));
+        }
+    }
+    Ok(reactions)
+}
+
+fn item_driver(
+    mut driver: crate::RolloutFrame,
+    capacity: usize,
+    items: &ItemState,
+    reserve: Option<Item>,
+) -> crate::RolloutFrame {
+    driver.slot_count = capacity as u32;
+    (driver.slots, driver.slot_disabled) = items.presentation().slots[0];
+    if let Some(item) = reserve {
+        driver.slots[1] = item.slot_id().into();
+        driver.slot_disabled[1] = driver.slot_disabled[0];
+    }
+    driver
+}
+
+fn observe_driver(
+    roster: &Roster,
+    participant: ParticipantId,
+    driver: crate::RolloutFrame,
+    grid: &mut StaticGrid,
+) -> Result<Observation, String> {
+    let index = roster.index(roster.race(), participant)?;
+    Ok(Observation::project(
+        &driver,
+        grid.sample_ahead(index, DISTANCES)?,
+    ))
+}
+
 pub(crate) fn action_name(surface: &str) -> Option<&'static str> {
     // Track admission asks for a registered consumer. Item tags only dispatch
     // to the course script. They must never be displayed as driving prompts.
@@ -293,14 +435,7 @@ impl Session {
                 Simulation::Targets(Box::new(targets::Field::load(&mut race, &course)?))
             }
             _ => {
-                let roster = Roster::new(
-                    RaceId(1),
-                    vec![Entry {
-                        participant: DRIVER,
-                        vehicle: VehicleId(1),
-                        slot: 0,
-                    }],
-                )?;
+                let roster = driver_roster()?;
                 let mut world = race.world_session(
                     roster,
                     Policy {

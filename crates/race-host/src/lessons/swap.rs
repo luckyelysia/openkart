@@ -3,14 +3,11 @@
 use super::*;
 use crate::{
     assets::{table_attr as attr, Client},
-    item_media::{kart_pose, Purpose, RaceItems},
+    item_media::{Purpose, RaceItems},
     item_tables::ItemTables,
-    session::{Observation, DISTANCES},
 };
-use openkart_race_engine::{GridCheckpoint, StaticGrid};
 use openkart_rules::magnet::{Magnet, MagnetBody, MagnetPeer};
-use openkart_rules::race_items::{self as game, Draws, Item, ItemParameters, ItemState, Racer};
-use openkart_simulation::race_driver::ItemReaction;
+use openkart_rules::race_items::{self as game, Draws};
 use serde_json::Value;
 
 pub(super) fn matches(step: u8, row: &Value) -> bool {
@@ -213,14 +210,7 @@ impl Field {
                 }
                 _ => return Err("Unexpected school item course".into()),
             };
-        let roster = Roster::new(
-            RaceId(1),
-            vec![Entry {
-                participant: DRIVER,
-                vehicle: VehicleId(1),
-                slot: 0,
-            }],
-        )?;
+        let roster = driver_roster()?;
         let session = race.session_for_grid(0, &mut [])?;
         let surfaces = race
             .0
@@ -285,18 +275,13 @@ impl Field {
                 devil::Script::load(step, surfaces, definition)?
             })
         };
-        let mut grid = session
-            .engine
-            .into_static_grid(session.session, session.race, &[])
-            .map_err(|e| e.to_string())?;
         // L1 keeps speed-mode charging and controls during scripted attacks.
-        if step != 0x41 {
-            grid.configure_item_start(session.item_start)?;
-        }
-        bank.motion.install(&mut grid)?;
-        let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
-        grid.advance(std::iter::once(neutral.frame()))?;
-        let initial = grid.checkpoint()?;
+        let mode = if step == 0x41 {
+            GridMode::StaticSpeed
+        } else {
+            GridMode::StaticItems
+        };
+        let (grid, initial) = prime_grid(session, mode, &roster, &mut bank.motion)?;
         Ok(Self {
             roster,
             grid,
@@ -331,29 +316,21 @@ impl Field {
     }
 
     fn driver(&self) -> crate::RolloutFrame {
-        let mut driver = self.grid.frames()[0];
-        if matches!(&self.task, Task::Devil(script) if script.timed()) {
-            return driver;
-        }
-        driver.slot_count = self.parameters.capacity as u32;
-        (driver.slots, driver.slot_disabled) = self.state.items.presentation().slots[0];
-        if let Task::Swap {
-            reserve: Some(item),
-            ..
-        } = self.state.task
-        {
-            driver.slots[1] = item.slot_id().into();
-            driver.slot_disabled[1] = driver.slot_disabled[0];
-        }
-        driver
+        let reserve = match &self.state.task {
+            Task::Devil(script) if script.timed() => return self.grid.frames()[0],
+            Task::Devil(_) => None,
+            Task::Swap { reserve, .. } => *reserve,
+        };
+        item_driver(
+            self.grid.frames()[0],
+            self.parameters.capacity,
+            &self.state.items,
+            reserve,
+        )
     }
 
     pub(super) fn observe(&mut self, participant: ParticipantId) -> Result<Observation, String> {
-        let index = self.roster.index(self.roster.race(), participant)?;
-        Ok(Observation::project(
-            &self.driver(),
-            self.grid.sample_ahead(index, DISTANCES)?,
-        ))
+        observe_driver(&self.roster, participant, self.driver(), &mut self.grid)
     }
 
     pub(super) fn advance(&mut self, action: Action, left: bool) -> Result<Frame, String> {
@@ -398,19 +375,10 @@ impl Field {
                 let peers = self.iron.as_slice();
                 let magnet = state.magnet_input(f, peers, active, use_item, action.boost)?;
                 let car = Racer {
-                    slot: 0,
-                    team: None,
-                    pos: f.position,
-                    anchor: kart_pose(f.position, f.right, f.forward, f.up),
-                    distance: f.continuous_distance,
-                    finish_ms: f.finish_ms,
                     active,
                     pressed: !speed && use_item && !magnet,
-                    booster_ready: f.item_booster_ready,
                     held: action.boost,
-                    cancel: false,
-                    parameters: self.parameters,
-                    balloon: None,
+                    ..driver_racer(f, self.parameters)
                 };
                 let items = &mut state.items;
                 let actions =
@@ -430,15 +398,7 @@ impl Field {
                         game::Action::Boost(i, life_ms) => (i, ItemReaction::Boost { life_ms }),
                         game::Action::Impact(i) => {
                             let c = items.casts.get(i).ok_or("Missing school impact")?;
-                            (
-                                c.target,
-                                self.bank.motion.command(
-                                    c.item,
-                                    c.phase,
-                                    now,
-                                    c.end.saturating_sub(now),
-                                ),
-                            )
+                            impact(&self.bank.motion, c, now)
                         }
                         _ => return Err("Unexpected school item action"),
                     });
