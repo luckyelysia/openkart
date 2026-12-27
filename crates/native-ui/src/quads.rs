@@ -29,13 +29,12 @@ pub fn encode(
         return None;
     }
     let mut bytes = [0u8; STRIDE];
-    for (slot, v) in bytes[..80]
-        .chunks_exact_mut(8)
-        .zip(rect.into_iter().chain(matrix))
-    {
-        slot.copy_from_slice(&v.to_le_bytes());
+    let (doubles, _) = bytes[..80].as_chunks_mut::<8>();
+    for (slot, v) in doubles.iter_mut().zip(rect.into_iter().chain(matrix)) {
+        *slot = v.to_le_bytes();
     }
-    for (slot, v) in bytes[80..].chunks_exact_mut(4).zip([
+    let (floats, _) = bytes[80..].as_chunks_mut::<4>();
+    for (slot, v) in floats.iter_mut().zip([
         uv[0],
         uv[1],
         uv[2],
@@ -49,7 +48,7 @@ pub fn encode(
         (clip[0] + clip[2]).ceil(),
         (clip[1] + clip[3]).ceil(),
     ]) {
-        slot.copy_from_slice(&(v as f32).to_le_bytes());
+        *slot = (v as f32).to_le_bytes();
     }
     Some(bytes)
 }
@@ -161,11 +160,12 @@ pub fn encode_source_response(key: &str, image: u32, size: [u32; 2], color: [f64
 }
 
 pub fn expand(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if bytes.is_empty() || bytes.len() % STRIDE != 0 || bytes.len() / STRIDE > CAPACITY {
+    let (rows, remainder) = bytes.as_chunks::<STRIDE>();
+    if rows.is_empty() || !remainder.is_empty() || rows.len() > CAPACITY {
         return Err("UI quad descriptor count".into());
     }
-    let mut vertices = Vec::with_capacity(bytes.len() / STRIDE * 48);
-    for row in bytes.chunks_exact(STRIDE) {
+    let mut vertices = Vec::with_capacity(rows.len() * 48);
+    for row in rows {
         let d: [f64; 10] =
             std::array::from_fn(|i| f64::from_le_bytes(row[i * 8..i * 8 + 8].try_into().unwrap()));
         let f: [f32; 12] = std::array::from_fn(|i| {

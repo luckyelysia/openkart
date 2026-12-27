@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 
 const MAX_RASTER_PIXELS: usize = 16 * 1024 * 1024;
 
+type RgbaRaster = ([u32; 2], Vec<u8>);
+
 #[derive(Clone)]
 struct GlyphMask {
     width: usize,
@@ -299,7 +301,7 @@ impl BitmapFont {
         text: &str,
         fill: [u8; 4],
         outline: [u8; 4],
-    ) -> Result<Option<([u32; 2], Vec<u8>)>, String> {
+    ) -> Result<Option<RgbaRaster>, String> {
         let visible = text.split('\0').next().unwrap_or_default();
         if visible.is_empty() {
             return Ok(None);
@@ -487,7 +489,7 @@ impl FontBank {
         text: &str,
         fill: [u8; 4],
         outline: [u8; 4],
-    ) -> Result<Option<([u32; 2], Vec<u8>)>, String> {
+    ) -> Result<Option<RgbaRaster>, String> {
         let visible = text.split('\0').next().unwrap_or_default();
         if visible.is_empty() {
             return Ok(None);

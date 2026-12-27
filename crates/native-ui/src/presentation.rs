@@ -110,7 +110,7 @@ pub(crate) fn speed_character_rects(v: &[f64]) -> Result<Vec<f64>, String> {
         let delta = f(reference[1] + reference[21] - quads[1] - quads[quads.len() - 6]);
         let half = f(delta * 0.5);
         let shift = f(half + if half < 0. { -0.5 } else { 0.5 }).trunc();
-        for quad in quads.chunks_exact_mut(9) {
+        for quad in quads.as_chunks_mut::<9>().0 {
             quad[1] = f(quad[1] + shift);
             quad[3] = f(quad[3] + shift);
         }
@@ -150,7 +150,7 @@ fn dashboard_speed_rects_keep_the_three_digit_template_center() {
 
 pub fn characters(v: &[f64]) -> Result<Vec<f64>, String> {
     let mut out = character_rects(v)?;
-    for q in out.chunks_exact_mut(9) {
+    for q in out.as_chunks_mut::<9>().0 {
         let fx = q[5];
         let fy = q[6];
         let width = q[7];
@@ -164,11 +164,12 @@ pub fn characters(v: &[f64]) -> Result<Vec<f64>, String> {
 }
 
 pub fn graduation(v: &[f64]) -> Result<Vec<f64>, String> {
-    if v.len() % 9 != 0 {
+    let (rows, remainder) = v.as_chunks::<9>();
+    if !remainder.is_empty() {
         return Err("Invalid graduation batch".into());
     }
     let mut out = Vec::with_capacity(v.len());
-    for v in v.chunks_exact(9) {
+    for v in rows {
         if v[5] == v[4] {
             return Err("Invalid graduation range".into());
         }

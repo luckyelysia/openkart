@@ -18,7 +18,7 @@ impl SlotFrames {
                 f64::NEG_INFINITY,
                 f64::NEG_INFINITY,
             ];
-            for row in values.chunks_exact(15) {
+            for row in values.as_chunks::<15>().0 {
                 bounds[0] = bounds[0].min(row[3]);
                 bounds[1] = bounds[1].min(row[4]);
                 bounds[2] = bounds[2].max(row[5]);
