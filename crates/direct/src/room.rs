@@ -1544,7 +1544,7 @@ impl FollowDriver {
                 forward: true,
                 left: steering > 2.,
                 right: steering < -2.,
-                swap: items && self.next % 8 == 0,
+                swap: items && self.next.is_multiple_of(8),
                 ..Default::default()
             };
             let mut buf = [InputEdge::default(); 8];

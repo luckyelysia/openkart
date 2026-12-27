@@ -108,7 +108,7 @@ impl Prediction {
         };
         let frame = self.world.advance(input.as_slice())?[0];
         let end = self.steps();
-        let checkpoint = if end % 3 == 0 || end == 1 {
+        let checkpoint = if end.is_multiple_of(3) || end == 1 {
             Some(self.world.checkpoint()?)
         } else {
             None
