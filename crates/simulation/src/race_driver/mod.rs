@@ -608,7 +608,7 @@ fn apply_affect_sample_with<K: crate::app_runtime::Kernel>(
         // absolute visual posture in the target's existing driving basis by
         // removing the kart translation and applying the inverse orientation.
         let mut visual = pose;
-        for column in visual[..12].chunks_exact_mut(4) {
+        for column in visual[..12].as_chunks_mut::<4>().0 {
             column[..3]
                 .iter_mut()
                 .for_each(|word| *word = crate::f(*word * 1.5));

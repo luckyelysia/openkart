@@ -102,8 +102,10 @@ impl Item {
             affect_scene: (row[21] >= 0.).then_some(row[21] as u32),
             fired: row[22] as u32,
             models: row[24..]
-                .chunks_exact(2)
-                .map(|v| (v[0] as u32, v[1] as u32))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[phase, scene]| (phase as u32, scene as u32))
                 .collect(),
             authoritative: false,
             contact_token: 0,

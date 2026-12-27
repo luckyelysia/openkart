@@ -43,11 +43,11 @@ impl Driver {
                     .iter()
                     .all(|v| !v.is_empty() && v.bytes().all(|x| x.is_ascii_digit()))
         };
-        if tag.starts_with("shake") {
-            return numeric(&tag[5..], 2);
+        if let Some(suffix) = tag.strip_prefix("shake") {
+            return numeric(suffix, 2);
         }
-        if tag.starts_with("wave") {
-            return numeric(&tag[4..], 4);
+        if let Some(suffix) = tag.strip_prefix("wave") {
+            return numeric(suffix, 4);
         }
         !(tag == "petSuccess"
             || tag == "flyingPetDisable"

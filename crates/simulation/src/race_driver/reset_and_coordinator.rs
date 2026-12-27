@@ -541,6 +541,13 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 .extend_from_slice(effect_matrix_rows(basis).as_flattened());
         }
     }
+    fn event_rows(&self) -> Result<&[[f64; 6]]> {
+        let (rows, remainder) = self.driver.events.as_chunks::<6>();
+        if !remainder.is_empty() {
+            return Err("Invalid native Driver event rows");
+        }
+        Ok(rows)
+    }
     pub fn observe(&mut self) -> Result<DriverObservation> {
         self.append_effect_matrix();
         let (columns, io) = self.kernel.physics(|phase| {
@@ -551,15 +558,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         })?;
         let packet = self.driver.packet.header();
         let route = self.kernel.route(|phase| phase.state(self.driver.actor))?;
-        if self.driver.events.len() % 6 != 0 {
-            return Err("Invalid native Driver event rows");
-        }
-        let effects = self
-            .driver
-            .events
-            .chunks_exact(6)
-            .map(|row| row.try_into().unwrap())
-            .collect();
+        let effects = self.event_rows()?.to_vec();
         self.driver.events.clear();
         Ok(DriverFrame {
             io,
@@ -587,15 +586,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
     }
     pub fn read_compatibility_frame(&mut self) -> Result<DriverFrame> {
         let mut frame = self.read_frame()?;
-        if self.driver.events.len() % 6 != 0 {
-            return Err("Invalid native Driver event rows");
-        }
-        frame.effects.extend(
-            self.driver
-                .events
-                .chunks_exact(6)
-                .map(|row| <[f64; 6]>::try_from(row).unwrap()),
-        );
+        frame.effects.extend_from_slice(self.event_rows()?);
         if let Some(basis) = &self.driver.affect_basis {
             frame.effects.extend(effect_matrix_rows(basis));
         }
@@ -606,15 +597,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         // Validate/read physics before route/event publication, as the raw ABI
         // does. Only the IO slice crosses this phase on the production path.
         let mut frame = self.read_frame()?;
-        if self.driver.events.len() % 6 != 0 {
-            return Err("Invalid native Driver event rows");
-        }
-        frame.effects.extend(
-            self.driver
-                .events
-                .chunks_exact(6)
-                .map(|row| <[f64; 6]>::try_from(row).unwrap()),
-        );
+        frame.effects.extend_from_slice(self.event_rows()?);
         self.driver.events.clear();
         Ok(frame)
     }

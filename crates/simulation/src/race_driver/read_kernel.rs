@@ -284,7 +284,8 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
         }
         let [x, y, z] = self.kernel.physics(|phase| Ok(phase.velocity()))?;
         let f = crate::f;
-        Ok(!(f(f(f(x * x) + f(z * z)) + f(y * y)) > f(1.)))
+        let speed_squared = f(f(f(x * x) + f(z * z)) + f(y * y));
+        Ok(speed_squared.partial_cmp(&f(1.)) != Some(std::cmp::Ordering::Greater))
     }
     pub fn recording_sample(&mut self, time: f64) -> Result<[f64; 9]> {
         let mut sample = self

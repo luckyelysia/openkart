@@ -29,8 +29,11 @@ impl RoutePresentation {
 
     /// Apply the route kernel's observed or live transition tag.
     pub fn accept_tag(&mut self, tag: &str) {
-        let Some((surface, entering)) = tag.split_once(":in:").map(|(surface, _)| (surface, true))
-            .or_else(|| tag.split_once(":out:").map(|(surface, _)| (surface, false))) else {
+        let Some((surface, entering)) = tag
+            .split_once(":in:")
+            .map(|(surface, _)| (surface, true))
+            .or_else(|| tag.split_once(":out:").map(|(surface, _)| (surface, false)))
+        else {
             return;
         };
         match surface {
