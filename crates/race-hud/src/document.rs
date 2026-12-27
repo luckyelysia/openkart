@@ -1,15 +1,16 @@
 use crate::assets::{AuthoredSource, ImageAsset, Requirement};
 use crate::pause_menu;
 use crate::presentation::HudPresentationNodes;
-use crate::{
-    HudStyle, OverlayNodes, PackNodes, Rect, SlotDefinitions, SlotIconNodes, SlotSpec, SlotStyle,
-};
+use crate::{HudStyle, OverlayNodes, PackNodes, Rect, SlotDefinitions, SlotSpec, SlotStyle};
 use openkart_native_ui::host_tree::{
-    collect_asset_tokens, expand_dialect_includes, find_xml_mut, hide_named,
-    rename_dashboard_panels, reparent_minimap_into_screen, set_xml_attr, xml_attr, FlatTreeBuilder,
+    collect_asset_tokens, find_xml_mut, set_xml_attr, xml_attr, FlatTreeBuilder,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+mod bindings;
+mod templates;
+
 pub struct ScreenGroupMeta {
     pub node: u32,
     pub bounds_node: Option<(u32, Vec<u32>)>,
@@ -952,6 +953,23 @@ pub fn build_solo_hud_document_with_vehicle_art_and_items(
     )
 }
 
+#[derive(Clone, Copy)]
+struct HudBuild<'a> {
+    pack: &'a str,
+    modern_layout: bool,
+    early_monocoque: bool,
+    room_stage: Option<RoomHudStage>,
+    art: VehicleHudArt,
+    ghost_count: usize,
+    slot_item_ids: &'a [u32],
+}
+
+impl HudBuild<'_> {
+    fn observer(self) -> bool {
+        matches!(self.room_stage, Some(RoomHudStage::Observer))
+    }
+}
+
 pub fn build_solo_hud_document_with_ghost_count(
     pack: &str,
     mut load: impl FnMut(&[String]) -> Result<Option<(String, Value)>, String>,
@@ -962,777 +980,78 @@ pub fn build_solo_hud_document_with_ghost_count(
     art: VehicleHudArt,
     slot_item_ids: &[u32],
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
-    let early_monocoque = modern_layout && pack == "p2626";
     // The caller has already identified the archive. P3563 reports the
     // shared p3553 layout family, not the archive revision.
-    let room_stage = art.room_stage.filter(|_| modern_layout);
-    let mut load = |paths: &[String]| {
-        load(paths).map(|asset| {
-            asset.map(|(path, mut tree)| {
-                label_template(&mut tree, &path);
-                (path, tree)
-            })
-        })
+    let options = HudBuild {
+        pack,
+        modern_layout,
+        early_monocoque: modern_layout && pack == "p2626",
+        room_stage: art.room_stage.filter(|_| modern_layout),
+        art,
+        ghost_count,
+        slot_item_ids,
     };
-    let (mut slot_frame, slots) = if modern_layout && !early_monocoque {
-        let (_, template) = load(&["item/slot/slot_template.bml".into()])?
-            .ok_or("required slot template item/slot/slot_template.bml missing")?;
-        let (_, mut frames) = load(&["item/slot/slot_frameResource.bml".into()])?
-            .ok_or("required slot template item/slot/slot_frameResource.bml missing")?;
-        let frame_name = art.slot_frame.unwrap_or("normal");
-        let texture = find_xml_mut(&mut frames, frame_name)
-            .and_then(|n| xml_attr(n, "texture"))
-            .ok_or_else(|| {
-                format!("item/slot/slot_frameResource.bml: missing item slot frame {frame_name}")
-            })?;
-        (
-            format!("item/slot/{texture}.png"),
-            SlotDefinitions {
-                current: slot_spec(&template, "2")?,
-                reserve: slot_spec(&template, "1")?,
-            },
-        )
-    } else {
-        ("item/slot/slot.png".into(), SlotDefinitions::classic())
-    };
-    let observer = matches!(room_stage, Some(RoomHudStage::Observer));
-    let candidates: Vec<String> = if let Some(stage) = room_stage {
-        vec![stage.path().into()]
-    } else if modern_layout {
-        vec![
-            "stage_/timeAttack/mq_window@zz.bml".into(),
-            "stage_/timeAttack/stage_window.bml".into(),
-        ]
-    } else {
-        vec![
-            "stage_/timeAttack/stage_window.bml".into(),
-            "stage/timeAttack/stage_window.bml".into(),
-            "stage_/timeAttack/stage_window@zz.bml".into(),
-            "stage/timeAttack/stage_window@zz.bml".into(),
-        ]
-    };
-    let (stage_path, mut root) = load(&candidates)?
-        .ok_or_else(|| format!("required stage UI missing: {}", candidates.join(" | ")))?;
-    let stage_folder = stage_path
-        .rsplit_once('/')
-        .map(|(d, _)| d.to_owned())
-        .unwrap_or_default();
-    let localized_legacy = !modern_layout
-        && stage_path
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.starts_with("stage_window@"));
-
-    let mut roots = vec![stage_folder];
-    let frame_candidates: Vec<String> = if modern_layout {
-        vec![
-            "gui_/monocoque/frame.bml".into(),
-            "gui_/frame/frame.bml".into(),
-            "gui_/revolution/frame.bml".into(),
-            "gui/frame/frame.bml".into(),
-        ]
-    } else {
-        let mut paths = vec![
-            "gui_/frame/frame.bml".into(),
-            "gui/frame/frame.bml".into(),
-            "gui_/frame.bml".into(),
-            "gui/frame.bml".into(),
-        ];
-        if localized_legacy {
-            paths.insert(0, "gui_/revolution/frame.bml".into());
-        }
-        paths
-    };
-    let frames = load(&frame_candidates)?;
-    let themed_legacy = localized_legacy
-        && frames
-            .as_ref()
-            .is_some_and(|(path, _)| path.starts_with("gui_/revolution/"));
-    let unified_legacy = localized_legacy
-        && !themed_legacy
-        && frames
-            .as_ref()
-            .is_some_and(|(_, xml)| has_frame(xml, "CaptionWindow"));
-    let layout = if modern_layout {
-        "Monocoque"
-    } else if themed_legacy || unified_legacy {
-        "Revolution2012"
-    } else {
-        "Classic2009"
-    };
-    let frames_xml = frames.map(|(path, xml)| {
-        if let Some((dir, _)) = path.rsplit_once('/') {
-            roots.push(dir.to_owned());
-        }
-        xml
-    });
-    let mut gauge_template = stage_path.clone();
-    let mut solo_boost_template = None;
-    let mut timing_template = None;
-    if modern_layout {
-        roots.push("stage_/speedIndiGame".into());
-        roots.push("stage_/common".into());
-        roots.push("gui_/tachometer".into());
-        roots.push("gui_/monocoque".into());
-        roots.push("gui_/frame".into());
-        let screen = find_xml_mut(&mut root, "ScreenUI")
-            .ok_or_else(|| format!("{stage_path}: required ScreenUI missing"))?;
-        let children = screen["children"]
-            .as_array_mut()
-            .ok_or_else(|| format!("{stage_path}: invalid ScreenUI children"))?;
-        if !observer {
-            let mut tacho_paths = vec![
-                "stage_/speedIndiGame/tachometer.bml".into(),
-                "stage_/speedIndiGame/tachometer@zz.bml".into(),
-            ];
-            if let Some(path) = tachometer {
-                tacho_paths = vec![path.to_owned()];
-            }
-            let (tacho_path, mut tacho) = load(&tacho_paths)?.ok_or_else(|| {
-                format!(
-                    "required tachometer UI missing: {}",
-                    tacho_paths.join(" | ")
-                )
-            })?;
-            if let Some(dir) = tacho_path.strip_suffix("/tacho.bml") {
-                roots.insert(0, dir.to_owned());
-            }
-            if early_monocoque {
-                if let Some(index) = p2626_slot_frame_index(&tacho_path) {
-                    let path = "item/slot/slot_frameResource.bml";
-                    let (_, frames) = load(&[path.into()])?
-                        .ok_or_else(|| format!("required slot frames {path} missing"))?;
-                    let texture = frames["children"]
-                        .get(index)
-                        .and_then(|frame| xml_attr(frame, "texture"))
-                        .ok_or_else(|| format!("{path}: frame {index} has no texture"))?;
-                    slot_frame = format!("item/slot/{texture}.png");
-                }
-            }
-            gauge_template = tacho_path;
-            rename_dashboard_panels(&mut tacho);
-            let retained_nine = early_monocoque && find_xml_mut(&mut tacho, "sideEffect").is_some();
-            children.push(tacho);
-            solo_boost_template = if art.item_mode {
-                None
-            } else if retained_nine {
-                Some(crate::retained_boost::NINE_SOLO_TEMPLATE)
-            } else {
-                art.solo_boost_template
-            };
-            if let Some(template) = solo_boost_template {
-                let (_, boost) = load(&[template.into()])?
-                    .ok_or_else(|| format!("Missing authored solo boost template {template}"))?;
-                children.push(boost);
-            }
-            let board = modern_rank_board(ghost_count, || load(&[RANK_TEMPLATE.into()]))?;
-            children.extend(board);
-            let timing_paths = [
-                "stage_/speedIndiGame/timeInfo@zz.bml".into(),
-                "stage_/speedIndiGame/timeInfo.bml".into(),
-            ];
-            let (path, timing) = load(&timing_paths)?.ok_or_else(|| {
-                format!("required timing UI missing: {}", timing_paths.join(" | "))
-            })?;
-            timing_template = Some(path);
-            children.push(timing);
-        } else {
-            // The observation stage supplies its own timer, hidden dashboard and rank list.
-            // Resolve its external minimap through the shared race templates.
-            children.retain(|node| xml_attr(node, "name") != Some("dashboard"));
-            let map = root["children"]
-                .as_array_mut()
-                .and_then(|nodes| {
-                    nodes
-                        .iter_mut()
-                        .find(|n| xml_attr(n, "file") == Some("minimap_observer"))
-                })
-                .ok_or("Missing observer minimap mount")?;
-            *map = load(&["stage_/speedIndiGame/minimap_observer.bml".into()])?
-                .ok_or("Missing observer minimap")?
-                .1;
-            set_xml_attr(map, "name", "minimap");
-        }
-
-        let action_path = "stage_/speedIndiGame/action2d@zz.bml";
-        let (path, mut actions) = load(&[action_path.into()])?
-            .ok_or_else(|| format!("required countdown template {action_path} missing"))?;
-        let windows = actions["children"]
-            .as_array_mut()
-            .ok_or_else(|| format!("{path}: missing action windows"))?;
-        windows.retain(|node| {
-            node["name"] == "ControlWindow"
-                && xml_attr(node, "name").is_some_and(|name| {
-                    matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
-                        || (room_stage.is_some()
-                            && matches!(name, "winner@zz" | FINISH_COUNT_ACTION))
-                        || (art.story_actions && name == "retire@zz")
-                        || (art.race_roster && !art.story_actions && name == "raceover@zz")
-                        || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
-                })
-        });
-        if windows
-            .iter()
-            .filter(|node| xml_attr(node, "name") == Some("start@zz"))
-            .count()
-            != 1
-        {
-            return Err(format!("{path}: expected one start action window").into());
-        }
-        for window in windows {
-            let name = match xml_attr(window, "name") {
-                Some("finish@zz") => "openkartFinishWindow",
-                Some("newRecord@zz") => "openkartRecordWindow",
-                Some(name)
-                    if matches!(name, "retire@zz" | "raceover@zz" | "winner@zz")
-                        || LAP_ACTIONS.contains(&name.trim_end_matches("@zz")) =>
-                {
-                    let name = name.trim_end_matches("@zz").to_owned();
-                    set_xml_attr(window, "visible", "false");
-                    set_xml_attr(window, "name", &name);
-                    continue;
-                }
-                _ => continue,
-            };
-            set_xml_attr(window, "name", name);
-        }
-        root["children"]
-            .as_array_mut()
-            .ok_or_else(|| format!("{stage_path}: invalid stage children"))?
-            .push(actions);
-    } else {
-        roots.push("stage_/common".into());
-        roots.push("stage/common".into());
-        if let Some(path) = tachometer {
-            let (path, mut tacho) = load(&[path.into()])?
-                .ok_or_else(|| format!("required tachometer UI missing: {path}"))?;
-            let dashboard = find_xml_mut(&mut root, "dashboard")
-                .ok_or_else(|| format!("{stage_path}: dashboard slot missing"))?;
-            rename_dashboard_panels(&mut tacho);
-            *dashboard = tacho;
-            if let Some((directory, _)) = path.rsplit_once('/') {
-                roots.insert(0, directory.to_owned());
-            }
-            gauge_template = path;
-        }
-    }
-
-    let mut root = expand_dialect_includes(layout, root, |name| {
-        let normalized = name.trim().replace('\\', "/");
-        let trimmed = normalized.trim_start_matches('/');
-        let mut include_candidates = Vec::new();
-        if trimmed.contains('/') {
-            include_candidates.push(trimmed.to_owned());
-            if !trimmed.ends_with(".bml") && !trimmed.ends_with(".xml") {
-                include_candidates.push(format!("{trimmed}.bml"));
-                include_candidates.push(format!("{trimmed}.xml"));
-            }
-        }
-        for dir in &roots {
-            include_candidates.push(format!("{dir}/{trimmed}"));
-            if !trimmed.ends_with(".bml") && !trimmed.ends_with(".xml") {
-                include_candidates.push(format!("{dir}/{trimmed}.bml"));
-                include_candidates.push(format!("{dir}/{trimmed}.xml"));
-            }
-        }
-        load(&include_candidates)
-    })?;
-
-    // The first frame can be drawn before the dashboard receives a sample.
-    // Walk expanded includes too, including repeated widget names.
-    if art.item_mode {
-        fn hide_charge(node: &mut Value) {
-            if xml_attr(node, "name").is_some_and(crate::dashboard::is_charge_widget) {
-                set_xml_attr(node, "visible", "false");
-            }
-            for child in node["children"].as_array_mut().into_iter().flatten() {
-                hide_charge(child);
-            }
-        }
-        hide_charge(&mut root);
-    }
-
-    let mut has_rank_rows = false;
-    if ghost_count > 0 && (early_monocoque || art.race_roster) {
-        // P1141 has localized stage windows but retains the classic eight-cell
-        // rank panel. Only that panel uses rows without separate templates.
-        let mut board = find_xml_mut(&mut root, "rankboard");
-        let classic_rows = !modern_layout
-            && board
-                .as_deref_mut()
-                .and_then(|node| find_xml_mut(node, "myrank"))
-                .is_some_and(|rank| {
-                    xml_attr(rank, "fontStr") == Some("01234567")
-                        && xml_attr(rank, "fontSize") == Some("63 49")
-                });
-        if let Some(list) = board.and_then(|node| find_xml_mut(node, "ranklist")) {
-            has_rank_rows = true;
-            if classic_rows {
-                list["children"] = Value::Array((0..=ghost_count).map(classic_rider_row).collect());
-            } else {
-                let dir = if modern_layout {
-                    "stage_/speedIndiGame"
-                } else {
-                    "gui_/windowTemplate"
-                };
-                if !modern_layout {
-                    roots.push(dir.into());
-                }
-                let mut template = |name: &str| -> Result<_, Box<dyn std::error::Error>> {
-                    let path = format!("{dir}/ranklist_{name}.bml");
-                    let (_, row) = load(std::slice::from_ref(&path))?
-                        .ok_or_else(|| format!("Missing rank row {path}"))?;
-                    let row = expand_dialect_includes(layout, row, |path| {
-                        load(&[format!("{dir}/{path}")])
-                    })?;
-                    Ok((path, row))
-                };
-                let other = template(if observer { "spot_observer" } else { "spot" })?;
-                let local = if observer {
-                    other.clone()
-                } else {
-                    template("mySpot")?
-                };
-                list["children"] = Value::Array(
-                    (0..=ghost_count)
-                        .map(|slot| {
-                            let (path, row) = if slot == 0 { &local } else { &other };
-                            pack_rider_row(slot, modern_layout, row)
-                                .ok_or_else(|| format!("Invalid rank row {path} for seat {slot}"))
-                        })
-                        .collect::<Result<_, _>>()?,
-                );
-            }
-        } else if modern_layout {
-            return Err("Missing rank list".into());
-        }
-    }
-
-    if modern_layout {
-        reparent_minimap_into_screen(&mut root);
-        hide_named(
-            &mut root,
-            &[
-                "resultPanel",
-                "newrecord_time",
-                "lefttimeinfo",
-                "mission",
-                "rankingResultPanel",
-                "competitiveResultPanel",
-                "newRecord",
-            ],
-        );
-        if early_monocoque {
-            if let Some(minimap) = find_xml_mut(&mut root, "minimap") {
-                bind_minimap_tab(minimap);
-            }
-        } else {
-            hide_named(&mut root, &["minimap"]);
-        }
-    } else {
-        hide_named(
-            &mut root,
-            &[
-                "resultPanel",
-                "newrecord_time",
-                "newRecord",
-                "finishPanel",
-                "minimap",
-                "ready",
-                "go",
-            ],
-        );
-    }
-
-    let pause_path = "stage_/speedIndiGame/retryPopup_2btn.bml";
-    if modern_layout && room_stage.is_none() && pause_popup_mut(&mut root).is_none() {
-        if let Some((_, popup)) = load(&[pause_path.into()])? {
-            root["children"]
-                .as_array_mut()
-                .ok_or("Missing HUD root children")?
-                .push(popup);
-        }
-    }
-    if let Some(pause) = pause_popup_mut(&mut root) {
-        let template = xml_attr(pause, "hudSourceTemplate")
-            .unwrap_or(&stage_path)
-            .to_owned();
-        let close_candidates =
-            pause_menu::normalize(pause, modern_layout, bitmap_baked_labels, &template);
-        if !close_candidates.is_empty() {
-            if let Some((_, close)) = load(&close_candidates)? {
-                pause_menu::attach_close(pause, close)?;
-            }
-        }
-        roots.push("stage_/common".into());
-        roots.push("stage_/common/icon".into());
-    }
-
-    let logical_size = if modern_layout || unified_legacy {
-        [1024.0, 768.0]
-    } else {
-        [800.0, 600.0]
-    };
-    let slot_style = if early_monocoque {
-        SlotStyle::Classic
-    } else {
-        HudStyle::from_modern_layout(modern_layout).slot_style()
-    };
-    if !observer {
-        append_overlay_hud_nodes(&mut root, slot_style, slot_item_ids, ghost_count + 1);
-    }
-    if !modern_layout {
-        bind_classic_count(&mut root, ghost_count);
-        classic_finish_overlays(&mut root, logical_size[0])
-            .map_err(|err| format!("{stage_path}: classic result: {err}"))?;
-    }
-    if let Some(children) = root["children"].as_array_mut() {
-        if let Some(position) = children
-            .iter()
-            .position(|node| xml_attr(node, "name") == Some("pause"))
-        {
-            let pause = children.remove(position);
-            children.push(pause);
-        }
-    }
+    let templates = templates::assemble(options, &mut load, bitmap_baked_labels, tachometer)?;
     let mut builder = FlatTreeBuilder::new();
-    let root_id = builder.emit(&root, None);
-    let minimap_node = builder.first_named("minimap");
-    let minimap_ancestors = minimap_node
-        .map(|id| builder.ancestors(id))
-        .unwrap_or_default();
-    let classic_rank_list = (!modern_layout)
-        .then(|| builder.first_named("ranklist"))
-        .flatten()
-        .map(|node| (node, builder.ancestors(node)));
+    let root_id = builder.emit(&templates.root, None);
+    let nodes = bindings::bind(options, &templates, &mut builder)?;
+    finish_document(options, templates, builder, root_id, nodes)
+}
 
-    let speed_text = builder
-        .first_named("kmh")
-        .or_else(|| builder.first_named("speed"))
-        .or_else(|| builder.first_named("speedText"));
-    let speed_hand = builder
-        .first_named("hand")
-        .or_else(|| builder.first_named("speedHand"))
-        .or_else(|| builder.first_named("needle"));
-    let mq_gauge = builder.first_named("speedGauge");
-    let classic_rank = (!modern_layout)
-        .then(|| builder.first_named("myrank"))
-        .flatten();
-    let classic_rank_digit_ancestors = classic_rank
-        .map(|node| builder.ancestors(node))
-        .unwrap_or_default();
-    let (gauge, gauge_name) = if modern_layout && gauge_template.ends_with("/tacho.bml") {
-        (speed_text, "kmh")
-    } else if modern_layout {
-        (mq_gauge, "speedGauge")
-    } else {
-        (speed_hand, "speed hand")
-    };
-    if !observer {
-        AuthoredSource {
-            layout,
-            widget: gauge_name.into(),
-            template: gauge_template,
-            token: if gauge_name == "kmh" {
-                "kmh"
-            } else if modern_layout {
-                "speedGauge"
-            } else {
-                "hand | speedHand | needle"
-            }
-            .into(),
-        }
-        .resolve(pack, Ok(gauge))?;
-    }
-
-    let lap_node = builder
-        .first_named("myLap")
-        .or_else(|| builder.first_named("LapNum"))
-        .or_else(|| builder.first_named("MyPos"));
-    let total_lap_node = builder
-        .first_named("totalLap")
-        .or_else(|| builder.first_named("TotalNum"));
-    let combined_lap = layout == "Revolution2012"
-        && total_lap_node.is_none()
-        && lap_node.is_some_and(|id| {
-            builder
-                .nodes
-                .iter()
-                .find(|row| row["id"] == id)
-                .and_then(|row| row_attr(row, "text"))
-                .is_some_and(|text| text.contains('/'))
-        });
-    let screen = builder
-        .first_named("ScreenUI")
-        .ok_or_else(|| format!("{stage_path}: required ScreenUI missing"))?;
-    let timing_owner = timing_template
-        .as_deref()
-        .and_then(|path| {
-            builder
-                .nodes
-                .iter()
-                .rev()
-                .find(|row| row_attr(row, "hudSourceTemplate") == Some(path))
-                .and_then(|row| row["id"].as_u64())
-                .map(|id| id as u32)
-        })
-        .unwrap_or(screen);
-    let hud_time = |name, alternate| {
-        builder
-            .find_under(timing_owner, name)
-            .or_else(|| builder.find_under(timing_owner, alternate))
-    };
-    let timer = hud_time("timeinfo", "Time");
-    let best_timer = hud_time("bestinfo", "BestTime");
-    let time_nodes = time_digits(&builder, timer, "Time");
-    let best_nodes = time_digits(&builder, best_timer, "Best");
-
-    let (finish_panel, result_panel, result_time, result_best) = if modern_layout {
-        let result = builder.first_named("resultPanel");
-        let (result_panel, result_times) = match result {
-            Some(panel) => (
-                Some(panel),
-                builder
-                    .find_under(panel, "trainingResultPanel")
-                    .and_then(|training| builder.find_under(training, "newrecord_time"))
-                    .or_else(|| builder.find_under(panel, "newrecord_time"))
-                    .or(Some(panel)),
-            ),
-            None => {
-                let early = builder.first_named("newrecord_time");
-                (early, early)
-            }
-        };
-        let time = result_times.and_then(|root| builder.find_under(root, "timeinfo"));
-        let best = result_times.and_then(|root| builder.find_under(root, "bestinfo"));
-        (
-            builder.first_named("openkartFinishWindow"),
-            result_panel,
-            time_digits(&builder, time, "Time"),
-            time_digits(&builder, best, "Best"),
-        )
-    } else {
-        (
-            None,
-            builder.first_named("openkartClassicResult"),
-            time_digits(&builder, builder.first_named("openkartResultTime"), "Time"),
-            time_digits(&builder, builder.first_named("openkartResultBest"), "Best"),
-        )
-    };
-    let result_times = result_panel.and_then(|panel| {
-        builder
-            .find_under(panel, "trainingResultPanel")
-            .and_then(|training| builder.find_under(training, "newrecord_time"))
-            .or_else(|| builder.find_under(panel, "newrecord_time"))
-    });
-    let new_record = builder.first_named("openkartRecordWindow").or_else(|| {
-        modern_layout
-            .then(|| builder.first_named("newRecord"))
-            .flatten()
-    });
-
-    let mut screen_groups = builder
-        .first_named("ScreenUI")
-        .map(|screen_id| {
-            let children = builder
-                .nodes
-                .iter()
-                .find(|node| node["id"] == screen_id)
-                .and_then(|node| node["children"].as_array())
-                .cloned()
-                .unwrap_or_default();
-            children
-                .into_iter()
-                .filter_map(|child| {
-                    let node = child.as_u64()? as u32;
-                    let name = builder
-                        .nodes
-                        .iter()
-                        .find(|row| row["id"] == node)
-                        .and_then(|row| row["attrs"].as_array())
-                        .and_then(|attrs| {
-                            attrs.iter().find_map(|pair| {
-                                (pair[0].as_str() == Some("name"))
-                                    .then(|| pair[1].as_str().unwrap_or("").to_owned())
-                            })
-                        })
-                        .unwrap_or_default();
-                    let anchor = match name.as_str() {
-                        "minimap" => Some("minimap"),
-                        "lefttimeinfo" | "mqBoost" => Some("center"),
-                        "openkartSlotsGroup" | "openkartScanGroup" => Some("left"),
-                        "rankboard" if modern_layout && !early_monocoque => Some("left"),
-                        _ => None,
-                    };
-                    let bounds_node = if name == "lefttimeinfo" {
-                        builder.nodes.iter().find_map(|row| {
-                            let id = row["id"].as_u64()? as u32;
-                            let texture = row_attr(row, "texture")?;
-                            (matches!(texture, "timeback" | "scenarioBox")
-                                && builder.ancestors(id).contains(&node))
-                            .then(|| (id, builder.ancestors(id)))
-                        })
-                    } else {
-                        None
-                    };
-                    Some(ScreenGroupMeta {
-                        node,
-                        bounds_node,
-                        requirement: if anchor == Some("left")
-                            || matches!(
-                                name.as_str(),
-                                "minimap"
-                                    | "timeinfo"
-                                    | "Time"
-                                    | "bestinfo"
-                                    | "BestTime"
-                                    | "tachometer"
-                                    | "mqBoost"
-                                    | "resultPanel"
-                            ) {
-                            Requirement::Required
-                        } else {
-                            Requirement::Optional
-                        },
-                        name,
-                        ancestors: builder.ancestors(node),
-                        anchor,
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    if room_stage.is_none() && result_panel.is_none() {
-        return Err(format!("{stage_path}: required result panel missing").into());
-    }
-    for (node, name, requirement) in [
-        (result_panel, "time-attack results", Requirement::Required),
-        (finish_panel, "finish action", Requirement::Optional),
-        (new_record, "record action", Requirement::Optional),
-    ] {
-        if let Some(node) = node.filter(|node| !screen_groups.iter().any(|meta| meta.node == *node))
-        {
-            screen_groups.push(ScreenGroupMeta {
-                node,
-                bounds_node: None,
-                name: name.into(),
-                ancestors: builder.ancestors(node),
-                anchor: Some("center"),
-                requirement,
-            });
-        }
-    }
-    let lap_action_nodes: BTreeMap<_, _> = LAP_ACTIONS
-        .into_iter()
-        .chain(art.story_actions.then_some("retire"))
-        .chain((art.race_roster && !art.story_actions).then_some("raceover"))
-        .chain(room_stage.is_some().then_some("winner"))
-        .chain(room_stage.is_some().then_some(FINISH_COUNT_ACTION))
-        .filter_map(|name| builder.first_named(name).map(|node| (name, node)))
-        .filter(|_| modern_layout)
-        .collect();
-    for (&name, &node) in &lap_action_nodes {
-        screen_groups.push(ScreenGroupMeta {
-            node,
-            bounds_node: None,
-            name: name.into(),
-            ancestors: builder.ancestors(node),
-            anchor: Some("center"),
-            requirement: Requirement::Optional,
-        });
-    }
-    let countdown = builder.first_named("start@zz");
-    let pause = builder.first_named("pause");
-    let presentation_nodes = HudPresentationNodes {
-        screen: Some(screen),
-        pause,
-        cancel: pause.and_then(|parent| builder.find_under(parent, "cancelButton")),
-        countdown,
-    };
-    let pause_buttons = crate::presentation::PauseButtons {
-        retry: pause.and_then(|parent| builder.find_under(parent, "pauseRetry")),
-        leave: pause.and_then(|parent| builder.find_under(parent, "pauseLeave")),
-        resume: presentation_nodes.cancel,
-    };
-    for row in &mut builder.nodes {
-        if row["id"]
-            .as_u64()
-            .is_some_and(|id| pause_buttons.contains(id as u32))
-        {
-            row["meta"]["action"] = true.into();
-        }
-    }
-    if let Some(node) = countdown {
-        screen_groups.push(ScreenGroupMeta {
-            node,
-            bounds_node: None,
-            name: "countdown".into(),
-            ancestors: builder.ancestors(node),
-            anchor: Some("center"),
-            requirement: Requirement::Required,
-        });
-    }
-
-    let slot_frames: Vec<u32> = (0..3)
-        .filter_map(|i| builder.first_named(&format!("openkartSlot{i}Frame")))
-        .collect();
-    let slot_icons: Vec<SlotIconNodes> = (0..3)
-        .map(|i| SlotIconNodes {
-            locks: crate::slots::LockArt::ALL
-                .map(|art| builder.first_named(&format!("openkartSlot{i}_{}", art.asset()))),
-            item6: builder.first_named(&format!("openkartSlot{i}Item6")),
-            item14: builder.first_named(&format!("openkartSlot{i}Item14")),
-            item_disabled6: builder.first_named(&format!("openkartSlot{i}Itemd6")),
-            item_disabled14: builder.first_named(&format!("openkartSlot{i}Itemd14")),
-            extra_items: slot_item_ids
-                .iter()
-                .copied()
-                .filter(|id| *id <= i32::MAX as u32 && !matches!(*id, 6 | 14))
-                .flat_map(|id| {
-                    [
-                        (
-                            id as i32,
-                            builder.first_named(&format!("openkartSlot{i}Item{id}")),
-                        ),
-                        (
-                            crate::slots::disabled_key(id as i32),
-                            builder.first_named(&format!("openkartSlot{i}Itemd{id}")),
-                        ),
-                    ]
-                })
-                .filter_map(|(item, node)| node.map(|node| (item, node)))
-                .collect(),
-        })
-        .collect();
-    let rank_board = (modern_layout && !observer)
-        .then(|| builder.first_named("rankboard"))
-        .flatten();
-    let overlay_nodes = OverlayNodes {
-        slot_frames,
-        slot_icons,
-        slot_background: None,
-        countdown,
-        rank_number: rank_board.and_then(|board| builder.find_under(board, "myrank")),
-        rank_suffix: rank_board.and_then(|board| builder.find_under(board, "st")),
-    };
-    let pack_nodes = PackNodes {
-        lap: lap_node,
-        total_lap: total_lap_node,
-        time: time_nodes,
-        best: best_nodes,
-        speed_text,
-        speed_hand,
-        mq_gauge,
-        classic_rank,
+fn finish_document(
+    options: HudBuild<'_>,
+    templates: templates::HudTemplates,
+    builder: FlatTreeBuilder,
+    root_id: u32,
+    nodes: bindings::HudBindings,
+) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
+    let HudBuild {
+        modern_layout,
+        early_monocoque,
+        room_stage,
+        art,
+        ghost_count,
+        slot_item_ids,
+        ..
+    } = options;
+    let observer = options.observer();
+    let templates::HudTemplates {
+        stage_path,
+        layout,
+        roots,
+        frames_xml,
+        themed_legacy,
+        unified_legacy,
+        logical_size,
+        slot_frame,
+        slots,
+        slot_style,
+        solo_boost_template,
+        has_rank_rows,
+        ..
+    } = templates;
+    let bindings::HudBindings {
+        minimap_node,
+        minimap_ancestors,
+        classic_rank_list,
+        classic_rank_digit_ancestors,
+        combined_lap,
+        pack_nodes,
+        overlay_nodes,
+        lap_action_nodes,
+        screen_groups,
+        presentation_nodes,
+        pause_buttons,
+        required_panels,
+    } = nodes;
+    let PackNodes {
         finish_panel,
         result_panel,
         result_times,
-        new_record,
         result_time,
         result_best,
-    };
-
+        ..
+    } = pack_nodes;
     let mut images =
         crate::assets::overlay_images_with_items(&slot_frame, modern_layout, slot_item_ids);
     if modern_layout && ghost_count == 0 {
@@ -1793,7 +1112,7 @@ pub fn build_solo_hud_document_with_ghost_count(
         .filter(|group| group.requirement == Requirement::Required)
         .map(|group| group.node)
         .chain(toggled.into_iter().flatten())
-        .chain([gauge, timer, best_timer].into_iter().flatten())
+        .chain(required_panels.into_iter().flatten())
         .collect();
     let mut required_sources = BTreeMap::new();
     for (&id, &row) in &rows {

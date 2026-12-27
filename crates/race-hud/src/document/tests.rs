@@ -178,14 +178,16 @@ fn fixture_document(
     modern: bool,
     gauge: bool,
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
-    fixture_document_with_legacy_frames(pack, modern, gauge, None)
+    fixture(pack, modern, gauge, None, None, &mut vec![])
 }
 
-fn fixture_document_with_legacy_frames(
+fn fixture(
     pack: &str,
     modern: bool,
     gauge: bool,
     localized_frames: Option<(&str, bool)>,
+    room: Option<RoomHudStage>,
+    trace: &mut Vec<String>,
 ) -> Result<HudUiDocument, Box<dyn std::error::Error>> {
     let panel = |name| hud_xml_node("Panel", &[("name", name)], vec![]);
     let time = |name| {
@@ -233,9 +235,23 @@ fn fixture_document_with_legacy_frames(
             children
         })
     };
-    build_hud_ui_document(
+    let item = matches!(room, Some(RoomHudStage::ItemSolo));
+    let observer = matches!(room, Some(RoomHudStage::Observer));
+    let group = |name, children| hud_xml_node("Container", &[("name", name)], children);
+    let board = || group("rankboard", vec![panel("riderCount"), panel("ranklist")]);
+    let art = if room.is_some() {
+        VehicleHudArt::modern(None, "", "")
+    } else {
+        VehicleHudArt::default()
+    };
+    let art = art
+        .with_room_stage(room)
+        .with_race_roster(room.is_some())
+        .with_item_mode(item);
+    build_solo_hud_document_with_ghost_count(
         pack,
         |paths| {
+            trace.push(paths[0].clone());
             let path = &paths[0];
             let tree = if let Some((frame_path, _)) = localized_frames
                 .filter(|(frame_path, _)| paths.iter().any(|path| path == frame_path))
@@ -291,7 +307,15 @@ fn fixture_document_with_legacy_frames(
                         )],
                     )],
                 )
-            } else if path.contains("timeAttack/") {
+            } else if path == RANK_TEMPLATE {
+                board()
+            } else if path.contains("/ranklist_") {
+                group("row", vec![panel("rid"), panel("rankStr")])
+            } else if path.ends_with("/minimap_observer.bml") {
+                panel("map")
+            } else if path.ends_with("/charge") {
+                panel("indiBoostMask1")
+            } else if path.contains("timeAttack/") || room.is_some_and(|s| s.path() == path) {
                 let mut children = if localized_frames.is_some_and(|(_, combined)| combined) {
                     vec![hud_xml_node(
                         "CharPanel",
@@ -301,16 +325,26 @@ fn fixture_document_with_legacy_frames(
                 } else {
                     vec![panel("myLap"), panel("totalLap")]
                 };
-                if modern {
-                    children.push(hud_xml_node(
-                        "Container",
-                        &[("name", "resultPanel")],
+                if observer {
+                    children.extend([panel("dashboard"), time("timeinfo"), board()]);
+                } else if item {
+                    children.push(hud_xml_node("XmlFile", &[("file", "charge")], vec![]));
+                } else if modern {
+                    children.push(group(
+                        "resultPanel",
                         vec![time("timeinfo"), time("bestinfo")],
                     ));
                 } else {
                     children.extend([dial(), time("timeinfo"), time("bestinfo")]);
                 }
-                let mut stage = vec![hud_xml_node("Container", &[("name", "ScreenUI")], children)];
+                let mut stage = vec![group("ScreenUI", children)];
+                if observer {
+                    stage.push(hud_xml_node(
+                        "XmlFile",
+                        &[("file", "minimap_observer")],
+                        vec![],
+                    ));
+                }
                 if pack == "p2626" {
                     stage.push(hud_xml_node(
                         "Panel",
@@ -341,6 +375,11 @@ fn fixture_document_with_legacy_frames(
             Ok(Some((path.clone(), tree)))
         },
         modern,
+        false,
+        if room.is_some() { 2 } else { 0 },
+        None,
+        art,
+        if item { &[109] } else { &[] },
     )
 }
 
@@ -351,11 +390,13 @@ fn localized_legacy_hud_reads_window_and_frame_layout_from_the_pack() {
         ("gui_/revolution/frame.bml", true, [800., 600.]),
         ("gui_/frame/frame.bml", true, [1024., 768.]),
     ] {
-        let doc = fixture_document_with_legacy_frames(
+        let doc = fixture(
             "fixture",
             false,
             true,
             Some((frame_path, combined)),
+            None,
+            &mut vec![],
         )
         .unwrap();
         assert_eq!(doc.stage_path, "stage_/timeAttack/stage_window@zz.bml");
@@ -564,4 +605,90 @@ fn malformed_required_classic_result_geometry_does_not_disappear() {
     );
     let err = classic_finish_overlays(&mut root, 800.).unwrap_err();
     assert!(err.contains("timeinfo windowRect"), "{err}");
+}
+
+#[test]
+fn stage_load_order_and_live_timing_bindings() {
+    let legacy = "gui_/revolution/frame.bml";
+    let classic = "stage_/timeAttack/stage_window.bml";
+    let race = "stage_/speedIndiGame";
+    let start = "stage_/timeAttack/mq_window@zz.bml gui_/monocoque/frame.bml";
+    let mq = format!("{start} {race}/tachometer.bml {race}/timeInfo@zz.bml {race}/action2d@zz.bml");
+    let slots = "item/slot/slot_template.bml item/slot/slot_frameResource.bml";
+    let later = format!("{slots} {mq} {race}/retryPopup_2btn.bml");
+    let early = format!("{classic} gui_/frame/frame.bml");
+    let themed = format!("{classic} {legacy}");
+    for (pack, modern, frames, minute, paths) in [
+        ("p872", false, None, 9, early),
+        ("p1141", false, Some((legacy, true)), 8, themed),
+        ("p2626", true, None, 23, mq),
+        ("p3553", true, None, 23, later),
+    ] {
+        let mut trace = vec![];
+        let doc = fixture(pack, modern, true, frames, None, &mut trace).unwrap();
+        assert_eq!(trace.join(" "), paths);
+        assert_eq!(
+            doc.pack_nodes.time,
+            [minute, minute + 1, minute + 2].map(Some)
+        );
+        let rows = doc.source["nodes"].as_array().unwrap();
+        let result = doc.pack_nodes.result_panel.unwrap();
+        let panel = rows.iter().find(|r| r["id"] == result).unwrap();
+        assert_eq!(row_attr(panel, "visible"), Some("false"));
+        trace.clear();
+        let err = fixture(pack, modern, false, frames, None, &mut trace)
+            .err()
+            .unwrap();
+        let source = &err.downcast_ref::<AuthoredAssetError>().unwrap().source;
+        let gauge = if modern { "speedGauge" } else { "speed hand" };
+        assert_eq!(source.widget, gauge);
+        let template = if modern {
+            format!("{race}/tachometer.bml")
+        } else {
+            doc.stage_path
+        };
+        assert_eq!(source.template, template);
+        assert_eq!(trace.join(" "), paths);
+    }
+}
+
+#[test]
+fn room_templates_preserve_rank_order_and_hidden_nodes() {
+    for stage in [RoomHudStage::Observer, RoomHudStage::ItemSolo] {
+        let mut trace = vec![];
+        let doc = fixture("p3553", true, true, None, Some(stage), &mut trace).unwrap();
+        assert_eq!(doc.stage_path, stage.path());
+        let rows = doc.source["nodes"].as_array().unwrap();
+        assert!(doc.has_rank_rows);
+        let names = rows.iter().filter_map(|r| row_attr(r, "name"));
+        let order = names.filter_map(|n| n.strip_prefix("openkartRiderRow"));
+        assert_eq!(order.collect::<Vec<_>>(), ["0", "1", "2"]);
+        let race = "stage_/speedIndiGame";
+        let action = format!("{race}/action2d@zz.bml");
+        let (hidden, paths) = if matches!(stage, RoomHudStage::ItemSolo) {
+            assert_eq!(doc.overlay_nodes.slot_icons[0].extra_items[&109], 40);
+            let dial = format!("{race}/tachometer.bml {RANK_TEMPLATE} {race}/timeInfo@zz.bml");
+            let rank = format!("{race}/ranklist_spot.bml {race}/ranklist_mySpot.bml");
+            (
+                "indiBoostMask1",
+                format!("{dial} {action} stage_/itemIndiGame/charge {rank}"),
+            )
+        } else {
+            assert_eq!(doc.minimap_ancestors, [1, 2, 3]);
+            assert!(doc.overlay_nodes.slot_frames.is_empty());
+            let map = format!("{race}/minimap_observer.bml");
+            (
+                "minimap",
+                format!("{map} {action} {race}/ranklist_spot_observer.bml"),
+            )
+        };
+        let row = rows
+            .iter()
+            .find(|r| row_attr(r, "name") == Some(hidden))
+            .unwrap();
+        assert_eq!(row_attr(row, "visible"), Some("false"));
+        let slots = "item/slot/slot_template.bml item/slot/slot_frameResource.bml";
+        let prefix = format!("{slots} {} gui_/monocoque/frame.bml", stage.path());
+        assert_eq!(trace.join(" "), format!("{prefix} {paths}"));
+    }
 }
