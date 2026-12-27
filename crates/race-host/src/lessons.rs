@@ -37,6 +37,7 @@ struct Attempt {
     locked: bool,
     previous: Action,
     hint: Option<&'static str>,
+    hint_section: Option<(u32, f64)>,
     changed: bool,
     booster_used: bool,
     result: Option<Verdict>,
@@ -189,11 +190,19 @@ fn driving_hint(surface: &str) -> Option<&'static str> {
 }
 
 impl Course {
+    fn p3563_speed_lesson(&self) -> bool {
+        !self.p2626
+            && self.legacy_pack.is_none()
+            && matches!(self.key, Id::School(_))
+            && matches!(self.kind, Kind::Timed | Kind::SpeedBoosterUse)
+    }
+
     fn hint(&self, surface: &str) -> Option<&'static str> {
-        if !self.p2626 {
+        if !self.p2626 && !self.p3563_speed_lesson() {
             return driving_hint(surface);
         }
-        // Only events with a scene in this school's route table emit a cue.
+        // These courses share scene keys. Registration alone (e.g. slowRight)
+        // does not imply a corresponding scene on the route.
         match surface {
             "event:turnLeft" | "event:turnRight" | "event:slow" => driving_hint(surface),
             "event:driftLeft" => Some("\u{c88c}\u{b4dc}\u{b9bd}"),
@@ -513,13 +522,27 @@ impl Session {
     }
 
     fn route_hint(&mut self, driver: &crate::RolloutFrame, cues: &mut Vec<LessonAction>) {
-        let hint = self
-            .hints
-            .get(driver.section as usize)
-            .copied()
-            .flatten()
-            .filter(|_| self.verdict().is_none());
-        if hint != self.attempt.hint {
+        let at = |section: u32| self.hints.get(section as usize).copied().flatten();
+        let mut hint = at(driver.section);
+        let mut crossed = false;
+        if self.verdict().is_some() {
+            hint = None;
+        } else if self.course.p3563_speed_lesson() {
+            // Forward entry and backward exit cross the same prompt boundary.
+            // Committed section distance changes at gates, independent of facing.
+            let current = (driver.section, driver.completed_distance);
+            if let Some((previous, distance)) = self.attempt.hint_section.replace(current) {
+                if previous == driver.section {
+                    return;
+                }
+                let old = at(previous);
+                crossed = old != hint;
+                if driver.completed_distance < distance {
+                    hint = old;
+                }
+            }
+        }
+        if hint != self.attempt.hint || (crossed && hint.is_some()) {
             self.attempt.hint = hint;
             cues.push(match hint {
                 Some(name) => LessonAction::ShowAction {

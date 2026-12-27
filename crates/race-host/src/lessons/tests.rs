@@ -721,3 +721,4 @@ fn exam_admission_and_timeouts() -> Result<(), String> {
 }
 
 mod p2626;
+mod route_hints;
