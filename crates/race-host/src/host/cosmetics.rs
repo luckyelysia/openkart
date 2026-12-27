@@ -509,8 +509,13 @@ fn rider_model_name(slot: EquipmentSlot, name: &str) -> bool {
             && s.chars()
                 .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
     };
-    if slot != EquipmentSlot::HandGearL {
-        return token(name);
+    // These separators occur inside authored model names. Keep each side
+    // nonempty and preserve the exact spelling for the owner lookup.
+    match slot {
+        EquipmentSlot::Goggle | EquipmentSlot::HeadBand => return name.split(' ').all(token),
+        EquipmentSlot::Balloon => return name.split([' ', '+']).all(token),
+        EquipmentSlot::HandGearL => {}
+        _ => return token(name),
     }
     // Keep the catalog spelling (including regional overrides) for exact lookup.
     if let Some((stem, region)) = name.split_once('@') {
@@ -810,20 +815,78 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn left_hand_model_names_stay_in_one_path_component() {
+    fn rider_model_names_stay_in_one_path_component() {
         use EquipmentSlot::*;
-        for name in ["flag(country)", "snow pole", "pole_1@zz", "기념@cn"] {
+        for name in ["flag(country)", "pole_1@zz", "기념@cn"] {
             assert!(rider_model_name(HandGearL, name));
             for slot in [HeadPhone, Goggle, HeadBand, Balloon, Aura] {
                 assert!(!rider_model_name(slot, name), "{slot:?} {name}");
+            }
+        }
+        for slot in [HandGearL, Goggle, HeadBand, Balloon] {
+            assert!(rider_model_name(slot, "snow pole"));
+        }
+        for slot in [HeadPhone, Aura] {
+            assert!(!rider_model_name(slot, "snow pole"));
+        }
+        for slot in [HeadPhone, Goggle, HeadBand, HandGearL, Balloon, Aura] {
+            assert_eq!(rider_model_name(slot, "Z7+풍선"), slot == Balloon);
+            for name in ["+x", "x+", "x++y", "x +y", "x+ y", "x+/y", "x+..", "a b/c"] {
+                assert!(!rider_model_name(slot, name), "{slot:?} {name:?}");
             }
         }
         for name in [
             "", " x", "x ", "x  y", "x\ty", "x\0", "..", "../x", "a/b", r"a\b", "x:", "x.y", "x()",
             "(x)", "x(y", "x)y", "x((y))", "x(y)/z", "@cn", "x@", "x@xx", "x@cn@zz", "x@cn/..",
         ] {
-            assert!(!rider_model_name(HandGearL, name), "{name:?}");
+            for slot in [HandGearL, Goggle, HeadBand, Balloon] {
+                assert!(!rider_model_name(slot, name), "{slot:?} {name:?}");
+            }
         }
+    }
+
+    #[test]
+    fn rider_decorations_with_separators_keep_exact_owners_and_equipped_effects() {
+        let table = json!({"children":[
+            {"name":"balloon","attributes":[{"name":"id","value":"1"},{"name":"name","value":"lift+up"},{"name":"effect","value":"2"}]},
+            {"name":"headBand","attributes":[{"name":"id","value":"1"},{"name":"name","value":"blue band"},{"name":"probability","value":"50"}]},
+            {"name":"goggle","attributes":[{"name":"id","value":"1"},{"name":"name","value":"sky visor"},{"name":"trans","value":"0.5"}]}
+        ]});
+        let catalog = EquipmentCatalog::new(table, Value::Null, Default::default());
+        let selection = RaceEquipmentSelection {
+            balloon_id: Some(EquipmentItem::Id(1)),
+            head_band_id: Some(EquipmentItem::Id(1)),
+            goggle_id: Some(EquipmentItem::Id(1)),
+            ..Default::default()
+        };
+        let expected = [
+            "stuff/balloon/lift+up/balloon.1s",
+            "stuff/goggle/sky visor.1s",
+            "stuff/headBand/blue band_0.1s",
+            "stuff/headBand/blue band_1.1s",
+            "stuff/headBand/blue band_2.1s",
+            "stuff/headBand/blue band_3.1s",
+        ];
+        let (bare, missing) =
+            resolve_rows(&catalog, "bazzi", &selection, None, |_| Ok(false)).unwrap();
+        assert!(missing.is_empty());
+        let (rider, mounts) = resolve_rows(&catalog, "bazzi", &selection, None, |path| {
+            Ok(expected.contains(&path))
+        })
+        .unwrap();
+        assert_eq!(rider, bare);
+        assert_eq!(rider.balloon, Some((80, 2)));
+        assert_eq!(rider.gear.headband, 50);
+        assert!(rider.gear.goggles.is_some());
+        assert_eq!(mounts.len(), 3);
+        let mut paths: Vec<_> = mounts.into_iter().flat_map(|m| m.paths).collect();
+        paths.sort();
+        assert_eq!(paths, expected);
+        assert!(
+            resolve_rows(&catalog, "bazzi", &selection, None, |_| Ok(true))
+                .unwrap_err()
+                .contains("multiple exact owners")
+        );
     }
 
     #[test]
