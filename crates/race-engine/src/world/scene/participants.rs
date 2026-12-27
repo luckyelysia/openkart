@@ -86,6 +86,23 @@ impl Projection {
     }
 }
 
+fn projection_edges(
+    previous: Option<&Projection>,
+    step: u32,
+    primary: &crate::RolloutFrame,
+) -> (bool, bool) {
+    match previous {
+        Some(p) if p.step < step => (
+            primary.crashes > p.primary.crashes,
+            primary.wheel_contact && !p.primary.wheel_contact,
+        ),
+        // A camera cut can republish a sample before or after driving_fx takes
+        // the edges. A corrected primary invalidates the old prediction.
+        Some(p) if p.step == step && p.primary == *primary => (p.crash, p.landing),
+        _ => (false, false),
+    }
+}
+
 pub struct Participants {
     field: Option<Entity>,
     pub(crate) story: Option<(u32, u32)>,
@@ -813,9 +830,7 @@ pub(crate) fn project(
             .and_then(|p| p.finish_at_ms)
             .unwrap_or(primary.time_ms - primary.elapsed_ms + finish)
     });
-    let prior = model.instance.projection.as_ref().filter(|p| p.step < step);
-    let crash = prior.is_some_and(|p| primary.crashes > p.primary.crashes);
-    let landing = prior.is_some_and(|p| primary.wheel_contact && !p.primary.wheel_contact);
+    let (crash, landing) = projection_edges(model.instance.projection.as_ref(), step, &primary);
     let finish_played = model
         .instance
         .projection
@@ -865,4 +880,88 @@ pub(crate) fn project(
         model.instance.race_camera_frame.clear();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::{projection_edges, ObserverView, Projection};
+    use crate::RolloutFrame;
+
+    fn project(previous: Option<&Projection>, step: u32, primary: RolloutFrame) -> Projection {
+        let (crash, landing) = projection_edges(previous, step, &primary);
+        Projection {
+            observer: None,
+            primary,
+            finish_at_ms: None,
+            peers: vec![],
+            drafts: [(false, false); 8],
+            step,
+            crash,
+            landing,
+            finish_played: [false; 8],
+        }
+    }
+
+    fn impact() -> RolloutFrame {
+        RolloutFrame {
+            crashes: 1,
+            wheel_contact: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn projection_edges_survive_camera_cuts_until_consumed_once() {
+        let first = project(None, 10, impact());
+        assert_eq!((first.crash, first.landing), (false, false));
+
+        let airborne = project(None, 20, RolloutFrame::default());
+        let hit = project(Some(&airborne), 21, impact());
+        assert_eq!((hit.crash, hit.landing), (true, true));
+        let mut cut = project(Some(&hit), 21, impact());
+        cut.observer = Some((ObserverView::default(), cut.primary));
+        let fx = cut.driving_fx();
+        assert!(fx.crash && fx.landing);
+
+        let mut back = project(Some(&cut), 21, impact());
+        let fx = back.driving_fx();
+        assert!(!fx.crash && !fx.landing);
+        let next = project(Some(&back), 22, impact());
+        assert_eq!((next.crash, next.landing), (false, false));
+    }
+
+    #[test]
+    fn projection_edges_preserve_crash_and_landing_independently() {
+        let airborne = project(None, 20, RolloutFrame::default());
+        let mut frame = impact();
+        frame.wheel_contact = false;
+        let hit = project(Some(&airborne), 21, frame);
+        let mut cut = project(Some(&hit), 21, frame);
+        let fx = cut.driving_fx();
+        assert!(fx.crash && !fx.landing);
+
+        let grounded = project(Some(&cut), 22, impact());
+        let mut cut = project(Some(&grounded), 22, impact());
+        let fx = cut.driving_fx();
+        assert!(!fx.crash && fx.landing);
+    }
+
+    #[test]
+    fn projection_edges_expire_on_correction_or_step_advance() {
+        let airborne = project(None, 20, RolloutFrame::default());
+        let hit = project(Some(&airborne), 21, impact());
+        let retracted = project(Some(&hit), 21, airborne.primary);
+        assert_eq!((retracted.crash, retracted.landing), (false, false));
+        let next = project(Some(&retracted), 22, impact());
+        assert_eq!((next.crash, next.landing), (true, true));
+
+        let corrected = RolloutFrame {
+            position: [1., 0., 0.],
+            ..impact()
+        };
+        let moved = project(Some(&hit), 21, corrected);
+        assert_eq!((moved.crash, moved.landing), (false, false));
+        let steady = project(Some(&hit), 22, impact());
+        assert_eq!((steady.crash, steady.landing), (false, false));
+    }
 }
