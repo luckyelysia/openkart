@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) struct StagedBuffers {
+pub(super) struct StagedBuffers<'a> {
     pub(super) bytes: Buffer,
     pub(super) float_buffer: Buffer,
     pub(super) index_bytes: Buffer,
@@ -8,6 +8,37 @@ pub(super) struct StagedBuffers {
     pub(super) uniform_groups: BTreeMap<u32, BindGroup>,
     pub(super) vertex_commits: BTreeMap<u32, [u64; 2]>,
     pub(super) index_commits: BTreeMap<u32, [u64; 2]>,
+    pub(super) mesh_updates: MeshUpdates<'a>,
+}
+
+#[derive(Default)]
+pub(super) struct MeshUpdates<'a> {
+    vertices: BTreeMap<u32, Cow<'a, [f32]>>,
+    indices: BTreeMap<u32, Cow<'a, [u8]>>,
+}
+
+// Borrow the latest snapshot whenever it covers the whole updated prefix.
+// Only a shorter write needs a separate union, retaining the earlier tail.
+fn stage_prefix<'a, T: Copy>(prefix: &mut Cow<'a, [T]>, data: &'a [T]) {
+    if data.len() >= prefix.len() {
+        *prefix = Cow::Borrowed(data);
+    } else {
+        prefix.to_mut()[..data.len()].copy_from_slice(data);
+    }
+}
+
+impl MeshUpdates<'_> {
+    pub(super) fn commit(self, meshes: &mut BTreeMap<u32, Mesh>) {
+        for (id, values) in self.vertices {
+            meshes.get_mut(&id).unwrap().values[..values.len()].copy_from_slice(&values);
+        }
+        for (id, payload) in self.indices {
+            let mesh = meshes.get_mut(&id).unwrap();
+            for (i, b) in payload.chunks_exact(4).enumerate() {
+                mesh.indices[i] = u32::from_le_bytes(b.try_into().unwrap());
+            }
+        }
+    }
 }
 
 impl ImageRestore {
@@ -48,45 +79,36 @@ impl ImageRestore {
 }
 
 impl Port {
-    pub(super) fn stage_buffers(
+    pub(super) fn stage_buffers<'a>(
         &mut self,
         render_device: &RenderDevice,
         queue: &RenderQueue,
         rows: &mut Vec<[u32; STRIDE]>,
-        floats: &[f32],
-        bytes: &[u8],
+        floats: &'a [f32],
+        bytes: &'a [u8],
         flags: u32,
         lowered: [f64; 2],
         semantic_bytes: usize,
-    ) -> Result<StagedBuffers, String> {
+    ) -> Result<StagedBuffers<'a>, String> {
         let device = render_device.wgpu_device();
         let mut float_data = floats.to_vec();
         let mut index_data = Vec::new();
-        let mut vertex_updates = BTreeMap::<u32, (usize, usize)>::new();
-        let mut index_updates = BTreeMap::<u32, (usize, usize)>::new();
+        let mut mesh_updates = MeshUpdates::default();
         for r in rows.iter_mut() {
             if r[0] == 3 || r[0] == 8 {
-                let n = r[3] as usize;
-                self.meshes.get_mut(&r[1]).unwrap().values[..n]
-                    .copy_from_slice(&floats[r[2] as usize..r[2] as usize + n]);
-                let update = vertex_updates.entry(r[1]).or_default();
-                update.0 = update.0.max(n);
-                update.1 = n;
+                let start = r[2] as usize;
+                stage_prefix(
+                    mesh_updates.vertices.entry(r[1]).or_default(),
+                    &floats[start..start + r[3] as usize],
+                );
                 r[0] = 3;
             }
             if r[0] == 4 || r[0] == 9 {
                 let original = r[2] as usize;
                 let payload = &bytes[original..original + r[3] as usize * 4];
-                let mesh = self.meshes.get_mut(&r[1]).unwrap();
-                for (i, b) in payload.chunks_exact(4).enumerate() {
-                    mesh.indices[i] = u32::from_le_bytes(b.try_into().unwrap());
-                }
+                stage_prefix(mesh_updates.indices.entry(r[1]).or_default(), payload);
                 r[2] = index_data.len() as u32;
                 index_data.extend_from_slice(payload);
-                let n = r[3] as usize;
-                let update = index_updates.entry(r[1]).or_default();
-                update.0 = update.0.max(n);
-                update.1 = n;
                 r[0] = 4;
             }
         }
@@ -94,20 +116,19 @@ impl Port {
         // Keep draw snapshots separate from the union committed for next frame
         // and device restoration. All retained mesh state belongs to Rust.
         let mut vertex_commits = BTreeMap::new();
-        for (id, (maximum, last)) in vertex_updates {
-            if maximum > last {
+        for (&id, prefix) in &mesh_updates.vertices {
+            if let Cow::Owned(values) = prefix {
                 let offset = float_data.len();
-                float_data.extend_from_slice(&self.meshes[&id].values[..maximum]);
-                vertex_commits.insert(id, [(offset * 4) as u64, (maximum * 4) as u64]);
+                float_data.extend_from_slice(values);
+                vertex_commits.insert(id, [(offset * 4) as u64, (values.len() * 4) as u64]);
             }
         }
         let mut index_commits = BTreeMap::new();
-        for (id, (maximum, last)) in index_updates {
-            if maximum > last {
+        for (&id, prefix) in &mesh_updates.indices {
+            if let Cow::Owned(payload) = prefix {
                 let offset = index_data.len();
-                index_data
-                    .extend_from_slice(bytemuck::cast_slice(&self.meshes[&id].indices[..maximum]));
-                index_commits.insert(id, [offset as u64, (maximum * 4) as u64]);
+                index_data.extend_from_slice(payload);
+                index_commits.insert(id, [offset as u64, payload.len() as u64]);
             }
         }
         // Clear/viewport values stay CPU-only; only actual vertex snapshots and
@@ -216,6 +237,7 @@ impl Port {
             uniform_groups: BTreeMap::new(),
             vertex_commits,
             index_commits,
+            mesh_updates,
         })
     }
 
@@ -546,14 +568,29 @@ mod tests {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn as09_rejected_uploads_preserve_shared_restore_and_pending_frame() {
-        use bevy::render::renderer::WgpuWrapper;
-
+    fn offscreen_device() -> (wgpu::Device, wgpu::Queue) {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        pollster::block_on(adapter.request_device(&Default::default())).unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn as09_rejected_uploads_preserve_shared_restore_and_pending_frame() {
+        rejected_uploads(false);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn at01_rejected_uploads_preserve_mesh_and_rebuild() {
+        rejected_uploads(true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rejected_uploads(update_mesh: bool) {
+        use bevy::render::renderer::WgpuWrapper;
+
+        let (device, queue) = offscreen_device();
         let mut port = Port::new(&device, wgpu::TextureFormat::Rgba8Unorm);
         let (layout, bytes, mut expected) = as09_mips(1);
         let image = port
@@ -563,14 +600,17 @@ mod tests {
         let target = port
             .image(&device, &queue, 4, 4, &layout[4..8], &[], true)
             .unwrap();
+        let values = [-0.0f32, 1., 2., 3., 4., 5.];
+        let indices = [1, 0, 1];
+        let mesh = port.geometry(&device, &values, &indices, 3).unwrap();
         let device = RenderDevice::from(device);
         let queue = RenderQueue(Arc::new(WgpuWrapper::new(queue)));
-        let prepare = |port: &mut Port, commands: &[u32], bytes: &[u8]| {
+        let prepare = |port: &mut Port, commands: &[u32], floats: &[f32], bytes: &[u8]| {
             port.prepare(
                 &device,
                 &queue,
                 commands,
-                &[],
+                floats,
                 bytes,
                 target,
                 &[],
@@ -586,7 +626,7 @@ mod tests {
         row[..8].copy_from_slice(&[5, image, 0, 0, 1, 1, 256, 256]);
         let mut input = [0; 512];
         input[256..260].copy_from_slice(&[1, 2, 3, 4]);
-        prepare(&mut port, &row, &input).unwrap();
+        prepare(&mut port, &row, &[], &input).unwrap();
         expected[..4].copy_from_slice(&input[256..260]);
         let frame = port.frame.as_ref().unwrap();
         let uploads = frame.uploads.clone().unwrap();
@@ -601,8 +641,17 @@ mod tests {
         let mut second = row;
         second[6] = 256;
         let input = vec![0; size as usize + 256];
+        let mut rejected = Vec::new();
+        if update_mesh {
+            let mut vertices = [0; STRIDE];
+            vertices[..4].copy_from_slice(&[8, mesh, 0, 3]);
+            let mut elements = [0; STRIDE];
+            elements[..4].copy_from_slice(&[9, mesh, 0, 2]);
+            rejected.extend([vertices, elements]);
+        }
+        rejected.extend([row, second]);
         assert_eq!(
-            prepare(&mut port, &[row, second].concat(), &input).unwrap_err(),
+            prepare(&mut port, &rejected.concat(), &[0., 7., 8.], &input).unwrap_err(),
             "Compacted upload budget"
         );
         let frame = port.frame.as_ref().unwrap();
@@ -614,6 +663,112 @@ mod tests {
             unreachable!()
         };
         assert_eq!(base_rgba.as_deref(), Some(&expected[..64]));
+        drop(restore);
+        let check_mesh = |port: &Port| {
+            let retained = &port.meshes[&mesh];
+            assert_eq!(
+                bytemuck::cast_slice::<_, u32>(&retained.values),
+                values.map(f32::to_bits)
+            );
+            assert_eq!(retained.indices, indices);
+        };
+        check_mesh(&port);
+        let rebuilt = RestoreRecipe::capture(port)
+            .rebuild(
+                device.wgpu_device(),
+                &queue,
+                wgpu::TextureFormat::Rgba8Unorm,
+            )
+            .unwrap();
+        check_mesh(&rebuilt);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn at01_full_then_short_updates_keep_draw_offsets_and_commit_union() {
+        use bevy::render::renderer::WgpuWrapper;
+
+        let (device, queue) = offscreen_device();
+        let mut port = Port::new(&device, wgpu::TextureFormat::Rgba8Unorm);
+        let target = port
+            .image(&device, &queue, 4, 4, &[1001, 1001, 1006, 1006], &[], true)
+            .unwrap();
+        let program = port
+            .program(
+                &device,
+                include_str!("../../frame-clear.vert.glsl"),
+                include_str!("../../frame-clear.frag.glsl"),
+                32,
+                &[0, 3],
+                0,
+                &[],
+            )
+            .unwrap();
+        let device = RenderDevice::from(device);
+        let queue = RenderQueue(Arc::new(WgpuWrapper::new(queue)));
+        let floats = [
+            0., 0., 4., 4., 0., 1., 1., 2., 3., 4., 5., 6., 7., 8., 9., -1., -2., -3.,
+        ];
+        let mut bytes = [0; 256];
+        for (chunk, index) in bytes.chunks_exact_mut(4).zip([2u32, 1, 2, 0, 0, 0]) {
+            chunk.copy_from_slice(&index.to_le_bytes());
+        }
+        for flags in [0, 1] {
+            let mesh = port
+                .geometry(device.wgpu_device(), &[0.; 9], &[0; 3], 3)
+                .unwrap();
+            let update = |kind, offset, len| {
+                let mut row = [0; STRIDE];
+                row[..4].copy_from_slice(&[kind, mesh, offset, len]);
+                row
+            };
+            let mut draw = [0; STRIDE];
+            draw[..6].copy_from_slice(&[1, target, program, mesh, 0, 3]);
+            draw[12] = 8;
+            draw[21..25].copy_from_slice(&[0, 0, 4, 4]);
+            let mut short = draw;
+            short[5] = 1;
+            let commands = [
+                update(3, 6, 9),
+                update(4, 0, 3),
+                draw,
+                update(8, 15, 3),
+                update(9, 12, 1),
+                short,
+            ]
+            .concat();
+            port.prepare(
+                &device,
+                &queue,
+                &commands,
+                &floats,
+                &bytes,
+                target,
+                &[],
+                flags,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                false,
+            )
+            .unwrap();
+            let frame = port.frame.as_ref().unwrap();
+            let first = frame.prepared[2].as_ref().unwrap();
+            let second = frame.prepared[5].as_ref().unwrap();
+            let base = if flags == 0 { 24 } else { 0 };
+            assert_eq!(first.vertex, Some([base, 36]));
+            assert_eq!(first.index, Some([0, 12]));
+            assert_eq!(second.vertex, Some([base + 36, 12]));
+            assert_eq!(second.index, Some([12, 4]));
+            assert_eq!(frame.vertices[&mesh], [base + 48, 36]);
+            assert_eq!(frame.indices[&mesh], [16, 12]);
+            assert_eq!(
+                port.meshes[&mesh].values,
+                [-1., -2., -3., 4., 5., 6., 7., 8., 9.]
+            );
+            assert_eq!(port.meshes[&mesh].indices, [0, 1, 2]);
+        }
     }
 
     #[test]

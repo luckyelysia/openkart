@@ -109,6 +109,8 @@ impl Port {
         let (panel_viewports, cropped_submissions) =
             self.prepare_panel_viewports(device, &rows, &floats)?;
         self.cropped_panel_submissions += cropped_submissions;
+        // Restoration must only see mesh prefixes from an accepted frame.
+        staged.mesh_updates.commit(&mut self.meshes);
         self.frame = Some(Frame {
             next_outline_scope: if flags & 2 != 0 {
                 world_scope.continuation()
