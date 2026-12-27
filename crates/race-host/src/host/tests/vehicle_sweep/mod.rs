@@ -4,8 +4,9 @@ mod field_packs;
 mod kart_xml;
 
 use super::{
+    configured_packs,
     inventory::{Inventory, Item},
-    read_rig, Rig, PACKS,
+    open_sweep_pack, read_rig, Rig, PACKS,
 };
 use crate::{
     assets::Client,
@@ -81,12 +82,13 @@ fn known_findings(source: &str) -> Result<BTreeSet<String>, String> {
 #[test]
 fn original_pack_vehicle_infinite_boost_smoke() -> Result<(), String> {
     let Some(path) = std::env::var_os("OPENKART_TEST_P3563_DATA") else {
+        eprintln!("P3563 InfiniteBoost 跳过，样本 0，未设置 OPENKART_TEST_P3563_DATA");
         return Ok(());
     };
     use openkart_simulation::{simulate_driving_probe, DrivingProbe};
 
     let path = PathBuf::from(path);
-    let mut client = Client::open(&path)?;
+    let mut client = open_sweep_pack("P3563", &path)?;
     let inventory = Inventory::load(&mut client)?.ok_or("missing ItemTable")?;
     let rig = read_rig(&mut client, 1636, "whiteKnightXUN")?;
     let (words, _, presentation, grade, _, _, _) = equipment_configuration(
@@ -105,24 +107,20 @@ fn original_pack_vehicle_infinite_boost_smoke() -> Result<(), String> {
     );
     assert_ne!(words[325], 0., "infinite-boost dual-booster enable");
     assert!(simulate_driving_probe(&words, DrivingProbe::DualClassifier) >= 2.);
+    eprintln!("P3563 InfiniteBoost 样本 1，车辆 1636");
     Ok(())
 }
 
 #[test]
 fn original_pack_vehicle_sweep() -> Result<(), String> {
-    let packs: Vec<_> = PACKS
-        .into_iter()
-        .filter_map(|pack| {
-            std::env::var_os(format!("OPENKART_TEST_{pack}_DATA"))
-                .map(|path| (pack, PathBuf::from(path)))
-        })
-        .collect();
+    let mut report = String::from("# OpenKart 车辆扫描\n\n");
+    let packs = configured_packs(&mut report)?;
     if packs.is_empty() {
         return Ok(());
     }
 
     let selected_id = std::env::var("OPENKART_TEST_VEHICLE_ID").ok();
-    let mut report = String::from("# OpenKart 车辆全量扫描\n\n范围为桌面单人计时赛及无限氮气的车辆表现。有意忽略道具赛必杀、队伍变体和联机专用属性，因为这两种模式不会触发它们。\n\n");
+    writeln!(report, "\n车辆 ID 筛选为 {}。本扫描仅装配 TimeAttack，忽略该模式不触发的道具赛必杀、队伍变体和联机专用属性。P3563 InfiniteBoost 单车测试与 P219 材质测试单独计数。\n", selected_id.as_deref().unwrap_or("全部")).unwrap();
     let mut findings = String::new();
     let mut vehicles = String::new();
     let mut capabilities = String::new();
@@ -141,7 +139,7 @@ fn original_pack_vehicle_sweep() -> Result<(), String> {
     let known_mounts: BTreeSet<_> = include_str!("mounts.tsv").lines().collect();
     let mut unknown = BTreeSet::new();
     for (pack, path) in packs {
-        let mut client = Client::open(&path)?;
+        let mut client = open_sweep_pack(pack, &path)?;
         client.omit_asset_suggestions();
         let inventory =
             Inventory::load(&mut client)?.ok_or_else(|| format!("{pack} 缺少 ItemTable"))?;
@@ -156,6 +154,8 @@ fn original_pack_vehicle_sweep() -> Result<(), String> {
         let mut new_issues = 0;
         let mut candidates_only = 0;
         let mut scanned = 0;
+        let mut filtered = 0;
+        let mut completed = 0;
         for ((category, id), item) in inventory
             .items
             .iter()
@@ -165,6 +165,7 @@ fn original_pack_vehicle_sweep() -> Result<(), String> {
                 .as_deref()
                 .is_some_and(|selected| selected != id)
             {
+                filtered += 1;
                 continue;
             }
             if scanned % 100 == 0 {
@@ -198,6 +199,8 @@ fn original_pack_vehicle_sweep() -> Result<(), String> {
                         &mut row,
                     ) {
                         row.issue("assembly", "configure", error);
+                    } else {
+                        completed += 1;
                     }
                 }
                 Err(error) => row.issue("model", "load", error),
@@ -286,9 +289,13 @@ fn original_pack_vehicle_sweep() -> Result<(), String> {
             .unwrap();
         }
         total += scanned;
+        let coverage = format!(
+            "{pack} TimeAttack 扫描 {scanned} 辆，完成扫描 {completed} 辆，ID 筛掉 {filtered} 辆。"
+        );
+        eprintln!("{coverage}");
         writeln!(
             report,
-            "- {pack} 共 {scanned} 辆，{passed} 通过，{candidates_only} 仅生成候选缺失，{known_issues} 有其他已知诊断，{new_issues} 有新增诊断。"
+            "- {coverage}{passed} 通过，{candidates_only} 仅生成候选缺失，{known_issues} 有其他已知诊断，{new_issues} 有新增诊断。"
         )
         .unwrap();
     }
@@ -323,7 +330,7 @@ fn original_pack_vehicle_sweep() -> Result<(), String> {
     report.push_str(&vehicles);
     let destination = std::env::var_os("OPENKART_TEST_VEHICLE_REPORT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/openkart-vehicle-sweep.md"));
+        .unwrap_or_else(|| std::env::temp_dir().join("openkart-vehicle-sweep.md"));
     std::fs::write(&destination, report).map_err(|error| error.to_string())?;
     if let Some(path) = std::env::var_os("OPENKART_TEST_VEHICLE_LEDGER") {
         std::fs::write(

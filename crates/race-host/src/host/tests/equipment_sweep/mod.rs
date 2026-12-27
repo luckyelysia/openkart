@@ -33,6 +33,79 @@ const MODES: [RaceMode; 6] = [
 ];
 const PACKS: [&str; 6] = ["P3563", "P872", "P1141", "P1243", "P1616", "P2626"];
 
+// A dedicated job can require a comma-separated subset, even if another pack
+// is available. Local runs enumerate omissions without requiring any assets.
+fn sweep_packs(
+    report: &mut String,
+    required: Option<&str>,
+    path_for: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<Vec<(&'static str, PathBuf)>, String> {
+    let mut packs = Vec::new();
+    for pack in PACKS {
+        let key = format!("OPENKART_TEST_{pack}_DATA");
+        if let Some(path) = path_for(&key) {
+            packs.push((pack, path));
+        } else {
+            let reason = format!("{pack} 跳过，样本 0，未设置 {key}");
+            eprintln!("{reason}");
+            writeln!(report, "- {reason}").unwrap();
+        }
+    }
+    for pack in required
+        .into_iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+    {
+        if !PACKS.contains(&pack) {
+            return Err(format!(
+                "unknown OPENKART_TEST_REQUIRED_PACKS entry {pack:?}"
+            ));
+        }
+        if !packs.iter().any(|(name, _)| *name == pack) {
+            return Err(format!(
+                "required {pack} missing: set OPENKART_TEST_{pack}_DATA"
+            ));
+        }
+    }
+    Ok(packs)
+}
+
+fn configured_packs(report: &mut String) -> Result<Vec<(&'static str, PathBuf)>, String> {
+    let required = std::env::var_os("OPENKART_TEST_REQUIRED_PACKS");
+    sweep_packs(
+        report,
+        required.as_ref().map(|s| s.to_string_lossy()).as_deref(),
+        |key| std::env::var_os(key).map(PathBuf::from),
+    )
+}
+
+fn open_sweep_pack<'a>(pack: &str, path: &'a std::path::Path) -> Result<Client<'a>, String> {
+    let client = Client::open(path).map_err(|error| format!("{pack}: {error}"))?;
+    if client.sweep_pack() != pack {
+        return Err(format!(
+            "OPENKART_TEST_{pack}_DATA contains {}",
+            client.sweep_pack()
+        ));
+    }
+    Ok(client)
+}
+
+#[test]
+fn sweep_distinguishes_optional_and_required_packs() {
+    let mut report = String::new();
+    assert!(sweep_packs(&mut report, None, |_| None).unwrap().is_empty());
+    assert_eq!(report.matches("样本 0").count(), PACKS.len());
+    let one = |key: &str| (key == "OPENKART_TEST_P1243_DATA").then(|| PathBuf::from("Data"));
+    assert_eq!(
+        sweep_packs(&mut report, Some("P1243"), one).unwrap()[0].0,
+        "P1243"
+    );
+    assert!(sweep_packs(&mut report, Some("P1243, P872"), one)
+        .unwrap_err()
+        .contains("P872"));
+    assert!(sweep_packs(&mut report, Some("P219"), one).is_err());
+}
+
 #[derive(Default, PartialEq)]
 struct Assembly {
     words: Vec<Words>,
@@ -881,15 +954,14 @@ fn known_issues() -> Result<BTreeSet<Issue>, String> {
 #[test]
 #[ignore = "requires at least one OPENKART_TEST_P*_DATA pack"]
 fn original_pack_equipment_sweep() -> Result<(), String> {
-    if !PACKS
-        .iter()
-        .any(|pack| std::env::var_os(format!("OPENKART_TEST_{pack}_DATA")).is_some())
-    {
+    let categories = std::env::var("OPENKART_TEST_EQUIPMENT_CATEGORIES").ok();
+    let mut report = String::from("# OpenKart 装备扫描\n\n");
+    let packs = configured_packs(&mut report)?;
+    if packs.is_empty() {
         return Ok(());
     }
-    let categories = std::env::var("OPENKART_TEST_EQUIPMENT_CATEGORIES").ok();
-    let mut report = String::from("# OpenKart 装备全量扫描\n\n");
-    report.push_str("P3563 驾驶参数覆盖计时、无限氮气、个人与组队竞速、个人与组队道具。旧版沿用原扫描范围。道具赛必杀、队伍配色、联机房间、车手奖励和限时驾照按有意忽略处理。\n\n");
+    writeln!(report, "\n分类筛选为 {}。P219 仅有独立材质测试。P2626 单人入口只准入原配计时赛，其他旧包仅扫描单人模式。", categories.as_deref().unwrap_or("全部")).unwrap();
+    report.push_str("装配按完成全部准入模式的物品计数，不计基准车和单独外观检查。零件不适用的模式按原配对照。\n\n");
     report.push_str("同一物品在不同原版包分别计数。分类表独有条目按表内 ID 计数。未接入的分类仍枚举全量物品、属性和可定位资源。\n\n");
     let mut listed =
         String::from("| 版本 | 分类 | ID | 名称 | 疑似漏接 |\n| --- | --- | --- | --- | --- |\n");
@@ -898,18 +970,15 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
     let mut unknown = BTreeSet::new();
     let mut totals = [0usize; 6];
     let mut issue_counts = BTreeMap::<(String, String), usize>::new();
-    for pack in PACKS {
-        let env = format!("OPENKART_TEST_{pack}_DATA");
-        let Some(path) = std::env::var_os(&env) else {
-            continue;
-        };
-        let path = PathBuf::from(path);
-        let mut client = Client::open(&path)?;
+    for (pack, path) in packs {
+        let mut client = open_sweep_pack(pack, &path)?;
         client.omit_asset_suggestions();
-        let Some(mut inventory) = Inventory::load(&mut client)? else {
-            writeln!(report, "- {pack} 没有可读取的 ItemTable。").unwrap();
-            continue;
-        };
+        let mut inventory =
+            Inventory::load(&mut client)?.ok_or_else(|| format!("{pack} 缺少 ItemTable"))?;
+        let modes = sweep_modes(&client);
+        let available = inventory.items.len();
+        let mut assembled = 0;
+        let mut skipped = BTreeMap::new();
         eprintln!("{pack}: scanning {} equipment rows", inventory.items.len());
         let paints = PaintTable::load(&mut client);
         let audio_entries = client.entries_with_prefix("sound_/fx/kart")?;
@@ -1000,15 +1069,23 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
             // Linked records in the resolver must see the full ItemTable; the
             // inventory map holds expectations only.
             let mut result = ResultRow::default();
-            let outside = ignored(&category).is_some()
-                || (pack == "P3563" && category == "enchant" && flying_pet_promotion(&id))
-                || p3563_value_only_xun_part(&category, &id, &item) && pack == "P3563"
-                || (matches!(category.as_str(), "enchant" | "xunSkill")
+            let outside = ignored(&category).or_else(|| {
+                if pack == "P3563" && category == "enchant" && flying_pet_promotion(&id) {
+                    Some("飞宠转职")
+                } else if pack == "P3563" && p3563_value_only_xun_part(&category, &id, &item) {
+                    Some("无物品 ID 的迅零件数值行")
+                } else if matches!(category.as_str(), "enchant" | "xunSkill")
                     && item.props.keys().all(|(source, key)| {
                         source != "tune"
                             || !matches!(disposition(source, key), Some(Key::Bound | Key::Missing))
-                    }));
-            if !outside {
+                    })
+                {
+                    Some("无可装配调校属性")
+                } else {
+                    None
+                }
+            });
+            if outside.is_none() {
                 references(&mut client, &category, &mut item)?;
                 if category == "decal" {
                     if let Some(paths) = decals.get(&format!("{}.png", item.name.to_lowercase())) {
@@ -1042,7 +1119,8 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                     unknown.insert(format!("{pack}/{category}:{id} {qualified}"));
                 }
             }
-            if outside {
+            if let Some(reason) = outside {
+                *skipped.entry(reason).or_insert(0usize) += 1;
                 result.ignored = true;
             } else {
                 let mut role = match category.as_str() {
@@ -1121,6 +1199,7 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                                     json!({"kartItemId": rig.id}),
                                     None,
                                 )?;
+                                assembled += 1;
                                 let paint = paints.paint(AssetKind::Kart, &item.name);
                                 read_actor_texture(&mut client, &rig.root, paint, true)?;
                                 Ok((rig, assembly))
@@ -1252,18 +1331,21 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                                 matches!(category.as_str(), "pet" | "flyingPet")
                                     .then_some(companion),
                             ) {
-                                Ok(actual) => compare(
-                                    &category,
-                                    &item,
-                                    pet_baseline
-                                        .as_ref()
-                                        .filter(|_| {
-                                            matches!(category.as_str(), "pet" | "flyingPet")
-                                        })
-                                        .unwrap_or(&baselines[role]),
-                                    &actual,
-                                    &mut result,
-                                ),
+                                Ok(actual) => {
+                                    assembled += 1;
+                                    compare(
+                                        &category,
+                                        &item,
+                                        pet_baseline
+                                            .as_ref()
+                                            .filter(|_| {
+                                                matches!(category.as_str(), "pet" | "flyingPet")
+                                            })
+                                            .unwrap_or(&baselines[role]),
+                                        &actual,
+                                        &mut result,
+                                    )
+                                }
                                 Err(err) => result.issue("load", err),
                             }
                         } else {
@@ -1365,7 +1447,21 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
         for (total, count) in totals.iter_mut().zip(counts) {
             *total += count;
         }
-        writeln!(report, "- {pack} 共 {} 项，通过 {}，有意忽略 {}，疑似漏接 {}。资源引用核对 {} 组，实际打开 {} 组。", counts[0], counts[1], counts[2], counts[3], counts[4], counts[5]).unwrap();
+        let coverage = format!(
+            "{pack} 准入 {modes:?}，每模式完成装配 {assembled} 项，分类筛掉 {} 项，扫描 {} 项。",
+            available - counts[0],
+            counts[0]
+        );
+        eprintln!("{coverage}");
+        writeln!(
+            report,
+            "- {coverage}通过 {}，有意忽略 {}，疑似漏接 {}。资源引用核对 {} 组，实际打开 {} 组。",
+            counts[1], counts[2], counts[3], counts[4], counts[5]
+        )
+        .unwrap();
+        for (reason, count) in skipped {
+            writeln!(report, "  - 跳过 {count} 项，{reason}").unwrap();
+        }
     }
     writeln!(
         report,

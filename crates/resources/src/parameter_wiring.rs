@@ -15,8 +15,8 @@ pub struct FieldCoverage {
     pub disposition: FieldDisposition,
 }
 
-/// Fields observed in the checked-in original P872, P1141/P1616, and P2626
-/// vehicle tables. Entries outside the three snapshots are included when the
+/// Fields observed in the checked-in P872 through P2626 vehicle tables.
+/// Entries outside the seven stock tables are included when the
 /// audit report found a related desktop driving parameter.
 pub const BODY_PARAM_FIELD_COVERAGE: &[FieldCoverage] = &[
     FieldCoverage { name: "airFriction", disposition: FieldDisposition::Parsed },
@@ -206,36 +206,32 @@ mod tests {
     use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
 
-    const ORIGINAL_PARAMETER_SNAPSHOTS: &[(&str, &str)] = &[
+    const SERIES: &str = include_str!("parameters/legacy_time_attack.json");
+    // Label, file, JSON pointer to the stock table, expected distinct columns.
+    const ORIGINAL_PARAMETER_SNAPSHOTS: &[(&str, &str, &str, usize)] = &[
         (
             "P872",
             include_str!("parameters/p872_time_attack_stock.json"),
+            "",
+            25,
         ),
         (
-            "P1141/P1616",
-            include_str!("parameters/legacy_time_attack.json"),
+            "P1141 early",
+            include_str!("parameters/p1141_early_stock.json"),
+            "",
+            30,
         ),
-        ("P2626", include_str!("parameters/p2626_stock.json")),
+        ("P1141", SERIES, "/p1141", 30),
+        ("P1243", include_str!("parameters/p1243_stock.json"), "", 29),
+        (
+            "P1616 early",
+            include_str!("parameters/p1616_early_stock.json"),
+            "",
+            32,
+        ),
+        ("P1616", SERIES, "/p1616", 32),
+        ("P2626", include_str!("parameters/p2626_stock.json"), "", 47),
     ];
-
-    fn collect_fields(value: &Value, fields: &mut BTreeSet<String>) {
-        match value {
-            Value::Object(object) => {
-                if let Some(Value::Array(rows)) = object.get("fields") {
-                    fields.extend(rows.iter().filter_map(Value::as_str).map(str::to_owned));
-                }
-                for child in object.values() {
-                    collect_fields(child, fields);
-                }
-            }
-            Value::Array(rows) => {
-                for child in rows {
-                    collect_fields(child, fields);
-                }
-            }
-            _ => {}
-        }
-    }
 
     fn dispositions<'a>(
         entries: &'a [FieldCoverage],
@@ -246,9 +242,19 @@ mod tests {
     #[test]
     fn checked_in_original_body_fields_have_a_parsed_ignored_or_pending_owner() {
         let mut observed = BTreeSet::new();
-        for (version, source) in ORIGINAL_PARAMETER_SNAPSHOTS {
-            collect_fields(&serde_json::from_str(source).unwrap(), &mut observed);
-            assert!(!observed.is_empty(), "{version} has no field inventory");
+        for &(version, source, pointer, width) in ORIGINAL_PARAMETER_SNAPSHOTS {
+            let file: Value = serde_json::from_str(source).unwrap();
+            let fields = file
+                .pointer(&format!("{pointer}/fields"))
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("{version} has no field inventory"));
+            assert_eq!(fields.len(), width, "{version} column count");
+            let names = fields
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(names.len(), width, "{version} duplicate or invalid field");
+            observed.extend(names.into_iter().map(str::to_owned));
         }
         assert_eq!(observed.len(), 48, "review the source snapshot inventory");
 

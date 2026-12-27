@@ -220,7 +220,19 @@ impl Default for ConfigFile {
 
 impl ConfigFile {
     pub fn parse(text: &str, path: &Path) -> Result<Self, String> {
-        serde_yaml::from_str(text).map_err(|err| format!("{}: {err}", path.display()))
+        let file =
+            serde_yaml::from_str(text).map_err(|err| format!("{}: {err}", path.display()))?;
+        // Machine commands own stderr. Player commands retain compatibility
+        // with legacy YAML while showing which settings had no effect.
+        if !std::env::args_os().any(|arg| arg == "--json") {
+            for key in ignored_config_keys(text, &file) {
+                eprintln!(
+                    "{}: warning: ignoring unknown setting {key:?}",
+                    path.display()
+                );
+            }
+        }
+        Ok(file)
     }
 
     pub fn to_yaml(&self) -> Result<String, String> {
@@ -231,6 +243,54 @@ impl ConfigFile {
         }
         Ok(text)
     }
+}
+
+// Keep the typed parser authoritative, including its handling of aliases,
+// explicit nulls and strict loadouts. Inspect only permissive mappings.
+fn ignored_config_keys(text: &str, file: &ConfigFile) -> Vec<String> {
+    let mut ignored = Vec::new();
+    let (Ok(raw), Ok(parsed)) = (
+        serde_yaml::from_str::<serde_yaml::Value>(text),
+        serde_yaml::to_value(file),
+    ) else {
+        return ignored;
+    };
+    for section in ["", "defaults", "video", "window", "audio", "controls"] {
+        let (input, known) = if section.is_empty() {
+            (&raw, &parsed)
+        } else {
+            (&raw[section], &parsed[section])
+        };
+        let Some(mapping) = input.as_mapping() else {
+            continue;
+        };
+        for (key, value) in mapping {
+            let Some(key) = key.as_str() else { continue };
+            // Optional fields with a null value are omitted by serialization.
+            if known.get(key).is_some()
+                || value.is_null()
+                    && match section {
+                        "" => matches!(
+                            key,
+                            "content" | "profile" | "client" | "loadout" | "video" | "window"
+                        ),
+                        "defaults" => matches!(
+                            key,
+                            "track" | "kart" | "character" | "speed" | "mode" | "ghost"
+                        ),
+                        _ => false,
+                    }
+            {
+                continue;
+            }
+            ignored.push(if section.is_empty() {
+                key.to_owned()
+            } else {
+                format!("{section}.{key}")
+            });
+        }
+    }
+    ignored
 }
 
 /// Resolved configuration: config-file values with built-in defaults applied.
@@ -971,6 +1031,20 @@ mod tests {
         assert_eq!(request.region, Region::Auto);
         let error = ConfigFile::parse("region: unknown\n", path).unwrap_err();
         assert!(error.contains("invalid region"), "{error}");
+    }
+
+    #[test]
+    fn unknown_yaml_keys_are_reported_without_changing_selection_or_strict_loadouts() {
+        let path = Path::new("legacy.yaml");
+        let yaml = "client: Data\nkar: hidden\ndefaults: {kart: chosen, laps: 2, ghost: null}\nvideo: {stress_mirror: true, widht: 42}\nwindow: {width: 900}\ncontrols: {profiles: {custom: {}}}\nprofile: null";
+        let file = ConfigFile::parse(yaml, path).unwrap();
+        assert_eq!(
+            ignored_config_keys(yaml, &file),
+            ["kar", "defaults.laps", "video.widht"]
+        );
+        assert_eq!(file.defaults.kart.as_deref(), Some("chosen"));
+        assert_eq!(file.video.unwrap().width, DEFAULT_WINDOW_WIDTH);
+        assert!(ConfigFile::parse("loadout: {defualt: {}}", path).is_err());
     }
 
     #[test]

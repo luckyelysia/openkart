@@ -171,7 +171,10 @@ impl RacePack {
         let mut client = assets::Client::open_race(directory.to_owned(), region)?;
         let selection = match selectors {
             Some(ids) if validate_siblings => Catalog::exact(&mut client, ids, true)?,
-            Some(ids) => Catalog::exact(&mut client, ids, false).ok().flatten(),
+            Some(ids) => Catalog::exact(&mut client, ids, false).unwrap_or_else(|error| {
+                eprintln!("exact asset lookup failed for {ids:?}, scanning full catalog: {error}");
+                None
+            }),
             None => None,
         };
         let catalog = match selection {
@@ -1224,7 +1227,8 @@ impl Race {
         let identity = item_identity.as_ref().filter(|_| p872_stock_speed);
         let mut external_p872_stock = None;
         if let Some(path) = p872_stock_path {
-            let read = |error: String| format!("{}: {error}", path.display());
+            let read =
+                |error: String| format!("cannot read --legacy-stock {}: {error}", path.display());
             let file = File::open(path).map_err(|error| read(error.to_string()))?;
             let mut bytes = Vec::new();
             file.take(MAX_STOCK_BYTES + 1)
@@ -1233,7 +1237,8 @@ impl Race {
             if bytes.len() as u64 > MAX_STOCK_BYTES {
                 return Err(read("Legacy stock file exceeds 4 MiB".into()));
             }
-            let table = P872Stock::parse(&bytes).map_err(read)?;
+            let table = P872Stock::parse(&bytes)
+                .map_err(|error| format!("invalid --legacy-stock {}: {error}", path.display()))?;
             external_p872_stock =
                 identity.and_then(|(id, model)| table.fields_for(*id, model, selector));
             if external_p872_stock.is_some() {
@@ -1250,6 +1255,26 @@ impl Race {
             })
             .transpose()?
             .flatten();
+        let stock_notice = p872_stock_path.map(|path| {
+            let source = match (
+                identity,
+                external_p872_stock.is_some(),
+                embedded_p872_stock.is_some(),
+            ) {
+                (None, _, _) => "no registered identity, using shared baseline",
+                (_, true, _) => "external match",
+                (_, false, true) => "external miss, using embedded match",
+                (_, false, false) => "external and embedded miss, using shared baseline",
+            };
+            let item = identity.map_or_else(
+                || kart_id.to_owned(),
+                |(id, model)| format!("{model} (item {id})"),
+            );
+            format!(
+                "--legacy-stock {}: {item}, selector {selector}: {source}",
+                path.display()
+            )
+        });
         let mut legacy_stock = external_p872_stock.or(embedded_p872_stock);
         if let LegacySelection::StoryS4(fixed) = purpose {
             let (id, model) = item_identity
@@ -1262,6 +1287,9 @@ impl Race {
         let p872_baseline = p872_stock_speed && legacy_stock.is_none();
         if p872_baseline {
             if matches!(options.ghost, GhostMode::Path(_)) {
+                if let Some(notice) = stock_notice {
+                    return Err(format!("{notice}. {P872_BASELINE_WARNING}"));
+                }
                 return Err(P872_BASELINE_WARNING.into());
             }
             options.ghost = GhostMode::Off;
@@ -1329,8 +1357,9 @@ impl Race {
         progress(&crate::loading_text::get("parsing_kart").replace("{kart_id}", kart_id));
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("parse_kart");
-        let kart_asset =
-            parse_model(&kart_bytes, "model").map_err(|err| format!("{kart_path}: {err}"))?;
+        let kart_asset = parse_model(&kart_bytes, "model").map_err(|err| {
+            format!("invalid model for selected kart {kart} at {kart_path}: {err}")
+        })?;
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let cosmetics = if selection.has_cosmetics() {
@@ -1382,8 +1411,12 @@ impl Race {
             progress(&crate::loading_text::get("parsing_track").replace("{track_id}", track_id));
             #[cfg(feature = "perf-timing")]
             let _timing = crate::perf_timing::Span::start("parse_track");
-            let track_asset = parse_track(&track_read.bytes)
-                .map_err(|err| format!("{}: {err}", track_read.path))?;
+            let track_asset = parse_track(&track_read.bytes).map_err(|err| {
+                format!(
+                    "invalid selected track {track} at {}: {err}",
+                    track_read.path
+                )
+            })?;
             #[cfg(feature = "perf-timing")]
             drop(_timing);
             Ok(VisualAsset::new(
@@ -1425,15 +1458,16 @@ impl Race {
         progress(&crate::loading_text::get("parsing_character").replace("{character}", character));
         #[cfg(feature = "perf-timing")]
         let _timing = crate::perf_timing::Span::start("parse_character");
-        let character_asset = parse_model(&character_bytes, "model")
-            .map_err(|err| format!("{character_path}: {err}"))?;
+        let character_asset = parse_model(&character_bytes, "model").map_err(|err| {
+            format!("invalid model for selected character {character} at {character_path}: {err}")
+        })?;
         #[cfg(feature = "perf-timing")]
         drop(_timing);
         let external_route = !training && !discovery::is_catalog_track(&mut client, track_id);
         if reuse {
             pack.prepared = Some(client);
         }
-        Self::assemble(RaceBuild {
+        let race = Self::assemble(RaceBuild {
             records: pack.records.clone(),
             explicit_playback,
             layout,
@@ -1478,7 +1512,18 @@ impl Race {
                 head_band: selection.head_band_id,
                 balloon: selection.balloon_id,
             },
-        })
+        })?;
+        if let Some(notice) = stock_notice {
+            let access = if race.recording_allowed {
+                "read/write"
+            } else if race.records_enabled && race.eligibility.qualifies() {
+                "read-only"
+            } else {
+                "disabled"
+            };
+            eprintln!("{notice}. Personal best records: {access}");
+        }
+        Ok(race)
     }
 
     fn assemble(build: RaceBuild) -> Result<Self, String> {
@@ -2208,6 +2253,67 @@ fn ensure_supported_runtime_antialiasing(_mode: AntialiasingMode) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P872_DATA"]
+    fn p872_external_miss_keeps_embedded_identity_and_baseline_record_policy() -> Result<(), String>
+    {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P872_DATA").unwrap());
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let file = dir.path().join("stock.json");
+        let load = |model, path: Option<&Path>, records| {
+            let mut options = RaceOptions::new(2);
+            options.speed = SpeedGrade::L1;
+            options.ghost = GhostMode::Best;
+            let (pack, _) = RacePack::discover(&data, Region::Cn, &mut |_| {})?;
+            Race::load_from_pack(
+                pack.with_records(records),
+                "village_R01",
+                model,
+                "dao",
+                options,
+                None,
+                path,
+                &mut |_| {},
+            )
+        };
+        let rw = || Records::ReadWrite(Some(dir.path().to_owned()));
+        let write = |model: &str| {
+            let fields =
+                openkart_resources::parameters::legacy_stock::p872_fields(232, "practiceR4", 1)?
+                    .unwrap();
+            let values = vec![vec![1.; fields.len()]; 4];
+            let stock = serde_json::json!({"fields":fields.keys().collect::<Vec<_>>(), "vehicles":[[232, model, values]]});
+            std::fs::write(&file, stock.to_string()).map_err(|e| e.to_string())
+        };
+        let missing = load("practiceR4", Some(&file), rw()).err().unwrap();
+        assert!(missing.contains("cannot read --legacy-stock"), "{missing}");
+        std::fs::write(&file, b"{}").map_err(|e| e.to_string())?;
+        let invalid = load("practiceR4", Some(&file), rw()).err().unwrap();
+        assert!(invalid.contains("invalid --legacy-stock"), "{invalid}");
+        write("other")?;
+        let embedded = load("practiceR4", None, rw())?;
+        let fallback = load("practiceR4", Some(&file), rw())?;
+        assert_eq!(fallback.legacy_stock, embedded.legacy_stock);
+        let digest = |race| match_rules::MatchRules::solo(race).digest();
+        assert_eq!(digest(&fallback), digest(&embedded));
+        assert_eq!(fallback.competition.path()?, embedded.competition.path()?);
+        assert_eq!(fallback.effective_kart_item_id(), Some(232));
+        assert!(fallback.recording_allowed);
+        let baseline = load("practice4", Some(&file), rw())?;
+        assert_eq!(baseline.stock_source(), "baseline");
+        assert_eq!(baseline.ghost.mode, "off");
+        assert!(!baseline.recording_allowed);
+        write("practiceR4")?;
+        let external = load("practiceR4", Some(&file), rw())?;
+        assert_eq!(external.legacy_stock.as_ref().unwrap()["mass"], 1.);
+        assert_ne!(external.competition.path()?, embedded.competition.path()?);
+        let disabled = load("practiceR4", Some(&file), Records::Disabled)?;
+        assert_eq!(external.legacy_stock, disabled.legacy_stock);
+        assert_eq!(digest(&external), digest(&disabled));
+        assert!(!disabled.recording_allowed);
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]

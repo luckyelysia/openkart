@@ -582,6 +582,20 @@ impl<'a> Client<'a> {
         self.index == PackIndex::P3563Cn
     }
 
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) fn sweep_pack(&self) -> &'static str {
+        match self.index {
+            PackIndex::P219Cn => "P219",
+            PackIndex::P872Cn => "P872",
+            PackIndex::P1141Cn => "P1141",
+            PackIndex::P1243Cn => "P1243",
+            PackIndex::P1616Cn => "P1616",
+            PackIndex::P2626Cn => "P2626",
+            PackIndex::P3563Cn => "P3563",
+            PackIndex::Other => "unknown",
+        }
+    }
+
     // These indices share the license-era archive and HUD layout. Only the
     // matching regional time-attack tables can supply their S-series rows.
     pub(crate) fn legacy_time_attack(&self) -> Option<LegacyTimeAttack> {
@@ -708,9 +722,10 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn catalog_table(&mut self, path: &str) -> Result<Option<Arc<Value>>, String> {
-        Ok(self
-            .item_table(path)?
-            .and_then(|table| table.raw.clone().ok()))
+        self.item_table(path)?
+            .map(|table| table.raw.clone())
+            .transpose()
+            .map_err(|err| format!("invalid item table: {err}"))
     }
 
     pub(crate) fn race_equipment_table(
@@ -745,9 +760,20 @@ impl<'a> Client<'a> {
         candidates.extend(item_table_overlay_candidates(&locales[..1]));
         kart_presentation_from_tables(
             kart,
-            candidates
-                .into_iter()
-                .map(|candidate| self.catalog_table(&candidate)),
+            candidates.into_iter().map(|path| {
+                // A read failure was always fatal here. An undecodable
+                // optional presentation table still permits the next one.
+                let table = self
+                    .item_table(&path)
+                    .map_err(|err| format!("{path}: {err}"))?;
+                Ok(table.and_then(|table| match &table.raw {
+                    Ok(root) => Some(Arc::clone(root)),
+                    Err(error) => {
+                        eprintln!("kart {kart}: ignoring invalid {path}: {error}");
+                        None
+                    }
+                }))
+            }),
         )
     }
 
@@ -1964,8 +1990,18 @@ pub(crate) fn registered_kart<'a>(
 ) -> Option<(u16, &'a str, u16)> {
     tables.into_iter().find_map(|table| {
         let row = kart_in_table(table, kart)?;
-        let grade = table_attr(row, "engineGrade")?.trim().parse::<u16>().ok()?;
-        let id = table_attr(row, "id")?.trim().parse().ok()?;
+        let number = |key| {
+            let value = table_attr(row, key)?;
+            value
+                .trim()
+                .parse::<u16>()
+                .inspect_err(|_| {
+                    eprintln!("kart {kart}: ignoring registration with invalid {key} {value:?}");
+                })
+                .ok()
+        };
+        let grade = number("engineGrade")?;
+        let id = number("id")?;
         Some((id, table_attr(row, "name")?.trim(), grade))
     })
 }
@@ -1983,10 +2019,13 @@ pub(crate) fn kart_in_table<'a>(
         })
 }
 fn kart_grade_in_table(root: &serde_json::Value, kart: &str) -> Option<f64> {
-    kart_in_table(root, kart)
-        .and_then(|node| table_attr(node, "engineGrade"))
-        .and_then(parse_decimal_number)
-        .filter(|grade| grade.is_finite() && grade.fract() == 0. && (0. ..=9.).contains(grade))
+    let raw = table_attr(kart_in_table(root, kart)?, "engineGrade")?;
+    let grade = parse_decimal_number(raw)
+        .filter(|grade| grade.is_finite() && grade.fract() == 0. && (0. ..=9.).contains(grade));
+    if grade.is_none() {
+        eprintln!("kart {kart}: ignoring invalid presentation engineGrade {raw:?}");
+    }
+    grade
 }
 
 fn linked_character_in_table(
@@ -2506,7 +2545,10 @@ mod tests {
             client.catalog_table("overlay").unwrap().unwrap()["name"],
             "b"
         );
-        assert!(client.catalog_table("invalid").unwrap().is_none());
+        assert!(client
+            .catalog_table("invalid")
+            .unwrap_err()
+            .contains("invalid item table"));
         assert!(client
             .equipment_table("invalid")
             .unwrap_err()
@@ -3022,6 +3064,33 @@ mod tests {
         assert_eq!(layout_of_root("character_bazzi"), None);
         assert_eq!(layout_of_root("kart_extra"), None);
         assert_eq!(layout_of_root("kartx"), None);
+    }
+
+    #[test]
+    fn malformed_and_absent_grades_still_allow_a_graded_overlay() {
+        let row = |grade: &str| {
+            read_pack_document(
+                format!("<?xml version='1.0' encoding='UTF-16'?><itemtable><kart name='same' id='5' {grade}/></itemtable>").as_bytes(),
+            )
+            .unwrap()
+        };
+        let overlay = row("engineGrade='4'");
+        for base in [row(""), row("engineGrade='bad'")] {
+            assert_eq!(registered_kart([&base], "same"), None);
+            assert_eq!(
+                registered_kart([&base, &overlay], "same"),
+                Some((5, "same", 4))
+            );
+            let metadata =
+                kart_presentation_from_tables("same", [Ok(Some(&base)), Ok(Some(&overlay))])
+                    .unwrap();
+            assert_eq!(metadata.grade, Some(4.0));
+        }
+        let first = row("engineGrade='3'");
+        assert_eq!(
+            registered_kart([&first, &overlay], "same"),
+            Some((5, "same", 3))
+        );
     }
 
     #[test]

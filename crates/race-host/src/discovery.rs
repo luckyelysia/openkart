@@ -3,8 +3,9 @@
 //! Nothing in this module contains asset IDs or localized names. Every ID is
 //! discovered by scanning the user's local `Data` directory, and every display
 //! name comes from localized tables inside that same directory when present.
+#[cfg(test)]
 use crate::assets::parse_pack_document as parse_document;
-use crate::assets::Client;
+use crate::assets::{read_pack_document, Client};
 use crate::options::{Region, SpeedGrade};
 use serde::Serialize;
 use serde_json::Value;
@@ -71,7 +72,7 @@ pub struct Catalog {
     tracks: Vec<AssetEntry>,
     karts: Vec<AssetEntry>,
     characters: Vec<AssetEntry>,
-    track_laps: HashMap<String, u32>,
+    track_laps: TrackLaps,
     modern: bool,
     p2626: bool,
     legacy_s: bool,
@@ -427,20 +428,39 @@ fn build_entries(
     entries
 }
 
+// Catalog candidates are optional. Missing variants are normal, but an
+// installed variant that failed to load must leave a diagnostic.
+fn optional_candidate<T>(path: &str, result: Result<Option<T>, String>) -> Option<T> {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("catalog warning: {path}: {error}");
+            None
+        }
+    }
+}
+
+fn catalog_document(
+    client: &mut Client<'_>,
+    path: &str,
+    parse: fn(&[u8]) -> Result<Value, String>,
+) -> Option<Value> {
+    optional_candidate(
+        path,
+        client
+            .find(path)
+            .and_then(|bytes| bytes.as_deref().map(parse).transpose()),
+    )
+}
+
 fn read_first_document(
     client: &mut Client<'_>,
     candidates: &[String],
-    parse: fn(&[u8]) -> Option<Value>,
+    parse: fn(&[u8]) -> Result<Value, String>,
 ) -> Option<Value> {
-    for candidate in candidates {
-        let Ok(Some(bytes)) = client.find(candidate) else {
-            continue;
-        };
-        if let Some(root) = parse(&bytes) {
-            return Some(root);
-        }
-    }
-    None
+    candidates
+        .iter()
+        .find_map(|path| catalog_document(client, path, parse))
 }
 
 pub(crate) fn region_order(region: &str, explicit: bool) -> Vec<String> {
@@ -526,7 +546,7 @@ pub(crate) fn item_table_roots(client: &mut Client<'_>) -> Vec<Arc<Value>> {
     let mut roots = Vec::new();
     let explicit = client.region_override().is_some();
     let mut locales = region_order(client.region(), explicit);
-    let mut load = |path: &str| client.catalog_table(path).ok().flatten();
+    let mut load = |path: &str| optional_candidate(path, client.catalog_table(path));
     if let Some(root) = item_table_base_candidates()
         .iter()
         .find_map(|path| load(path))
@@ -652,8 +672,11 @@ pub(crate) fn collect_item_names(root: &Value, out: &mut HashMap<(String, String
 }
 
 fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<String, String> {
-    let Some(root) = read_first_document(client, &track_locale_candidates(locales), parse_document)
-    else {
+    let Some(root) = read_first_document(
+        client,
+        &track_locale_candidates(locales),
+        read_pack_document,
+    ) else {
         return HashMap::new();
     };
     let mut names = HashMap::new();
@@ -664,8 +687,8 @@ fn load_track_names(client: &mut Client<'_>, locales: &[String]) -> HashMap<Stri
 pub(crate) type ItemNames = HashMap<(String, String), String>;
 
 // Older regional item lists can omit the UTF-16 XML declaration.
-fn parse_item_list(bytes: &[u8]) -> Option<Value> {
-    parse_document(bytes).or_else(|| openkart_resources::text_shop_xml(bytes).ok())
+fn parse_item_list(bytes: &[u8]) -> Result<Value, String> {
+    read_pack_document(bytes).or_else(|_| openkart_resources::text_shop_xml(bytes))
 }
 
 pub(crate) fn load_item_names(client: &mut Client<'_>, locales: &[String]) -> Arc<ItemNames> {
@@ -813,11 +836,7 @@ fn track_table_candidates() -> Vec<String> {
 
 pub(crate) fn is_catalog_track(client: &mut Client<'_>, id: &str) -> bool {
     track_table_candidates().iter().any(|path| {
-        client
-            .find(path)
-            .ok()
-            .flatten()
-            .and_then(|bytes| parse_document(&bytes))
+        catalog_document(client, path, read_pack_document)
             .is_some_and(|root| contains_catalog_track(&root, id))
     })
 }
@@ -831,31 +850,49 @@ fn contains_catalog_track(root: &Value, id: &str) -> bool {
     })
 }
 
-fn collect_track_laps(root: &Value, out: &mut HashMap<String, u32>) {
+// Special courses can author zero laps. Only diagnose a discarded value
+// when a caller asks for that course's lap count.
+#[derive(Clone, Default)]
+pub(crate) struct TrackLaps {
+    values: HashMap<String, u32>,
+    invalid: HashMap<String, String>,
+}
+
+impl TrackLaps {
+    pub(crate) fn get(&self, id: &str) -> Option<&u32> {
+        if let Some(reason) = self.invalid.get(id) {
+            eprintln!("track {id}: {reason}");
+        }
+        self.values.get(id)
+    }
+}
+
+fn collect_track_laps(path: &str, root: &Value, out: &mut TrackLaps) {
     for track in child_nodes(root, "track") {
-        let Some(laps) = attr(track, "laps").and_then(|value| value.trim().parse::<u32>().ok())
-        else {
+        let Some(raw) = attr(track, "laps") else {
             continue;
         };
-        if laps == 0 {
-            continue;
-        }
+        let laps = raw.trim().parse::<std::num::NonZeroU32>();
         for key in ["id", "folder"] {
             if let Some(value) = attr(track, key).filter(|value| !value.trim().is_empty()) {
-                out.insert(value.trim().to_ascii_lowercase(), laps);
+                let id = value.trim().to_ascii_lowercase();
+                if let Ok(n) = laps {
+                    out.invalid.remove(&id);
+                    out.values.insert(id, n.get());
+                } else {
+                    out.invalid
+                        .insert(id, format!("ignoring invalid laps {raw:?} in {path}"));
+                }
             }
         }
     }
 }
 
-pub(crate) fn load_track_laps(client: &mut Client<'_>) -> HashMap<String, u32> {
-    let mut laps = HashMap::new();
+pub(crate) fn load_track_laps(client: &mut Client<'_>) -> TrackLaps {
+    let mut laps = TrackLaps::default();
     for candidate in track_table_candidates() {
-        let Ok(Some(bytes)) = client.find(&candidate) else {
-            continue;
-        };
-        if let Some(root) = parse_document(&bytes) {
-            collect_track_laps(&root, &mut laps);
+        if let Some(root) = catalog_document(client, &candidate, read_pack_document) {
+            collect_track_laps(&candidate, &root, &mut laps);
         }
     }
     laps
@@ -1183,7 +1220,7 @@ mod tests {
             tracks,
             karts,
             characters,
-            track_laps: HashMap::new(),
+            track_laps: TrackLaps::default(),
             modern: true,
             p2626: false,
             legacy_s: false,
@@ -1322,10 +1359,32 @@ mod tests {
                 node("track", &[("id", "missingLaps")], vec![]),
             ],
         );
-        let mut laps = HashMap::new();
-        collect_track_laps(&root, &mut laps);
+        let mut laps = TrackLaps::default();
+        collect_track_laps("track.bml", &root, &mut laps);
         assert_eq!(laps.get("village_r01"), Some(&2));
-        assert_eq!(laps.len(), 1);
+        assert_eq!(laps.values.len(), 1);
+        assert_eq!(laps.invalid.len(), 1);
+        assert!(laps.invalid["bad"].contains("track.bml"));
+    }
+
+    #[test]
+    fn invalid_laps_are_distinct_from_omission_and_keep_previous_values() {
+        let mut laps = TrackLaps::default();
+        laps.values.insert("city".to_owned(), 2);
+        for raw in ["0", "-1", "", "many", "4294967296"] {
+            let row = node("track", &[("folder", "CITY"), ("laps", raw)], vec![]);
+            collect_track_laps(
+                "track@cn.xml",
+                &node("trackList", &[], vec![row]),
+                &mut laps,
+            );
+            assert!(laps.invalid["city"].contains("track@cn.xml"));
+            assert_eq!(laps.get("city"), Some(&2));
+        }
+        let row = node("track", &[("id", "city"), ("laps", "4")], vec![]);
+        collect_track_laps("track.bml", &node("trackList", &[], vec![row]), &mut laps);
+        assert!(laps.invalid.is_empty());
+        assert_eq!(laps.get("city"), Some(&4));
     }
 
     #[test]
@@ -1451,7 +1510,7 @@ mod tests {
     #[test]
     fn track_default_laps_fall_back_to_three() {
         let mut catalog = test_catalog(vec![], vec![], vec![]);
-        catalog.track_laps.insert("village_r01".into(), 2);
+        catalog.track_laps.values.insert("village_r01".into(), 2);
         assert_eq!(catalog.track_laps("village_R01"), Some(2));
         assert_eq!(catalog.default_laps("village_R01"), 2);
         assert_eq!(catalog.default_laps("missing"), 3);
