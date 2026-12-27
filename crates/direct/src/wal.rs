@@ -240,6 +240,8 @@ mod tests {
                     wal.receipts().collect::<Vec<_>>(),
                     [(RaceId(p.race), &p.result)]
                 );
+                // Windows blocks reads through a second handle while the WAL is locked.
+                drop(wal);
                 assert_eq!(std::fs::read(&path)?, expected);
             }
         }
@@ -311,7 +313,7 @@ mod tests {
             teams: vec![],
         };
         assert!(wal.commit(Arc::new(results.clone())).is_err());
-        assert!(std::fs::read(&path)?.is_empty());
+        assert_eq!(wal.file.metadata()?.len(), 0);
         results.dnf[1] = ParticipantId(2);
         let results = Arc::new(results);
         let receipt = wal.commit(results.clone())?;
