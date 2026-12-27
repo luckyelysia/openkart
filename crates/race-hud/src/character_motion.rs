@@ -157,7 +157,17 @@ pub const EXTRA_MOTIONS: [MotionBinding; 1] = [MotionBinding {
 pub fn bind_character<T>(
     root: &str,
     animation_type: u8,
-    mut load: impl FnMut(&str) -> Result<Option<T>, String>,
+    load: impl FnMut(&str) -> Result<Option<T>, String>,
+) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<[i32; 5]>, Vec<String>), String> {
+    bind_character_layers(&[root], animation_type, load)
+}
+
+/// Try each authored folder for the same clip before consulting the common bank.
+/// Only absence advances the search. Keep the winning path with its clip slot.
+pub fn bind_character_layers<T>(
+    roots: &[&str],
+    animation_type: u8,
+    load: impl FnMut(&str) -> Result<Option<T>, String>,
 ) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<[i32; 5]>, Vec<String>), String> {
     let names: &[&str] = match animation_type {
         0 => &DRIVING_MOTION_NAMES,
@@ -170,7 +180,7 @@ pub fn bind_character<T>(
             ))
         }
     };
-    let (clips, paths, slots) = load_clips(root, names, &mut load)?;
+    let (clips, paths, slots) = load_clips(roots, names, load)?;
     let mut driving = Vec::new();
     if animation_type == 0 {
         driving = driving_rows(&slots, false);
@@ -206,7 +216,7 @@ pub fn bind_character<T>(
     Ok((clips, driving, award, paths))
 }
 fn load_clips<T>(
-    root: &str,
+    roots: &[&str],
     names: &[&'static str],
     mut load: impl FnMut(&str) -> Result<Option<T>, String>,
 ) -> Result<
@@ -221,7 +231,7 @@ fn load_clips<T>(
     let mut paths = Vec::new();
     let mut slots = std::collections::BTreeMap::new();
     for &name in names {
-        for path in clip_candidates(root, name) {
+        for path in layered_candidates(roots, name) {
             if let Some(asset) = load(&path)? {
                 slots.insert(name, clips.len() as i32);
                 clips.push(asset);
@@ -231,7 +241,8 @@ fn load_clips<T>(
         }
         if !slots.contains_key(name) && !matches!(name, "f52" | "f53" | "f54") {
             return Err(format!(
-                "Missing required character motion clip {name} in {root}"
+                "Missing required character motion clip {name} in {}",
+                roots.join(", ")
             ));
         }
     }
@@ -270,7 +281,7 @@ pub fn bind_linked<T>(
     load: impl FnMut(&str) -> Result<Option<T>, String>,
 ) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<String>), String> {
     let (clips, paths, slots) = load_clips(
-        root,
+        &[root],
         &[
             "f00", "f08", "f45", "f46", "f47", "f48", "f49", "f50", "f51", "f52", "f53", "f11",
             "f54",
@@ -294,18 +305,61 @@ fn linked_controller_has_its_own_idle_and_moving_states() {
 /// path wins, then the shared `character_/common` fallback. Both modern and
 /// classic mount roots are searched by the host when the logical path matches.
 pub fn clip_candidates(character_root: &str, name: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    if !character_root.is_empty() {
-        out.push(format!("{character_root}/{name}.1s"));
-    }
-    out.push(format!("character_/common/{name}.1s"));
-    out.push(format!("character/common/{name}.1s"));
-    out
+    layered_candidates(&[character_root], name).collect()
+}
+
+fn layered_candidates<'a>(roots: &'a [&str], name: &'a str) -> impl Iterator<Item = String> + 'a {
+    roots
+        .iter()
+        .copied()
+        .filter(|root| !root.is_empty())
+        .chain(["character_/common", "character/common"])
+        .map(move |root| format!("{root}/{name}.1s"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn layered_clips_preserve_order_and_report_the_winning_paths() {
+        let roots = ["child", "first", "last"];
+        let (clips, rows, awards, paths) = bind_character_layers(&roots, 0, |path| {
+            let (root, file) = path.split_once('/').unwrap();
+            let present = match file {
+                "f49.1s" => root != "child",
+                "f50.1s" => root == "last",
+                "f51.1s" => false,
+                _ => true,
+            };
+            Ok((present || path.starts_with("character_/common/")).then(|| path.to_owned()))
+        })
+        .unwrap();
+        assert_eq!(paths, clips);
+        assert_eq!(paths[0], "child/f00.1s");
+        for (state, expected) in [
+            (12, "first/f49.1s"),
+            (13, "last/f50.1s"),
+            (14, "character_/common/f51.1s"),
+        ] {
+            let row = rows.iter().find(|r| r[0] == state).unwrap();
+            assert_eq!(paths[row[1] as usize], expected);
+            if state != 14 {
+                assert!(awards.contains(row));
+            }
+        }
+    }
+
+    #[test]
+    fn corrupt_optional_clip_does_not_fall_through() {
+        let error = bind_character_layers(&["child", "parent"], 0, |path| match path {
+            "child/f52.1s" => Ok(None),
+            "parent/f52.1s" => Err("invalid clip".to_owned()),
+            _ => Ok(Some(())),
+        })
+        .unwrap_err();
+        assert_eq!(error, "invalid clip");
+    }
+
     #[test]
     fn optional_clips_and_shared_faces_have_stable_bindings() {
         let (clips, driving, award, _) = bind_character("rider", 0, |path| {
