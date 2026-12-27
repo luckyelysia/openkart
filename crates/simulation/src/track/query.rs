@@ -7,7 +7,7 @@ use super::{
 };
 use std::ops::DerefMut;
 
-pub(crate) fn track_query_state(mut w: &mut World, operation: u32, owner: u32) -> i32 {
+pub(crate) fn track_query_state(w: &mut World, operation: u32, owner: u32) -> i32 {
     let id = owner as usize;
     if !w.configured || id >= ACTORS {
         return -1;
@@ -19,15 +19,15 @@ pub(crate) fn track_query_state(mut w: &mut World, operation: u32, owner: u32) -
             if section >= w.geometry.section_count() {
                 return -1;
             }
-            w.io[route_io::PROJECTED_DISTANCE] = project(&w, section, position);
+            w.io[route_io::PROJECTED_DISTANCE] = project(w, section, position);
         }
-        1 => return sample(&mut w, id),
-        2 => w.io[route_io::NEAREST_SECTION] = nearest(&w, position).map_or(-1.0, |n| n as f64),
+        1 => return sample(w, id),
+        2 => w.io[route_io::NEAREST_SECTION] = nearest(w, position).map_or(-1.0, |n| n as f64),
         3 => {
-            let Some(next) = nearest(&w, position) else {
+            let Some(next) = nearest(w, position) else {
                 return 1;
             };
-            let local = project(&w, next, position);
+            let local = project(w, next, position);
             let distance = f(w.actors.read(id).completed_distance() + local);
             let mut state = w.actors.write(id);
             let state = state.deref_mut();
@@ -36,15 +36,15 @@ pub(crate) fn track_query_state(mut w: &mut World, operation: u32, owner: u32) -
         }
         4 => {
             let sec = w.actors.read(id).section();
-            let local = project(&w, sec, position);
+            let local = project(w, sec, position);
             let distance = f(w.actors.read(id).completed_distance() + local);
             w.actors.write(id).set_local_progress(local, distance);
         }
         5 => {
-            seed_actor(&mut w, id, position);
+            seed_actor(w, id, position);
         }
         6 => {
-            let result = relocate_actor(&mut w, id);
+            let result = relocate_actor(w, id);
             if result != 0 {
                 return result;
             }
@@ -112,7 +112,7 @@ pub(crate) fn track_query_state(mut w: &mut World, operation: u32, owner: u32) -
             let local = if w.io[route_io::TRANSFER_ZERO_LOCAL] != 0.0 {
                 0.0
             } else {
-                project(&w, section, w.io.vector(route_io::OTHER_POSITION))
+                project(w, section, w.io.vector(route_io::OTHER_POSITION))
             };
             let lap = if rule == 3 {
                 1.0
@@ -310,7 +310,7 @@ pub(crate) fn track_query_state(mut w: &mut World, operation: u32, owner: u32) -
                 }
                 current = next;
             }
-            let local = project(&w, after, w.io.vector(route_io::OTHER_POSITION));
+            let local = project(w, after, w.io.vector(route_io::OTHER_POSITION));
             w.actors
                 .write(id)
                 .set_progress(after, lap, local, completed, f(completed + local));

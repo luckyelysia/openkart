@@ -48,7 +48,7 @@ pub(crate) fn restore_peers(w: &mut World, routes: &[ActorRouteState]) {
 }
 
 pub(crate) fn capture(w: &World, actor: u32) -> Result<Checkpoint> {
-    if w.events.len() != 0 {
+    if !w.events.is_empty() {
         return Err("Practice checkpoint requires a configured track without events");
     }
     capture_grid(w, actor)
@@ -65,7 +65,7 @@ pub(crate) fn capture_grid(w: &World, actor: u32) -> Result<Checkpoint> {
         positions: w.positions.clone(),
         io: w.io.clone(),
         prefix_enabled: w.prefix_enabled,
-        events: w.events.iter().cloned().collect(),
+        events: w.events.to_vec(),
         maps: w.maps.iter().map(|m| (m.state, m.life)).collect(),
     })
 }

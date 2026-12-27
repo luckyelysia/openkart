@@ -1,7 +1,9 @@
 //! Recorded-route consumers of the existing track table and transition solver.
 use super::*;
 fn valid(w: &World, actor: usize, surfaces: &[String]) -> Result<(), &'static str> {
-    if !w.configured || actor < 8 || actor >= ACTORS || surfaces.len() != w.geometry.section_count()
+    if !w.configured
+        || !(8..ACTORS).contains(&actor)
+        || surfaces.len() != w.geometry.section_count()
     {
         return Err("Native replay route requires the bound track table");
     }
@@ -42,7 +44,7 @@ fn warp_in(
     surfaces: &[String],
 ) -> Result<bool, &'static str> {
     let selected = (|| {
-        valid(&w, actor as usize, surfaces)?;
+        valid(w, actor as usize, surfaces)?;
         let section = w.actors.read(actor as usize).section();
         let mut candidates = Vec::new();
         if surfaces[section] == "warpnext" {
