@@ -1139,6 +1139,28 @@ fn room_ground_trap_release() -> Result<(), String> {
     Ok(())
 }
 
+fn advance_pair(
+    a: &mut Authority,
+    t: u64,
+    held: impl Fn(u64, u64) -> Action,
+) -> Result<(), String> {
+    let inputs = [1, 2].map(|id| {
+        let current = held(id, t);
+        let previous = held(id, t.saturating_sub(1));
+        let mut edges = [InputEdge::default(); 8];
+        StepInput::from_edges(
+            RACE,
+            ParticipantId(id),
+            t,
+            t,
+            current,
+            current.edges(previous, &mut edges),
+        )
+        .unwrap()
+    });
+    a.advance(RACE, t + 3, &inputs)
+}
+
 #[test]
 #[ignore = "P3563"]
 fn ice_banana_in_mixed_rooms() -> Result<(), String> {
@@ -1181,29 +1203,14 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
             // Keep pickups off the racing line so only the kart can defend.
             a.enable_items(42, vec![[1e5; 3]])?;
             super::m2_authority::start(&mut a)?;
-            let advance = |a: &mut Authority, t: u64| {
-                let inputs = [1, 2].map(|id| {
-                    let held = |n| Action {
-                        forward: n >= if id == 1 { 210 } else { 313 },
-                        right: id == 1 && (258..263).contains(&n),
-                        swap: id == 1 && n == 304,
-                        ..Default::default()
-                    };
-                    let mut edges = [InputEdge::default(); 8];
-                    StepInput::from_edges(
-                        RACE,
-                        ParticipantId(id),
-                        t,
-                        t,
-                        held(t),
-                        held(t).edges(held(t.saturating_sub(1)), &mut edges),
-                    )
-                    .unwrap()
-                });
-                a.advance(RACE, t + 3, &inputs)
+            let held = |id, n| Action {
+                forward: n >= if id == 1 { 210 } else { 313 },
+                right: id == 1 && (258..263).contains(&n),
+                swap: id == 1 && n == 304,
+                ..Default::default()
             };
             for t in 0..304 {
-                advance(&mut a, t)?;
+                advance_pair(&mut a, t, held)?;
             }
             assert_eq!(a.items().unwrap().cars[0].slot, Some(Item::Banana));
             let saved = a.checkpoint()?;
@@ -1214,7 +1221,7 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
                 }
                 let mut outcomes = vec![];
                 for t in 304..470 {
-                    advance(&mut a, t)?;
+                    advance_pair(&mut a, t, held)?;
                     let state = a.items().unwrap();
                     if state.events.iter().any(|e| {
                         e.item == Item::Banana && e.target == 1 && e.outcome == Outcome::Blocked
@@ -1291,39 +1298,24 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
             ],
         )?;
         super::m2_authority::start(&mut a)?;
-        let advance = |a: &mut Authority, t: u64| {
-            let inputs = [1, 2].map(|id| {
-                let held = |n| Action {
-                    forward: n >= if id == 1 { 204 } else { 195 },
-                    swap: if id == 1 {
-                        // First water fly at 281. The press at +400 ms is too early.
-                        matches!(n, 306 | 313 | 336)
-                    } else {
-                        n == 370 || n == 390
-                    },
-                    ..Default::default()
-                };
-                let mut edges = [InputEdge::default(); 8];
-                StepInput::from_edges(
-                    RACE,
-                    ParticipantId(id),
-                    t,
-                    t,
-                    held(t),
-                    held(t).edges(held(t.saturating_sub(1)), &mut edges),
-                )
-                .unwrap()
-            });
-            a.advance(RACE, t + 3, &inputs)
+        let held = |id, n| Action {
+            forward: n >= if id == 1 { 204 } else { 195 },
+            swap: if id == 1 {
+                // First water fly at 281. The press at +400 ms is too early.
+                matches!(n, 306 | 313 | 336)
+            } else {
+                n == 370 || n == 390
+            },
+            ..Default::default()
         };
         for t in 0..304 {
-            advance(&mut a, t)?;
+            advance_pair(&mut a, t, held)?;
         }
         let cars = &a.items().unwrap().cars;
         assert_eq!(cars[0].names().collect::<Vec<_>>(), ["waterFly"; 2]);
         assert_eq!(cars[1].names().collect::<Vec<_>>(), ["shield"; 2]);
         for t in 304..400 {
-            advance(&mut a, t)?;
+            advance_pair(&mut a, t, held)?;
             if matches!(t, 306 | 313 | 336) {
                 let remaining = a.items().unwrap().cars[0].names().count();
                 let expected = match t {
@@ -1351,7 +1343,7 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
             }
             let mut outcomes = vec![];
             for t in 400..520 {
-                advance(&mut a, t)?;
+                advance_pair(&mut a, t, held)?;
                 let state = a.items().unwrap();
                 outcomes.extend(
                     state

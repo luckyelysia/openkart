@@ -257,13 +257,9 @@ fn p3563_check_emp_window(
     pressed_at: u32,
     cleared: bool,
 ) -> Result<(), String> {
-    let mut probe = state.clone();
-    for elapsed in [0, 499, 500, 1499, 1500] {
+    for sample in emp::emp_window(state, rules, cars, pressed_at) {
+        let (elapsed, view) = sample?;
         let now = pressed_at + elapsed;
-        if elapsed != 0 {
-            probe.tick(rules, cars, now, u64::from(now / 16), 0, fixed_destination)?;
-        }
-        let view = probe.presentation();
         let stages: Vec<_> = view
             .active
             .iter()
@@ -294,41 +290,12 @@ pub(super) fn p3563_ordinary_and_area_emp() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for teams in [false, true] {
-        let mut bank = RaceItems::field_for_grid(
-            &mut client,
-            "village_R01",
-            vec![1; 3],
-            &[[1000.; 3]],
-            teams,
-            Purpose::Grid,
-        )?;
-        bank.load_items(
-            &mut client,
-            vec!["areaUfo".into(), "ufo".into(), "emp".into()],
-        )?;
+        let rules = emp::ufo_emp_rules(&mut client, teams)?;
+        // Press on launch, in flight, on the impact tick or after impact.
         for step in [1, 63, 95, 96] {
-            let mut cars = field();
-            if teams {
-                cars[0].team = Some(1);
-                cars[1].team = Some(1);
-                cars[2].team = Some(2);
-            }
-            let mut state = ItemState::new(3, 1, 42);
-            state.cars[0].slot = Some(Item::Ufo);
-            state.cars[1].slot = Some(Item::AreaUfo);
-            state.cars[2].slot = Some(Item::Emp);
+            let (mut state, mut cars) = emp::ufo_emp_field(teams);
             for tick in 1..=129 {
-                cars[0].pressed = tick == 1;
-                cars[1].pressed = tick == 1;
-                cars[2].pressed = tick == step;
-                state.tick(
-                    &bank.rules,
-                    &cars,
-                    tick * 16,
-                    tick.into(),
-                    0,
-                    fixed_destination,
-                )?;
+                emp::tick_ufo_emp(&mut state, &rules, &mut cars, tick, step)?;
                 if tick < step {
                     assert!(state
                         .casts
@@ -338,8 +305,7 @@ pub(super) fn p3563_ordinary_and_area_emp() -> Result<(), String> {
                     assert!(!state.casts.iter().any(|cast| cast.item == Item::Ufo));
                 }
                 if tick == step {
-                    cars.iter_mut().for_each(|car| car.pressed = false);
-                    p3563_check_emp_window(&state, &bank.rules, &cars, 2, tick * 16, true)?;
+                    p3563_check_emp_window(&state, &rules, &cars, 2, tick * 16, true)?;
                 }
                 if tick == 95 {
                     assert_eq!(

@@ -2,6 +2,22 @@ use super::*;
 
 // Sample the exact display deadlines on a fork so the fixed-step replay
 // still reaches the two UFO impacts on its original frame.
+pub(super) fn emp_window<'a>(
+    state: &ItemState,
+    rules: &'a ItemRules,
+    cars: &'a [Racer],
+    pressed_at: u32,
+) -> impl Iterator<Item = Result<(u32, ItemView), &'static str>> + 'a {
+    let mut probe = state.clone();
+    [0, 499, 500, 1499, 1500].into_iter().map(move |elapsed| {
+        let now = pressed_at + elapsed;
+        if elapsed != 0 {
+            probe.tick(rules, cars, now, u64::from(now / 16), 0, fixed_destination)?;
+        }
+        Ok((elapsed, probe.presentation()))
+    })
+}
+
 fn check_emp_window(
     state: &ItemState,
     rules: &ItemRules,
@@ -10,13 +26,9 @@ fn check_emp_window(
     pressed_at: u32,
     cleared: bool,
 ) -> Result<(), String> {
-    let mut probe = state.clone();
-    for elapsed in [0, 499, 500, 1499, 1500] {
+    for sample in emp_window(state, rules, cars, pressed_at) {
+        let (elapsed, view) = sample?;
         let now = pressed_at + elapsed;
-        if elapsed != 0 {
-            probe.tick(rules, cars, now, u64::from(now / 16), 0, fixed_destination)?;
-        }
-        let view = probe.presentation();
         let stages: Vec<_> = view
             .active
             .iter()
@@ -132,6 +144,50 @@ fn concurrent_pickups_ignore_seat_order() -> Result<(), String> {
     Ok(())
 }
 
+pub(super) fn ufo_emp_rules(client: &mut Client<'_>, teams: bool) -> Result<ItemRules, String> {
+    let mut bank = RaceItems::field_for_grid(
+        client,
+        "village_R01",
+        vec![1; 3],
+        &[[1000.; 3]],
+        teams,
+        Purpose::Grid,
+    )?;
+    bank.load_items(client, vec!["areaUfo".into(), "ufo".into(), "emp".into()])?;
+    Ok(bank.rules)
+}
+
+pub(super) fn ufo_emp_field(teams: bool) -> (ItemState, [Racer; 3]) {
+    let mut cars = field();
+    if teams {
+        cars[0].team = Some(1);
+        cars[1].team = Some(1);
+        cars[2].team = Some(2);
+    }
+    let mut state = ItemState::new(3, 1, 42);
+    state.cars[0].slot = Some(Item::Ufo);
+    state.cars[1].slot = Some(Item::AreaUfo);
+    state.cars[2].slot = Some(Item::Emp);
+    (state, cars)
+}
+
+pub(super) fn tick_ufo_emp(
+    state: &mut ItemState,
+    rules: &ItemRules,
+    cars: &mut [Racer; 3],
+    tick: u32,
+    step: u32,
+) -> Result<(), String> {
+    cars[0].pressed = tick == 1;
+    cars[1].pressed = tick == 1;
+    cars[2].pressed = tick == step;
+    state.tick(rules, cars, tick * 16, tick.into(), 0, fixed_destination)?;
+    if tick == step {
+        cars.iter_mut().for_each(|car| car.pressed = false);
+    }
+    Ok(())
+}
+
 // Explicitly load both items, including when they are absent from a draw table.
 #[test]
 #[ignore = "requires P1243 and P3563"]
@@ -141,42 +197,12 @@ fn emp_distinguishes_ordinary_and_area_drag() -> Result<(), String> {
             std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing package")?;
         let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
         for teams in [false, true] {
-            let mut bank = RaceItems::field_for_grid(
-                &mut client,
-                "village_R01",
-                vec![1; 3],
-                &[[1000.; 3]],
-                teams,
-                Purpose::Grid,
-            )?;
-            bank.load_items(
-                &mut client,
-                vec!["areaUfo".into(), "ufo".into(), "emp".into()],
-            )?;
+            let rules = ufo_emp_rules(&mut client, teams)?;
             // Press on launch, in flight, on the impact tick or after impact.
             for step in [1, 63, 95, 96] {
-                let mut cars = field();
-                if teams {
-                    cars[0].team = Some(1);
-                    cars[1].team = Some(1);
-                    cars[2].team = Some(2);
-                }
-                let mut state = ItemState::new(3, 1, 42);
-                state.cars[0].slot = Some(Item::Ufo);
-                state.cars[1].slot = Some(Item::AreaUfo);
-                state.cars[2].slot = Some(Item::Emp);
+                let (mut state, mut cars) = ufo_emp_field(teams);
                 for tick in 1..=129 {
-                    cars[0].pressed = tick == 1;
-                    cars[1].pressed = tick == 1;
-                    cars[2].pressed = tick == step;
-                    state.tick(
-                        &bank.rules,
-                        &cars,
-                        tick * 16,
-                        tick.into(),
-                        0,
-                        fixed_destination,
-                    )?;
+                    tick_ufo_emp(&mut state, &rules, &mut cars, tick, step)?;
                     if tick < step {
                         assert!(state
                             .casts
@@ -186,8 +212,7 @@ fn emp_distinguishes_ordinary_and_area_drag() -> Result<(), String> {
                         assert!(!state.casts.iter().any(|c| c.item == Item::Ufo));
                     }
                     if tick == step {
-                        cars.iter_mut().for_each(|p| p.pressed = false);
-                        check_emp_window(&state, &bank.rules, &cars, 2, tick * 16, true)?;
+                        check_emp_window(&state, &rules, &cars, 2, tick * 16, true)?;
                     }
                     if tick == 95 {
                         assert_eq!(

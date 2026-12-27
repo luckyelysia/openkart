@@ -521,13 +521,26 @@ fn flying_hit_only_switches_the_affected_rider() {
     }
 }
 
+#[cfg(test)]
+use openkart_rules::race_items::{
+    test_fixtures::{field, fixed_destination, racer, test_rules},
+    Item, ItemRules, ItemState, ItemView, Racer,
+};
+
+#[cfg(test)]
+fn pet_view_at(
+    state: &mut ItemState,
+    rules: &ItemRules,
+    cars: &[Racer],
+    now: u32,
+) -> Result<ItemView, String> {
+    state.tick(rules, cars, now, (now / 16).into(), 0, fixed_destination)?;
+    Ok(state.presentation())
+}
+
 #[test]
 fn projectile_hits_release_only_the_receivers_flying_pet() -> Result<(), String> {
-    use openkart_rules::race_items::{
-        test_fixtures::{field, fixed_destination, racer, test_rules},
-        Item::*,
-        ItemState,
-    };
+    use Item::*;
     for item in [
         GoldRocket,
         CandyRocket,
@@ -563,8 +576,7 @@ fn projectile_hits_release_only_the_receivers_flying_pet() -> Result<(), String>
         state.cars[owner].slot = Some(item);
         for (now, hit) in [(0, false), (1504, true), (2992, true), (3008, false)] {
             cars[owner].pressed = now == 0;
-            state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
-            let view = state.presentation();
+            let view = pet_view_at(&mut state, &rules, &cars, now)?;
             // The area remains active after the individual snow hit ends.
             if item == SnowBomb && now >= 1504 {
                 assert!(view.active.iter().any(|row| row.phase == "set"));
@@ -582,13 +594,21 @@ fn projectile_hits_release_only_the_receivers_flying_pet() -> Result<(), String>
     Ok(())
 }
 
+#[cfg(test)]
+fn launch_mine(item: Item, rules: &ItemRules) -> Result<(ItemState, [Racer; 3]), String> {
+    let mut state = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    state.cars[1].slot = Some(item);
+    cars[1].pressed = true;
+    state.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    cars[0] = racer(0, -2.);
+    Ok((state, cars))
+}
+
 #[test]
 fn mine_hits_switch_only_the_receivers_flying_pet_until_recovery() -> Result<(), String> {
-    use openkart_rules::race_items::{
-        test_fixtures::{field, fixed_destination, racer, test_rules},
-        Item::*,
-        ItemState,
-    };
+    use Item::*;
     for item in [
         Mine,
         DuckMine,
@@ -598,16 +618,9 @@ fn mine_hits_switch_only_the_receivers_flying_pet_until_recovery() -> Result<(),
         CogWheelMine,
     ] {
         let rules = test_rules(item);
-        let mut state = ItemState::new(3, 0, 42);
-        let mut cars = field();
-        state.cars[1].slot = Some(item);
-        cars[1].pressed = true;
-        state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
-        cars[1].pressed = false;
-        cars[0] = racer(0, -2.);
+        let (mut state, cars) = launch_mine(item, &rules)?;
         for (now, hit) in [(1504, true), (2992, true), (3008, false)] {
-            state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
-            let view = state.presentation();
+            let view = pet_view_at(&mut state, &rules, &cars, now)?;
             assert_eq!(
                 view.active
                     .iter()
@@ -624,10 +637,6 @@ fn mine_hits_switch_only_the_receivers_flying_pet_until_recovery() -> Result<(),
 
 #[test]
 fn water_mine_hit_restores_the_receivers_flying_pet_after_expiry() -> Result<(), String> {
-    use openkart_rules::race_items::{
-        test_fixtures::{field, fixed_destination, racer, test_rules},
-        Item, ItemState,
-    };
     let item = Item::WaterMine;
     let mut rules = test_rules(item);
     rules.karts[0] = 1;
@@ -637,16 +646,9 @@ fn water_mine_hit_restores_the_receivers_flying_pet_after_expiry() -> Result<(),
     let bonus = rules.bonuses.entry(1).or_default();
     bonus.chance.insert("waterMine".into(), 0);
     bonus.chance.insert("waterAngel".into(), 0);
-    let mut state = ItemState::new(3, 0, 42);
-    let mut cars = field();
-    state.cars[1].slot = Some(item);
-    cars[1].pressed = true;
-    state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
-    cars[1].pressed = false;
-    cars[0] = racer(0, -2.);
+    let (mut state, cars) = launch_mine(item, &rules)?;
     for (now, hit) in [(1504, true), (2992, true), (3008, false)] {
-        state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
-        let view = state.presentation();
+        let view = pet_view_at(&mut state, &rules, &cars, now)?;
         assert_eq!(
             view.active
                 .iter()
@@ -662,10 +664,6 @@ fn water_mine_hit_restores_the_receivers_flying_pet_after_expiry() -> Result<(),
 
 #[test]
 fn lockdown_only_switches_the_primary_riders_flying_pet_during_the_hit() -> Result<(), String> {
-    use openkart_rules::race_items::{
-        test_fixtures::{field, fixed_destination, test_rules},
-        Item, ItemState,
-    };
     for item in [Item::LockdownRocket, Item::BlockRocket] {
         let rules = test_rules(item);
         let mut state = ItemState::new(3, 0, 42);
@@ -679,8 +677,7 @@ fn lockdown_only_switches_the_primary_riders_flying_pet_during_the_hit() -> Resu
             (3520, false),
         ] {
             cars[1].pressed = now == 0;
-            state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
-            let view = state.presentation();
+            let view = pet_view_at(&mut state, &rules, &cars, now)?;
             // The field and the longer secondary hit outlive the primary hit.
             if now >= 2016 {
                 assert!(view
