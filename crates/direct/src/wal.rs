@@ -38,6 +38,29 @@ impl From<&Results> for Pending {
     }
 }
 
+impl Pending {
+    fn validate_passes(&self) -> Outcome<()> {
+        if self.passes.len() != self.result.ranked.len() {
+            return Err("Invalid finish pass count in WAL".into());
+        }
+        for (&(bits, finish), event) in self.passes.iter().zip(&self.result.ranked) {
+            let [fraction, t0, t1] = bits.map(f64::from_bits);
+            // Match GatePass::time_ms in finish order, independent of grid slots.
+            let time_ms = t0 + fraction * (t1 - t0);
+            if !finish
+                || !fraction.is_finite()
+                || !t0.is_finite()
+                || !t1.is_finite()
+                || !time_ms.is_finite()
+                || time_ms != event.time_ms
+            {
+                return Err("Invalid finish pass in WAL".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 pub struct Wal {
     file: File,
     records: BTreeMap<u64, Pending>,
@@ -85,6 +108,7 @@ impl Wal {
                 let roster = p.manifest.roster(RaceId(p.race))?;
                 p.result.validated_ranks(&roster)?;
                 p.result.validate_details(roster.entries().len())?;
+                p.validate_passes()?;
                 let teams = TeamScore::from_ranked_slots(
                     &roster,
                     p.manifest.rules.items.is_some(),
@@ -266,6 +290,83 @@ mod tests {
         }
         std::fs::remove_file(path)?;
         Ok(())
+    }
+
+    #[test]
+    fn as03_missing_pass() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 1)?;
+        p.passes.clear();
+        recover(&p, Some("pass count"))
+    }
+
+    #[test]
+    fn as03_extra_pass() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 1)?;
+        p.passes.push(p.passes[0]);
+        recover(&p, Some("pass count"))
+    }
+
+    #[test]
+    fn as03_non_finish_pass() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 2)?;
+        p.passes[1].1 = false;
+        recover(&p, Some("finish pass"))
+    }
+
+    #[test]
+    fn as03_non_finite_pass() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 1)?;
+        for field in 0..3 {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                p.passes[0].0 = [0; 3];
+                p.passes[0].0[field] = value.to_bits();
+                recover(&p, Some("finish pass"))?;
+            }
+        }
+        // Finite endpoints can overflow when computing the segment duration.
+        p.passes[0].0 = [0.5, -f64::MAX, f64::MAX].map(f64::to_bits);
+        recover(&p, Some("finish pass"))
+    }
+
+    #[test]
+    fn as03_time_must_match_each_pass_in_finish_order() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 2)?;
+        p.passes.swap(0, 1);
+        recover(&p, Some("finish pass"))?;
+        p.passes.swap(0, 1);
+        p.result.ranked[1].time_ms = 1.0 + f64::EPSILON;
+        recover(&p, Some("finish pass"))
+    }
+
+    #[test]
+    fn as03_committed_bad_pass_is_rejected_without_writing() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 1)?;
+        p.passes.clear();
+        let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+        let mut wal = Wal::open(&path)?;
+        let hash = wal.stage(&p)?;
+        writeln!(wal.file, "commit {hash}")?;
+        drop(wal);
+        let bytes = std::fs::read(&path)?;
+        assert!(Wal::open(&path).is_err());
+        assert_eq!(std::fs::read(&path)?, bytes);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn as03_sparse_slots_in_finish_order_and_all_dnf_recover() -> Outcome<()> {
+        let mut m = individual_manifest()?;
+        let mut entries = m.roster.entries().to_vec();
+        entries[1].slot = 7;
+        m.roster = Roster::new(m.roster.race(), entries)?;
+        let mut p = pending(&m, 2)?;
+        p.result.ranked[0].slot = 7;
+        p.result.ranked[1].slot = 0;
+        p.passes[0].0 = [0.25_f64, 0.25, 1.25].map(f64::to_bits);
+        p.result.ranked[0].time_ms = 0.5;
+        recover(&p, None)?;
+        recover(&pending(&m, 0)?, None)
     }
 
     #[test]
