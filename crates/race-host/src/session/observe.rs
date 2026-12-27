@@ -656,6 +656,26 @@ mod tests {
     use super::*;
     use crate::{action, RolloutFrame};
 
+    fn settle_twice(o: &mut Observer, finish_ms: f64) {
+        let settlement = Settlement {
+            recording: None,
+            race_metadata: None,
+            eligibility: true,
+            save_attempted: false,
+            record_saved: false,
+            ghost_saved: false,
+            new_record: false,
+            reason_code: "recordsOff",
+            finish_ms,
+            results_ready: false,
+            origin: Default::default(),
+        };
+        o.settle(settlement.clone());
+        o.settle(settlement);
+        o.results_ready();
+        o.results_ready();
+    }
+
     #[test]
     fn same_time_edges_and_stalled_topics_preserve_lifecycle() {
         let (mut o, mut events) = Observer::with_topics(
@@ -692,23 +712,7 @@ mod tests {
             });
         }
         o.lifecycle_frame(1000., true, false);
-        let settlement = Settlement {
-            recording: None,
-            race_metadata: None,
-            eligibility: true,
-            save_attempted: false,
-            record_saved: false,
-            ghost_saved: false,
-            new_record: false,
-            reason_code: "recordsOff",
-            finish_ms: 1000.,
-            results_ready: false,
-            origin: Default::default(),
-        };
-        o.settle(settlement.clone());
-        o.settle(settlement);
-        o.results_ready();
-        o.results_ready();
+        settle_twice(&mut o, 1000.);
         o.retry(1000.);
         drop(o);
         let all = events.by_ref().collect::<Vec<_>>();
@@ -811,6 +815,156 @@ mod tests {
 
     fn empty() -> Result<Points, RuntimeError> {
         Ok([None; DISTANCES.len()])
+    }
+
+    fn fill_steps(o: &mut Observer, now: f64) -> RolloutFrame {
+        let frame = RolloutFrame {
+            reset_kart_action: true,
+            ..Default::default()
+        };
+        for _ in 0..LIMITS[STEP] {
+            o.record(&frame, now, [].into_iter(), false, empty);
+        }
+        frame
+    }
+
+    #[test]
+    fn stalled_lanes_keep_production_order_and_edge_gaps_across_retry() {
+        use Event::*;
+        let topics = Topics {
+            hud: Some(20),
+            wheels: Some(20),
+            edges: true,
+        };
+        let (mut o, mut events) = Observer::with_topics(true, topics);
+        let hud = crate::host::FrameObservation::default();
+        o.terminal.progress.call(50.);
+        o.start();
+        o.hud(&hud, 50.);
+        let mut frame = fill_steps(&mut o, 50.);
+
+        // Fill all 32 slots with alternating full and single-edge batches.
+        o.terminal.progress.call(100.);
+        for i in 0..16 {
+            o.input_edges((0..33).map(|j| (action::FORWARD, (i + j) % 2 == 1)));
+        }
+        o.hud(&hud, 100.);
+        o.emit(Wheels {
+            topic_schema: "openkart.wheels/1",
+            snapshot: Default::default(),
+        });
+        o.record(&frame, 100., [].into_iter(), false, empty);
+        o.pause(true);
+        o.pause(false);
+        o.input_edges([(action::DRIFT, true)].into_iter());
+        frame.finish_ms = Some(150.);
+        o.terminal.progress.call(150.);
+        o.record(&frame, 150., [].into_iter(), false, empty);
+        settle_twice(&mut o, 150.);
+
+        o.retry(0.);
+        o.results_ready();
+        o.terminal.progress.call(0.);
+        o.start();
+        o.hud(&hud, 0.);
+        o.record(&RolloutFrame::default(), 0., [].into_iter(), false, empty);
+        o.input_edges([(action::FORWARD, true)].into_iter());
+        assert_eq!(o.flow.pending.load(Ordering::Relaxed), LIMITS[STEP]);
+        drop(o);
+
+        let mut next = |episode, now| {
+            let (stamp, event) = events.next_stamped().unwrap();
+            assert_eq!((stamp.episode, stamp.sim_ms), (episode, now));
+            if let Step { sim_ms, .. } = &event {
+                assert_eq!(*sim_ms, now);
+            }
+            event
+        };
+        let is_hud = |e, flag| matches!(e, Hud { immediate, .. } if immediate == flag);
+        // Pause, drift, retry and forward evict 32 + 1 + 32 + 1 edges.
+        let batch = |event: Event, first: u64, len: u64| {
+            let Edges {
+                edge_seq,
+                gaps,
+                held_mask,
+                edges,
+                ..
+            } = event
+            else {
+                panic!("expected input batch")
+            };
+            assert_eq!((edge_seq, gaps), (first + len - 1, 66));
+            assert_eq!(edges.len() as u64, len);
+            for (i, edge) in edges.iter().enumerate() {
+                assert_eq!(edge.edge_seq, first + i as u64);
+            }
+            assert_eq!(held_mask, edges.last().unwrap().held_mask);
+            edges[0]
+        };
+        assert!(matches!(next(0, 50.), Started));
+        assert!(is_hud(next(0, 50.), true));
+        for _ in 0..LIMITS[STEP] - 3 {
+            assert!(matches!(next(0, 50.), Step { action_mask: 0, .. }));
+        }
+        for first in (67..529).step_by(33) {
+            batch(next(0, 100.), first, 32);
+            batch(next(0, 100.), first + 32, 1);
+        }
+        assert!(is_hud(next(0, 100.), false));
+        let Wheels { snapshot, .. } = next(0, 100.) else {
+            panic!()
+        };
+        assert!(snapshot.front_left.is_none() && snapshot.front_right.is_none());
+        assert!(snapshot.rear_left.is_none() && snapshot.rear_right.is_none());
+        assert!(matches!(next(0, 100.), Step { action_mask: 1, .. }));
+        let pause = batch(next(0, 100.), 529, 1);
+        assert_eq!((pause.clear_reason, pause.held_mask), (Some("pause"), 0));
+        assert!(matches!(next(0, 100.), Paused));
+        assert!(matches!(next(0, 100.), Resumed));
+        assert_eq!(batch(next(0, 100.), 530, 1).held_mask, 16);
+        assert!(matches!(next(0, 150.), Step { action_mask, .. } if action_mask == 16));
+        assert!(matches!(next(0, 150.), Finished));
+        assert!(matches!(next(0, 150.), Settled(s) if !s.results_ready));
+        assert!(matches!(next(0, 150.), ResultsReady { results_ready } if results_ready));
+        let retry = batch(next(0, 150.), 531, 1);
+        assert_eq!((retry.clear_reason, retry.held_mask), (Some("retry"), 0));
+        assert!(matches!(next(1, 0.), Retry));
+        assert!(matches!(next(1, 0.), Started));
+        assert!(is_hud(next(1, 0.), true));
+        assert!(
+            matches!(next(1, 0.), Step { action_mask: 0, step, .. } if step.status == Status::default())
+        );
+        assert_eq!(batch(next(1, 0.), 532, 1).held_mask, 1);
+        assert!(events.next_stamped().is_none());
+        assert_eq!(events.flow.pending.load(Ordering::Relaxed), 0);
+        let end = events.terminal().unwrap();
+        assert_eq!((end.edge_gaps, end.coalesced_steps), (66, 3));
+        assert_eq!(end.lifecycle_gaps, 0);
+        assert!(!end.results_ready);
+    }
+
+    #[test]
+    fn sampling_resumes_after_eviction_and_consumption_of_pending_steps() {
+        let (mut o, mut events) = Observer::subscribe();
+        let frame = RolloutFrame::default();
+        fill_steps(&mut o, 0.);
+        o.retry(0.);
+        o.record(&frame, 0., [].into_iter(), false, empty);
+        assert!(matches!(events.next(), Some(Event::Started)));
+        for remaining in (1..LIMITS[STEP]).rev() {
+            assert!(matches!(events.next(), Some(Event::Step { .. })));
+            assert_eq!(o.flow.pending.load(Ordering::Relaxed), remaining);
+        }
+        assert!(matches!(events.next(), Some(Event::Retry)));
+        assert!(matches!(events.next(), Some(Event::Started)));
+        o.record(&frame, 50., [].into_iter(), false, || panic!("still busy"));
+        assert!(matches!(events.next(), Some(Event::Step { .. })));
+        assert_eq!(o.flow.pending.load(Ordering::Relaxed), 0);
+        o.record(&frame, 100., [].into_iter(), false, empty);
+        drop(o);
+        assert!(matches!(events.next(), Some(Event::Step { sim_ms, .. }) if sim_ms == 100.));
+        assert!(events.next().is_none());
+        assert_eq!(events.terminal().unwrap().coalesced_steps, 2);
     }
 
     #[test]
