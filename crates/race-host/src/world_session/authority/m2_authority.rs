@@ -381,6 +381,37 @@ fn receipt_finish(slot: u8, rank: u8) -> GateEvent {
 }
 
 #[test]
+fn receipts_reject_non_finite_finish_times_without_reserving_race_id() -> Result<(), String> {
+    for roster in [roster(2), roster(2).with_teams(vec![1, 2])?] {
+        let results = receipt_results(
+            roster,
+            vec![receipt_finish(0, 1), receipt_finish(1, 2)],
+            vec![],
+        );
+        for (fraction, t0, t1) in [
+            (f64::NAN, 0., 16.),
+            (f64::INFINITY, 0., 16.),
+            (0.5, f64::NAN, 16.),
+            (0.5, f64::NEG_INFINITY, 16.),
+            (0.5, 0., f64::NAN),
+            (0.5, 0., f64::INFINITY),
+            // Finite inputs can still overflow during interpolation.
+            (0.5, -f64::MAX, f64::MAX),
+        ] {
+            let mut store = MemoryResults::default();
+            let mut bad = results.clone();
+            let pass = &mut bad.finishers[1].pass;
+            (pass.fraction, pass.t0, pass.t1) = (fraction, t0, t1);
+            assert!(store.commit(Arc::new(bad)).is_err());
+            assert!(store.0.is_empty());
+            let receipt = store.commit(Arc::new(results.clone()))?;
+            assert_eq!(receipt.results(), &results);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn receipts_require_contiguous_finish_ranks_and_known_slots() {
     let finishers = vec![receipt_finish(1, 1), receipt_finish(0, 2)];
     let results = receipt_results(roster(2), finishers, vec![]);

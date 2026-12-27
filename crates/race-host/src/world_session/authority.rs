@@ -121,7 +121,14 @@ impl Results {
         }
         // Ranks are published in finish order, independent of grid order.
         for (i, event) in self.finishers.iter().enumerate() {
-            if !event.pass.finish || event.rank.map(usize::from) != Some(i + 1) {
+            let pass = event.pass;
+            if !pass.finish
+                || event.rank.map(usize::from) != Some(i + 1)
+                || !pass.fraction.is_finite()
+                || !pass.t0.is_finite()
+                || !pass.t1.is_finite()
+                || !pass.time_ms().is_finite()
+            {
                 return false;
             }
         }
