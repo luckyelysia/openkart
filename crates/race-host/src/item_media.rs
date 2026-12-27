@@ -42,9 +42,8 @@ mod sweep;
 mod visuals;
 use visuals::Visual;
 
-use std::collections::BTreeMap;
-#[cfg(any(feature = "desktop", test))]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 type Point = [f64; 3];
 const SOUND_WINDOW_MS: u32 = 250;
@@ -117,10 +116,85 @@ impl ItemMedia {
     }
 }
 
-fn sound(c: &mut Client<'_>, kind: &str, node: &Value) -> Option<String> {
-    ["itemFx", "firedFx", "firingFx"]
-        .iter()
-        .find_map(|key| crate::host::map_items::sound(c, kind, attr(node, key)?).ok())
+// Archive and decoder errors may include host paths. Only carry the failure
+// category past the lookup boundary and identify sources by pack labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResourceIssue {
+    Missing,
+    ReadError,
+    Corrupt,
+    Incompatible(&'static str),
+    SceneError,
+}
+
+pub(crate) fn resource<T>(result: Result<Option<T>, String>) -> Result<T, ResourceIssue> {
+    result
+        .map_err(|_| ResourceIssue::ReadError)?
+        .ok_or(ResourceIssue::Missing)
+}
+
+pub(crate) fn label(value: &str) -> &str {
+    if !value.is_empty()
+        && value.len() <= 128
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        value
+    } else {
+        "<invalid>"
+    }
+}
+
+impl std::fmt::Display for ResourceIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing => f.write_str("missing"),
+            Self::ReadError => f.write_str("read-error"),
+            Self::Corrupt => f.write_str("corrupt"),
+            Self::Incompatible(reason) => write!(f, "incompatible reason={reason}"),
+            Self::SceneError => f.write_str("scene-error"),
+        }
+    }
+}
+
+impl ResourceIssue {
+    pub(crate) fn message(self, source: &str, stage: &str, fallback: &str) -> String {
+        format!("item resource source={source} stage={stage} cause={self} fallback={fallback}")
+    }
+
+    fn new_warning(self, source: &str, stage: &str, fallback: &str) -> Option<String> {
+        // Repeated placements and display rebuilds can share a resource.
+        static SEEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+        let message = self.message(source, stage, fallback);
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        seen.insert(message.clone()).then_some(message)
+    }
+
+    pub(crate) fn warn(self, source: &str, stage: &str, fallback: &str) {
+        if let Some(message) = self.new_warning(source, stage, fallback) {
+            eprintln!("{message}");
+        }
+    }
+}
+
+#[test]
+fn resource_warnings_deduplicate_by_source_stage_cause_and_fallback() {
+    let read = resource::<()>(Err("/private/test/pack: failed".into())).unwrap_err();
+    assert_eq!(read, ResourceIssue::ReadError);
+    let warn =
+        |issue: ResourceIssue, fallback| issue.new_warning("test-item", "item.bml", fallback);
+    assert_eq!(
+        warn(read, "none").unwrap(),
+        "item resource source=test-item stage=item.bml cause=read-error fallback=none"
+    );
+    assert!(warn(read, "none").is_none());
+    assert!(warn(read, "alternate").is_some());
+    assert!(warn(ResourceIssue::Missing, "none").is_some());
+    assert!(warn(ResourceIssue::Corrupt, "none").is_some());
+    assert!(warn(ResourceIssue::Incompatible("item-type"), "none").is_some());
+    assert_eq!(label("/private/test/pack"), "<invalid>");
+    assert_eq!(label(r"C:\private\test\pack"), "<invalid>");
 }
 
 fn anchor([x, y, z]: Point, now: u32) -> [f64; 16] {
@@ -296,7 +370,7 @@ impl RaceItems {
             if let Some(p) = model_path(c, "itemCube", eaten, &["fired"]) {
                 models.insert("eaten".into(), p);
             }
-            if let Some(p) = sound(c, "itemCube", eaten) {
+            if let Some(p) = audio::row_sound(c, "itemCube", eaten) {
                 sounds.insert("eaten".into(), p);
             }
         }
@@ -308,7 +382,7 @@ impl RaceItems {
                     if purpose == Purpose::Grid {
                         continue;
                     }
-                    if let Some(p) = sound(c, "balloon", r) {
+                    if let Some(p) = audio::row_sound(c, "balloon", r) {
                         sounds.insert(format!("balloon-{i}"), p);
                     }
                 }

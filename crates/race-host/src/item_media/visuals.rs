@@ -24,24 +24,117 @@ pub(super) struct Visual {
     repaint: Option<bool>,
 }
 
-fn overlay_path(c: &mut Client<'_>, root: &str) -> Option<String> {
-    let mut paths = c.entries_with_prefix(&format!("item/{root}")).ok()?;
+fn overlay_candidate(bytes: &[u8]) -> Result<(), ResourceIssue> {
+    let graph = openkart_resources::parse_track(bytes).map_err(|_| ResourceIssue::Corrupt)?;
+    if graph.object_ids().into_iter().any(|id| {
+        graph
+            .track_node_view(id)
+            .is_some_and(|n| n.class() == "ReCamera")
+    }) {
+        Ok(())
+    } else {
+        Err(ResourceIssue::Incompatible("no-camera"))
+    }
+}
+
+fn select_overlay(
+    root: &str,
+    paths: Result<Vec<String>, String>,
+    mut probe: impl FnMut(&str) -> Result<(), ResourceIssue>,
+) -> Option<String> {
+    let source = label(root);
+    let Ok(mut paths) = paths else {
+        ResourceIssue::ReadError.warn(source, "overlay-list", "no-overlay");
+        return None;
+    };
     paths.retain(|p| p.ends_with(".1s"));
     paths.sort_by_key(|p| !p.ends_with("_1600.1s"));
-    paths.into_iter().find(|path| {
-        let Ok(Some(asset)) = c.find_exact(path) else {
-            return false;
-        };
-        let Ok(graph) = openkart_resources::parse_track(&asset.bytes) else {
-            return false;
-        };
-        graph.object_ids().into_iter().any(|id| {
-            graph
-                .track_node_view(id)
-                .is_some_and(|n| n.class() == "ReCamera")
-        })
-    })
+    if paths.is_empty() {
+        ResourceIssue::Missing.warn(source, "overlay-list", "no-overlay");
+    }
+    fn filename(path: &str) -> &str {
+        label(path.rsplit_once('/').map_or(path, |(_, name)| name))
+    }
+    let mut failures = Vec::new();
+    let selected = paths.into_iter().find_map(|path| match probe(&path) {
+        Ok(()) => Some(path),
+        Err(issue) => {
+            failures.push((path, issue));
+            None
+        }
+    });
+    let fallback = selected.as_deref().map_or("no-overlay", filename);
+    for (path, issue) in failures {
+        issue.warn(source, &format!("overlay.{}", filename(&path)), fallback);
+    }
+    selected
 }
+
+fn overlay_path(c: &mut Client<'_>, root: &str) -> Option<String> {
+    select_overlay(
+        root,
+        c.entries_with_prefix(&format!("item/{root}")),
+        |path| overlay_candidate(&resource(c.find_exact(path))?.bytes),
+    )
+}
+
+#[test]
+fn overlay_probe_distinguishes_unreadable_corrupt_and_camera_less_candidates() {
+    fn scene(stamp: u32) -> Vec<u8> {
+        let mut bytes = 0x47aa_u16.to_le_bytes().to_vec();
+        bytes.extend(stamp.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        // Empty name and children, node pose, eleven slots and XML.
+        bytes.extend([0; 8 + 118 + 12]);
+        bytes
+    }
+    let mut camera = scene(0x0cf20300);
+    camera.extend([0; 16]); // Projection, FOV, near and far.
+    let model = scene(0x0e07033c);
+    assert_eq!(overlay_candidate(&camera), Ok(()));
+    assert_eq!(
+        overlay_candidate(&model),
+        Err(ResourceIssue::Incompatible("no-camera"))
+    );
+    assert_eq!(overlay_candidate(&[]), Err(ResourceIssue::Corrupt));
+
+    let paths = [
+        "first.1s",
+        "missing_1600.1s",
+        "unreadable_1600.1s",
+        "bad_1600.1s",
+        "model_1600.1s",
+        "screen_1600.1s",
+        "last_1600.1s",
+    ];
+    let mut visited = Vec::new();
+    let selected = select_overlay("oil", Ok(paths.map(String::from).to_vec()), |path| {
+        visited.push(path.to_owned());
+        match path {
+            "missing_1600.1s" => resource(Ok(None)),
+            "unreadable_1600.1s" => resource(Err("read failure".into())),
+            "bad_1600.1s" => overlay_candidate(&[]),
+            "model_1600.1s" => overlay_candidate(&model),
+            _ => overlay_candidate(&camera),
+        }
+    });
+    assert_eq!(visited, paths[1..6]);
+    assert_eq!(selected.as_deref(), Some("screen_1600.1s"));
+    // The warning must include the selected filename even when the failed
+    // candidate was visited before a usable camera was found.
+    assert!(ResourceIssue::Corrupt
+        .new_warning("oil", "overlay.bad_1600.1s", "screen_1600.1s")
+        .is_none());
+    assert_eq!(
+        select_overlay("oil", Err("read failure".into()), |_| unreachable!()),
+        None
+    );
+    assert_eq!(
+        select_overlay("oil", Ok(Vec::new()), |_| unreachable!()),
+        None
+    );
+}
+
 impl ItemMedia {
     // The common coin scene also serves other items with different amounts.
     // P3563 accepts an amount at runtime. Use 10 for local presentation
@@ -98,9 +191,24 @@ impl ItemMedia {
     }
 }
 pub(super) fn guard_model(c: &mut Client<'_>) -> Option<String> {
-    let doc = table(c, "shield").ok()?;
-    let row = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield"))?;
-    model_path(c, "shield", row, &["item", "firing", "fired"])
+    let doc = match resource(c.find_exact("item/shield/item.bml")).and_then(|file| {
+        crate::assets::read_pack_document(&file.bytes).map_err(|_| ResourceIssue::Corrupt)
+    }) {
+        Ok(doc) => doc,
+        Err(issue) => {
+            issue.warn("shield", "item.bml", "no-shared-guard");
+            return None;
+        }
+    };
+    let Some(row) = rows(&doc, "state").find(|r| attr(r, "name") == Some("Shield")) else {
+        ResourceIssue::Incompatible("shield-state").warn("shield", "item.bml", "no-shared-guard");
+        return None;
+    };
+    let path = model_path(c, "shield", row, &["item", "firing", "fired"]);
+    if path.is_none() {
+        ResourceIssue::Missing.warn("shield", "guard-model", "no-shared-guard");
+    }
+    path
 }
 impl ItemMedia {
     pub(super) fn bind_models(

@@ -1,22 +1,72 @@
 //! Bind the sound of the object, its user and its target independently. The
 //! desktop drains the keys once per update, after all simultaneous casts.
-use super::{attr, definition, BTreeMap, Client, Profile};
-use crate::host::map_items::sound;
+use super::{attr, definition, label, BTreeMap, Client, Profile, ResourceIssue, Value};
+use crate::host::map_items::lookup_sound;
 
 type Sounds = BTreeMap<String, String>;
+type CueCandidate<'a> = (&'a str, &'static str, &'a str);
+
+// Only a missing cue followed by a legal alternative is routine. Keep
+// read/validation failures visible even when a later bank supplies the cue.
+fn choose_sound<'a, T>(
+    candidates: impl IntoIterator<Item = CueCandidate<'a>>,
+    mut find: impl FnMut(&str) -> Result<Option<T>, String>,
+) -> Option<String> {
+    let mut failures = Vec::new();
+    let selected = candidates.into_iter().find_map(|(root, field, stem)| {
+        match lookup_sound(root, stem, &mut find) {
+            Ok(path) => Some(path),
+            Err(issue) => {
+                failures.push((root, field, stem, issue));
+                None
+            }
+        }
+    });
+    for (root, field, stem, issue) in failures {
+        if issue == ResourceIssue::Missing && selected.is_some() {
+            continue;
+        }
+        // Use only the virtual bank and filename, never the archive error.
+        let fallback = selected.as_deref().and_then(|path| {
+            let (root, file) = path.rsplit_once('/')?;
+            let (_, bank) = root.rsplit_once('/')?;
+            Some(format!("{}/{}", label(bank), label(file)))
+        });
+        issue.warn(
+            label(root),
+            &format!("{field}.{}", label(stem)),
+            fallback.as_deref().unwrap_or("silence"),
+        );
+    }
+    selected
+}
+
+fn row_candidates<'a>(kind: &'a str, node: &'a Value) -> impl Iterator<Item = CueCandidate<'a>> {
+    ["itemFx", "firedFx", "firingFx"]
+        .into_iter()
+        .filter_map(move |field| Some((kind, field, attr(node, field)?)))
+}
+
+pub(super) fn row_sound(client: &mut Client<'_>, kind: &str, node: &Value) -> Option<String> {
+    choose_sound(row_candidates(kind, node), |path| client.find_exact(path))
+}
 
 // Some tables refer to a cue in another item's bank, e.g. the fly's
 // EscapeAffect uses the same "trapped" clip as the water bomb.
+fn banks<'a>(root: &'a str, stem: &'a str) -> impl Iterator<Item = CueCandidate<'a>> {
+    let family = match (root, stem) {
+        (_, "shield") => Some("shield"),
+        ("oil", "eat" | "firing") => Some("banana"),
+        (_, "trapped") => Some("waterBomb"),
+        _ => None,
+    };
+    std::iter::once(root)
+        .chain(family)
+        .map(move |bank| (bank, "sound", stem))
+}
+
 fn resolve(client: &mut Client<'_>, root: &str, stem: &str) -> Option<String> {
-    sound(client, root, stem).ok().or_else(|| {
-        let family = match (root, stem) {
-            (_, "shield") => "shield",
-            ("oil", "eat" | "firing") => "banana",
-            (_, "trapped") => "waterBomb",
-            _ => return None,
-        };
-        sound(client, family, stem).ok()
-    })
+    choose_sound(banks(root, stem), |path| client.find_exact(path))
 }
 
 fn key(name: &str, phase: &str) -> String {
@@ -84,8 +134,6 @@ pub(super) fn bind(
             };
             if let Some(path) = resolve(client, root, stem) {
                 sounds.insert(format!("{base}{role}"), path);
-            } else {
-                eprintln!("item {name} {state}: unresolved {field}={stem}");
             }
         }
     }
@@ -273,6 +321,81 @@ impl super::RaceItems {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_stems_missing_sounds_and_read_errors_are_distinct() {
+        let invalid =
+            lookup_sound::<()>("oil", "/private/pack", |_| panic!("invalid stem queried"));
+        assert_eq!(invalid, Err(ResourceIssue::Incompatible("invalid-stem")));
+        assert_eq!(
+            lookup_sound("oil", "eat", |_| Ok(None::<()>)),
+            Err(ResourceIssue::Missing)
+        );
+        let mut reads = 0;
+        let result = lookup_sound::<()>("oil", "eat", |_| {
+            reads += 1;
+            Err("/private/pack".into())
+        });
+        assert_eq!(result, Err(ResourceIssue::ReadError));
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn authored_then_shared_then_family_preserve_exact_cue_paths() {
+        let order = [
+            "sound_/fx/item/oil/eat.ogg",
+            "sound_/fx/item/oil/eat.flac",
+            "sound_/fx/item/eat.ogg",
+            "sound_/fx/item/eat.flac",
+            "sound_/fx/item/banana/eat.ogg",
+            "sound_/fx/item/banana/eat.flac",
+        ];
+        for index in 0..order.len() {
+            let selected = choose_sound(banks("oil", "eat"), |path| {
+                Ok(order[index..].contains(&path).then_some(()))
+            });
+            assert_eq!(selected.as_deref(), Some(order[index]));
+        }
+        for (root, cue, family) in [
+            ("oil", "firing", "banana"),
+            ("fly", "trapped", "waterBomb"),
+            ("rocket", "shield", "shield"),
+        ] {
+            let expected = format!("sound_/fx/item/{family}/{cue}.ogg");
+            let selected = choose_sound(banks(root, cue), |path| {
+                if path == expected {
+                    Ok(Some(()))
+                } else {
+                    Err("archive read".into())
+                }
+            });
+            assert_eq!(selected, Some(expected));
+            assert!(ResourceIssue::ReadError
+                .new_warning(
+                    root,
+                    &format!("sound.{cue}"),
+                    &format!("{family}/{cue}.ogg")
+                )
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn cube_and_balloon_try_the_next_authored_column_after_failure() {
+        let row = crate::assets::read_pack_document(
+            br#"<?xml version="1.0" encoding="UTF-16"?><state itemFx="../bad" firedFx="hit" firingFx="launch"/>"#,
+        ).unwrap();
+        let chosen = choose_sound(row_candidates("itemCube", &row), |_| Ok(Some(())));
+        assert_eq!(chosen.as_deref(), Some("sound_/fx/item/itemCube/hit.ogg"));
+        let chosen = choose_sound(row_candidates("balloon", &row), |path| {
+            if path.ends_with("hit.ogg") {
+                Err("read failed".into())
+            } else {
+                Ok(Some(()))
+            }
+        });
+        assert_eq!(chosen.as_deref(), Some("sound_/fx/item/balloon/launch.ogg"));
+    }
 
     #[test]
     fn magnet_history_preserves_aim_but_cannot_restart_a_lock() {

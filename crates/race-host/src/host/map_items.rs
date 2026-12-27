@@ -1,6 +1,7 @@
 //! Authored shared-track item bindings. The race driver owns phase and contact.
 use super::engine::RaceEngine;
-use crate::assets::{parse_pack_document, table_attr, Client};
+use crate::assets::{read_pack_document, table_attr, Client};
+use crate::item_media::{label, resource, ResourceIssue};
 use openkart_race_engine::resources::ResourceAsset;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -34,15 +35,16 @@ fn positive(value: &str) -> Option<f64> {
         .map(f64::from)
 }
 
-fn state_rows(bytes: &[u8], kind: &str) -> Option<Vec<Value>> {
-    let document = parse_pack_document(bytes)?;
+fn state_rows(bytes: &[u8], kind: &str) -> Result<Vec<Value>, ResourceIssue> {
+    let document = read_pack_document(bytes).map_err(|_| ResourceIssue::Corrupt)?;
     let hidden_mine = kind == "mineHidden";
     let resource_kind = if hidden_mine { "mine" } else { kind };
     if document["name"] != "item" || table_attr(&document, "name") != Some(resource_kind) {
-        return None;
+        return Err(ResourceIssue::Incompatible("item-type"));
     }
     let rows: Vec<Value> = document["children"]
-        .as_array()?
+        .as_array()
+        .ok_or(ResourceIssue::Incompatible("states"))?
         .iter()
         .filter(|row| row["name"] == "state")
         // The hidden mine uses profile 6 of the stock mine bank.
@@ -55,17 +57,19 @@ fn state_rows(bytes: &[u8], kind: &str) -> Option<Vec<Value>> {
     } else {
         &[(1, "Set"), (2, "Affect")][..]
     };
-    required
-        .iter()
-        .all(|&(index, name)| {
-            rows.get(index).is_some_and(|row| {
-                table_attr(row, "name") == Some(name)
-                    && table_attr(row, "life")
-                        .and_then(|v| v.parse::<u32>().ok())
-                        .is_some_and(|v| v > 0)
-            })
-        })
-        .then_some(rows)
+    for &(index, name) in required {
+        let row = rows
+            .get(index)
+            .filter(|row| table_attr(row, "name") == Some(name))
+            .ok_or(ResourceIssue::Incompatible("state-type"))?;
+        if !table_attr(row, "life")
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|v| v > 0)
+        {
+            return Err(ResourceIssue::Incompatible("invalid-life"));
+        }
+    }
+    Ok(rows)
 }
 
 fn model<E: RaceEngine>(
@@ -75,59 +79,85 @@ fn model<E: RaceEngine>(
     kind: &str,
     name: &str,
     fired: bool,
-) -> Result<(MapItemModel, u32), String> {
+) -> Result<(MapItemModel, u32), ResourceIssue> {
     if !stem(name) {
-        return Err(format!("invalid map item model stem {name:?}"));
+        return Err(ResourceIssue::Incompatible("invalid-stem"));
     }
     for root in [kind, "common"] {
         let path = format!("item/{root}/{name}.1s");
-        let Some(file) = client.find_exact(&path)? else {
+        let Some(file) = client
+            .find_exact(&path)
+            .map_err(|_| ResourceIssue::ReadError)?
+        else {
             continue;
         };
-        let asset =
-            ResourceAsset::new("track", &file.bytes).map_err(|err| format!("{path}: {err}"))?;
+        let asset = ResourceAsset::new("track", &file.bytes).map_err(|_| ResourceIssue::Corrupt)?;
         // Validate before installing so an incomplete fired asset leaves no live binding.
-        let requirements: Value =
-            serde_json::from_str(&asset.scene_requirements().map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let requirements: Value = serde_json::from_str(
+            &asset
+                .scene_requirements()
+                .map_err(|_| ResourceIssue::Corrupt)?,
+        )
+        .map_err(|_| ResourceIssue::Corrupt)?;
         let fired_node = if fired {
             requirements["nodes"]
                 .as_array()
                 .and_then(|nodes| nodes.iter().find(|node| node["name"] == "firedkart"))
                 .and_then(|node| node["node"].as_u64())
                 .and_then(|node| u32::try_from(node).ok())
-                .ok_or_else(|| format!("{path}: missing firedkart node"))?
+                .ok_or(ResourceIssue::Incompatible("missing-firedkart"))?
         } else {
             0
         };
         let manifest: Value = serde_json::from_str(
             &engine
                 .simulation_raw_scene(session, &asset, &[])
-                .map_err(|e| format!("{path}: {e}"))?,
+                .map_err(|_| ResourceIssue::SceneError)?,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|_| ResourceIssue::SceneError)?;
         let scene = manifest["scene"]
             .as_u64()
             .and_then(|id| u32::try_from(id).ok())
-            .ok_or_else(|| format!("{path}: missing resident scene ID"))?;
+            .ok_or(ResourceIssue::SceneError)?;
         return Ok((MapItemModel { asset, path, scene }, fired_node));
     }
-    Err(format!("item/{kind}/{name}.1s: model unavailable"))
+    Err(ResourceIssue::Missing)
 }
 
-pub(crate) fn sound(client: &mut Client<'_>, kind: &str, name: &str) -> Result<String, String> {
+pub(crate) fn lookup_sound<T>(
+    kind: &str,
+    name: &str,
+    mut find: impl FnMut(&str) -> Result<Option<T>, String>,
+) -> Result<String, ResourceIssue> {
     if !stem(name) {
-        return Err(format!("invalid map item sound stem {name:?}"));
+        return Err(ResourceIssue::Incompatible("invalid-stem"));
     }
     for root in [format!("sound_/fx/item/{kind}"), "sound_/fx/item".into()] {
         for ext in ["ogg", "flac"] {
             let path = format!("{root}/{name}.{ext}");
-            if client.find_exact(&path)?.is_some() {
+            if find(&path).map_err(|_| ResourceIssue::ReadError)?.is_some() {
                 return Ok(path);
             }
         }
     }
-    Err(format!("sound_/fx/item/{kind}/{name}: cue unavailable"))
+    Err(ResourceIssue::Missing)
+}
+
+// The desktop audio director owns reporting for the optional siren.
+#[cfg(feature = "desktop")]
+pub(crate) fn sound(client: &mut Client<'_>, kind: &str, name: &str) -> Result<String, String> {
+    lookup_sound(kind, name, |path| client.find_exact(path))
+        .map_err(|issue| issue.message(label(kind), "sound", "silence"))
+}
+
+// Preserve shared-track collisions when a pack lacks the item resource bank.
+fn fallback_life(kind: &str) -> [f64; 32] {
+    let mut life = [0.; 32];
+    life[2] = if kind == "forceZone" { 500. } else { 3000. };
+    for phase in [3, 4, 5, 7] {
+        life[phase] = 3000.;
+    }
+    life
 }
 
 pub(super) fn load<E: RaceEngine>(
@@ -138,42 +168,48 @@ pub(super) fn load<E: RaceEngine>(
 ) -> MapItemPresentation {
     let kind = descriptor["kind"].as_str().expect("admitted map item kind");
     let resource_kind = if kind == "mineHidden" { "mine" } else { kind };
-    let name = descriptor["name"].as_str().unwrap_or("<unnamed>");
-    let warn = |error: &str| eprintln!("map item {name} ({kind}) degraded: {error}");
-    let mut item = MapItemPresentation::default();
-    // Preserve shared-track collisions when a pack lacks the item resource bank.
-    item.life[2] = if kind == "forceZone" { 500. } else { 3000. };
-    item.life[3] = 3000.;
-    item.life[4] = 3000.;
-    item.life[5] = 3000.;
-    item.life[7] = 3000.;
+    let source = label(kind);
+    let mut item = MapItemPresentation {
+        life: fallback_life(kind),
+        ..Default::default()
+    };
     let placed = descriptor["model"].as_str().filter(|name| !name.is_empty());
     item.radius = placed.and_then(|_| descriptor["size"].as_str().and_then(positive));
     let path = format!("item/{resource_kind}/item.bml");
-    let rows = match client.find_exact(&path) {
-        Ok(Some(file)) => state_rows(&file.bytes, kind),
-        Ok(None) => None,
-        Err(error) => {
-            warn(&error);
-            None
-        }
-    };
-    if rows.is_none() {
-        warn(&format!(
-            "{path} missing or invalid, using fallback lifetimes"
-        ));
-    }
-    let rows = rows.unwrap_or_default();
+    let rows = resource(client.find_exact(&path))
+        .and_then(|file| state_rows(&file.bytes, kind))
+        .unwrap_or_else(|issue| {
+            issue.warn(
+                source,
+                "item.bml",
+                &format!(
+                    "life-ms[2={},3-5={},7={},other=0]",
+                    item.life[2], item.life[3], item.life[7]
+                ),
+            );
+            Vec::new()
+        });
     for (phase, row) in rows.iter().enumerate() {
-        if let Some(life) = table_attr(row, "life").and_then(|v| v.parse::<u32>().ok()) {
-            item.life[phase] = f64::from(life);
+        if let Some(raw) = table_attr(row, "life") {
+            match raw.parse::<u32>() {
+                Ok(life) => item.life[phase] = f64::from(life),
+                Err(_) => ResourceIssue::Incompatible("invalid-life").warn(
+                    source,
+                    &format!("state-{phase}.life"),
+                    &format!("{}ms", item.life[phase]),
+                ),
+            }
         }
         if let Some(cue) = table_attr(row, "itemFx").filter(|v| !v.is_empty()) {
-            match sound(client, resource_kind, cue) {
+            match lookup_sound(resource_kind, cue, |path| client.find_exact(path)) {
                 Ok(path) => {
                     item.phase_sounds.insert(phase as u32, path);
                 }
-                Err(error) => warn(&error),
+                Err(issue) => issue.warn(
+                    source,
+                    &format!("state-{phase}.itemFx.{}", label(cue)),
+                    "silence",
+                ),
             }
         }
     }
@@ -193,13 +229,21 @@ pub(super) fn load<E: RaceEngine>(
         if let Some(stem) = override_model.or_else(|| attr(phase, "item")) {
             match model(engine, session, client, resource_kind, stem, false) {
                 Ok((model, _)) => item.models.push((phase as u32, model)),
-                Err(error) => warn(&error),
+                Err(issue) => issue.warn(
+                    source,
+                    &format!("state-{phase}.model.{}", label(stem)),
+                    if phase == 1 {
+                        "track-placement"
+                    } else {
+                        "no-model"
+                    },
+                ),
             }
         }
     }
 
-    if !rows.is_empty() && !item.models.iter().any(|(phase, _)| *phase == 1) {
-        warn("placed model unavailable, keeping the track placement");
+    if !rows.is_empty() && placed.is_none() && attr(1, "item").is_none() {
+        ResourceIssue::Missing.warn(source, "state-1.model", "track-placement");
     }
 
     let effect_phase = if kind == "waterMine" { 3 } else { 2 };
@@ -214,15 +258,19 @@ pub(super) fn load<E: RaceEngine>(
             kind != "forceZone",
         ) {
             Ok(binding) => item.affect = Some(binding),
-            Err(error) => warn(&error),
+            Err(issue) => issue.warn(
+                source,
+                &format!("affect.{}", label(stem)),
+                "no-affect-model",
+            ),
         }
     } else if !rows.is_empty() {
-        warn("no authored affect model");
+        ResourceIssue::Missing.warn(source, "affect", "no-affect-model");
     }
     if let Some(cue) = attr(effect_phase, "firedFx") {
-        match sound(client, resource_kind, cue) {
+        match lookup_sound(resource_kind, cue, |path| client.find_exact(path)) {
             Ok(path) => item.fired_sound = Some(path),
-            Err(error) => warn(&error),
+            Err(issue) => issue.warn(source, &format!("firedFx.{}", label(cue)), "silence"),
         }
     }
     item
@@ -248,6 +296,44 @@ pub(super) fn placement_matrix(descriptor: &Value) -> Option<[f64; 16]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_corrupt_wrong_type_and_invalid_life_are_distinct() {
+        assert_eq!(resource::<()>(Ok(None)), Err(ResourceIssue::Missing));
+        assert_eq!(state_rows(b"broken", "mine"), Err(ResourceIssue::Corrupt));
+        let data = br#"<?xml version="1.0" encoding="UTF-16"?><item name="mine"><state/><state name="Set" life="0"/><state name="Affect" life="1"/></item>"#;
+        assert_eq!(
+            state_rows(data, "waterMine"),
+            Err(ResourceIssue::Incompatible("item-type"))
+        );
+        assert_eq!(
+            state_rows(data, "mine"),
+            Err(ResourceIssue::Incompatible("invalid-life"))
+        );
+        assert_eq!(
+            state_rows(data, "mineHidden"),
+            Err(ResourceIssue::Incompatible("state-type"))
+        );
+        for (kind, duration) in [("forceZone", 500.), ("mine", 3000.), ("waterMine", 3000.)] {
+            let mut expected = [0.; 32];
+            expected[..8].copy_from_slice(&[0., 0., duration, 3000., 3000., 3000., 0., 3000.]);
+            assert_eq!(fallback_life(kind), expected);
+        }
+    }
+
+    #[test]
+    fn hidden_mine_uses_only_profile_six() {
+        let profile = r#"<state/><state name="Set" life="123"/><state name="Affect" life="456"/>"#;
+        let data = format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?><item name="mine">{}{profile}{}</item>"#,
+            "<state/>".repeat(48),
+            "<state/>".repeat(9)
+        );
+        let rows = state_rows(data.as_bytes(), "mineHidden").unwrap();
+        assert_eq!(rows.len(), 8);
+        assert_eq!(table_attr(&rows[1], "life"), Some("123"));
+        assert_eq!(table_attr(&rows[2], "life"), Some("456"));
+    }
 
     #[test]
     fn water_mine_reads_separate_placed_explosion_and_fired_states() {
