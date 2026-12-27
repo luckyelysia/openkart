@@ -365,6 +365,38 @@ impl OrdinaryPet {
 }
 
 #[test]
+fn seat_pets_keep_mixed_visibility_and_models_in_grid_order() {
+    let pet = |id| {
+        Some(RacePetModel {
+            id,
+            folders: vec![],
+            sound_folder: None,
+        })
+    };
+    let seats = [
+        (pet(1), pet(2), true),
+        (pet(3), None, false),
+        (None, pet(4), false),
+        (pet(5), pet(6), false),
+        (pet(7), pet(8), true),
+    ];
+    let models = seats.each_ref().map(|(ordinary, flying, hidden)| {
+        let pets = SeatPets::new(ordinary, flying, *hidden);
+        (pets.ordinary.map(|p| p.id), pets.flying.map(|p| p.id))
+    });
+    assert_eq!(
+        models,
+        [
+            (None, None),
+            (Some(3), None),
+            (None, Some(4)),
+            (Some(5), Some(6)),
+            (None, None),
+        ]
+    );
+}
+
+#[test]
 fn flying_pet_visibility_requires_pack_enable_or_missing_key_opt_in() {
     for preference in [None, Some("0"), Some("1"), Some("true"), Some("")] {
         assert!(!visibility(Some(false), preference));

@@ -309,7 +309,9 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
 
     let (dir, path) = crate::world_session::content::fixture();
     let mut prepared = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?;
-    let mut connect = |id, batches: &[(u32, u64)], first_sound: u64| -> Result<Vec<_>, String> {
+    let actions = dir.path().join("seat.actions");
+    let sounds = actions.with_added_extension("sounds");
+    let mut connect = |id, batches: &[(u32, u64)], serials: &[u64]| -> Result<Vec<_>, String> {
         let roster = Roster::new(
             RaceId(id),
             (0..2)
@@ -357,8 +359,9 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
                 view.cues = view
                     .driver_actions
                     .iter()
-                    .map(|action| game::PhaseEvent {
-                        serial: first_sound + (action.serial - 1),
+                    .enumerate()
+                    .map(|(i, action)| game::PhaseEvent {
+                        serial: serials[i],
                         time: action.time,
                         owner: action.slot,
                         target: 0,
@@ -388,7 +391,7 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
             Some(1),
             Replay {
                 manifest,
-                file: dir.path().join("actions"),
+                file: actions.clone(),
                 updates,
             },
         )?;
@@ -414,19 +417,27 @@ fn cold_subscription_skips_only_consumed_driver_actions_and_sounds() -> Result<(
     // first baseline must not advance either display cursor.
     for serial in [0, u64::from(u32::MAX) + 1, u64::MAX] {
         assert_eq!(
-            connect(42, &[(1, 1)], serial).unwrap_err(),
+            connect(42, &[(1, 1)], &[serial]).unwrap_err(),
             "Invalid field item presentation"
         );
     }
-    assert_eq!(connect(42, &[(1, 1)], 7)?, [launch()]);
+    for serials in [[7, 7], [8, 7]] {
+        assert_eq!(
+            connect(42, &[(2, 2)], &serials).unwrap_err(),
+            "Invalid field item presentation"
+        );
+        assert!(!actions.exists() && !sounds.exists());
+    }
+    assert_eq!(connect(42, &[(1, 1)], &[7])?, [launch()]);
+    assert!(actions.is_file() && sounds.is_file());
     // Cold reload at 48 ms. The first serial is still present in every baseline.
     assert_eq!(
-        connect(42, &[(4, 1), (5, 2)], 7)?,
+        connect(42, &[(4, 1), (5, 2)], &[7, 8])?,
         [(vec![], vec![]), launch()]
     );
-    assert_eq!(connect(42, &[(6, 3)], 7)?, [launch()]);
+    assert_eq!(connect(42, &[(6, 3)], &[7, 8, 9])?, [launch()]);
     // A new race can reuse the exact sound serial just consumed above.
-    assert_eq!(connect(43, &[(1, 1)], 9)?, [launch()]);
+    assert_eq!(connect(43, &[(1, 1)], &[9])?, [launch()]);
     Ok(())
 }
 

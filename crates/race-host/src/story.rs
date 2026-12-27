@@ -286,6 +286,7 @@ fn npc_appearances(
         .collect()
 }
 
+#[cfg_attr(test, derive(Default))]
 pub struct Mission {
     #[cfg(feature = "desktop")]
     pub(crate) npc_appearances: Vec<NpcAppearance>,
@@ -1200,6 +1201,56 @@ fn recording_objective(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_step_judges_the_finish_and_only_stops_early_once() -> Result<(), String> {
+        let mut session = NativeSession::new(
+            openkart_race_engine::HeadlessRaceHost::new(),
+            0,
+            0,
+            1,
+            [0.; 3],
+            0,
+            0,
+            false,
+            vec![],
+        );
+        for (finished, elapsed_ms, passed, reason) in [
+            (true, 1000., true, "finishLine"),
+            (true, 1001., false, "timeout"),
+            (false, 1001., false, "timeout"),
+        ] {
+            let mut mission = Mission::default();
+            mission.report.limit_ms = Some(1000);
+            session.last.elapsed_ms = 999.;
+            session.last.finished = false;
+            assert_eq!(post_step(Some(&mut mission), &mut session)?, (false, None));
+
+            session.last.revision.simulation += 1;
+            session.last.elapsed_ms = elapsed_ms;
+            session.last.finished = finished;
+            assert_eq!(post_step(None, &mut session)?, (finished, None));
+            assert_eq!(
+                post_step(Some(&mut mission), &mut session)?,
+                (true, Some(passed))
+            );
+            assert_eq!(mission.report.reason, Some(reason));
+            // A redraw keeps the verdict, but only a real finish stays stopped.
+            assert_eq!(
+                post_step(Some(&mut mission), &mut session)?,
+                (finished, Some(passed))
+            );
+            session.last.revision.simulation += 1;
+            session.last.elapsed_ms = 1002.;
+            session.last.finished = true;
+            assert_eq!(
+                post_step(Some(&mut mission), &mut session)?,
+                (true, Some(passed))
+            );
+            assert_eq!(mission.report.finish_ms, Some(elapsed_ms as u32));
+        }
+        Ok(())
+    }
 
     #[cfg(feature = "desktop")]
     #[test]

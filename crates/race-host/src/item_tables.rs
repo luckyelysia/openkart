@@ -184,9 +184,8 @@ pub(crate) fn model_path(
             match c.find_exact(&path) {
                 Ok(Some(_)) => return Some(path),
                 Ok(None) => {}
-                Err(error) => trace_source(format_args!(
-                    "item {kind}: failed to look up {key}: {error}"
-                )),
+                // Archive errors can contain absolute paths to local packs.
+                Err(_) => trace_source(format_args!("item {kind}: failed to look up {key}")),
             }
         }
     }

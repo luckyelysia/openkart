@@ -2718,7 +2718,13 @@ mod tests {
             };
             for purpose in [Standalone, Training, Room, RoomGrid, Playback] {
                 let allowed = match purpose {
-                    Room | RoomGrid => !mode.supported(),
+                    Room | RoomGrid => matches!(
+                        mode,
+                        RaceMode::SpeedSolo
+                            | RaceMode::SpeedTeam
+                            | RaceMode::ItemSolo
+                            | RaceMode::ItemTeam
+                    ),
                     Playback => mode.supported(),
                     _ => true,
                 };
