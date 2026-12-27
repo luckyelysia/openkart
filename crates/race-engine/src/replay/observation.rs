@@ -619,6 +619,153 @@ impl Observation {
 mod tests {
     use super::*;
 
+    fn synthetic_frame(sequence: u32, time: f64, x: f64) -> Value {
+        // Op 6 publishes the selected payload without its sequence envelope.
+        json!({"sequence":sequence,"time":time,"payload":{
+            "tick":sequence,"position":[x,2,3],"quaternion":[1,0,0,0],
+            "presentation":{"animation":{}}
+        }})
+    }
+
+    fn receive_both(
+        [wire, typed]: &mut [Observation; 2],
+        sequence: u32,
+        time: f64,
+        x: f64,
+        accepted: bool,
+    ) {
+        let packet = synthetic_frame(sequence, time, x);
+        typed.receive_frame(Frame::from_fleet_wire(sequence, time, &packet["payload"]));
+        assert_eq!(wire.receive(packet).unwrap(), accepted);
+        let retained = |observation: &Observation| {
+            observation
+                .frames
+                .iter()
+                .map(|frame| (frame.display_sequence, frame.time, frame.position))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(retained(wire), retained(typed));
+    }
+
+    fn assert_publication(observation: &mut Observation, args: &[f64], sequence: u32, x: f64) {
+        let sample = observation.command(1, args, "").unwrap();
+        let live = observation.command(6, args, "").unwrap();
+        assert_eq!(sample["frame"]["sequence"], sequence);
+        assert_eq!(live["live"]["tick"], sequence);
+        assert_eq!(sample["time"], args[0] - 150.);
+        assert_eq!(live["timeMs"], sample["time"]);
+        assert_eq!(sample["position"], json!([x, 2., 3.]));
+        assert_eq!(json!([live["x"], live["y"], live["z"]]), sample["position"]);
+    }
+
+    #[test]
+    fn both_receivers_wrap_and_select_the_newest_frame_at_equal_times() {
+        let mut pair = Default::default();
+        receive_both(&mut pair, u32::MAX, 100., 1., true);
+        receive_both(&mut pair, 0, 200., 2., true);
+        receive_both(&mut pair, 0, 201., 3., false);
+        receive_both(&mut pair, 1 << 31, 201., 4., false);
+        receive_both(&mut pair, u32::MAX, 201., 5., false);
+        receive_both(&mut pair, 1, 199., 6., false);
+        for observation in &mut pair {
+            assert_publication(observation, &[350.], 0, 2.);
+        }
+        receive_both(&mut pair, 1, 200., 7., true);
+        for observation in &mut pair {
+            assert_eq!(observation.frames.len(), 3);
+            assert_publication(observation, &[300.], u32::MAX, 1.5);
+            assert_publication(observation, &[350.], 1, 7.);
+        }
+    }
+
+    #[test]
+    fn ninth_frame_evicts_only_the_oldest_frame() {
+        let mut pair = Default::default();
+        for sequence in 1..=8 {
+            receive_both(&mut pair, sequence, sequence as f64 * 100., 0., true);
+        }
+        for observation in &mut pair {
+            assert_publication(observation, &[250.], 1, 0.);
+        }
+        receive_both(&mut pair, 9, 900., 0., true);
+        for observation in &mut pair {
+            assert!(observation.sample_frame(250., false).unwrap().is_none());
+            let frames = observation.command(2, &[], "").unwrap();
+            let sequences: Vec<_> = frames
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["sequence"].as_u64().unwrap())
+                .collect();
+            assert_eq!(sequences, [2, 3, 4, 5, 6, 7, 8, 9]);
+        }
+    }
+
+    #[test]
+    fn receive_gap_clears_history_only_after_two_seconds() {
+        for gap in [2000., 2001.] {
+            let mut pair = Default::default();
+            receive_both(&mut pair, 1, 100., 0., true);
+            receive_both(&mut pair, 2, 100. + gap, 20., true);
+            for observation in &mut pair {
+                if gap == 2000. {
+                    assert_publication(observation, &[1250.], 1, 10.);
+                } else {
+                    assert_eq!(observation.frames.len(), 1);
+                    assert!(observation.sample_frame(2250., true).unwrap().is_none());
+                }
+                assert_publication(observation, &[250. + gap], 2, 20.);
+            }
+        }
+    }
+
+    #[test]
+    fn finished_relaxes_staleness_on_the_undelayed_clock() {
+        let mut observation = Observation::default();
+        observation.receive(synthetic_frame(1, 100., 5.)).unwrap();
+        assert_publication(&mut observation, &[2100.], 1, 5.);
+        for op in [1, 6] {
+            assert!(observation.command(op, &[2101.], "").unwrap().is_null());
+        }
+        assert_publication(&mut observation, &[2101., 1.], 1, 5.);
+    }
+
+    #[test]
+    fn delayed_publications_interpolate_only_below_a_hundred_units() {
+        for (distance, midpoint) in [(99., 49.5), (100., 0.)] {
+            let mut observation = Observation::default();
+            observation.receive(synthetic_frame(1, 100., 0.)).unwrap();
+            observation
+                .receive(synthetic_frame(2, 102., distance))
+                .unwrap();
+            for op in [1, 6] {
+                assert!(observation.command(op, &[249.], "").unwrap().is_null());
+            }
+            assert_publication(&mut observation, &[250.], 1, 0.);
+            assert_publication(&mut observation, &[251.], 1, midpoint);
+            assert_publication(&mut observation, &[252.], 2, distance);
+        }
+    }
+
+    #[test]
+    fn clear_forgets_selected_telemetry_and_accepts_a_restarted_stream() {
+        let mut observation = Observation::default();
+        let mut packet = synthetic_frame(9, 500., 10.);
+        packet["telemetry"] = json!({"inputMask":7});
+        observation.receive(packet).unwrap();
+        assert_publication(&mut observation, &[650.], 9, 10.);
+        assert_eq!(observation.command(5, &[500.], "").unwrap()["inputMask"], 7);
+
+        observation.command(3, &[], "").unwrap();
+        assert!(observation.sample_time.is_none());
+        for op in [5, 4, 1, 6] {
+            assert!(observation.command(op, &[650.], "").unwrap().is_null());
+        }
+        observation.receive(synthetic_frame(1, 100., 0.)).unwrap();
+        assert_publication(&mut observation, &[250.], 1, 0.);
+        assert!(observation.command(5, &[650.], "").unwrap().is_null());
+    }
+
     #[test]
     fn live_projection_preserves_the_recorded_scale_and_telemetry_fields() {
         let mut observation = Observation::default();
