@@ -57,7 +57,7 @@ impl Controller {
             0.
         };
         let time = if self.color {
-            self.color_time(time, start, stop)?
+            self.color_time(time, start as u32, stop as u32)?
         } else {
             core::controller_time(&self.base, &mut self.state, time, start, stop)?
         };
@@ -118,10 +118,7 @@ impl Controller {
         value = f(value * t);
         Ok(f(value + a[1]))
     }
-    fn color_time(&mut self, now: u32, start: f64, stop: f64) -> Result<f64, &'static str> {
-        if self.state[0] == 0. {
-            self.state[0] = now as f64;
-        }
+    fn color_time(&mut self, now: u32, start: u32, stop: u32) -> Result<f64, &'static str> {
         let word = |value: f64| -> Result<u32, &'static str> {
             if !value.is_finite() || !(0. ..=4_294_967_296.).contains(&value) {
                 return Err("Color controller time conversion");
@@ -129,9 +126,15 @@ impl Controller {
             Ok(core::number_word(f(value)))
         };
         let frequency = self.base[1];
-        let length = word(f(
-            f((stop as u32).wrapping_sub(start as u32) as f64) * frequency
-        ))?;
+        let length = word(f(f(stop.wrapping_sub(start) as f64) * frequency))?;
+        let mode = self.base[2] as u32;
+        // Zero-length samples bypass cycling, including wrapped spans that round to zero.
+        if length != 0 && mode == 2 && start > stop {
+            return Err("Reversed color controller clamp bounds");
+        }
+        if self.state[0] == 0. {
+            self.state[0] = now as f64;
+        }
         let anchor = (self.base[0] as u32).wrapping_add(self.state[0] as u32);
         let mut elapsed = 0u32;
         if now >= anchor {
@@ -145,8 +148,8 @@ impl Controller {
         let sampled = if length == 0 {
             elapsed
         } else {
-            match self.base[2] as u32 {
-                0 => (start as u32).wrapping_add(elapsed % length),
+            match mode {
+                0 => start.wrapping_add(elapsed % length),
                 1 => {
                     let cycle = elapsed / length;
                     if cycle != self.state[1] as u32 {
@@ -159,7 +162,7 @@ impl Controller {
                         elapsed % length
                     }
                 }
-                2 => elapsed.clamp(start as u32, stop as u32),
+                2 => elapsed.clamp(start, stop),
                 _ => now,
             }
         };
@@ -236,6 +239,55 @@ mod tests {
         }
         v
     }
+    #[test]
+    fn as01_reversed_color_clamp_rejects_before_starting_clock() {
+        let mut values = wire(&[1000, 0]);
+        values[2] = 2.;
+        for kind in [11., 10., 13.] {
+            values[3] = kind;
+            let mut controller = Controller::parse(&values).unwrap();
+            let state = controller.state;
+            assert!(controller.update(100).is_err());
+            assert_eq!(controller.state, state);
+            assert_eq!(controller.cursor, 0);
+        }
+    }
+
+    #[test]
+    fn as01_color_clamp_preserves_ordered_and_zero_length_keys() {
+        for (times, expected) in [
+            ([100, 300], [0., 100., 200.]),
+            ([100, 100], [0., 200., 200.]),
+            // The wrapped span rounds to 2^32 in f32 and converts to zero.
+            ([1, 0], [200., 200., 200.]),
+        ] {
+            let mut values = wire(&times);
+            values[2] = 2.;
+            values[3] = 11.;
+            values[18] = 0.;
+            values[22] = 200.;
+            let mut controller = Controller::parse(&values).unwrap();
+            assert_eq!(
+                [100, 300, 500].map(|t| controller.update(t).unwrap()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn as01_reversed_keys_preserve_other_color_cycles_and_scalar_preroll() {
+        let mut values = wire(&[1000, 0]);
+        values[3] = 11.;
+        for mode in [0., 1., 3.] {
+            values[2] = mode;
+            let mut controller = Controller::parse(&values).unwrap();
+            assert_eq!(controller.update(100).unwrap(), 1.);
+        }
+        let mut scalar = wire(&[(-333_i32) as u32, 833]);
+        scalar[2] = 2.;
+        assert_eq!(Controller::parse(&scalar).unwrap().update(100).unwrap(), 1.);
+    }
+
     #[test]
     fn delayed_visible_callbacks_share_the_explicit_scene_epoch() {
         // A hidden sparkle first receives its material callback 750ms after
