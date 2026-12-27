@@ -24,11 +24,15 @@ mod boost;
 mod digest;
 mod event_packet;
 mod geometry;
+mod route_projection;
 mod spawn;
 use boost::BoostParameters;
 use geometry::{
     dynamic_centroid, dynamic_point, obstacle_radius_from_bounds, obstacle_triangle_normal,
 };
+use route_projection::{cross_f32, project_section_distance, track_right_axis};
+#[cfg(feature = "desktop")]
+use route_projection::{observer_spot, start_basis};
 
 /// Z-up authored client space -> Y-up world space (`Rx(-pi/2)`).
 const CLIENT_TO_WORLD_TRACK_MATRIX: [f64; 16] = [
@@ -682,125 +686,6 @@ pub(crate) fn vec3(value: &Value) -> [f64; 3] {
     ]
 }
 
-fn cross_f32(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    let f = f32_round;
-    [
-        f(f(a[1] * b[2]) - f(a[2] * b[1])),
-        f(f(a[2] * b[0]) - f(a[0] * b[2])),
-        f(f(a[0] * b[1]) - f(a[1] * b[0])),
-    ]
-}
-
-/// Computes the right axis matching `reset_and_coordinator::checkpoint_pose`.
-fn track_right_axis(forward: [f64; 3], up: [f64; 3]) -> [f64; 3] {
-    let f = f32_round;
-    let tf = [forward[0], f(-forward[2]), forward[1]];
-    let tu = [up[0], f(-up[2]), up[1]];
-    let c = cross_f32(tf, tu);
-    [f(-c[0]), f(-c[2]), f(-f(-c[1]))]
-}
-
-fn route_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    let f = f32_round;
-    [f(a[0] - b[0]), f(a[1] - b[1]), f(a[2] - b[2])]
-}
-
-fn route_len(v: [f64; 3]) -> f64 {
-    let f = f32_round;
-    let x = f(v[0] * v[0]);
-    let z = f(v[2] * v[2]);
-    let y = f(v[1] * v[1]);
-    f(f(x + z) + y).sqrt()
-}
-
-fn route_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let f = f32_round;
-    let x = f(a[0] * b[0]);
-    let z = f(a[2] * b[2]);
-    let y = f(a[1] * b[1]);
-    f(f(x + z) + y)
-}
-
-fn route_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    f32_round(route_len(route_sub(b, a)))
-}
-
-fn route_normalize(v: [f64; 3]) -> [f64; 3] {
-    let f = f32_round;
-    let length = route_len(v);
-    if length == 0.0 {
-        [1.0, 1.0, -1.0]
-    } else {
-        [f(v[0] / length), f(v[1] / length), f(v[2] / length)]
-    }
-}
-
-fn project_section_distance(position: [f64; 3], section: &Value) -> f64 {
-    let f = f32_round;
-    let frames = section["frames"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    if frames.is_empty() {
-        return 0.0;
-    }
-    let frame_position = |frame: &Value| vec3(&frame["position"]);
-    let frame_forward = |frame: &Value| vec3(&frame["forward"]);
-    let mut end = 0usize;
-    while end < frames.len()
-        && !(route_dot(
-            route_sub(position, frame_position(&frames[end])),
-            frame_forward(&frames[end]),
-        ) < 0.0)
-    {
-        end += 1;
-    }
-    if end == 0 {
-        return 0.0;
-    }
-    let mut distance = 0.0;
-    let mut index = 0usize;
-    while index + 1 < end {
-        distance = f(distance
-            + f(route_distance(
-                frame_position(&frames[index]),
-                frame_position(&frames[index + 1]),
-            )));
-        index += 1;
-    }
-    let local = if end == frames.len() {
-        route_dot(
-            route_sub(position, frame_position(&frames[index])),
-            frame_forward(&frames[index]),
-        )
-    } else {
-        let edge = route_sub(frame_position(&frames[end]), frame_position(&frames[index]));
-        if route_len(edge) > 0.10000000149011612 {
-            let local = route_dot(
-                route_sub(position, frame_position(&frames[index])),
-                route_normalize(edge),
-            );
-            if local < 0.0 {
-                0.0
-            } else {
-                local
-            }
-        } else {
-            route_dot(
-                route_sub(position, frame_position(&frames[index])),
-                frame_forward(&frames[index]),
-            )
-        }
-    };
-    let distance = f(distance + f(local));
-    let length = json_f64(&section["length"], 0.0);
-    if distance > length {
-        length
-    } else {
-        distance
-    }
-}
-
 /// Raycast vertically downward from `(ox, oy, oz)` against the authored road
 /// triangles (`12` words per triangle: `a, b, c, normal`) to snap spawn height
 /// onto the road surface without an artificial upward offset.
@@ -856,34 +741,6 @@ fn ground_or(
         }
         fallback
     })
-}
-
-#[cfg(feature = "desktop")]
-fn start_basis(
-    origin: [f64; 3],
-    direction: [f64; 3],
-    reverse: bool,
-) -> openkart_resources::affine_math::M {
-    let forward = if reverse {
-        direction
-    } else {
-        direction.map(|x| -x)
-    };
-    let right = route_normalize(cross_f32(forward, [0., 1., 0.]));
-    let up = route_normalize(cross_f32(right, forward));
-    std::array::from_fn(|i| [right, forward, up, origin][i % 4][i / 4])
-}
-
-/// The fixed spectator view looks back at the grounded track start.
-/// A reversed podium changes the result scene only.
-#[cfg(feature = "desktop")]
-fn observer_spot(start: openkart_resources::affine_math::M) -> [[f64; 3]; 2] {
-    let target = [start[3], start[7], start[11]];
-    let eye = std::array::from_fn(|i| {
-        let ahead = f32_round(target[i] - f32_round(25. * start[4 * i + 1]));
-        f32_round(ahead + f32_round(10. * start[4 * i + 2]))
-    });
-    [eye, target]
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -1059,7 +916,7 @@ fn driver_actor_options(
         award_motions: Vec::new(),
         face_textures: Vec::new(),
         coating: None,
-        motorcycle: motorcycle,
+        motorcycle,
     }
 }
 
