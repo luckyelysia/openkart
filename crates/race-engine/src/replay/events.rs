@@ -891,11 +891,12 @@ impl Events {
                 QueuedEffect::Map(effect) => self.maps.push(effect),
                 QueuedEffect::DeadRacingCrash(effect) => self.dead_racing_crashes.push(effect),
                 QueuedEffect::Scale(timed, effect) => {
+                    let effect = effect?;
                     let owner = self.peers[&timed.player_id].scale;
                     access(FleetUpdate::ScaleClock { owner, time: at })?;
                     access(FleetUpdate::ScaleEffect {
                         owner,
-                        effect: effect?,
+                        effect,
                         time: at,
                     })?;
                 }

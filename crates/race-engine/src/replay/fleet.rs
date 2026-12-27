@@ -597,6 +597,55 @@ mod tests {
         .unwrap();
         (fleet, vec![motion, scale, control])
     }
+
+    #[test]
+    fn at14_bad_scale_preserves_growth_and_consumes_only_through_the_error() {
+        let mut world = World::new();
+        let (id, dependencies) = fixture(&mut world);
+        let scale = dependencies[1];
+        let scales = BTreeMap::new();
+        with_params(&mut world, |params| {
+            let mut frame = params.frame(id)?;
+            frame.command(0, &[0.], "", &scales)?;
+            let packet = |sequence, effect: Value| {
+                json!({"roomId":"room","raceId":"race","playerId":"remote",
+                    "sequence":sequence,"effect":effect})
+                .to_string()
+            };
+            let growth = json!({"kind":"scale","atMs":0,"start":[1,1,1],"target":200});
+            frame.command(2, &[0.], &packet(1, growth), &scales)?;
+            frame.advance(150., FleetAdvance::default())?;
+            let before = frame_scale(frame.entries, scale)?.snapshot();
+            assert!(before.growth.is_some());
+
+            for (sequence, effect) in [
+                (2, json!({"kind":"map-item","atMs":900})),
+                (3, json!({"kind":"scale","atMs":1000})),
+                (4, json!({"kind":"flatten","atMs":1000,"mode":1})),
+            ] {
+                frame.command(2, &[1000.], &packet(sequence, effect), &scales)?;
+            }
+            let queued = frame.command(7, &[], "", &scales)?;
+            assert_eq!(
+                frame.advance(1000., FleetAdvance::default()).unwrap_err(),
+                "Invalid remote motion snapshot"
+            );
+            assert_eq!(frame_scale(frame.entries, scale)?.snapshot(), before);
+            let after = frame.command(7, &[], "", &scales)?;
+            assert_eq!(after["maps"], json!([queued["pending"][0]]));
+            assert_eq!(after["pending"], json!([queued["pending"][2]]));
+            assert_eq!(after["effects"], json!({"remote":4.}));
+
+            frame.advance(1000., FleetAdvance::default())?;
+            assert_eq!(frame.command(7, &[], "", &scales)?["pending"], json!([]));
+            let state = frame_scale(frame.entries, scale)?.snapshot();
+            assert_eq!(state.main, [2.; 3]);
+            assert_eq!(state.flatten[2], 0.2_f32 as f64);
+            Ok(())
+        })
+        .unwrap();
+    }
+
     #[test]
     fn resident_fleet_keeps_identity_and_partial_error_state_without_removing_dependencies() {
         let mut world = World::new();
