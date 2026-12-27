@@ -325,6 +325,11 @@ impl Field {
         }
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn devil_view(&self) -> game::ItemView {
+        self.state.items.presentation()
+    }
+
     fn driver(&self) -> crate::RolloutFrame {
         let mut driver = self.grid.frames()[0];
         if matches!(&self.task, Task::Devil(script) if script.timed()) {

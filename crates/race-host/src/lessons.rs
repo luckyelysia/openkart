@@ -409,6 +409,18 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn devil_view(&self) -> Option<openkart_rules::race_items::ItemView> {
+        if self.course.kind != Kind::Devil {
+            return None;
+        }
+        match &self.simulation {
+            Simulation::Swap(field) => Some(field.devil_view()),
+            Simulation::SchoolItems(field) => Some(field.devil_view()),
+            _ => None,
+        }
+    }
+
     /// The local grid supplies its own boundary contact on each committed frame.
     #[cfg(feature = "desktop")]
     pub(crate) fn advance_local(

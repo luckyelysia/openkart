@@ -334,6 +334,11 @@ impl Field {
         ))
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn devil_view(&self) -> game::ItemView {
+        self.state.items.presentation()
+    }
+
     fn driver(&self) -> crate::RolloutFrame {
         let mut f = self.grid.frames()[0];
         f.slot_count = self.parameters.capacity as u32;
