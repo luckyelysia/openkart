@@ -53,7 +53,6 @@ pub fn authored_local(basis: [[f64; 3]; 3], translation: [f64; 3], scale: [f64; 
 }
 /// Dot product of two quaternions, accumulating each staged product and sum in
 /// f32 order so signed-zero handling and composition remain deterministic.
-
 pub fn quaternion_dot(a: [f64; 4], b: [f64; 4]) -> f64 {
     f(f(f(f(a[3] * b[3]) + f(a[0] * b[0])) + f(a[1] * b[1])) + f(a[2] * b[2]))
 }

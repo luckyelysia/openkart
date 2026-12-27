@@ -286,13 +286,11 @@ pub fn text_xml_filtered(
     if !bytes.starts_with(&[255, 254]) {
         return Err("XML requires UTF-16LE BOM".into());
     }
-    if bytes.len() % 2 != 0 {
+    let (pairs, remainder) = bytes[2..].as_chunks::<2>();
+    if !remainder.is_empty() {
         return Err("invalid XML UTF-16LE".into());
     }
-    let units = bytes[2..]
-        .chunks_exact(2)
-        .map(|x| u16::from_le_bytes([x[0], x[1]]))
-        .collect::<Vec<_>>();
+    let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     let source = decode_utf16(&units)?;
     // Some archive XML files start with a BOM, CRLF, and declaration. Drop that
     // leading CRLF before parsing while preserving the raw archive bytes.

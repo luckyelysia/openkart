@@ -456,15 +456,15 @@ pub fn runtime_features_for_track(graph: &AssetGraph, mode: &str, track_id: &str
                     obstacles.push(obstacle);
                 }
             }
-            None | Some("") | Some("dummy") if shared_course(mode) => {
-                if graph.track_node(root_id).is_some() {
-                    collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
-                    dummy_visual_roots.push(json!({
-                        "name": placement.name,
-                        "placementObjectId": id,
-                        "renderRootObjectId": root_id,
-                    }));
-                }
+            None | Some("") | Some("dummy")
+                if shared_course(mode) && graph.track_node(root_id).is_some() =>
+            {
+                collect_invisible_nodes(graph, root_id, false, &mut invisible_nodes);
+                dummy_visual_roots.push(json!({
+                    "name": placement.name,
+                    "placementObjectId": id,
+                    "renderRootObjectId": root_id,
+                }));
             }
             _ => {}
         }

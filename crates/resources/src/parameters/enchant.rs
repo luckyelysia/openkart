@@ -75,7 +75,7 @@ fn optional_number(node: &Value, name: &str) -> Result<Option<f64>> {
 
 fn int_list(text: &str) -> Result<Vec<u64>> {
     let mut out = Vec::new();
-    for part in text.split(|c| c == ';' || c == ',') {
+    for part in text.split([';', ',']) {
         let part = part.trim();
         if part.is_empty() {
             continue;

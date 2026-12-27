@@ -15,6 +15,8 @@ pub(crate) use flag_course::{
     read_graph as flag_course_from_asset, read_parsed as flag_course_from_track,
 };
 
+const KMH_PER_MPS: f32 = 3.6_f32;
+
 fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
@@ -122,8 +124,13 @@ fn rail_float(node: &Value, name: &str, fallback: f64) -> f64 {
     (value as f32) as f64
 }
 fn defaults() -> Value {
-    let factor = 3.5999999046325684_f32;
-    json!({"minVelocity":(50_f32/factor)as f64,"maxVelocity":(300_f32/factor)as f64,"accelFactor":1.,"resistFactor":1.,"gravityFactor":0.5})
+    json!({
+        "minVelocity": (50_f32 / KMH_PER_MPS) as f64,
+        "maxVelocity": (300_f32 / KMH_PER_MPS) as f64,
+        "accelFactor": 1.,
+        "resistFactor": 1.,
+        "gravityFactor": 0.5,
+    })
 }
 pub fn run(operation: &str, input: &Value) -> Result<Value> {
     if operation.starts_with("admission") {
@@ -146,10 +153,10 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
             .unwrap_or(Value::Null),
         "exactBoolean" => json!(boolean(node, name)?),
         "railFloat" => float(rail_float(node, name, numeric(&input["fallback"]))),
-        "railVelocity" => float(
-            (rail_float(node, name, numeric(&input["fallback"])) as f32 / 3.5999999046325684_f32)
-                as f64,
-        ),
+        "railVelocity" => {
+            let kmh = rail_float(node, name, numeric(&input["fallback"])) as f32;
+            float((kmh / KMH_PER_MPS) as f64)
+        }
         "rail" => {
             if text(&root["name"]).split('\0').next() != Some("railList") {
                 return Err("rail.bml root is not a railList element".into());
@@ -165,10 +172,8 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
                 // Compatibility: a matched record divides even its fallback
                 // (already in m/s). An unknown ID uses defaultConfig unchanged.
                 for n in ["minVelocity", "maxVelocity"] {
-                    v[n] = float(
-                        (rail_float(c, n, defaults[n].as_f64().unwrap()) as f32
-                            / 3.5999999046325684_f32) as f64,
-                    )
+                    let kmh = rail_float(c, n, defaults[n].as_f64().unwrap()) as f32;
+                    v[n] = float((kmh / KMH_PER_MPS) as f64)
                 }
                 for (n, d) in [
                     ("accelFactor", 1.),

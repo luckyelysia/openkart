@@ -1142,7 +1142,7 @@ fn track_controller_duration(graph: &AssetGraph, timing: AnimationTiming) -> Opt
         }
         AnimationTiming::Scalar { frequency, keys } => {
             let frequency = from_word(frequency);
-            if !(frequency > 0.) {
+            if frequency.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) {
                 return Some(0.);
             }
             let AssetField::Keys(keys) = graph.typed_field(keys)? else {

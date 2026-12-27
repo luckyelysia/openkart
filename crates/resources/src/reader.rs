@@ -64,11 +64,8 @@ impl<'a> Reader<'a> {
     }
     pub fn string(&mut self) -> Result<String> {
         let n = self.count(self.string_limit)?;
-        let units = self
-            .take(n * 2)?
-            .chunks_exact(2)
-            .map(|x| u16::from_le_bytes([x[0], x[1]]))
-            .collect::<Vec<_>>();
+        let (pairs, _) = self.take(n * 2)?.as_chunks::<2>();
+        let units: Vec<_> = pairs.iter().copied().map(u16::from_le_bytes).collect();
         decode_utf16(&units)
     }
     pub fn vec2(&mut self) -> Result<Value> {
