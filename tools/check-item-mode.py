@@ -5,7 +5,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -101,6 +100,15 @@ REQUIRED_FULL_EXTRA = [
     "world::scene::view_prepare::tests::desktop_item_playback_uses_the_simulation_epoch_and_leaves_world_sources_alone",
 ]
 
+REQUIRED_DIRECT = [
+    "room::native::tests::shared_rider_defaults_and_recording_round_trip",
+    "room::native::tests::shared_rider_changes_authoritative_pickup_and_admission",
+    "room::native::tests::omitted_box_list_uses_course_markers_and_keeps_item_play_enabled",
+    "room::native::tests::item_room_transfers_authoritative_view_with_track_markers",
+    "room::native::tests::native_client_and_automatic_driver_agree_through_team_settlement",
+    "room::m6::m7_m6_faults",
+]
+
 SUMMARY = re.compile(
     r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;",
     re.M,
@@ -112,8 +120,7 @@ def preflight_pack(version, path, source):
     resolved = Path(path).resolve()
     if not resolved.is_dir() or not (resolved / "aaa.pk").is_file():
         raise SystemExit(
-            f"error: {source} must point to a Data directory containing aaa.pk; "
-            f"missing: {resolved / 'aaa.pk'}"
+            f"error: {source} must point to a Data directory containing aaa.pk"
         )
     return resolved
 
@@ -121,29 +128,32 @@ def preflight_pack(version, path, source):
 def parse_test_output(text):
     cases = {}
     pending = None
-    for raw in text.splitlines():
-        line = raw.rstrip("\r")
+    for line in text.splitlines():
         match = TEST_LINE.match(line)
         if match:
-            name, rest = match.groups()
-            if rest in ("ok", "FAILED", "ignored"):
-                cases[name] = rest
-                pending = None
-            else:
-                pending = name
+            if pending is not None:
+                raise RuntimeError(f"unfinished test: {pending}")
+            pending, line = match.groups()
+            if pending in cases:
+                raise RuntimeError(f"duplicate test: {pending}")
+        if pending is None:
             continue
-        if pending is not None:
-            if line.strip() in ("ok", "FAILED", "ignored"):
-                cases[pending] = line.strip()
-                pending = None
-            elif line.startswith("test "):
-                pending = None
+        status = line.strip()
+        if status.startswith("ignored, "):
+            status = "ignored"
+        if status in ("ok", "FAILED", "ignored"):
+            cases[pending] = status
+            pending = None
+    if pending is not None:
+        raise RuntimeError(f"unfinished test: {pending}")
     summaries = SUMMARY.findall(text)
-    if not summaries:
-        raise RuntimeError("cargo test produced no test result summary")
-    passed = sum(int(match[1]) for match in summaries)
-    failed = sum(int(match[2]) for match in summaries)
-    ignored = sum(int(match[3]) for match in summaries)
+    # Each invocation selects exactly one --lib test binary.
+    if len(summaries) != 1:
+        raise RuntimeError(f"expected one test result summary, got {len(summaries)}")
+    result, *counts = summaries[0]
+    passed, failed, ignored = map(int, counts)
+    if (result == "FAILED") != bool(failed):
+        raise RuntimeError("test result summary contradicts failure count")
     actual = (
         sum(status == "ok" for status in cases.values()),
         sum(status == "FAILED" for status in cases.values()),
@@ -173,7 +183,7 @@ def main():
         help="also load each story item race and drive the first 450 ticks",
     )
     args = parser.parse_args()
-    data = args.data.resolve(strict=True)
+    data = args.data.resolve()
     if not (data / "aaa.pk").is_file():
         parser.error("expected a Data directory containing aaa.pk")
     env = dict(
@@ -206,7 +216,7 @@ def main():
         )
 
         failures = []
-        all_cases = {}
+        passed_by_package = {}
         totals = [0, 0, 0]
 
         def run(package, *filters, skips=()):
@@ -231,25 +241,21 @@ def main():
                 command.append("--nocapture")
             command.append("--test-threads=1")
             print("+", " ".join(command), flush=True)
-            process = subprocess.Popen(
+            # Keep raw Cargo and --nocapture logs out of the diagnostics.
+            process = subprocess.run(
                 command,
                 cwd=ROOT,
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
-                bufsize=1,
             )
-            lines = []
-            assert process.stdout is not None
-            for line in process.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                lines.append(line)
-            code = process.wait()
-            text = "".join(lines)
-            cases, passed, failed, ignored = parse_test_output(text)
-            all_cases.update(cases)
+            code = process.returncode
+            cases, passed, failed, ignored = parse_test_output(process.stdout)
+            for owner, names in passed_by_package.items():
+                if overlap := names.intersection(cases):
+                    raise RuntimeError(f"duplicate test in {owner} and {package}: {min(overlap)}")
+            passed_by_package[package] = {name for name in cases if cases[name] == "ok"}
             totals[0] += passed
             totals[1] += failed
             totals[2] += ignored
@@ -308,12 +314,16 @@ def main():
                 "m7_m6_faults",
                 "native_client_and_automatic_driver_agree",
             )
-        required = list(REQUIRED_P3563)
+        required = {"openkart-race-host": REQUIRED_P3563}
         if args.full:
-            required.extend(REQUIRED_CROSS_PACK)
-            required.extend(REQUIRED_FULL_EXTRA)
-        missing_names = [name for name in required if name not in all_cases]
-        if missing_names:
+            required["openkart-race-host"] = REQUIRED_P3563 + REQUIRED_CROSS_PACK
+            required["openkart-race-engine"] = REQUIRED_FULL_EXTRA
+            required["openkart-direct"] = REQUIRED_DIRECT
+        missing_names = []
+        for package, names in required.items():
+            missing = set(names).difference(passed_by_package.get(package, ()))
+            missing_names.extend(f"{package}: {name}" for name in sorted(missing))
+        if missing_names and not failures:
             raise RuntimeError(
                 "required tests did not run or were skipped: "
                 + ", ".join(missing_names)
@@ -323,8 +333,8 @@ def main():
         if report.is_file():
             result = json.loads(report.read_text())
         elif not failures:
-            raise RuntimeError(f"missing item report {report}")
-        if result is not None and args.drive:
+            raise RuntimeError("missing item report")
+        if result is not None and args.drive and not failures:
             race = subprocess.run(
                 [
                     "cargo",
@@ -352,8 +362,10 @@ def main():
                 stdout=subprocess.PIPE,
                 cwd=ROOT,
                 env=env,
-                check=True,
+                stderr=subprocess.PIPE,
             )
+            if race.returncode:
+                raise RuntimeError(f"story drive failed (cargo exit {race.returncode})")
             rows = [json.loads(line) for line in race.stdout.splitlines()]
             if [row["mission"] for row in rows] != result["missions"]:
                 raise RuntimeError("unexpected mission list in story sweep")
@@ -373,13 +385,13 @@ def main():
                     continue
                 items = row.get("run", {}).get("story", {}).get("items", {})
                 if not (items.get("cubes") and items.get("model_count")):
-                    raise RuntimeError(f"failed to load item race {row}")
+                    raise RuntimeError("failed to load item race")
             (target / "item-missions.jsonl").write_text(race.stdout)
             print(
                 f"{len(rows) - len(missing)}/{len(rows)} story item races loaded and driven"
             )
         if result is not None:
-            output = target / report.name
+            output = (target / report.name).relative_to(ROOT)
             (target / report.name).write_bytes(report.read_bytes())
             print(
                 f"{result['levels']} mission configurations, {len(result['items'])} items, "
@@ -392,11 +404,14 @@ def main():
         print(summary)
         if failures:
             details = "; ".join(
-                f"{package}: {', '.join(names) if names else 'see output'}"
+                f"{package}: {', '.join(names) if names else 'cargo exited unsuccessfully'}"
                 for package, names in failures
             )
             raise SystemExit(f"error: failing test runs: {details} ({summary})")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        raise SystemExit(f"error: {error}") from None
