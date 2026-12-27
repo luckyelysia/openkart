@@ -13,7 +13,7 @@ pub(crate) fn handles(track: &str, record: &Value) -> bool {
 }
 #[derive(Default)]
 pub(crate) struct Steering {
-    times: Vec<(u32, u32)>,
+    times: Vec<(u64, u64)>,
     held: [bool; 2],
     flipped: bool,
 }
@@ -25,10 +25,12 @@ impl Steering {
             == Some(self.times.len())
             && self.times.len() < errata::DEVIL_EVENTS.len()
         {
-            self.times.push((now + delay, now + delay + duration))
+            let start = u64::from(now) + u64::from(delay);
+            self.times.push((start, start + u64::from(duration)));
         }
     }
     pub fn inverted(&self, now: u32) -> bool {
+        let now = u64::from(now);
         self.times.iter().any(|&(a, b)| now >= a && now < b)
     }
     pub fn edges(
@@ -76,6 +78,48 @@ fn ordered_hazards_restore_held_turn() {
         keys.edges(4010, false, std::iter::empty()),
         [(1, false, None), left]
     );
+}
+
+#[test]
+fn unreachable_and_empty_windows_still_advance_event_order() {
+    let mut keys = Steering::default();
+    keys.observe("event:devil0", 10, u32::MAX, 100);
+    assert!(!keys.inverted(10));
+    keys.observe("event:devil1", 11, 0, 0);
+    assert!(!keys.inverted(11));
+    keys.observe("event:devil2", 12, 1, 1);
+    assert!(!keys.inverted(12));
+    assert!(keys.inverted(13));
+    assert!(!keys.inverted(14));
+    assert!(!keys.inverted(u32::MAX));
+}
+
+#[test]
+fn last_level_millisecond_distinguishes_future_and_active_windows() {
+    let mut keys = Steering::default();
+    keys.observe("event:devil0", u32::MAX, 1, u32::MAX);
+    assert!(!keys.inverted(u32::MAX));
+    keys.observe("event:devil1", u32::MAX, 0, u32::MAX);
+    assert!(keys.inverted(u32::MAX));
+}
+
+#[test]
+fn overlapping_windows_restore_once_and_cancel_clears_held_turn() {
+    let mut keys = Steering::default();
+    keys.observe("event:devil0", 0, 0, 10);
+    let left = (action::LEFT, true, None);
+    let right = (action::RIGHT, true, None);
+    assert_eq!(keys.edges(0, false, [left].into_iter()), [right]);
+    keys.observe("event:devil1", 5, 0, 10);
+    assert!(keys.edges(5, false, std::iter::empty()).is_empty());
+    assert!(keys.edges(10, false, std::iter::empty()).is_empty());
+    assert_eq!(
+        keys.edges(15, false, std::iter::empty()),
+        [(action::RIGHT, false, None), left]
+    );
+    keys.observe("event:devil2", 16, 0, 1);
+    assert!(keys.edges(16, true, std::iter::empty()).is_empty());
+    assert_eq!(keys.edges(17, false, [right].into_iter()), [right]);
 }
 
 #[test]
