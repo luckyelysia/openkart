@@ -10,7 +10,7 @@ mod podium;
 mod reticle;
 pub(crate) mod studio;
 
-use super::cosmetics::{RiderCostume, UniformError};
+use super::cosmetics::{rider_body_details, RiderCostume, UniformError};
 use crate::{
     assets::Client,
     host::{
@@ -681,19 +681,13 @@ impl TextureUploader<'_, '_> {
             .map(|costume| costume.mask.clone())
             .unwrap_or_else(|| format!("{character_root}/0.png"));
         let suit_mask = layers.body(uploader.client, suit_mask)?;
-        let suit_detail = costume
-            .map(|costume| costume.body.clone())
-            .unwrap_or_else(|| format!("{character_root}/1.png"));
-        let mut suit_detail = vec![layers.body(uploader.client, suit_detail)?];
-        if costume.is_none() && !layers.inherits(character_root) {
-            suit_detail.extend([
-                format!("{character_root}/body.dds"),
-                format!("{character_root}/body.tga"),
-            ]);
-        }
+        let suit_detail =
+            rider_body_details(character_root, costume, layers.inherits(character_root))
+                .into_iter()
+                .map(|path| layers.body(uploader.client, path))
+                .collect::<Result<Vec<_>, _>>()?;
         let custom_suit = costume.is_some_and(|c| {
-            c.mask != format!("{character_root}/0.png")
-                || c.body != format!("{character_root}/1.png")
+            c.mask != format!("{character_root}/0.png") || !c.uses_stock_body(character_root)
         });
         let suit = uploader
             .prepare_layered_actor(&suit_mask, &suit_detail, None, character_paint, None, None)
@@ -1057,6 +1051,38 @@ mod tests {
             },
         ];
         mission
+    }
+
+    #[test]
+    fn npc_face_only_uniform_keeps_stock_tga_with_or_without_another_balloon() {
+        let layers = CharacterLayers::from("character_/rider");
+        let root = layers.root();
+        let costume = RiderCostume::face_only(root);
+        // A single uncompressed BGR pixel. Neither PNG plane is present.
+        let tga = [
+            0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 24, 0, 3, 2, 1,
+        ];
+        for balloon in [false, true] {
+            let mission = story_pair(balloon);
+            let (models, batched) = prepare_story_drivers(Some(&mission), |i, _, npc| {
+                resolve_npc_uniform(i, npc, |id| {
+                    let details =
+                        rider_body_details(root, id.map(|_| &costume), layers.inherits(root));
+                    let path = details
+                        .iter()
+                        .find(|p| *p == "character_/rider/body.tga")
+                        .ok_or_else(|| UniformError::Resource("missing stock body".into()))?;
+                    let (_, rgba) = decode_image(path, &tga)?;
+                    Ok((id, rgba))
+                })
+            })
+            .unwrap();
+            assert_eq!(batched, balloon);
+            assert_eq!(
+                models,
+                [(Some(7), vec![1, 2, 3, 255]), (None, vec![1, 2, 3, 255])]
+            );
+        }
     }
 
     #[test]

@@ -681,6 +681,41 @@ pub(crate) struct RiderCostume {
     pub fixed_face: bool,
 }
 
+#[cfg(any(feature = "desktop", test))]
+impl RiderCostume {
+    pub(super) fn uses_stock_body(&self, root: &str) -> bool {
+        self.body.strip_prefix(root) == Some("/1.png")
+    }
+
+    #[cfg(test)]
+    pub(super) fn face_only(root: &str) -> Self {
+        Self {
+            model: format!("{root}/model.1s"),
+            body: format!("{root}/1.png"),
+            mask: format!("{root}/0.png"),
+            face_root: format!("{root}/costume/face/smile"),
+            motion_root: root.into(),
+            fixed_face: true,
+        }
+    }
+}
+
+#[cfg(any(feature = "desktop", test))]
+pub(super) fn rider_body_details(
+    root: &str,
+    costume: Option<&RiderCostume>,
+    inherited: bool,
+) -> Vec<String> {
+    if let Some(custom) = costume.filter(|c| !c.uses_stock_body(root)) {
+        return vec![custom.body.clone()];
+    }
+    let mut details = vec![format!("{root}/1.png")];
+    if !inherited {
+        details.extend([format!("{root}/body.dds"), format!("{root}/body.tga")]);
+    }
+    details
+}
+
 #[derive(Debug)]
 pub(super) enum UniformError {
     Unavailable(String),
@@ -785,9 +820,9 @@ pub(super) fn npc_uniform(
         .internal
         .ok_or_else(|| "uniform item has no authored name".to_owned())?;
     let costume = uniform_layers(client, character, base_model, &uniform)?;
-    // Stock body sources use the character's own inheritance list.
+    // Stock body sources use the character's inheritance list or legacy textures.
     let root = base_model.rsplit_once('/').map_or("", |(root, _)| root);
-    if costume.body != format!("{root}/1.png") && client.find_exact(&costume.body)?.is_none() {
+    if !costume.uses_stock_body(root) && client.find_exact(&costume.body)?.is_none() {
         return Err(UniformError::Unavailable(format!(
             "missing uniform resource {}",
             costume.body
@@ -882,6 +917,22 @@ fn uniform_layers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn stock_tga_fallback_only_for_non_inherited_original_body() {
+        let root = "character_/rider";
+        let mut costume = RiderCostume::face_only(root);
+        let expected = ["1.png", "body.dds", "body.tga"].map(|file| format!("{root}/{file}"));
+        for choice in [None, Some(&costume)] {
+            assert_eq!(rider_body_details(root, choice, false), expected);
+            assert_eq!(rider_body_details(root, choice, true), &expected[..1]);
+        }
+        costume.body = format!("{root}/costume/texture/suit.png");
+        assert_eq!(
+            rider_body_details(root, Some(&costume), false),
+            [costume.body]
+        );
+    }
 
     #[test]
     fn rider_model_names_stay_in_one_path_component() {
