@@ -109,10 +109,29 @@ fn probability(raw: &str) -> Option<u32> {
         .filter(|n| *n <= 100)
 }
 
+// Observe only the current test's parse, without redirecting process stderr.
+#[cfg(test)]
+thread_local! {
+    static SOURCE_TRACES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn source_traces(run: impl FnOnce()) -> Vec<String> {
+    SOURCE_TRACES.set(Some(Vec::new()));
+    run();
+    SOURCE_TRACES.take().unwrap()
+}
+
 // Some shipped tables contain malformed overrides for unselected karts.
 // Keep pack diagnostics out of the normal host warning count.
 fn trace_source(message: std::fmt::Arguments<'_>) {
     if cfg!(any(test, feature = "capture")) {
+        #[cfg(test)]
+        SOURCE_TRACES.with_borrow_mut(|traces| {
+            if let Some(lines) = traces {
+                lines.push(message.to_string());
+            }
+        });
         eprintln!("{message}");
     }
 }
@@ -314,6 +333,8 @@ impl UnresolvedRewards {
                     .filter_map(|s| Item::parse(s))
                     .any(|item| item.recipient_key() == src)
             {
+                // Keep numeric legacy rolls useful without printing arbitrary pack text.
+                let value = value.parse::<u32>().map_or("<invalid>", |_| value.as_str());
                 return Err(format!(
                     "fired2Gain: kart {id} hit by {src} has no probability (ambiguous probabiliity={value:?})"
                 ));
@@ -370,9 +391,11 @@ pub(crate) fn gains(
                 raw = Some(legacy);
             }
         }
+        // Keep the original lookup key even if it is unsafe to display.
+        let label = token(src).unwrap_or("<invalid>");
         let raw =
-            raw.ok_or_else(|| format!("{kind}2Gain: kart {id} missing probability for {src}"))?;
-        let field = format_args!("{kind}2Gain kart {id} {src} probability");
+            raw.ok_or_else(|| format!("{kind}2Gain: kart {id} missing probability for {label}"))?;
+        let field = format_args!("{kind}2Gain kart {id} {label} probability");
         match override_value(Some(raw), field, probability) {
             Some(0) => {
                 trace_source(format_args!("zero item override: {field}"));
@@ -387,6 +410,75 @@ pub(crate) fn gains(
         }
     }
     Ok(unresolved)
+}
+
+#[test]
+fn reward_diagnostics_redact_paths_and_skip_other_modes() {
+    let row = |src: &str, raw: Option<&str>, mode: &str| {
+        let mut attrs = vec![
+            ("kartId", "7"),
+            ("gameType", mode),
+            ("firingItemIdx", src),
+            ("gainItemIdx", "booster"),
+        ];
+        if let Some(raw) = raw {
+            attrs.push(("probability", raw));
+        }
+        json!({"name":"item", "attributes":attrs.into_iter()
+            .map(|(name,value)| json!({"name":name,"value":value})).collect::<Vec<_>>()})
+    };
+    let src = r"C:\packs\items.bml";
+    let doc = json!({"children":[
+        row("rocket", Some("45"), "ItemIndi"),
+        row("rocket", Some("bad"), "ItemTeam"),
+        row("banana", Some("60"), "ItemIndi"),
+        row("banana", Some("0,80"), "ItemIndi"),
+        row(src, Some("/packs/local.bml"), "ItemIndi")
+    ]});
+    let mut table = BTreeMap::new();
+    let traces = source_traces(|| {
+        gains(&[("firing", doc)], "ItemIndi", &mut table).unwrap();
+    });
+    assert_eq!(
+        traces,
+        [
+            "zero item override: firing2Gain kart 7 banana probability",
+            "invalid item override: firing2Gain kart 7 <invalid> probability",
+        ]
+    );
+    assert_eq!(
+        table[&7].firing,
+        BTreeMap::from([("rocket".into(), ("booster".into(), 45))])
+    );
+
+    let docs = [("firing", json!({"children":[row(src, None, "ItemIndi")]}))];
+    assert_eq!(
+        gains(&docs, "ItemIndi", &mut table).err().as_deref(),
+        Some("firing2Gain: kart 7 missing probability for <invalid>")
+    );
+}
+
+#[test]
+fn legacy_reward_error_requires_selected_kart_and_reachable_recipient() {
+    let doc = json!({"children":[{"name":"item", "attributes":[
+        {"name":"kartId","value":"7"},
+        {"name":"firedItemIdx","value":"rocket"},
+        {"name":"gainItemIdx","value":"booster"},
+        {"name":"probabiliity","value":"/packs/private.bml"}
+    ]}]});
+    let needed = BTreeSet::from(["guideRocket".to_string()]);
+    let traces = source_traces(|| {
+        let issues = gains(&[("fired", doc)], "ItemIndi", &mut BTreeMap::new()).unwrap();
+        issues.check(&[8], &needed).unwrap();
+        issues
+            .check(&[7], &BTreeSet::from(["banana".to_string()]))
+            .unwrap();
+        assert_eq!(
+            issues.check(&[7], &needed).unwrap_err(),
+            r#"fired2Gain: kart 7 hit by rocket has no probability (ambiguous probabiliity="<invalid>")"#
+        );
+    });
+    assert!(traces.is_empty());
 }
 
 #[test]

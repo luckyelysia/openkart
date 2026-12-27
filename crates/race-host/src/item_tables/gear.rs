@@ -13,8 +13,8 @@ fn fraction(value: &str) -> Option<f32> {
         .filter(|x| (0.0..=1.0).contains(x))
 }
 
-fn lens<'a>(previous: Goggles, field: impl Fn(&str) -> Option<&'a str>) -> Goggles {
-    let get = |key| override_value(field(key), format_args!("goggle {key}"), fraction);
+fn lens<'a>(id: u16, previous: Goggles, field: impl Fn(&str) -> Option<&'a str>) -> Goggles {
+    let get = |key| override_value(field(key), format_args!("goggle {id} {key}"), fraction);
     Goggles {
         trans: get("trans").unwrap_or(previous.trans),
         cloud_time: get("cloudTime").unwrap_or(previous.cloud_time),
@@ -78,7 +78,8 @@ impl Rider {
                 self.gear.pet_water_fly = defense("waterfly")?;
             }
             "goggle" if item.id != 0 => {
-                self.gear.goggles = Some(lens(Default::default(), |key| item.row.attr(key)));
+                self.gear.goggles =
+                    Some(lens(item.id, Default::default(), |key| item.row.attr(key)));
             }
             "headBand" => {
                 // A decoration can have no authored UFO defense chance.
@@ -196,7 +197,7 @@ pub(super) fn merge_equipment(
             }
             "goggle" if id != 0 => {
                 let entry = riders.goggles.entry(id).or_default();
-                *entry = lens(*entry, |key| attr(row, key));
+                *entry = lens(id, *entry, |key| attr(row, key));
             }
             "headBand" => {
                 if let Some(p) = override_value(
@@ -315,6 +316,90 @@ mod tests {
                 ])
             );
         }
+    }
+
+    #[test]
+    fn equipment_diagnostics_only_name_parsed_rows_and_malformed_fields() {
+        let base = json!({"children":[
+            row("kart", &[("id","3"), ("rocket","50"), ("siren","45"), ("mine","60")]),
+            row("goggle", &[("id","3"), ("trans","0.8"), ("cloudTime","0.5")]),
+            row("character", &[("id","3"), ("lucciMine","75")]),
+            row("headBand", &[("id","3"), ("probability","30")])
+        ]});
+        let bad = "/packs/local.bml";
+        let local = json!({"children":[
+            row("kart", &[("id","65536"), ("rocket",bad)]),
+            row("goggle", &[("id","0"), ("trans",bad)]),
+            row("pet", &[("id","3"), ("rocket",bad)]),
+            row("kart", &[("id","3"), ("rocket",bad), ("siren","0,80")]),
+            row("goggle", &[("id","3"), ("trans",bad), ("cloudTime","0")]),
+            row("character", &[("id","3"), ("lucciMine",bad)]),
+            row("headBand", &[("id","3"), ("probability",bad)])
+        ]});
+        let mut bonuses = BTreeMap::new();
+        let mut riders = RiderTable::default();
+        let traces = super::super::source_traces(|| {
+            for table in [&base, &local] {
+                merge_equipment(table, &mut bonuses, &mut riders);
+            }
+        });
+        assert_eq!(
+            traces,
+            [
+                "invalid item override: kart 3 rocket",
+                "invalid item override: goggle 3 trans",
+                "invalid item override: character 3 lucciMine",
+                "invalid item override: headBand 3 probability",
+            ]
+        );
+        assert_eq!(
+            bonuses[&3].chance,
+            BTreeMap::from([("siren".into(), 0), ("mine".into(), 60)])
+        );
+        let gear = riders.opponent(&row(
+            "actor",
+            &[("characterId", "3"), ("headBandId", "3"), ("goggleId", "3")],
+        ));
+        assert_eq!(gear.lucci_mine, 75);
+        assert_eq!(gear.headband, 30);
+        assert_eq!(
+            gear.goggles,
+            Some(Goggles {
+                trans: 0.8,
+                cloud_time: 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn selected_goggle_does_not_report_another_lens() {
+        let catalog = EquipmentCatalog::new(
+            json!({"children":[
+                row("goggle", &[("id","2"), ("name","clear"), ("trans","0")]),
+                row("goggle", &[("id","3"), ("name","dark"), ("trans","../local.bml")])
+            ]}),
+            Value::Null,
+            Default::default(),
+        );
+        let select = |id| {
+            let selection = RaceEquipmentSelection {
+                goggle_id: Some(EquipmentItem::Id(id)),
+                ..Default::default()
+            };
+            resolve_rows(&catalog, "pilot", &selection, None, |path| {
+                Ok(path.starts_with("stuff2_/"))
+            })
+            .unwrap()
+            .0
+            .gear
+            .goggles
+            .unwrap()
+        };
+        assert!(super::super::source_traces(|| assert_eq!(select(2).trans, 0.0)).is_empty());
+        assert_eq!(
+            super::super::source_traces(|| assert_eq!(select(3), Goggles::default())),
+            ["invalid item override: goggle 3 trans"]
+        );
     }
 
     #[test]
