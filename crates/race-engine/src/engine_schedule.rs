@@ -6,15 +6,19 @@ use bevy::prelude::*;
 mod driving;
 #[cfg(feature = "desktop")]
 mod view;
-pub use driving::{advance, advance_binary, control, control_binary};
+#[cfg(feature = "desktop")]
+pub use driving::{advance, control};
+pub use driving::{advance_binary, control_binary};
 #[cfg(feature = "desktop")]
 pub use view::prepare_view;
 
 #[derive(Resource, Default)]
 struct Counters {
     simulation_requests: u64,
+    #[cfg(any(test, feature = "desktop"))]
     view_requests: u64,
     completed_simulation: u64,
+    #[cfg(any(test, feature = "desktop"))]
     completed_views: u64,
     failures: u64,
     phases: [u64; 6],
@@ -32,6 +36,7 @@ fn initialize_shared(world: &mut World) {
     world.init_resource::<Counters>();
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub fn stats(world: &World) -> String {
     let c = world.get_resource::<Counters>();
     serde_json::json!({"schema":1,"simulationRequests":c.map_or(0,|c|c.simulation_requests),"viewRequests":c.map_or(0,|c|c.view_requests),"completedSimulation":c.map_or(0,|c|c.completed_simulation),"completedViews":c.map_or(0,|c|c.completed_views),"failures":c.map_or(0,|c|c.failures),"phases":c.map_or([0;6],|c|c.phases),"phaseLabels":["input","simulation","observation","view-input","actors","publication"],"simulationAttachedToAppUpdate":false,"executor":"ordered-single-thread"}).to_string()
@@ -89,6 +94,49 @@ mod tests {
         world.run_schedule(SimulationFrame);
         assert_eq!(stats(&world), before);
         openkart_simulation::app_runtime::reset_world(&mut world);
+    }
+
+    #[test]
+    fn restart_retires_prior_delivery_and_accepts_the_new_receipt_once() {
+        use crate::{engine_frame, race_frame, race_lifecycle, simulation};
+
+        let mut world = prepared_world();
+        let session = simulation::begin(&mut world).unwrap();
+        let race = race_lifecycle::create(&mut world, session, &[], true).unwrap();
+        simulation::batch(&mut world, session, &[51], &[1., 2., 0., 0., 0., 0.]).unwrap();
+        race_lifecycle::closed::configure(&mut world, session, race, &[0.; 43]).unwrap();
+        race_frame::configure(
+            &mut world,
+            session,
+            race,
+            r#"{"slotCount":2,"bodyScale":1,"surfaces":[""]}"#,
+        )
+        .unwrap();
+
+        let reset = driving::control(&mut world, session, race, &[2., 0., 0., 0., 0.]).unwrap();
+        let before = engine_frame::revision(&world, session, race).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&reset).unwrap();
+        assert_eq!(reply["revision"], serde_json::to_value(before).unwrap());
+
+        install_simulation(&mut world);
+        control_binary(&mut world, session, race, &[3., 1., 0., 1., 0.]).unwrap();
+        let after = engine_frame::revision(&world, session, race).unwrap();
+        assert_eq!(after.generation, before.generation + 1);
+        assert_eq!(world.resource::<Counters>().phases, [2, 2, 2, 0, 0, 0]);
+        let mut accept = |rev: engine_frame::Revision| {
+            race_frame::acknowledge(
+                &mut world,
+                session,
+                race,
+                rev.generation,
+                rev.simulation,
+                true,
+            )
+        };
+        assert!(!accept(before));
+        assert!(accept(after));
+        assert!(!accept(after));
+        simulation::end_headless(&mut world, session).unwrap();
     }
 
     #[cfg(feature = "desktop")]

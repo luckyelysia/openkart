@@ -33,7 +33,16 @@ pub(super) struct SimulationWork {
     prepared: Option<Prepared>,
 }
 pub(super) enum SimulationReply {
-    Json(String),
+    Json(
+        #[cfg_attr(
+            not(any(test, feature = "desktop")),
+            expect(
+                dead_code,
+                reason = "Only the synchronous JSON adapter reads this payload"
+            )
+        )]
+        String,
+    ),
     Binary(Vec<f64>),
 }
 #[derive(Default)]
@@ -176,6 +185,7 @@ fn dispatch_simulation_raw(
     }
     result
 }
+#[cfg(any(test, feature = "desktop"))]
 fn dispatch_simulation(
     world: &mut World,
     session: u32,
@@ -198,6 +208,7 @@ fn dispatch_simulation_binary(
         SimulationReply::Json(_) => Err(error("Unexpected JSON simulation reply")),
     }
 }
+#[cfg(feature = "desktop")]
 pub fn advance(
     world: &mut World,
     session: u32,
@@ -228,6 +239,7 @@ pub fn advance_binary(
     };
     dispatch_simulation_binary(world, session, race, request)
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn control(
     world: &mut World,
     session: u32,

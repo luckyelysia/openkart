@@ -120,6 +120,7 @@ impl ValidatedRace {
 fn frame_mut(world: &mut World, session: u32, race: u32) -> Result<Mut<'_, Frame>, RuntimeError> {
     ValidatedRace(entity(world, session, race)?).frame_mut(world)
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn revision(world: &World, session: u32, race: u32) -> Result<Revision, RuntimeError> {
     world
         .get::<Frame>(entity(world, session, race)?)
@@ -138,6 +139,7 @@ pub fn commit(
 }
 /// Admit one frame request. Token is the request id plus current revision —
 /// never a timestamp.
+#[cfg(feature = "desktop")]
 pub fn begin(
     world: &mut World,
     session: u32,
@@ -154,6 +156,7 @@ pub fn begin(
     .map_err(|_| error("EngineFrame begin serialization"))
 }
 /// Run the existing simulation+observation schedule once. Requires begin.
+#[cfg(feature = "desktop")]
 pub fn simulate(
     world: &mut World,
     session: u32,
@@ -167,6 +170,7 @@ pub fn simulate(
     })
 }
 /// Host view prepare barrier. Platform sampling/HUD stay outside this call.
+#[cfg(feature = "desktop")]
 pub fn prepare(world: &mut World, session: u32, race: u32) -> Result<(), RuntimeError> {
     ValidatedRace::new(world, session, race)?
         .frame_mut(world)?
@@ -174,6 +178,7 @@ pub fn prepare(world: &mut World, session: u32, race: u32) -> Result<(), Runtime
         .map_err(error)
 }
 /// Close the host frame barrier. Presentation may still complete asynchronously.
+#[cfg(feature = "desktop")]
 pub fn finish(world: &mut World, session: u32, race: u32) -> Result<(), RuntimeError> {
     ValidatedRace::new(world, session, race)?
         .frame_mut(world)?
@@ -182,6 +187,7 @@ pub fn finish(world: &mut World, session: u32, race: u32) -> Result<(), RuntimeE
 }
 /// Combined begin+simulate for callers that have not split yet (multiplayer tools).
 /// Ordinary racing should still call prepare/finish around host presentation.
+#[cfg(feature = "desktop")]
 pub fn advance(
     world: &mut World,
     session: u32,
@@ -208,6 +214,7 @@ pub fn advance_binary(
         crate::engine_schedule::advance_binary(world, session, race, values, false)
     })
 }
+#[cfg(feature = "desktop")]
 pub fn advance_multiplayer(
     world: &mut World,
     session: u32,
@@ -221,6 +228,7 @@ pub fn advance_multiplayer(
         crate::engine_schedule::advance(world, session, race, values, true)
     })
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn advance_multiplayer_binary(
     world: &mut World,
     session: u32,

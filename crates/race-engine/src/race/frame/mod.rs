@@ -1,7 +1,9 @@
 //! Owned semantic and compatibility observations, projected in the Main World.
 use crate::race_protocol::FrameResult;
 use crate::{RuntimeError, RuntimeErrorExt};
-use bevy::ecs::system::{SystemParam, SystemState};
+use bevy::ecs::system::SystemParam;
+#[cfg(any(test, feature = "desktop"))]
+use bevy::ecs::system::SystemState;
 use bevy::prelude::*;
 use core::Kernel;
 use openkart_simulation::app_runtime as core;
@@ -45,6 +47,7 @@ enum Projection {
 }
 /// Audited queries carry a snapshot, never a new Driver commit or event ACK.
 /// Other commands retain delivery semantics until their effects are classified.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn read_only_command(command: &Value) -> bool {
     let op = command["op"].as_str().unwrap_or("");
     matches!(
@@ -133,6 +136,7 @@ pub fn configure(
     Ok(())
 }
 /// Read without consuming Driver events, expiry notifications or effect commands.
+#[cfg(feature = "desktop")]
 pub fn read_driver(
     world: &mut World,
     session: u32,
@@ -153,6 +157,7 @@ pub fn read_driver(
         )
     })
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn project_driver(
     world: &mut World,
     session: u32,
@@ -165,6 +170,7 @@ pub fn project_driver(
         access.project(session, race, observation, time, raw_steer, true)
     })
 }
+#[cfg(any(test, feature = "desktop"))]
 pub fn observe_driver(
     world: &mut World,
     session: u32,
@@ -191,6 +197,7 @@ pub(crate) struct ObservationParams<'w, 's> {
     deliveries: ResMut<'w, Deliveries>,
     sideband: ResMut<'w, Sideband>,
 }
+#[cfg(any(test, feature = "desktop"))]
 #[derive(Resource)]
 struct ObservationAccess(SystemState<ObservationParams<'static, 'static>>);
 pub(crate) fn initialize_observation(world: &mut World) {
@@ -199,6 +206,7 @@ pub(crate) fn initialize_observation(world: &mut World) {
     world.init_resource::<Sideband>();
     world.init_resource::<crate::process_fx::FxOwners>();
 }
+#[cfg(any(test, feature = "desktop"))]
 fn with_observation<T>(
     world: &mut World,
     run: impl FnOnce(&mut ObservationParams) -> Result<T, RuntimeError>,
@@ -597,6 +605,7 @@ fn observation_value(out: &FrameResult, frame: Value) -> Value {
         "lowSpeed":out.low_speed,"life":out.life,"input":out.input,
         "actions":out.action_words(),"elapsed":out.elapsed,"frame":frame})
 }
+#[cfg(feature = "desktop")]
 pub fn frame(
     world: &mut World,
     session: u32,
@@ -611,6 +620,7 @@ pub fn frame(
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub fn take_sideband(
     world: &mut World,
     session: u32,
@@ -623,6 +633,7 @@ pub fn take_sideband(
 }
 /// Drop cached payload identity so a reset, restart, rewind or mutation always
 /// emits a fresh sideband on the next observed frame.
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn invalidate_sideband(world: &mut World, session: u32, race: u32) {
     if let Some(mut sideband) = world.get_resource_mut::<Sideband>() {
         sideband.multiplayer.remove(&(session, race));
@@ -658,6 +669,7 @@ pub fn release(world: &mut World, session: u32, race: u32) {
         sideband.multiplayer.remove(&(session, race));
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn seal_delivery(
     world: &mut World,
     session: u32,
