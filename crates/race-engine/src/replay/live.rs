@@ -93,12 +93,28 @@ impl Live {
         })
     }
     pub(super) fn command(&mut self, op: u32, a: &[f64], text: &str) -> Answer {
+        let required = match op {
+            1 | 10 | 11 => 2,
+            9 => 3,
+            13 if self.origin.is_some() => 1,
+            15 | 17 => 1,
+            _ => 0,
+        };
+        if a.len() < required || (matches!(op, 1 | 4 | 9..=17) && a.iter().any(|n| !n.is_finite()))
+        {
+            return Err(error("Invalid live replay clock"));
+        }
         match op {
             12 => {
                 if self.origin.is_none() {
                     if let Some(start) = a.first() {
-                        self.server_origin = Some(start - 6000.);
-                        self.origin = Some(start - 6000. - self.offset);
+                        let server_origin = start - 6000.;
+                        let origin = server_origin - self.offset;
+                        if !origin.is_finite() {
+                            return Err(error("Invalid live replay clock"));
+                        }
+                        self.server_origin = Some(server_origin);
+                        self.origin = Some(origin);
                     }
                 }
                 Ok(json!({"origin":self.origin,"serverOrigin":self.server_origin}))
@@ -192,18 +208,20 @@ impl Live {
                 let time = time.max(0.);
                 let origin = a[1];
                 let mut blocked = BTreeSet::new();
-                let mut pending = Vec::new();
-                for row in std::mem::take(&mut self.pending) {
+                // Dropping the iterator on error retains both blocked rows and the unvisited tail.
+                let ready = self.pending.extract_if(.., |row| {
+                    let id = row.player_id.as_deref().unwrap_or("");
+                    if row.at_ms - origin > time && self.active.contains(id) {
+                        blocked.insert(id.to_owned());
+                    }
+                    !blocked.contains(id)
+                });
+                for row in ready {
                     let id = row.player_id.as_deref().unwrap_or("");
                     if !self.active.contains(id) {
                         continue;
                     }
                     let at = row.at_ms - origin;
-                    if at > time || blocked.contains(id) {
-                        blocked.insert(id.to_owned());
-                        pending.push(row);
-                        continue;
-                    }
                     match row.effect {
                         PendingEffect::Magnet(effect) => self.magnets.push(PresentedEffect {
                             player_id: id.to_owned(),
@@ -216,16 +234,16 @@ impl Live {
                             at_ms: at,
                         }),
                         PendingEffect::Scale(effect) => {
+                            let effect = effect?;
                             let scale = self
                                 .scales
                                 .entry(id.to_owned())
                                 .or_insert_with(|| Scale::new(1.));
                             scale.update(at);
-                            scale.receive(effect?, at);
+                            scale.receive(effect, at);
                         }
                     }
                 }
-                self.pending = pending;
                 for scale in self.scales.values_mut() {
                     scale.update(time);
                 }
@@ -253,6 +271,12 @@ impl Live {
             }
             4 => {
                 let v = input(text)?;
+                if !v.is_object()
+                    || v.get("sequences").is_some_and(|s| !s.is_object())
+                    || v.get("magnets").is_some_and(|m| !m.is_array())
+                {
+                    return Err(error("Invalid live replay snapshot"));
+                }
                 let sequences = v["sequences"]
                     .as_object()
                     .into_iter()
@@ -261,10 +285,16 @@ impl Live {
                     .collect();
                 let mut pending = Vec::new();
                 for packet in v["magnets"].as_array().into_iter().flatten() {
+                    if !packet.is_object() {
+                        return Err(error("Invalid live replay snapshot"));
+                    }
+                    let &time = a
+                        .first()
+                        .ok_or_else(|| error("Invalid live replay clock"))?;
                     let mut event = packet.clone();
                     event["roomId"] = json!(self.room);
                     event["raceId"] = json!(self.race);
-                    pending.push(PendingEvent::from_wire(&event, self.offset, a[0])?);
+                    pending.push(PendingEvent::from_wire(&event, self.offset, time)?);
                 }
                 self.sequences = sequences;
                 self.pending.extend(pending);
@@ -288,3 +318,141 @@ impl Live {
 // across reliable effects while using the shared resident scale curves. A heap
 // scheduler may reduce scans; gains NOT_MEASURED, require out-of-order, wrap,
 // snapshot, departure and CPU/full-frame GPU A/B before changing this contract.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn live() -> Live {
+        Live::new(r#"{"roomId":"r","raceId":"s","roster":["a","b"],"active":["a","b"]}"#).unwrap()
+    }
+
+    fn send(live: &mut Live, id: &str, sequence: u32, effect: Value) -> Answer {
+        let event =
+            json!({"roomId":"r","raceId":"s","playerId":id,"sequence":sequence,"effect":effect});
+        live.command(0, &[], &event.to_string())
+    }
+
+    fn times(rows: &Value) -> Vec<f64> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["atMs"].as_f64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn drain_consumes_prefix_and_error_once_and_preserves_blocked_and_tail_order() {
+        let mut live = live();
+        let magnet = |at| json!({"kind":"magnet","atMs":at,"action":"end","instance":1});
+        let map = json!({"kind":"map-item","atMs":100,"action":"end","item":1});
+        for (id, seq, effect) in [
+            ("a", 1, magnet(800)),
+            ("b", 1, map),
+            ("b", 2, json!({"kind":"scale","atMs":200,"target":200})),
+            ("b", 3, magnet(250)),
+            ("a", 2, magnet(300)),
+        ] {
+            assert_eq!(send(&mut live, id, seq, effect).unwrap(), true);
+        }
+
+        assert_eq!(
+            live.command(1, &[450., 0.], "").unwrap_err(),
+            "Invalid remote motion snapshot"
+        );
+        let state = live.command(2, &[], "").unwrap();
+        assert_eq!(state["sequences"], json!({"a":2.,"b":3.}));
+        assert_eq!(times(&state["maps"]), [100.]);
+        assert!(times(&state["magnets"]).is_empty());
+        assert_eq!(times(&state["pending"]), [800., 250., 300.]);
+        assert_eq!(live.command(7, &[], "b").unwrap(), Value::Null);
+
+        live.command(1, &[949., 0.], "").unwrap();
+        let retry = live.command(2, &[], "").unwrap();
+        assert_eq!(times(&retry["pending"]), [800., 300.]);
+        assert_eq!(times(&retry["magnets"]), [250.]);
+        live.command(1, &[950., 0.], "").unwrap();
+        let done = live.command(2, &[], "").unwrap();
+        assert!(times(&done["pending"]).is_empty());
+        assert_eq!(times(&done["maps"]), [100.]);
+        assert_eq!(times(&done["magnets"]), [250., 800., 300.]);
+    }
+
+    #[test]
+    fn bad_scale_does_not_advance_existing_growth() {
+        let mut live = live();
+        send(
+            &mut live,
+            "a",
+            1,
+            json!({"kind":"scale","atMs":0,"start":[1,1,1],"target":200}),
+        )
+        .unwrap();
+        live.command(1, &[150., 0.], "").unwrap();
+        let before = live.scales["a"].snapshot();
+        send(&mut live, "a", 2, json!({"kind":"scale","atMs":1000})).unwrap();
+        assert!(live.command(1, &[1150., 0.], "").is_err());
+        assert_eq!(live.scales["a"].snapshot(), before);
+        live.command(1, &[1150., 0.], "").unwrap();
+        assert_eq!(live.scales["a"].visual(), [2.; 3]);
+    }
+
+    #[test]
+    fn invalid_snapshot_is_atomic_and_bad_wire_clock_still_consumes_sequence() {
+        let mut live = live();
+        assert!(send(&mut live, "a", 1, json!({})).is_err());
+        assert_eq!(send(&mut live, "a", 1, json!({})).unwrap(), false);
+        send(&mut live, "a", 2, json!({"kind":"scale-reset","atMs":1})).unwrap();
+        let before = live.command(2, &[], "").unwrap();
+        let packet = json!({"playerId":"b","effect":{"kind":"magnet","atMs":10}});
+        for snapshot in [
+            json!(null),
+            json!({"sequences":[]}),
+            json!({"magnets":{}}),
+            json!({"sequences":{"b":7},"magnets":[packet,42]}),
+        ] {
+            assert!(live.command(4, &[0.], &snapshot.to_string()).is_err());
+        }
+        let valid = json!({"sequences":{"b":7},"magnets":[packet]}).to_string();
+        assert!(live.command(4, &[], &valid).is_err());
+        assert!(live.command(2, &[], "").unwrap() == before);
+        live.command(4, &[0.], &valid).unwrap();
+        let after = live.command(2, &[], "").unwrap();
+        assert_eq!(after["sequences"]["b"], 7.);
+        assert_eq!(after["pending"][1]["event"]["roomId"], "r");
+    }
+
+    #[test]
+    fn clock_guards_preserve_empty_queries_and_only_latch_finite_origins() {
+        let mut live = live();
+        for (op, len) in [(1, 2), (9, 3), (10, 2), (11, 2), (15, 1), (17, 1)] {
+            for n in 0..len {
+                assert!(live.command(op, &[0.; 3][..n], "").is_err());
+            }
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(live.command(12, &[bad], "").is_err());
+            assert!(live.command(1, &[10., bad], "").is_err());
+            assert!(live.command(9, &[0., 0., bad], "").is_err());
+        }
+        assert_eq!(
+            live.command(12, &[], "").unwrap(),
+            json!({"origin":null,"serverOrigin":null})
+        );
+        assert_eq!(live.command(13, &[], "").unwrap(), 0.);
+        assert_eq!(live.command(14, &[], "").unwrap(), Value::Null);
+        live.command(4, &[], "{}").unwrap();
+        assert_eq!(live.command(12, &[6300.], "").unwrap()["origin"], 300.);
+        assert!(live.command(13, &[], "").is_err());
+        assert_eq!(
+            live.command(14, &[], "").unwrap(),
+            json!({"startAtMs":6150})
+        );
+        assert_eq!(live.command(16, &[], "").unwrap(), Value::Null);
+        assert_eq!(live.command(17, &[0.], "").unwrap(), 2);
+
+        let mut overflow = Live::new(&json!({"offset":-f64::MAX}).to_string()).unwrap();
+        assert!(overflow.command(12, &[f64::MAX], "").is_err());
+        assert_eq!((overflow.origin, overflow.server_origin), (None, None));
+    }
+}
