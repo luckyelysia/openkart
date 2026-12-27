@@ -535,6 +535,7 @@ impl StaticScene {
         record: (bool, Option<u32>),
     ) -> ResultGpu<Option<FinishFrame>> {
         let surface = crate::host::world::frame::RaceSurface {
+            dummy_plane: None,
             crt: crate::host::world::frame::crt(g, self.video, self.size, &mut self.crt_overlay)?,
             session: self.session,
             race: self.race,

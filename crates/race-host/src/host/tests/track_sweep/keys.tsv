@@ -103,7 +103,7 @@ ToMovableObject/property/sound/@timeLine3	接入	移动放置音源独立于碰�
 ToMovableObject/property/sound/@timeLine4	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
 ToMovableObject/property/sound/@timeLine5	接入	移动放置音源独立于碰撞和路面声进入空间音频调度
 TrackObject/property	有意忽略	属性包装节点没有独立运行行为
-TrackObject/property/DummyPlane/@texture	已知漏接	放置项视觉配置没有被天气或场景装配读取
+TrackObject/property/DummyPlane/@texture	接入	旧版赛车画面在 HUD 之前绘制默认全屏滤镜，后续版本忽略
 TrackObject/property/LightningEffect	接入	赛道显示数据读取天气节点
 TrackObject/property/LightningEffect/@rainVolume	接入	启用降雨时设置独立雨声音量
 TrackObject/property/LightningEffect/@uvRect	接入	初始化天气图集区域，未推定闪电触发时序
@@ -181,7 +181,7 @@ TrackObject/property/fog/@start	接入	场景设置读取远裁剪面或雾参�
 TrackObject/property/sun/@x	接入	赛道显示信息读取光晕位置
 TrackObject/property/sun/@y	接入	赛道显示信息读取光晕位置
 TrackObject/property/sun/@z	接入	赛道显示信息读取光晕位置
-TrackObject/property/toon/@textureLevel	已知漏接	额外 XML 渲染标记没有明确的桌面材质绑定
+TrackObject/property/toon/@textureLevel	接入	按赛道设置赛车和车手的普通 Toon 色阶
 collision/road	接入	路面解析映射为碰撞类别、移动几何、轨道或声音
 collision/road/@alphaBias	已知漏接	路面透明度偏置没有映射到材质绑定
 collision/road/@dust	接入	P872 驾驶表现读取地面尘土配置

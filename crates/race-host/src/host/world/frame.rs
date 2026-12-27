@@ -3,6 +3,57 @@
 use super::*;
 use openkart_race_engine::race_frame_presentation::NormalRaceFrame;
 
+/// Legacy track filter. Both versions composite over the world, below the HUD.
+#[derive(Clone, Copy)]
+pub(crate) enum DummyPlane {
+    BeforeDepthClear(u32),
+    AfterDepthClear(u32),
+}
+
+impl DummyPlane {
+    pub(super) fn load(
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        texture: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        let Some(name) = texture else { return Ok(None) };
+        let bind = if client.is_p872() {
+            Self::AfterDepthClear
+        } else if client.is_p1141() {
+            Self::BeforeDepthClear
+        } else {
+            return Ok(None);
+        };
+        if name.is_empty() || name.contains(['/', '\\']) {
+            return Err("Invalid track filter texture name".into());
+        }
+        let path = format!("etc/{name}.png");
+        let file = client
+            .find_exact(&path)?
+            .ok_or_else(|| format!("Missing track filter {path}"))?;
+        let ([w, h], pixels) = decode_image(&path, &file.bytes)?;
+        let image = renderer
+            .port_image(w, h, &[1001, 1001, 1006, 1006], &pixels, false)
+            .map_err(msg)?;
+        Ok(Some(bind(image)))
+    }
+
+    pub(super) fn image(self) -> u32 {
+        match self {
+            Self::BeforeDepthClear(id) | Self::AfterDepthClear(id) => id,
+        }
+    }
+
+    fn precedes(self, pass: FramePass) -> bool {
+        match pass {
+            FramePass::ClearHudDepth => matches!(self, Self::BeforeDepthClear(_)),
+            // Split panes may go directly to NativeUi without a depth clear.
+            FramePass::Hud { .. } | FramePass::NativeUi { .. } | FramePass::Present => true,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct RaceSurface {
     pub session: u32,
@@ -14,6 +65,7 @@ pub(crate) struct RaceSurface {
     pub clear_color: [f32; 4],
     pub flags: u32,
     pub crt: Option<u32>,
+    pub dummy_plane: Option<DummyPlane>,
 }
 impl RaceSurface {
     pub fn plan(
@@ -129,7 +181,19 @@ impl RaceSurface {
         let mut floats: Vec<f32> = self.clear_color.to_vec();
         let mut bytes = vec![0; 256];
         let mut semantics = Vec::new();
+        let mut plane = self.dummy_plane;
         for &pass in &frame.passes {
+            if let Some(filter) = plane.filter(|p| p.precedes(pass)) {
+                append_overlay(
+                    self.target,
+                    self.size,
+                    filter.image(),
+                    false,
+                    &mut commands,
+                    &mut bytes,
+                )?;
+                plane = None;
+            }
             if let Some(row) = pass.port_row(self.target, self.view, self.size) {
                 commands.extend_from_slice(&row);
                 continue;
@@ -157,7 +221,14 @@ impl RaceSurface {
                     )?;
                     if pass == FramePass::Present {
                         if let Some(image) = present.crt {
-                            append_crt(present, image, &mut commands, &mut bytes)?;
+                            append_overlay(
+                                present.target,
+                                present.size,
+                                image,
+                                true,
+                                &mut commands,
+                                &mut bytes,
+                            )?;
                         }
                         renderer.port_frame(
                             time_ms.max(0.),
@@ -420,13 +491,14 @@ pub(crate) fn crt(
     }
     Ok(*cache)
 }
-fn append_crt(
-    present: &RaceSurface,
+fn append_overlay(
+    target: u32,
+    [width, height]: [u32; 2],
     image: u32,
+    multiply: bool,
     commands: &mut Vec<u32>,
     bytes: &mut Vec<u8>,
 ) -> Result<(), RuntimeError> {
-    let [width, height] = present.size;
     let quad = openkart_native_ui::quads::encode(
         [0., 0., f64::from(width), f64::from(height)],
         [1., 0., 0., 1., 0., 0.],
@@ -434,11 +506,41 @@ fn append_crt(
         [1., 1., 1., 1.],
         [0., 0., f64::from(width), f64::from(height)],
     )
-    .ok_or_else(|| RuntimeError::from("Invalid CRT overlay geometry"))?;
+    .ok_or_else(|| RuntimeError::from("Invalid screen overlay geometry"))?;
     let mut row = [0; 40];
-    row[..5].copy_from_slice(&[12, present.target, image, 1, bytes.len() as u32]);
-    row[9] = 1; // Multiply the already composited scene and HUD by the CRT mask.
+    row[..5].copy_from_slice(&[12, target, image, 1, bytes.len() as u32]);
+    row[9] = u32::from(multiply); // CRT multiplies the final composition. Track filters blend by alpha.
     commands.extend_from_slice(&row);
     bytes.extend_from_slice(&quad);
     Ok(())
+}
+
+#[test]
+fn dummy_plane_sits_below_hud_and_respects_the_depth_boundary() {
+    use DummyPlane::*;
+    let hud = FramePass::Hud {
+        instruments: true,
+        actions: ActionWindows::Visible,
+    };
+    let clear = FramePass::ClearHudDepth;
+    let world = FramePass::World {
+        depth_resolve: true,
+    };
+    let native = FramePass::NativeUi { race_screen: true };
+    for (plane, first) in [(BeforeDepthClear(7), clear), (AfterDepthClear(8), hud)] {
+        let insertion = |passes: &[FramePass]| passes.iter().copied().find(|&p| plane.precedes(p));
+        assert_eq!(
+            insertion(&[world, clear, hud, native, FramePass::Present]),
+            Some(first)
+        );
+        assert_eq!(
+            insertion(&[world, native, FramePass::Present]),
+            Some(native)
+        );
+        let mut rows = Vec::new();
+        let mut bytes = vec![0; 256];
+        append_overlay(2, [480, 270], plane.image(), false, &mut rows, &mut bytes).unwrap();
+        assert_eq!(&rows[..5], &[12, 2, plane.image(), 1, 256]);
+        assert_eq!(rows[9], 0);
+    }
 }

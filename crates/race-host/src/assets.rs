@@ -558,6 +558,11 @@ impl<'a> Client<'a> {
         self.index == PackIndex::P872Cn
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn is_p1141(&self) -> bool {
+        self.index == PackIndex::P1141Cn
+    }
+
     pub(crate) fn is_p1141_to_p1616(&self) -> bool {
         matches!(
             self.index,

@@ -511,11 +511,29 @@ impl BevyRenderer {
         })
     }
     pub fn map_toon(&mut self, view: u32, texture: u32) -> Result<(), RuntimeError> {
+        self.bind_toon(view, texture, None)
+    }
+    /// Bind the race ramp before mounting the grid. Other views keep their own UVs.
+    pub fn map_race_toon(
+        &mut self,
+        view: u32,
+        texture: u32,
+        level: u32,
+    ) -> Result<(), RuntimeError> {
+        self.bind_toon(view, texture, Some(level))
+    }
+    fn bind_toon(
+        &mut self,
+        view: u32,
+        texture: u32,
+        level: Option<u32>,
+    ) -> Result<(), RuntimeError> {
         world_scene::edit(&mut *self.main_world()?, view, |m| {
             if texture as usize >= m.assets.textures.len() {
                 return Err("Toon texture index");
             }
             m.instance.toon_texture = Some(texture as usize);
+            m.instance.driver_toon_level = level;
             Ok(())
         })
     }

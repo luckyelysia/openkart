@@ -970,6 +970,10 @@ pub struct SceneSettings {
     pub camera_far: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fog: Option<SceneFog>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub toon_texture_level: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dummy_plane_texture: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -1320,18 +1324,20 @@ pub fn scene_settings(graph: &AssetGraph) -> Result<SceneSettings, &'static str>
                     .typed_field(reference.id)
                     .ok_or("Asset graph field reference is dangling")?;
                 return Ok(match property {
-                    AssetField::Xml(xml) => read_scene_settings(|child, attr| {
-                        xml.source
-                            .children
-                            .iter()
-                            .find(|node| node.name == child)?
-                            .attributes
-                            .iter()
-                            .find(|row| row.name == attr)
-                            .map(|row| row.value.as_str())
-                            .and_then(parse_decimal_number)
-                            .filter(|n| n.is_finite())
-                    }),
+                    AssetField::Xml(xml) => {
+                        let child =
+                            |name: &str| xml.source.children.iter().find(|node| node.name == name);
+                        read_scene_settings(
+                            |name, attr| {
+                                child(name)?
+                                    .attributes
+                                    .iter()
+                                    .find(|row| row.name == attr)
+                                    .map(|row| row.value.as_str())
+                            },
+                            child("DummyPlane").is_some(),
+                        )
+                    }
                     _ => projected_scene_settings(property.compatibility_value()),
                 });
             }
@@ -1375,21 +1381,43 @@ pub fn scene_settings(graph: &AssetGraph) -> Result<SceneSettings, &'static str>
 }
 
 fn projected_scene_settings(property: &Value) -> SceneSettings {
-    read_scene_settings(|child, attr| {
+    let child = |name: &str| {
         property["children"]
             .as_array()?
             .iter()
-            .find(|node| node["name"] == child)?["attributes"]
-            .as_array()?
-            .iter()
-            .find(|row| row["name"] == attr)?["value"]
-            .as_str()
-            .and_then(parse_decimal_number)
-            .filter(|n| n.is_finite())
-    })
+            .find(|node| node["name"] == name)
+    };
+    read_scene_settings(
+        |name, attr| {
+            child(name)?["attributes"]
+                .as_array()?
+                .iter()
+                .find(|row| row["name"] == attr)?["value"]
+                .as_str()
+        },
+        child("DummyPlane").is_some(),
+    )
 }
 
-fn read_scene_settings(number: impl Fn(&str, &str) -> Option<f64>) -> SceneSettings {
+fn read_scene_settings<'a>(
+    attr: impl Fn(&str, &str) -> Option<&'a str>,
+    has_plane: bool,
+) -> SceneSettings {
+    let number = |child, key| {
+        attr(child, key)
+            .and_then(parse_decimal_number)
+            .filter(|n| n.is_finite())
+    };
+    let toon_texture_level = attr("toon", "textureLevel").and_then(|v| v.trim().parse().ok());
+    // Only default full-screen planes use the complete texture.
+    let dummy_plane_texture = (has_plane
+        && attr("DummyPlane", "size").is_none()
+        && attr("DummyPlane", "uvRect").is_none())
+    .then(|| {
+        attr("DummyPlane", "texture")
+            .unwrap_or("dummyPlane")
+            .to_owned()
+    });
     let camera_far = number("camera", "far").filter(|n| *n > 0.);
     let fog = (|| {
         let read = |key| number("fog", key);
@@ -1403,7 +1431,12 @@ fn read_scene_settings(number: impl Fn(&str, &str) -> Option<f64>) -> SceneSetti
             density: read("density"),
         })
     })();
-    SceneSettings { camera_far, fog }
+    SceneSettings {
+        camera_far,
+        fog,
+        toon_texture_level,
+        dummy_plane_texture,
+    }
 }
 
 #[cfg(test)]
@@ -1786,6 +1819,37 @@ mod tests {
             serde_json::to_value(scene_settings(&graph).unwrap()).unwrap(),
             json!({"cameraFar":250.})
         );
+    }
+
+    #[test]
+    fn track_shading_only_reads_the_matching_direct_child() {
+        let mut property = json!({"children":[
+            {"name":"toon","attributes":[{"name":"textureLevel","value":"3"}]},
+            {"name":"DummyPlane","attributes":[{"name":"texture","value":"shade"}]}
+        ]});
+        let settings = projected_scene_settings(&property);
+        assert_eq!(settings.toon_texture_level, Some(3));
+        assert_eq!(settings.dummy_plane_texture.as_deref(), Some("shade"));
+        for (value, expected) in [
+            ("0", Some(0)),
+            ("63", Some(63)),
+            ("64", Some(64)),
+            ("-1", None),
+            ("3.5", None),
+            ("bad", None),
+        ] {
+            property["children"][0]["attributes"][0]["value"] = json!(value);
+            assert_eq!(
+                projected_scene_settings(&property).toon_texture_level,
+                expected
+            );
+        }
+        let settings = projected_scene_settings(&json!({"children":[
+            {"name":"material","children":[{"name":"toon","attributes":[{"name":"textureLevel","value":"3"}]}]},
+            {"name":"LightningEffect"}
+        ]}));
+        assert_eq!(settings.toon_texture_level, None);
+        assert_eq!(settings.dummy_plane_texture, None);
     }
 
     #[test]

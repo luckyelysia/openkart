@@ -179,6 +179,23 @@ fn material(
     }
     Ok(world_scene::material(model, &v)? as usize)
 }
+// Only the ordinary kart and rider ramp inherits the track row. A disabled
+// coating still samples that ramp. Active coatings bind their own image.
+fn apply_driver_toon_level(
+    material: &mut world_scene::Material,
+    level: Option<u32>,
+    kind: Option<&str>,
+    appearance: &Value,
+) {
+    let Some(level) = level else { return };
+    if matches!(kind, Some("kart" | "character"))
+        && appearance.is_null()
+        && material.coating.as_ref().is_none_or(|c| c[1] == 0.)
+    {
+        material.values[29] = (f64::from(level) + 0.5) / 64.;
+    }
+}
+
 fn blend(v: f64) -> R<f64> {
     if v.fract() == 0. && (200. ..=210.).contains(&v) {
         Ok(v - 199.)
@@ -815,8 +832,14 @@ fn compile(
                 );
             }
             if toon {
-                model.instance.materials[material].values[30] =
-                    -config["normalUvScale"].as_f64().unwrap_or(0.3);
+                let m = &mut model.instance.materials[material];
+                m.values[30] = -config["normalUvScale"].as_f64().unwrap_or(0.3);
+                apply_driver_toon_level(
+                    m,
+                    model.instance.driver_toon_level,
+                    config["kind"].as_str(),
+                    &appearance,
+                );
             }
             let edge_geometry = if edge >= 0. {
                 Some(world_scene::geometry(model, &[0.; 9], &[0, 0, 0])? as usize)
@@ -1692,6 +1715,42 @@ pub fn resource_character_stats() -> Vec<f64> {
 mod authored_attribute_tests {
     use super::*;
     use crate::world_scene::{SceneAssets, SceneInstance, ViewPacket};
+    #[test]
+    fn driver_toon_level_preserves_overrides_and_samples_row_centers() {
+        let sample = |level, kind, appearance, coating| {
+            let mut m = world_scene::Material {
+                values: [0.; 32],
+                coating,
+            };
+            m.values[29] = 0.6796875;
+            apply_driver_toon_level(&mut m, level, Some(kind), &appearance);
+            m.values[29]
+        };
+        for kind in ["kart", "character"] {
+            for (level, v) in [(0, 1.), (1, 3.), (3, 7.), (63, 127.), (64, 129.)] {
+                assert_eq!(sample(Some(level), kind, Value::Null, None), v / 128.);
+            }
+            assert_eq!(sample(None, kind, Value::Null, None), 0.6796875);
+            for appearance in [
+                json!({"ghost":true}),
+                json!({"normalUvOffset":[1,0.6796875]}),
+            ] {
+                assert_eq!(sample(Some(3), kind, appearance, None), 0.6796875);
+            }
+        }
+        assert_eq!(sample(Some(3), "pet", Value::Null, None), 0.6796875);
+        assert_eq!(
+            sample(Some(3), "kart", Value::Null, Some([0.; 16])),
+            7. / 128.
+        );
+        let mut reflective = [0.; 16];
+        reflective[1] = 1.;
+        assert_eq!(
+            sample(Some(3), "kart", Value::Null, Some(reflective)),
+            0.6796875
+        );
+    }
+
     #[test]
     fn native_character_partial_compile_rolls_back_before_actor_publication_and_allows_retry() {
         let mut graph = crate::actor_native_topology::tests::graph();

@@ -49,8 +49,8 @@ pub(crate) use vehicle_fx as vehicle_owner;
 pub use vehicle_owner::vehicle_sources;
 pub(crate) use vehicle_owner::VehiclePreparation;
 pub(crate) mod preparation;
-use crate::{RuntimeError, RuntimeErrorExt};
 use crate::{simulation, view_frame::ViewCamera, views, world_animation::Controller};
+use crate::{RuntimeError, RuntimeErrorExt};
 use bevy::prelude::*;
 use openkart_simulation::app_runtime as core;
 use std::collections::BTreeMap;
@@ -65,10 +65,9 @@ pub(crate) mod item;
 mod tests;
 pub(crate) mod view_prepare;
 
-pub(crate) use asset_slots::source_internal;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use asset_slots::borrow_immutable_texture;
-pub(crate) use vehicle_owner::{local_vehicle_evidence, local_wind_draw};
+pub(crate) use asset_slots::source_internal;
 pub use asset_slots::{
     animation, controller, draw, draw_binding, geometry, live_sources, material, rebind_target,
     shared_texture, source, target_texture, texture, texture_data,
@@ -91,9 +90,10 @@ pub(crate) use frame_update::{
 };
 pub use frame_update::{frame, validate_frame};
 use frame_update::{has_native_actors, update};
+pub(crate) use vehicle_owner::{local_vehicle_evidence, local_wind_draw};
 
+pub use crate::asset::geometry::{Geometry, SkinGpu};
 use crate::views::Handles;
-pub use crate::asset::geometry::{Geometry,SkinGpu};
 impl Geometry {
     pub fn gpu_capacity_bytes(&self, sun_shadows: bool) -> usize {
         let unculled = if sun_shadows {
@@ -355,7 +355,9 @@ fn actor_rows(
 fn local_rider_time(previous: Option<u32>, requested: u32) -> u32 {
     // The active frame may have interpolated one integer millisecond ahead
     // of the pause/resume observation. Treat it as a redraw, not a u32 wrap.
-    previous.filter(|&last| last.wrapping_sub(requested) == 1).unwrap_or(requested)
+    previous
+        .filter(|&last| last.wrapping_sub(requested) == 1)
+        .unwrap_or(requested)
 }
 
 #[cfg(test)]
@@ -436,6 +438,7 @@ pub fn create(world: &mut World, view: u32, session: u32, rgba: bool) -> Result<
                 follow: Default::default(),
                 race_camera: Default::default(),
                 toon_texture: None,
+                driver_toon_level: None,
                 geometries: vec![],
                 materials: vec![].into(),
                 sources: vec![],

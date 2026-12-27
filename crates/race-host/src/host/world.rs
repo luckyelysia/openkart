@@ -717,6 +717,7 @@ pub struct WorldScene {
     clear_color: [f32; 4],
     video: VideoSettings,
     crt_overlay: Option<u32>,
+    dummy_plane: Option<frame::DummyPlane>,
     has_blur: bool,
     rain_sound: bool,
     rain_volume: Option<f64>,
@@ -783,7 +784,13 @@ mod tests {
         // Abort before commit, as on a missing required texture. Exercise more than
         // the entire view budget on the same renderer.
         for _ in 0..65 {
-            let pending = PendingView::new(&mut gpu, size)?;
+            let mut pending = PendingView::new(&mut gpu, size)?;
+            let image = pending
+                .renderer
+                .port_image(1, 1, &[1001, 1001, 1006, 1006], &[0; 4], false)
+                .map_err(msg)?;
+            pending.dummy_plane = Some(frame::DummyPlane::AfterDepthClear(image));
+            images.push(image);
             pending
                 .renderer
                 .map_create(pending.view, session, false)
@@ -1297,6 +1304,7 @@ struct PendingView<'a> {
     renderer: &'a mut BevyRenderer,
     target: u32,
     view: u32,
+    dummy_plane: Option<frame::DummyPlane>,
     committed: bool,
 }
 
@@ -1315,6 +1323,7 @@ impl<'a> PendingView<'a> {
             renderer,
             target,
             view,
+            dummy_plane: None,
             committed: false,
         })
     }
@@ -1328,6 +1337,9 @@ impl<'a> PendingView<'a> {
 impl Drop for PendingView<'_> {
     fn drop(&mut self) {
         if !self.committed {
+            if let Some(plane) = self.dummy_plane {
+                let _ = self.renderer.port_remove(2, plane.image());
+            }
             let _ = self.renderer.remove_view(self.view);
             let _ = self.renderer.port_remove(2, self.target);
         }
@@ -1764,7 +1776,12 @@ impl WorldScene {
         .map_err(msg)?;
 
         let size = renderer.surface_size();
-        let pending = PendingView::new(renderer, size)?;
+        let mut pending = PendingView::new(renderer, size)?;
+        pending.dummy_plane = frame::DummyPlane::load(
+            pending.renderer,
+            client,
+            settings.dummy_plane_texture.as_deref(),
+        )?;
         let view = pending.view;
         let renderer = &mut *pending.renderer;
         renderer
@@ -1790,7 +1807,10 @@ impl WorldScene {
             &["etc_/toon.png".into(), "etc/toon.png".into()],
             TextureSampler::clamp_linear(),
         )?;
-        uploader.renderer.map_toon(view, toon).map_err(msg)?;
+        uploader
+            .renderer
+            .map_race_toon(view, toon, settings.toon_texture_level.unwrap_or_default())
+            .map_err(msg)?;
 
         let mut missing = BTreeSet::new();
         uploader.skydome(track_root, directories, &mut missing)?;
@@ -2941,8 +2961,10 @@ impl WorldScene {
         } else {
             None
         };
+        let dummy_plane = pending.dummy_plane;
         let target = pending.commit();
         Ok(Self {
+            dummy_plane,
             podium,
             split,
             #[cfg(test)]
@@ -3064,6 +3086,7 @@ impl WorldScene {
             .frame_white_image()
             .filter(|_| self.split.is_none());
         let surface = frame::RaceSurface {
+            dummy_plane: self.dummy_plane,
             crt: frame::crt(renderer, self.video, self.size, &mut self.crt_overlay)?,
             session: self.session,
             race: self.race,
@@ -3200,7 +3223,11 @@ impl WorldScene {
                         | FramePass::Present
                 )
             });
-            let stage = frame::RaceSurface { view, ..surface };
+            let stage = frame::RaceSurface {
+                view,
+                dummy_plane: None,
+                ..surface
+            };
             stage.submit(
                 renderer,
                 &frame,
@@ -3495,6 +3522,10 @@ impl WorldScene {
             .then(|| renderer.view_owned_race_resources(self.view));
         let _ = renderer.remove_view(self.view);
         let _ = renderer.port_remove(2, self.target);
+        let plane = self.dummy_plane.take().map(|plane| plane.image());
+        if let Some(image) = plane {
+            let _ = renderer.port_remove(2, image);
+        }
         let crt_overlay = self.crt_overlay.take();
         if let Some(image) = crt_overlay {
             let _ = renderer.port_remove(2, image);
@@ -3520,6 +3551,7 @@ impl WorldScene {
                 scenes.len()
             );
             let mut images = vec![self.target, white_image.unwrap_or(self.target)];
+            images.extend(plane);
             if let Some(image) = crt_overlay {
                 images.push(image);
             }

@@ -105,6 +105,8 @@ pub struct SceneInstance {
     pub follow: crate::actor_camera::Follow,
     pub race_camera: crate::race_camera::Camera,
     pub toon_texture: Option<usize>,
+    /// Used only when compiling race kart and rider materials for this view.
+    pub driver_toon_level: Option<u32>,
     pub geometries: Vec<Geometry>,
     pub materials: AssetColumns<Material>,
     pub sources: Vec<Source>,
@@ -323,9 +325,9 @@ impl<'a> From<ModelRef<'a>> for RenderScene<'a> {
         }
     }
 }
-pub use crate::asset::geometry::AssetColumns;
 #[cfg(test)]
 use crate::asset::geometry::next_column_revision;
+pub use crate::asset::geometry::AssetColumns;
 
 impl<A: AssetAccess> ModelParts<'_, A> {
     pub fn texture(&self, index: usize) -> Option<&Texture> {
