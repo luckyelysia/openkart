@@ -171,7 +171,7 @@ impl Drift {
             let point = Self::point(k, source, ray)?;
             if skid.is_none() {
                 let active_count = 1 + usize::from(self.active[1 - channel].is_some());
-                if self.finished.len() + active_count - 1 >= 96 && !self.finished.is_empty() {
+                if self.finished.len() + active_count > 96 && !self.finished.is_empty() {
                     self.finished.remove(0);
                 }
                 let pair = self.pair(point, k, right);
@@ -436,13 +436,14 @@ impl Drift {
             z_up_cross(scale(forward, -1.), k.up)
         };
         if !slip {
-            for channel in 0..self.sources.len() {
+            let channels = (0..self.sources.len()).map(|i| (i, blocked[i]));
+            for (channel, is_blocked) in channels {
                 self.update_skid(
                     channel,
                     self.sources[channel],
                     tick,
                     k,
-                    blocked[channel],
+                    is_blocked,
                     right,
                     &mut ray,
                 )?;

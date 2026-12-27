@@ -333,7 +333,7 @@ fn ordered_max(a: f64, b: f64) -> f64 {
 pub(super) fn uint(value: f64) -> u32 {
     if !value.is_finite() || value == 0.0 {
         0
-    } else if value >= 0.0 && value < 4294967296.0 {
+    } else if (0.0..4294967296.0).contains(&value) {
         value as u32
     } else {
         value.trunc().rem_euclid(4294967296.0) as u32

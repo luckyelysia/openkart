@@ -116,8 +116,8 @@ impl Kart {
             [f(-right[2]), direction[2], f(-up[2])],
             [right[1], f(-direction[1]), up[1]],
         ];
-        for i in 0..3 {
-            put(&mut self.values, kart_word::RAIL_FRAME + i * 3, frame[i]);
+        for (i, row) in frame.into_iter().enumerate() {
+            put(&mut self.values, kart_word::RAIL_FRAME + i * 3, row);
         }
         true
     }
@@ -304,11 +304,11 @@ impl Kart {
                 v(&self.values, kart_word::RAIL_RELATIVE_ORIENTATION + 6),
             ];
             let relative = crate::kart_basis::relax(relative, min(f(dt * 3.0), 1.0));
-            for i in 0..3 {
+            for (i, row) in relative.into_iter().enumerate() {
                 put(
                     &mut self.values,
                     kart_word::RAIL_RELATIVE_ORIENTATION + i * 3,
-                    relative[i],
+                    row,
                 );
             }
         }
@@ -369,7 +369,7 @@ impl Kart {
         let step = f(2.0 / f((count - 1) as f64));
         for i in 0..count {
             let progress = f(step * f(i as f64));
-            let longitudinal = f(f(progress * -1.0) + 1.0);
+            let longitudinal = f(f(-progress) + 1.0);
             let lateral = if i % 2 == 0 {
                 f(progress - 1.0)
             } else {

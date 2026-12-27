@@ -323,8 +323,8 @@ pub(crate) fn validate(packet: &[f64]) -> Result<()> {
     {
         return Err("Invalid outer frame configuration");
     }
-    let event_table = &packet[HEADER + rails * 5..];
-    for row in event_table.chunks_exact(5) {
+    let (event_table, _) = packet[HEADER + rails * 5..].as_chunks::<5>();
+    for row in event_table {
         if row[1] != 0. && ![60., 100., 180., 320.].contains(&row[2])
             || row[3] != 0. && ![1., 1.5, 2., 3., 3.2, 5., 9.].contains(&row[4])
         {
@@ -398,22 +398,22 @@ fn typed_frame_round_trips_header_commands_and_event_rows() {
 
 #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
 pub(crate) fn advance_in(
-    mut s: &mut Step,
-    mut k: &mut Kart,
+    s: &mut Step,
+    k: &mut Kart,
     environment: &mut impl environment::StepEnvironment,
     packet: &[f64],
     mut policy: impl FnMut(ModeFrame<'_>) -> Result<()>,
 ) -> Result<FrameOutput> {
     let rails = packet[frame_word::RAIL_ROWS] as usize;
-    let rail_table = &packet[HEADER..HEADER + rails * 5];
-    let event_table = &packet[HEADER + rails * 5..];
+    let (rail_table, _) = packet[HEADER..HEADER + rails * 5].as_chunks::<5>();
+    let (event_table, _) = packet[HEADER + rails * 5..].as_chunks::<5>();
 
     if ![1., 2., 3.].contains(&k.values[kart_word::SPEED_SLOT_COUNT]) {
         return Err("Invalid native inventory");
     }
     let mut p: [f64; HEADER] = packet[..HEADER].try_into().unwrap();
     let mut events = Vec::new();
-    prepare(&mut s, &mut k, &p);
+    prepare(s, k, &p);
     s.io[step_word::SEAMLESS_BOOST_STARTED] = 0.;
     s.io[step_word::SUBSTEP_COUNT] = 0.;
     s.io[step_word::ROUTE_SAMPLE_REQUESTED] = 0.;
@@ -491,18 +491,18 @@ pub(crate) fn advance_in(
             let mut remaining = elapsed;
             while remaining > 0. {
                 let slice = remaining.min(2.);
-                s.begin_in(environment, &mut k, f(f(slice) * f(0.001)))
+                s.begin_in(environment, k, f(f(slice) * f(0.001)))
                     .map_err(|_| "Native substep begin rejected")?;
                 loop {
                     let status = s
-                        .resume_in(environment, &mut k)
+                        .resume_in(environment, k)
                         .map_err(|_| "Native substep continuation rejected")?;
                     match status {
                         0 => break,
-                        1..=3 => press(&mut s, &mut k, &mut p, status, &mut events),
+                        1..=3 => press(s, k, &mut p, status, &mut events),
                         10 => {
                             let row = rail_table
-                                .chunks_exact(5)
+                                .iter()
                                 .find(|row| row[0] == s.io[step_word::RAIL_SURFACE])
                                 .ok_or("Unregistered native rail configuration")?;
                             k.values[kart_word::RAIL_MIN_SPEED..kart_word::CLASSIC_PHYSICS]
@@ -518,7 +518,7 @@ pub(crate) fn advance_in(
                                 }
                                 let id = input.id;
                                 let row = event_table
-                                    .chunks_exact(5)
+                                    .iter()
                                     .find(|row| row[0] == id)
                                     .ok_or("Unregistered native event configuration")?;
                                 if row[1] != 0. {
@@ -598,7 +598,7 @@ pub(crate) fn advance_in(
             })?;
         }
         if k.mode[mode_word::POLICY_ENABLED] == 0. || k.mode[mode_word::MODE_CONTACT_POLICY] == 0. {
-            scales(&mut k, &mut p, &mut events);
+            scales(k, &mut p, &mut events);
         }
         if k.flag(Flag::FullPhysicsBypass) {
             k.publish_gauge();
