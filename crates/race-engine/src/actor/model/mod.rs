@@ -354,6 +354,7 @@ struct FlyingEffects {
 #[derive(Default)]
 struct FlyingRace {
     hits: Vec<u64>,
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     generation: Option<u32>,
     previous: Option<u32>,
     fired: Option<u32>,
@@ -375,6 +376,7 @@ impl FlyingRace {
         }
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn update(&mut self, clock: openkart_resources::parameters::RacePetClock, time: u32) {
         let previous = self.previous.unwrap_or(time);
         if self.fired.is_none() && (clock.countdown_step >= 3 || matches!(clock.phase, 2..=4)) {
@@ -392,6 +394,7 @@ impl FlyingRace {
 
     // Compare cast identities, not repeated presentation frames. A second
     // hit can replace the first without changing the number of active hits.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn switch_hits(&mut self, time: u32, hits: &[u64]) -> bool {
         let fire = hits.iter().any(|id| !self.hits.contains(id));
         if fire {
@@ -1159,6 +1162,7 @@ impl Actor {
         Ok(())
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn bind_flying_pet_launch(&mut self, fired: usize, alive: usize, duration: u32) {
         if let Some(pet) = &mut self.flying_follower {
             pet.effects = Some(FlyingEffects {
@@ -1169,6 +1173,7 @@ impl Actor {
         }
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn update_flying_pet(
         &mut self,
         clock: openkart_resources::parameters::RacePetClock,
@@ -1181,6 +1186,7 @@ impl Actor {
         }
     }
 
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn observe_flying_hits(&mut self, generation: u32, time: u32, hits: &[u64]) {
         if let Some(pet) = &mut self.flying_follower {
             if pet.race.generation != Some(generation)

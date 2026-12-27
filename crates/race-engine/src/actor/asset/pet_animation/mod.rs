@@ -419,6 +419,7 @@ impl ResourcePetAnimation {
     }
 
     // Room followers share the immutable sequence, never a pose or clock.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn fresh_instance(handle: u32) -> Result<Self, RuntimeError> {
         let state = {
             let route = crate::cold_runtime::route()?;
