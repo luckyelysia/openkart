@@ -39,6 +39,7 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
     serde_json::to_vec(&(
         rules.mode,
         rules.siren_kart_roll,
+        rules.explicit_fly_actions,
         &rules.draws,
         timings,
         gear,
@@ -124,7 +125,7 @@ fn barricade_lookahead_changes_room_admission() -> Result<(), String> {
 }
 
 #[test]
-fn ordinary_siren_roll_affects_admission_without_a_resistance_row() -> Result<(), String> {
+fn pack_specific_rules_affect_admission_without_a_resistance_row() -> Result<(), String> {
     use openkart_rules::race_items::{test_fixtures::test_rules, Item};
     let mut rules = test_rules(Item::Siren);
     let mut motion = MotionBank::default();
@@ -132,6 +133,9 @@ fn ordinary_siren_roll_affects_admission_without_a_resistance_row() -> Result<()
         .0
         .insert(Item::Siren.name().into(), Default::default());
     let original = rules_fingerprint(&rules, &motion)?;
+    rules.explicit_fly_actions = true;
+    assert_ne!(original, rules_fingerprint(&rules, &motion)?);
+    rules.explicit_fly_actions = false;
     rules.siren_kart_roll = false;
     assert_ne!(original, rules_fingerprint(&rules, &motion)?);
     Ok(())

@@ -72,6 +72,8 @@ pub struct ItemRules {
     /// Ordinary siren contact can roll even without a resistance row.
     /// The shielded siren has its own contact rule.
     pub siren_kart_roll: bool,
+    /// Ordinary grids that distinguish active throws from fly conversions.
+    pub explicit_fly_actions: bool,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,
@@ -673,8 +675,38 @@ fn aim_at(item: Item, car: &Racer, field: &[Racer], previous: Aim, other: Aim) -
         })
 }
 
+// At most one input per seat per grid step, including both window endpoints.
+const MAX_DRIVER_ACTIONS: usize = GRID_SEATS * (250 / TICK_MS as usize + 1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DriverRequest {
+    Throw,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DriverAction {
+    pub serial: u64,
+    pub time: u32,
+    pub slot: usize,
+    pub item: Item,
+    pub request: DriverRequest,
+}
+
+impl DriverAction {
+    pub fn covers(item: Item) -> bool {
+        matches!(item, Item::WaterFly | Item::TimeBomb)
+    }
+
+    pub fn recent(&self, now: u32) -> bool {
+        now.checked_sub(self.time).is_some_and(|age| age <= 250)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PhaseHistory {
+    driver_actions: Vec<DriverAction>,
+    action_serial: u64,
     pub events: Vec<PhaseEvent>,
     serial: u64,
     deadline_overflow: bool,

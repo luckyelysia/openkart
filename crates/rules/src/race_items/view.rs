@@ -98,6 +98,7 @@ pub struct ItemView {
     pub now: u32,
     pub active: Vec<Visible>,
     pub cues: Vec<PhaseEvent>,
+    pub driver_actions: Vec<DriverAction>,
     pub taken: Vec<u32>,
     pub allies: SeatRows<u16>,
     pub aims: SeatRows<Aim>,
@@ -232,6 +233,17 @@ impl ItemView {
                         .all(|s| s.len() <= 3 && s.iter().all(|n| n.is_finite())))
             && self.taken.len() == boxes
             && boxes <= 4096
+            && self.driver_actions.len() <= MAX_DRIVER_ACTIONS
+            && self.driver_actions.iter().all(|a| {
+                a.slot < count
+                    && a.serial != 0
+                    && DriverAction::covers(a.item)
+                    && a.recent(self.now)
+            })
+            && self
+                .driver_actions
+                .windows(2)
+                .all(|pair| pair[0].serial < pair[1].serial && pair[0].time <= pair[1].time)
             && self.cues.len() <= 1024
             && self.active.len() <= 1024
             && self.cues.iter().all(|c| {
@@ -352,6 +364,7 @@ impl ItemState {
                 })
                 .collect(),
             cues: self.history.events.clone(),
+            driver_actions: self.history.driver_actions.clone(),
             taken: self
                 .ready
                 .iter()
@@ -388,4 +401,83 @@ fn phase_history_is_bounded_and_older_events_decode_without_anchor() {
     assert!(!event.recent(501));
     v.cues[0].anchor = Some([f64::NAN; 3]);
     assert!(!v.validate(2, 1, 0));
+}
+
+#[test]
+fn driver_action_history_checks_wire_bounds_and_rollback() -> Result<(), String> {
+    use test_fixtures::{field, test_rules, NoCourse};
+    let mut rules = test_rules(Item::WaterFly);
+    rules.explicit_fly_actions = true;
+    let mut state = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    cars[2].pressed = true;
+    for _ in 0..1024 {
+        state.signal(Item::Shield, "use", 0, 0);
+    }
+    for _ in 0..=MAX_DRIVER_ACTIONS {
+        state.cars[2].slot = Some(Item::WaterFly);
+        state.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+    }
+    let view = state.presentation();
+    assert_eq!((view.cues.len(), view.cues[0].serial), (1024, 1));
+    assert_eq!(view.driver_actions.len(), MAX_DRIVER_ACTIONS);
+    assert_eq!(view.driver_actions[0].serial, 2);
+    assert!(view.validate(3, 1, 0));
+    let mut wire = serde_json::to_value(&view).unwrap();
+    for key in ["request", "item"] {
+        let mut invalid = wire.clone();
+        invalid["driver_actions"][0][key] = "Unknown".into();
+        assert!(serde_json::from_value::<ItemView>(invalid).is_err());
+    }
+    wire.as_object_mut().unwrap().remove("driver_actions");
+    assert!(serde_json::from_value::<ItemView>(wire).is_err());
+    let mut bad = view.clone();
+    bad.driver_actions
+        .push(*view.driver_actions.last().unwrap());
+    bad.driver_actions.last_mut().unwrap().serial += 1;
+    assert!(!bad.validate(3, 1, 0));
+    for change in 0..7 {
+        let mut bad = view.clone();
+        bad.now = 256;
+        for action in &mut bad.driver_actions {
+            action.time = 6;
+        }
+        assert!(bad.validate(3, 17, 0));
+        let first = &mut bad.driver_actions[0];
+        match change {
+            0 => first.time = 5,
+            1 => first.time = 7,
+            2 => first.slot = 3,
+            3 => first.serial = 0,
+            4 => first.serial = 3,
+            5 => first.item = Item::Rocket,
+            _ => bad.driver_actions.last_mut().unwrap().time = 257,
+        }
+        assert!(!bad.validate(3, 17, 0));
+    }
+    cars[2].pressed = false;
+    state.tick_on_course(&rules, &cars, 250, 15, 0, &mut NoCourse)?;
+    assert_eq!(state.presentation().driver_actions, view.driver_actions);
+    state.tick_on_course(&rules, &cars, 251, 15, 0, &mut NoCourse)?;
+    assert!(state.presentation().driver_actions.is_empty());
+    // An error after the press rolls back both the request and its serial.
+    state.cars[1].slot = Some(Item::TimeBomb);
+    cars[1].pressed = true;
+    let before = state.clone();
+    assert!(state
+        .tick_on_course(&rules, &cars, 256, 16, 0, &mut NoCourse)
+        .is_err());
+    assert_eq!(state, before);
+    rules.defs.extend(test_rules(Item::TimeBomb).defs);
+    state.tick_on_course(&rules, &cars, 256, 16, 0, &mut NoCourse)?;
+    let mut legacy = before;
+    rules.explicit_fly_actions = false;
+    legacy.tick_on_course(&rules, &cars, 256, 16, 0, &mut NoCourse)?;
+    assert_eq!(state.checksum(17)?, legacy.checksum(17)?);
+    assert_eq!(state.history.events, legacy.history.events);
+    assert_eq!(
+        state.presentation().driver_actions[0].serial,
+        MAX_DRIVER_ACTIONS as u64 + 2
+    );
+    Ok(())
 }

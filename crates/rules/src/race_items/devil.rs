@@ -158,6 +158,7 @@ mod tests {
         let bank = ItemRules {
             mode: Default::default(),
             siren_kart_roll: true,
+            explicit_fly_actions: false,
             cubes: vec![],
             cube_ms: 1000,
             radius: 1.,

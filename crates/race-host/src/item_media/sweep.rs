@@ -12,6 +12,7 @@ mod area_ufo;
 mod bombs;
 mod catalog;
 mod contact;
+mod driver_actions;
 mod emp;
 mod inventory;
 mod launch;

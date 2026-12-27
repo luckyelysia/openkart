@@ -1,0 +1,22 @@
+# Item authority and driver actions
+
+中文完整说明 · [Match agreement](multiplayer.md#match-agreement)
+
+Item revision 49 separates driver requests from projectile sounds in ordinary
+P3563 CN individual and team item races. Using Water Fly (4) requests throw
+motion 15 even when there is no target. Using Time Bomb (13) also requests
+one throw. When a fly converts to a timer on another kart, that kart gets the
+timer and its sound without a throw.
+
+The [item clock](../../crates/rules/src/race_items/tick.rs) records each use
+once. Reliable baselines carry `ItemView.driver_actions` in increasing serial
+order. Each entry has a simulation time in milliseconds, the original grid
+slot, the item and a `Throw` request. The history covers 250 ms inclusive,
+up to 128 entries for eight seats at 16 ms per step. It rolls back with the
+simulation and stays outside the gameplay checksum and sound history.
+
+The [display](../../crates/race-host/src/item_media/visuals.rs) consumes each
+request once per race and slot. Changing spectator focus or restoring the
+display keeps that cursor. A fresh race clears it. An empty list means no
+throw for these two items. Other items and modes keep their cue dispatch.
+Paired missiles share one driver motion and keep a sound per projectile.

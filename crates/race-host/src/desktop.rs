@@ -1031,6 +1031,9 @@ impl Desktop {
                     let mut items = items.media;
                     items.spectator = feed.slot.is_none();
                     items.focus = primary_slot;
+                    if let Some(previous) = &mut feed.items {
+                        items.resume_from(previous);
+                    }
                     feed.items = Some(items);
                 }
             }

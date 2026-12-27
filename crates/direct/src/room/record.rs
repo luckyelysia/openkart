@@ -427,7 +427,7 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         .contains("rules.contact"));
     record.agreement = Agreement::from(&m);
     // Hold the other revisions fixed and recompute a valid historic digest.
-    for revision in 0..=47 {
+    for revision in 0..openkart_race_host::match_rules::ITEM_REVISION {
         record.agreement.rules.items.as_mut().unwrap().revision = revision;
         record.agreement.rules_digest = record.agreement.rules.digest();
         assert_eq!(

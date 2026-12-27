@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 pub const PHYSICS_REVISION: u16 = 5;
 /// Revision 3 clears the nonclassic drift tail even on separating overlaps.
 pub const CONTACT_REVISION: u16 = 3;
-/// Pack-specific ordinary siren rolls, story clouds and mission prize keys.
-pub const ITEM_REVISION: u16 = 48;
+/// Explicit driver requests for ordinary fly and timer throws.
+pub const ITEM_REVISION: u16 = 49;
 /// Revision 2 separates team item victories from the speed points table.
 pub const TEAM_REVISION: u16 = 2;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
@@ -247,7 +247,7 @@ fn item_revision_rejects_older_rules() {
         digest: [0; 32],
     });
     let mut previous = current.clone();
-    for revision in 0..=47 {
+    for revision in 0..ITEM_REVISION {
         previous.items.as_mut().unwrap().revision = revision;
         assert_eq!(
             current.validate(&previous),

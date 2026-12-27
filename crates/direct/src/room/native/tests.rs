@@ -375,6 +375,37 @@ fn item_room_transfers_authoritative_view_with_track_markers() -> Outcome<()> {
         seats.push(Seat::new(&m.roster, car.participant, POLICY)?);
     }
     grid.advance(race, 1, &[])?;
+    let mut world = World::capture(&grid);
+    // Insert an explicit request without any matching launch sound.
+    let view = &mut world.items.as_mut().unwrap().view;
+    view.driver_actions = serde_json::from_value(serde_json::json!([{
+        "serial": 1, "time": 0, "slot": 1, "item": "WaterFly", "request": "Throw"
+    }]))?;
+    let broadcast = Broadcast::new(&grid, &seats, 0, world);
+    for driver in [None, Some(1)] {
+        let delta = broadcast
+            .snapshot(&grid, driver, false, false)
+            .datagram(race)?;
+        assert!(decode::<NetworkSnapshot>(race, &delta)?.world.is_none());
+        let mut full = broadcast.snapshot(&grid, driver, true, true);
+        full.frames = grid.frames().to_vec();
+        let bytes = encode(race, &Reliable::Baseline(Box::new(full)))?;
+        assert!(bytes.len() < MAX_STREAM);
+        let Reliable::Baseline(mut snap) = decode::<Reliable>(race, &bytes)? else {
+            unreachable!()
+        };
+        let (tx, rx) = watch::channel(None);
+        let mut sink = FrameSink::new(tx, 2, Some(count), None);
+        let seat = if driver.is_some() { 2 } else { 0 };
+        sink.baseline(&snap, seat)?;
+        sink.flush()?;
+        let published = rx.borrow();
+        let frame = published.as_ref().unwrap().as_ref().unwrap();
+        let view = &mut snap.world.as_mut().unwrap().items.as_mut().unwrap().view;
+        assert_eq!(frame.status.item_view.as_ref(), Some(&*view));
+        view.driver_actions[0].slot = 2;
+        assert!(sink.baseline(&snap, seat).is_err());
+    }
     let mut baseline = NetworkSnapshot::capture(&grid, &seats, 1, 0, true);
     baseline.frames = grid.frames().to_vec();
     let bytes = encode(race, &Reliable::Baseline(Box::new(baseline)))?;

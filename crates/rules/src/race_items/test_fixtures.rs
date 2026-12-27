@@ -38,6 +38,7 @@ pub fn test_rules(item: Item) -> ItemRules {
     ItemRules {
         mode: Default::default(),
         siren_kart_roll: true,
+        explicit_fly_actions: false,
         cubes: vec![],
         cube_ms: 0,
         radius: 1.,

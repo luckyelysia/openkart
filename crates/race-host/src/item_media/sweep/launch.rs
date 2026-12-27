@@ -135,7 +135,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
     for _ in 0..2 {
         bank.media.accept_view(original.0.clone(), 160);
     }
-    assert_eq!(bank.media.released[1], [15, 15]);
+    assert_eq!(bank.media.released[1], [15]);
     assert_eq!(bank.media.cues.iter().filter(|k| *k == "rocket").count(), 2);
     bank.media.sounds.clear();
     assert_eq!(rules_fingerprint(&bank.rules, &bank.motion)?, fingerprint);

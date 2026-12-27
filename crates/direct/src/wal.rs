@@ -227,7 +227,7 @@ mod tests {
             Ok(())
         };
         recover(&pending, None)?;
-        for revision in 0..=47 {
+        for revision in 0..openkart_race_host::match_rules::ITEM_REVISION {
             pending.manifest.rules.items.as_mut().unwrap().revision = revision;
             pending.manifest.rules_digest = pending.manifest.rules.digest();
             recover(&pending, Some("Incompatible rules.items.revision"))?;

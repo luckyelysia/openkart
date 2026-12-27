@@ -156,6 +156,9 @@ impl ItemState {
         self.now = now;
         self.step = step;
         self.events.clear();
+        self.history
+            .driver_actions
+            .retain(|action| action.recent(now));
         self.history.events.retain(|cue| {
             cue.recent(now) && (cue.phase != "cloudScreen" || field[cue.target].active)
         });
@@ -328,6 +331,26 @@ impl ItemState {
                 .or_else(|| self.automatic_target(item, i, field, keys))
             {
                 targets.push(Some(j));
+            }
+            // This press commits a use even if automatic targeting failed.
+            // Record it once, before target fan-out. Passive conversions never
+            // pass through this input path.
+            if ordinary_room
+                && bank.explicit_fly_actions
+                && direct.is_none()
+                && DriverAction::covers(item)
+            {
+                self.history.action_serial += 1;
+                if self.history.driver_actions.len() == MAX_DRIVER_ACTIONS {
+                    self.history.driver_actions.remove(0);
+                }
+                self.history.driver_actions.push(DriverAction {
+                    serial: self.history.action_serial,
+                    time: now,
+                    slot: i,
+                    item,
+                    request: DriverRequest::Throw,
+                });
             }
             if targets.is_empty() {
                 self.cars[i].pop();

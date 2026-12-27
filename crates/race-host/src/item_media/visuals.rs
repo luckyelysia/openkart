@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(any(feature = "desktop", test))]
 use openkart_rules::item_presentation::Mat4;
+use openkart_rules::race_items::{DriverAction, DriverRequest};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Attach {
@@ -328,6 +329,24 @@ impl ItemMedia {
         } else {
             audio::Listener::Driver(self.focus)
         };
+        // A skipped display sample may contain both a throw and a later
+        // missile misfire. Preserve their order across the two histories.
+        let mut motions = Vec::new();
+        if self.explicit_fly_actions {
+            for action in &view.driver_actions {
+                let last = &mut self.last_action[action.slot];
+                if action.serial <= *last {
+                    continue;
+                }
+                *last = action.serial;
+                if action.recent(now) {
+                    let motion = match action.request {
+                        DriverRequest::Throw => 15,
+                    };
+                    motions.push((action.time, action.slot, motion));
+                }
+            }
+        }
         for (index, c) in view.cues.iter().enumerate() {
             if self.last_sound.is_some_and(|last| last >= c.serial) {
                 continue;
@@ -336,9 +355,29 @@ impl ItemMedia {
             if now.saturating_sub(c.time) > 250 {
                 continue;
             }
-            // Boosters already animate through the driving controller.
-            if c.phase == "use" && c.item.is_some_and(|item| !item.booster()) {
-                self.release(c.owner);
+            // Covered items never fall back to audio, even for an empty
+            // action history. Boosters animate through the driving controller.
+            if c.phase == "use"
+                && c.item.is_some_and(|item| {
+                    !item.booster() && !(self.explicit_fly_actions && DriverAction::covers(item))
+                })
+            {
+                // A paired lock produces consecutive launch sounds after a
+                // single on-target cue. Keep both sounds below.
+                let second = matches!(
+                    c.item,
+                    Some(Item::Rocket | Item::GoldRocket | Item::FoxTailRocket)
+                ) && index > 0
+                    && {
+                        let prev = &view.cues[index - 1];
+                        prev.phase == "use"
+                            && prev.item == c.item
+                            && prev.owner == c.owner
+                            && prev.time == c.time
+                    };
+                if !second {
+                    motions.push((c.time, c.owner, 15));
+                }
             } else if c.phase == "misfire" && c.item == Some(Item::Rocket) {
                 // A paired release emits misfire followed immediately by
                 // ontarget when just one reticle locks. Its use cue wins.
@@ -350,11 +389,7 @@ impl ItemMedia {
                 });
                 if !partial {
                     // Story drivers throw even without a lock.
-                    if self.story {
-                        self.release(c.owner);
-                    } else {
-                        self.released[c.owner].push(17);
-                    }
+                    motions.push((c.time, c.owner, if self.story { 15 } else { 17 }));
                 }
             }
             if c.phase == "eaten" {
@@ -391,6 +426,10 @@ impl ItemMedia {
                 listener,
             );
             self.cues.extend(event);
+        }
+        motions.sort_by_key(|&(time, _, _)| time);
+        for (_, slot, motion) in motions {
+            self.released[slot].push(motion);
         }
         for (slot, &state) in view.balloons.iter().enumerate() {
             if self.view.balloons.get(slot).copied().unwrap_or_default() != state {

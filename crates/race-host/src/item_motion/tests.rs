@@ -43,13 +43,17 @@ fn motion_changes_reject_admission_but_scene_ids_do_not() -> Result<(), String> 
         },
     )?;
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-    let mut bank = RaceItems::field(
+    let kart = crate::host::bootstrap::kart_item_identity(&mut client, "dragonSaberX")?
+        .unwrap()
+        .0;
+    let mut bank = RaceItems::field_for_kart(
         &mut client,
         "village_R01",
-        "dragonSaberX",
+        kart,
         1,
         &[[1e5; 3]],
         false,
+        crate::item_media::Purpose::Grid,
     )?;
     authority.enable_items(7, vec![[1e5; 3]])?;
 

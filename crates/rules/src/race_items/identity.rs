@@ -150,6 +150,8 @@ mod tests {
                 assert_eq!(item.hit_id(), u32::from(item.slot_id()));
             }
         }
+        // Slot 60 has no playable item or driver request in this catalog.
+        assert!(!Item::ALL.iter().any(|item| item.slot_id() == 60));
         assert_eq!(Item::CokeRocket.slot_id(), 30);
         assert_eq!(Item::CokeRocketWorldCup.slot_id(), 30);
         assert_eq!(Item::DuckMine.slot_id(), 45);

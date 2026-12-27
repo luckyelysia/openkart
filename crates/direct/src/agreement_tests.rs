@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            57, 106, 226, 172, 198, 86, 71, 90, 65, 196, 184, 78, 83, 1, 118, 22, 140, 155, 156,
-            18, 241, 123, 113, 23, 232, 68, 73, 193, 14, 222, 12, 246
+            155, 204, 248, 130, 189, 117, 74, 230, 107, 81, 249, 235, 85, 17, 212, 208, 43, 54,
+            185, 97, 213, 149, 157, 187, 210, 62, 80, 32, 165, 254, 87, 200
         ]
     );
     let packet = encode(race, &wire)?;
@@ -86,7 +86,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
         ("/contact", json!(1)),
         ("/contact", json!(2)),
         ("/items/revision", json!(2)),
-        ("/items/revision", json!(47)),
+        ("/items/revision", json!(48)),
         ("/items/seed", json!(1)),
         ("/items/digest", json!(vec![8; 32])),
     ] {
@@ -146,7 +146,7 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
         if reason == "rules.physics" {
             peer.rules.physics = 1;
         } else if reason == "rules.items.revision" {
-            peer.rules.items.as_mut().unwrap().revision = 47;
+            peer.rules.items.as_mut().unwrap().revision = 48;
         } else {
             peer.rules.items.as_mut().unwrap().seed = 12;
         }
@@ -209,15 +209,17 @@ fn only_authenticated_peers_get_details_and_rejections_preserve_retries() -> Out
         hello.loaded = Agreement::from(&m);
         let next = ticket.admit(&hello, false, true, &m)?;
         let mut old = m.clone();
-        old.rules.items.as_mut().unwrap().revision = 47;
-        hello.loaded = Agreement::from(&old);
-        assert_eq!(
-            ticket
-                .admit(&hello, false, true, &m)
-                .unwrap_err()
-                .to_string(),
-            "Incompatible rules.items.revision"
-        );
+        for revision in 0..openkart_race_host::match_rules::ITEM_REVISION {
+            old.rules.items.as_mut().unwrap().revision = revision;
+            hello.loaded = Agreement::from(&old);
+            assert_eq!(
+                ticket
+                    .admit(&hello, false, true, &m)
+                    .unwrap_err()
+                    .to_string(),
+                "Incompatible rules.items.revision"
+            );
+        }
         hello.loaded = Agreement::from(&m);
         hello.loaded.rules.laps += 1;
         assert!(ticket

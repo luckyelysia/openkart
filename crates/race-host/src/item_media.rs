@@ -80,6 +80,8 @@ pub(crate) struct ItemMedia {
     pub water_textures: BTreeSet<String>,
     pub teams: bool,
     story: bool,
+    explicit_fly_actions: bool,
+    last_action: [u64; STORY_SEATS],
     balloon_state: [Option<u32>; STORY_SEATS],
     released: [Vec<u32>; STORY_SEATS],
     pub cubes: Vec<Cube>,
@@ -144,6 +146,15 @@ impl ItemMedia {
         self.released[slot].push(15);
     }
 
+    // A display rebuild belongs to the same feed. A new race starts with a
+    // new feed, and a local Retry starts with reset().
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn resume_from(&mut self, previous: &mut Self) {
+        self.last_action = previous.last_action;
+        self.last_sound = previous.last_sound;
+        self.released = std::mem::take(&mut previous.released);
+    }
+
     pub(crate) fn reset(&mut self) {
         for c in &mut self.cubes {
             c.ready = 0
@@ -153,6 +164,7 @@ impl ItemMedia {
         self.released.iter_mut().for_each(Vec::clear);
         self.positions[0] = [0.; 3];
         self.targets.fill(true);
+        self.last_action.fill(0);
         self.last_sound = None;
         self.view = ItemView::default();
         self.cues.clear();
@@ -300,6 +312,9 @@ impl RaceItems {
             }
         }
         let n = karts.len();
+        let explicit_fly_actions = purpose != Purpose::Story
+            && mode == openkart_rules::race_items::ItemMode::Ordinary
+            && c.is_p3563();
         let result = Self {
             purpose,
             pool,
@@ -307,6 +322,7 @@ impl RaceItems {
             motion: Default::default(),
             rules: ItemRules {
                 mode,
+                explicit_fly_actions,
                 // Only ordinary solo and team races in these packs go straight to a hit.
                 siren_kart_roll: purpose == Purpose::Story
                     || !(c.is_p1141_to_p1616() || c.is_p2626()),
@@ -326,6 +342,7 @@ impl RaceItems {
                 opening_slot,
                 teams,
                 story: purpose == Purpose::Story,
+                explicit_fly_actions,
                 models,
                 sounds,
                 cube_ms,
