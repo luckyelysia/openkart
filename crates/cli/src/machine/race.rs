@@ -513,6 +513,19 @@ fn checked(v: &Value) -> Result<(), Failure> {
     }
     Ok(())
 }
+fn execution_failure(target: Option<&Path>, ready: bool) -> Failure {
+    if target.is_some() && ready {
+        Failure::new(
+            6,
+            "capture_failed",
+            "Unable to capture the race frame",
+            Some("--screenshot"),
+        )
+    } else {
+        Failure::new(6, "execution_failed", "Race execution failed", None)
+    }
+}
+
 fn consume(
     binding: Binding,
     input: PathBuf,
@@ -550,7 +563,7 @@ fn consume(
     if let (None, Some(source)) = (ticks, collection) {
         race = race.bind_scene(&source).map_err(catalog::content_error)?;
     }
-    let (observer, events) = openkart_runtime::session::Observer::lifecycle();
+    let (observer, mut events) = openkart_runtime::session::Observer::lifecycle();
     let summary = match ticks {
         Some(t) => race.run_headless_observed(t, Some(observer)),
         None => Race::run_desktop_observed(
@@ -569,16 +582,10 @@ fn consume(
         ),
     }
     .map_err(|_| {
-        if target.is_some() {
-            Failure::new(
-                6,
-                "capture_failed",
-                "Unable to capture the race frame",
-                Some("--screenshot"),
-            )
-        } else {
-            Failure::new(6, "execution_failed", "Race execution failed", None)
-        }
+        // Ready marks a mounted race. Host errors can contain local paths.
+        let ready =
+            events.any(|event| matches!(event, openkart_runtime::session::Event::Ready { .. }));
+        execution_failure(target.as_deref(), ready)
     })?;
     if target.as_ref().is_some_and(|p| !p.is_file()) {
         return Err(Failure::new(
@@ -710,6 +717,25 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_failure_with_capture_target_is_sanitized_and_not_a_capture_failure() {
+        let target = Some(Path::new("/private/host/frame.png"));
+        let err = execution_failure(target, false);
+        assert_eq!(
+            (err.status, err.code, err.field),
+            (6, "execution_failed", None)
+        );
+        assert_eq!(err.message, "Race execution failed");
+
+        let err = execution_failure(target, true);
+        assert_eq!(
+            (err.status, err.code, err.field.as_deref()),
+            (6, "capture_failed", Some("--screenshot"))
+        );
+        assert_eq!(err.message, "Unable to capture the race frame");
+        assert_eq!(execution_failure(None, true).code, "execution_failed");
+    }
 
     #[test]
     fn isolated_equipment_checks_nested_containers_without_changing_legacy_files() {

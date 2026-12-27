@@ -172,22 +172,26 @@ pub(super) fn prepare(
                 .kart_item_id
                 .or_else(|| super::default_kart_row(resolved, profile))
                 .filter(|_| args.kart.is_none());
-            let kart = request
-                .kart
-                .as_deref()
-                .and_then(|q| catalog.resolve(AssetKind::Kart, q).ok());
             let items = pack.equipment_catalog()?;
-            let mut grades = items
-                .items(EquipmentSlot::Kart)?
-                .into_iter()
+            let rows = items.items(EquipmentSlot::Kart)?;
+            // An item ID replaces the inherited model, which may be stale.
+            let kart = match (row, request.kart.as_deref()) {
+                (None, Some(query)) => Some(catalog.resolve(AssetKind::Kart, query)?),
+                _ => None,
+            };
+            let grades = rows
+                .iter()
                 .filter(|r| match row {
                     Some(id) => r.id == id,
                     None => kart
                         .as_ref()
                         .is_some_and(|k| r.internal.as_ref() == Some(k)),
                 })
-                .filter_map(|r| r.row.attr("engineGrade")?.parse::<u16>().ok());
-            grades.next().filter(|g| grades.all(|other| other == *g))
+                .map(|r| (r.id, r.row.attr("engineGrade")));
+            match kart_grade(grades)? {
+                KartGrade::Unique(grade) => Some(grade),
+                KartGrade::Missing | KartGrade::Ambiguous => None,
+            }
         } else {
             None
         };
@@ -197,6 +201,33 @@ pub(super) fn prepare(
         session.finish_and_print(args.bypass_param_confirm, std::env::args_os(), io::stderr())?;
     }
     Ok(prepared)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum KartGrade {
+    Missing,
+    Unique(u16),
+    Ambiguous,
+}
+
+fn kart_grade<'a>(
+    rows: impl IntoIterator<Item = (u16, Option<&'a str>)>,
+) -> Result<KartGrade, String> {
+    let mut grades = rows.into_iter().map(|(id, raw)| {
+        raw.map(|value| value.trim().parse::<u16>())
+            .transpose()
+            .map_err(|_| format!("invalid engineGrade for kart item {id}"))
+    });
+    let first = grades.next().transpose()?.flatten();
+    let mut result = first.map_or(KartGrade::Missing, KartGrade::Unique);
+    // A missing grade cannot confirm another row's grade. Keep validating
+    // after a disagreement so a later corrupt row is still reported.
+    for grade in grades {
+        if grade? != first {
+            result = KartGrade::Ambiguous;
+        }
+    }
+    Ok(result)
 }
 
 fn start(
@@ -644,6 +675,37 @@ mod tests {
                 name: Some(name.into()),
             })
             .collect()
+    }
+
+    #[test]
+    fn only_consistent_kart_rows_narrow_appearance_search() {
+        assert_eq!(kart_grade([]), Ok(KartGrade::Missing));
+        assert_eq!(kart_grade([(1, None)]), Ok(KartGrade::Missing));
+        let valid = (1, Some("9"));
+        assert_eq!(
+            kart_grade([valid, (2, Some("9"))]),
+            Ok(KartGrade::Unique(9))
+        );
+        for other in [(2, None), (2, Some("8"))] {
+            assert_eq!(kart_grade([valid, other]), Ok(KartGrade::Ambiguous));
+            assert_eq!(kart_grade([other, valid]), Ok(KartGrade::Ambiguous));
+        }
+    }
+
+    #[test]
+    fn corrupt_engine_grade_never_leaves_a_unique_match() {
+        let valid = (1, Some("9"));
+        let corrupt = (2, Some("bad"));
+        for rows in [
+            vec![valid, corrupt],
+            vec![corrupt, valid],
+            vec![valid, (3, Some("8")), corrupt],
+        ] {
+            assert_eq!(
+                kart_grade(rows).unwrap_err(),
+                "invalid engineGrade for kart item 2"
+            );
+        }
     }
 
     #[test]

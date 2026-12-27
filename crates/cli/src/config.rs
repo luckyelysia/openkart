@@ -76,6 +76,7 @@ impl Antialiasing {
         }
     }
 
+    /// Retained for API compatibility. All parsed modes are supported.
     pub fn ensure_supported(self) -> Result<Self, String> {
         Ok(self)
     }
@@ -134,6 +135,7 @@ pub fn ensure_supported_mode(mode: RaceMode) -> Result<RaceMode, String> {
     }
 }
 
+/// Retained for API compatibility. All parsed ghost modes are supported.
 pub fn ensure_supported_ghost(_ghost: &GhostMode) -> Result<(), String> {
     Ok(())
 }
@@ -313,6 +315,21 @@ pub struct ResolvedConfig {
     pub controls: ResolvedControls,
 }
 
+fn resolve_speed(
+    raw: Option<&str>,
+    inherited: Option<SpeedGrade>,
+) -> Result<Option<SpeedGrade>, String> {
+    match raw {
+        None => Ok(inherited),
+        Some(value) if value.trim().eq_ignore_ascii_case("auto") => Ok(None),
+        Some(value) => SpeedGrade::parse(value).map(Some),
+    }
+}
+
+fn resolve_mode(raw: Option<&str>, inherited: RaceMode) -> Result<RaceMode, String> {
+    raw.map_or(Ok(inherited), RaceMode::parse)
+}
+
 impl ResolvedConfig {
     pub fn from_file(config_path: &Path, file: Option<&ConfigFile>) -> Result<Self, String> {
         let client = file
@@ -325,35 +342,14 @@ impl ResolvedConfig {
             return Err("Configure either client or content".into());
         }
         let defaults = file.map(|file| &file.defaults);
-        let speed = defaults
-            .and_then(|defaults| defaults.speed.as_deref())
-            .map(|raw| {
-                if raw.trim().eq_ignore_ascii_case("auto") {
-                    Ok(None)
-                } else {
-                    SpeedGrade::parse(raw)
-                        .map(Some)
-                        .map_err(|err| format!("{}: defaults.speed: {err}", config_path.display()))
-                }
-            })
-            .transpose()?
-            .flatten();
-        let mode = defaults
-            .and_then(|defaults| defaults.mode.as_deref())
-            .map(|raw| {
-                RaceMode::parse(raw)
-                    .map_err(|err| format!("{}: defaults.mode: {err}", config_path.display()))
-            })
-            .transpose()?
-            .unwrap_or(DEFAULT_MODE);
-        let config_dir = config_path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+        let speed = resolve_speed(defaults.and_then(|d| d.speed.as_deref()), None)
+            .map_err(|err| format!("{}: defaults.speed: {err}", config_path.display()))?;
+        let mode = resolve_mode(defaults.and_then(|d| d.mode.as_deref()), DEFAULT_MODE)
+            .map_err(|err| format!("{}: defaults.mode: {err}", config_path.display()))?;
         let ghost = defaults
             .and_then(|defaults| defaults.ghost.as_deref())
             .map(|raw| {
-                GhostMode::parse(raw, Some(config_dir))
+                GhostMode::parse(raw, Some(config_base(config_path)))
                     .map_err(|err| format!("{}: defaults.ghost: {err}", config_path.display()))
             })
             .transpose()?
@@ -433,15 +429,10 @@ impl ResolvedConfig {
 
     /// Apply every run flag over the resolved config file values.
     pub fn with_cli_overrides(&self, overrides: &CliOverrides<'_>) -> Result<RunRequest, String> {
-        let speed = match overrides.speed {
-            Some(raw) if raw.trim().eq_ignore_ascii_case("auto") => None,
-            Some(raw) => Some(SpeedGrade::parse(raw).map_err(|err| format!("--speed: {err}"))?),
-            None => self.speed,
-        };
-        let mode = match overrides.mode {
-            Some(raw) => RaceMode::parse(raw).map_err(|err| format!("--mode: {err}"))?,
-            None => self.mode,
-        };
+        let speed =
+            resolve_speed(overrides.speed, self.speed).map_err(|err| format!("--speed: {err}"))?;
+        let mode =
+            resolve_mode(overrides.mode, self.mode).map_err(|err| format!("--mode: {err}"))?;
         let ghost = match overrides.ghost {
             Some(raw) => GhostMode::parse(raw, None).map_err(|err| format!("--ghost: {err}"))?,
             None => self.ghost.clone(),
@@ -720,31 +711,13 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
             .as_deref()
             .map(Antialiasing::parse)
             .transpose()?
-            .unwrap_or_default()
-            .ensure_supported()?,
+            .unwrap_or_default(),
         ..VideoConfig::default()
     };
     validate_video(&video)?;
-    let speed = options
-        .speed
-        .as_deref()
-        .map(|raw| {
-            if raw.trim().eq_ignore_ascii_case("auto") {
-                Ok(None)
-            } else {
-                SpeedGrade::parse(raw).map(|grade| Some(grade.as_str().to_owned()))
-            }
-        })
-        .transpose()?
-        .flatten();
-    let mode = ensure_supported_mode(
-        options
-            .mode
-            .as_deref()
-            .map(RaceMode::parse)
-            .transpose()?
-            .unwrap_or(DEFAULT_MODE),
-    )?;
+    let speed =
+        resolve_speed(options.speed.as_deref(), None)?.map(|grade| grade.as_str().to_owned());
+    let mode = ensure_supported_mode(resolve_mode(options.mode.as_deref(), DEFAULT_MODE)?)?;
     let ghost = options
         .ghost
         .as_deref()
@@ -756,7 +729,6 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
         })
         .transpose()?
         .unwrap_or(DEFAULT_GHOST);
-    ensure_supported_ghost(&ghost)?;
     let controls = ControlsConfig::builtin();
     let resolved_controls = ResolvedControls::resolve(&controls)?;
     let controls = match options.controls.as_deref() {
@@ -791,12 +763,8 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
 
 pub fn save_config_file(path: &Path, file: &ConfigFile) -> Result<(), String> {
     let text = file.to_yaml()?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     let create = || -> std::io::Result<()> {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(config_base(path))?;
         crate::machine::persist(path, text.as_bytes(), None)
     };
     create().map_err(|e| format!("{}: {e}", path.display()))
@@ -812,15 +780,17 @@ fn absolutize(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+fn config_base(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 fn resolve_configured_path(config_path: &Path, value: &Path) -> PathBuf {
     if value.is_absolute() {
         value.to_path_buf()
     } else {
-        let parent = config_path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        parent.join(value)
+        config_base(config_path).join(value)
     }
 }
 
@@ -1015,6 +985,45 @@ mod tests {
     }
 
     #[test]
+    fn omitted_speed_inherits_and_explicit_auto_clears_the_config_grade() {
+        let path = Path::new("config.yaml");
+        let file = ConfigFile::parse("defaults: {speed: s1}", path).unwrap();
+        let config = ResolvedConfig::from_file(path, Some(&file)).unwrap();
+        let inherited = config.with_cli_overrides(&CliOverrides::default()).unwrap();
+        assert_eq!(inherited.speed, Some(SpeedGrade::S1));
+        let automatic = config
+            .with_cli_overrides(&CliOverrides {
+                speed: Some(" AuTo "),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(automatic.speed, None);
+    }
+
+    #[test]
+    fn relative_config_paths_share_a_base_but_cli_paths_stay_relative_to_cwd() {
+        for (path, base) in [("config.yaml", "."), ("settings/config.yaml", "settings")] {
+            let path = Path::new(path);
+            let base = Path::new(base);
+            assert_eq!(config_base(path), base);
+            let file =
+                ConfigFile::parse("client: Data\ndefaults: {ghost: best.ksv}", path).unwrap();
+            let config = ResolvedConfig::from_file(path, Some(&file)).unwrap();
+            assert_eq!(config.client, Some(base.join("Data")));
+            assert_eq!(config.ghost, GhostMode::Path(base.join("best.ksv")));
+            let request = config
+                .with_cli_overrides(&CliOverrides {
+                    client: Some(Path::new("Data")),
+                    ghost: Some("best.ksv"),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(request.client, Some("Data".into()));
+            assert_eq!(request.ghost, GhostMode::Path("best.ksv".into()));
+        }
+    }
+
+    #[test]
     fn region_defaults_to_auto_and_cli_can_restore_pack_detection() {
         let path = Path::new("config.yaml");
         let default = ConfigFile::parse("client: Data\n", path).unwrap();
@@ -1067,7 +1076,7 @@ mod tests {
     #[test]
     fn invalid_speed_mode_ghost_video_audio_and_controls_are_rejected() {
         let path = Path::new("bad.yaml");
-        let bad_speed = ConfigFile::parse("defaults:\n  speed: warp\n", path).unwrap();
+        let bad_speed = ConfigFile::parse("defaults: {speed: warp, mode: battle}", path).unwrap();
         let err = ResolvedConfig::from_file(path, Some(&bad_speed)).unwrap_err();
         assert!(err.contains("bad.yaml"), "{err}");
         assert!(err.contains("defaults.speed"), "{err}");
@@ -1123,6 +1132,7 @@ mod tests {
         let err = resolved
             .with_cli_overrides(&CliOverrides {
                 speed: Some("warp"),
+                mode: Some("battle"),
                 ..CliOverrides::default()
             })
             .unwrap_err();
@@ -1267,12 +1277,14 @@ mod tests {
             &InitOptions {
                 client: client.clone(),
                 ghost: Some("best".into()),
+                speed: Some("auto".into()),
                 ..InitOptions::default()
             },
         )
         .unwrap();
         let ghost_loaded = load_config_file(&ghost_path).unwrap().unwrap();
         assert_eq!(ghost_loaded.defaults.ghost.as_deref(), Some("best"));
+        assert_eq!(ghost_loaded.defaults.speed, None);
         let parsed_ghost = ConfigFile::parse("defaults:\n  ghost: best\n", &ghost_path).unwrap();
         let resolved = ResolvedConfig::from_file(&ghost_path, Some(&parsed_ghost)).unwrap();
         assert_eq!(resolved.ghost, GhostMode::Best);
