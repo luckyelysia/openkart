@@ -1,45 +1,67 @@
 use super::*;
 
 pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
-    for (version, total, enabled) in [(872, 39, 32), (3563, 91, 80)] {
+    for (version, total, enabled, white_count, dark_count) in [
+        (872, 39, 32, 20, 9),
+        (1141, 47, 40, 26, 11),
+        (1243, 48, 41, 27, 11),
+        (1616, 64, 57, 43, 11),
+        (3563, 91, 80, 55, 4),
+    ] {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
-        let (missions, _) = scenario_pool(pack.prepared.as_mut().unwrap())?;
+        let missions = item_level_evidence(pack.prepared.as_mut().unwrap())?;
         assert_eq!(missions.len(), total);
         let mut active = 0;
-        let mut free = 0;
+        let mut white = 0;
+        let mut misspelled = 0;
         let mut dark = 0;
-        for id in missions {
+        for row in missions {
+            let id = row.mission;
             let mut items = pack
                 .story_mission(&id)
                 .map_err(|e| format!("P{version} {id}: {e}"))?
                 .items
                 .unwrap();
+            if matches!(version, 1141 | 1243 | 1616) {
+                let tokens = row.items.split(';').filter(|key| !key.is_empty());
+                misspelled += usize::from(tokens.clone().any(|key| key == "Shild"));
+                let pool: Vec<_> = tokens
+                    .filter(|&key| key != "Shild")
+                    .map(canonical)
+                    .collect();
+                assert_eq!(items.bank.rules.draws.tiers[0], pool, "P{version} {id}");
+            }
             let ai = items
                 .game
                 .story_ai
                 .unwrap_or_else(|| panic!("P{version} {id}"));
             active += usize::from(ai.items().next().is_some());
-            if let Some(cloud) = ai.items().find(|item| item.cloud()) {
-                let expected = match (version, id.as_str()) {
-                    (
-                        872,
-                        "chapter2:16:0" | "chapter2:18:0" | "chapter2:19:0" | "chapter3:15:0"
-                        | "chapter3:16:0" | "chapter3:18:0" | "chapter_china:20:0" | "extra1:19:0"
-                        | "extra1:20:0",
-                    ) => Item::DarkCloud,
-                    (872, _) => Item::Cloud,
-                    (3563, "extra1:19:0" | "extra1:20:0" | "mecha_2:9:0" | "mecha_3:9:0") => {
-                        Item::DarkCloud2
-                    }
-                    (3563, _) => Item::Cloud2,
-                    _ => unreachable!(),
-                };
-                assert_eq!(cloud, expected, "P{version} {id}");
-                dark += usize::from(matches!(cloud, Item::DarkCloud | Item::DarkCloud2));
-                // A trailing player and seed 19 select the first free-pool
-                // entry. Each pack constructs its own variant after the draw.
-                free += 1;
+            let expected =
+                (row.ai_level > 0 && row.free).then_some(match (version, row.ai_level > 2) {
+                    (3563, false) => Item::Cloud2,
+                    (3563, true) => Item::DarkCloud2,
+                    (_, false) => Item::Cloud,
+                    (_, true) => Item::DarkCloud,
+                });
+            assert_eq!(
+                ai.items().find(|item| item.cloud()),
+                expected,
+                "P{version} {id}"
+            );
+            if version != 3563 {
+                assert!(
+                    !items.bank.media.models.contains_key("cloud2"),
+                    "P{version} {id}"
+                );
+            }
+            if let Some(expected) = expected {
+                if row.ai_level > 2 {
+                    dark += 1;
+                } else {
+                    white += 1;
+                }
+                // A trailing player and seed 19 select the first free-pool entry.
                 let rules = &mut items.bank.rules;
                 rules.cubes.fill([1e6; 3]);
                 let cars: Vec<_> = (0..rules.karts.len())
@@ -70,9 +92,16 @@ pub(super) fn story_npc_schedule_loads_all_item_missions() -> Result<(), String>
             items.reset();
             assert_eq!(items.game.story_ai, Some(ai), "P{version} {id}");
         }
+        assert_eq!(
+            misspelled,
+            match version {
+                1141 => 4,
+                1243 | 1616 => 5,
+                _ => 0,
+            }
+        );
         assert_eq!(active, enabled, "P{version}");
-        assert_eq!(free, if version == 872 { 29 } else { 59 });
-        assert_eq!(dark, if version == 872 { 9 } else { 4 });
+        assert_eq!((white, dark), (white_count, dark_count), "P{version}");
     }
     Ok(())
 }

@@ -38,7 +38,7 @@ fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+#[ignore = "requires CN packs P872, P1141, P1243, P1616 and P3563"]
 fn story_npc_schedule_loads_all_item_missions() -> Result<(), String> {
     catalog::story_npc_schedule_loads_all_item_missions()
 }

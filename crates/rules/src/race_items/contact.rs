@@ -183,7 +183,7 @@ impl ItemState {
             Item::WaterFly => Some((gear.pet_water_fly, item)),
             _ => None,
         };
-        // Trap and water bomb checks draw for any nonzero kart ID,
+        // Enabled contact checks draw for any nonzero kart ID,
         // including those without a matching equipment row.
         let trap_roll = |rng: &mut u32, key: &str| {
             kart != 0 && {
@@ -229,10 +229,10 @@ impl ItemState {
             }
         } else if item.siren() {
             // Existing protection bypasses the kart roll and isn't consumed.
-            !protected && bank.mode != ItemMode::DeathMatchTeam && kart != 0 && {
-                let chance = roll(&mut self.rng, 100);
-                bonus.is_some_and(|b| b.applies("siren", chance))
-            }
+            !protected
+                && bank.mode != ItemMode::DeathMatchTeam
+                && (item == Item::SirenShield || bank.siren_kart_roll)
+                && trap_roll(&mut self.rng, "siren")
         } else if item == Item::Banana {
             trap_roll(&mut self.rng, "banana")
         } else if item == Item::ForceZone {

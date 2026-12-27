@@ -279,3 +279,32 @@ fn cloud_root_requires_the_single_panel_and_base_profile() {
         assert!(cloud_panel(&empty, false, 0).is_none());
     }
 }
+
+#[test]
+#[ignore = "requires P1141, P1243, P1616 and an isolated desktop GPU process"]
+fn legacy_story_clouds_load_without_screen_panels() -> Result<(), String> {
+    let mut gpu = pollster::block_on(BevyRenderer::offscreen([1024, 768], true)).map_err(msg)?;
+    let session = gpu.simulation_begin().map_err(msg)?;
+    for version in [1141, 1243, 1616] {
+        let data = std::env::var(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+        let mut c = Client::open(Path::new(&data))?;
+        let (mut pack, _) =
+            crate::RacePack::discover(Path::new(&data), crate::Region::Cn, &mut |_| {})?;
+        for (id, item) in [
+            ("chapter_nymph:6:0", Item::Cloud),
+            ("extra1:19:0", Item::DarkCloud),
+        ] {
+            let items = pack.story_mission(id)?.items.unwrap();
+            let media = &items.bank.media;
+            assert!(media.models.contains_key(item.name()));
+            assert!(!media
+                .models
+                .keys()
+                .any(|name| Item::parse(name).and_then(Item::cloud_profile).is_some()));
+            let mut screens = ItemScreens::default();
+            screens.load(&mut gpu, &mut c, session, media);
+            assert_eq!(screens.panels, [None; 3]);
+        }
+    }
+    Ok(())
+}

@@ -56,8 +56,23 @@ CROSS_PACK = [
         "p3563_rocket_pair_never_grants_resistance",
     ),
     (
+        "story::items::stage_tests::story_prizes_require_an_exact_shield_token",
+        ("P872", "P1141", "P1243", "P1616"),
+        None,
+    ),
+    (
+        "story::items::stage_tests::story_cloud_crossings_follow_the_cast_variant",
+        ("P872", "P1141", "P1243", "P1616", "P2626"),
+        None,
+    ),
+    (
+        "item_media::sweep::contact::ordinary_siren_contact_and_next_pickup_replay",
+        ("P872", "P1141", "P1243", "P1616", "P2626"),
+        None,
+    ),
+    (
         "item_media::sweep::story_npc_schedule_loads_all_item_missions",
-        ("P872",),
+        ("P872", "P1141", "P1243", "P1616"),
         "p3563_story_item_evidence_matches_catalog",
     ),
 ]

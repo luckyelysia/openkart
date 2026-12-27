@@ -159,6 +159,45 @@ fn siren_checks_the_receiver_after_existing_defenses() -> Result<(), String> {
 }
 
 #[test]
+fn disabling_the_ordinary_siren_roll_leaves_shielded_sirens_unchanged() -> Result<(), String> {
+    for item in [Item::Siren, Item::SirenShield] {
+        let mut rules = test_rules(item);
+        rules.siren_kart_roll = false;
+        rules
+            .defs
+            .get_mut(item.name())
+            .unwrap()
+            .duration
+            .insert("siren", 2000);
+        rules.karts[0] = 1;
+        rules
+            .bonuses
+            .entry(1)
+            .or_default()
+            .chance
+            .insert("siren".into(), 100);
+        let mut cars = field();
+        let mut state = ItemState::new(3, 0, 42);
+        state.cars[1].slot = Some(item);
+        cars[1].pressed = true;
+        state.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        let mut expected = state.rng;
+        let outcome = if item == Item::Siren {
+            Outcome::Hit
+        } else {
+            roll(&mut expected, 100);
+            Outcome::Blocked
+        };
+        cars[1].pressed = false;
+        cars[0].pos[2] = 1.;
+        state.tick(&rules, &cars, 16, 1, 0, fixed_destination)?;
+        assert_eq!(state.events[0].outcome, outcome);
+        assert_eq!(state.rng, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn special_shield_bypasses_siren_but_mines_still_check_the_kart() -> Result<(), String> {
     for item in [Item::Siren, Item::Mine, Item::EggMine] {
         let run = |resistant: bool| -> Result<_, String> {

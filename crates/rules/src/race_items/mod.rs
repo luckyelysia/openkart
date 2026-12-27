@@ -69,6 +69,9 @@ pub enum ItemMode {
 /// Prepared input to the shared clock. No asset paths, playback or scene handles.
 pub struct ItemRules {
     pub mode: ItemMode,
+    /// Ordinary siren contact can roll even without a resistance row.
+    /// The shielded siren has its own contact rule.
+    pub siren_kart_roll: bool,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,

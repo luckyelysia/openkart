@@ -216,11 +216,22 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Item revision 47 keeps opponents who have finished ahead of the caster
+Item revision 48 includes the ordinary siren resistance roll in the item
+fingerprint. In P1141, P1243, P1616 and P2626 solo and team races, an
+unprotected hit by siren 24 skips that roll. P872 and P3563 keep the roll for
+nonzero kart IDs even when the receiver has no resistance row. Shielded siren
+106 is unchanged. Drivers, spectators, reconnects, checkpoints, OKR recordings
+and settlement journals with item rules reject revision 47 and earlier.
+
+In P872, P1141, P1243 and P1616 story races, NPCs cast cloud 0 through level
+2 and cloud 1 above level 2. The first eligible crossing clears the cloud
+without a screen effect. Level 0 disables NPC casts. P3563 uses 114 and 115.
+These five packs match mission prize keys exactly, so only `Shield` grants a
+shield. P2626 keeps its single Cloud2 profile.
+
+Since item revision 47, opponents who have finished ahead of the caster have stayed
 on the lightning target list while they remain in the standings. They receive
 no warning or hit. If they are the only targets, the event is still `Cast`.
-Story races select cloud variants by pack and level. P872 uses IDs 0 and 1,
-and P3563 uses 114 and 115. Both packs match mission prize keys exactly.
 
 Since item revision 46, automatic targeting and the live grid HUD have used
 the same ordering. The sources of the two integer progress keys
@@ -251,7 +262,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `a44735f9f8f222f6675e737ef35695a03fdd9f85f57c100e8be985466841f358`.
+has digest `396ae2acc656475a41c4b84e530176168c9b9c12f17b7117e84449c10ede0cf6`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

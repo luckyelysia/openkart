@@ -426,8 +426,8 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         .to_string()
         .contains("rules.contact"));
     record.agreement = Agreement::from(&m);
-    // These older item revisions already used physics revision 5.
-    for revision in [44, 45, 46] {
+    // Hold the other revisions fixed and recompute a valid historic digest.
+    for revision in 0..=47 {
         record.agreement.rules.items.as_mut().unwrap().revision = revision;
         record.agreement.rules_digest = record.agreement.rules.digest();
         assert_eq!(

@@ -13,7 +13,7 @@ python3 tools/item_matrix/matrix.py --mode cross
 python3 tools/item_matrix/matrix.py --mode full
 ```
 
-The mode counts are 12 single-pack requirements, 9 additional cross-pack requirements, and 2 additional full requirements. `check-item-mode.py` performs these required-test assertions while running Cargo tests.
+The mode counts are 12 single-pack requirements, 12 additional cross-pack requirements, and 2 additional full requirements. `check-item-mode.py` performs these required-test assertions while running Cargo tests.
 
 Create and merge deterministic shards with:
 

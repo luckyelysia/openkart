@@ -307,6 +307,9 @@ impl RaceItems {
             motion: Default::default(),
             rules: ItemRules {
                 mode,
+                // Only ordinary solo and team races in these packs go straight to a hit.
+                siren_kart_roll: purpose == Purpose::Story
+                    || !(c.is_p1141_to_p1616() || c.is_p2626()),
                 balloon: None,
                 balloon_lives,
                 bonuses,

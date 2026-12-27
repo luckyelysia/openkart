@@ -1,6 +1,77 @@
 use super::*;
 
 #[test]
+#[ignore = "requires CN packs P872, P1141, P1243, P1616, P2626 and P3563"]
+fn ordinary_siren_contact_and_next_pickup_replay() -> Result<(), String> {
+    for version in [872, 1141, 1243, 1616, 2626, 3563] {
+        let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
+        let mut client = Client::open_with_region(path.as_ref(), Region::Cn)?;
+        for teams in [false, true] {
+            let mut bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1; 3],
+                &[[1000.; 3]],
+                teams,
+                Purpose::Grid,
+            )?;
+            bank.load_items(&mut client, vec!["siren".into()])?;
+            let rules = &bank.rules;
+            let mut cars = field();
+            if teams {
+                for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                    car.team = Some(team);
+                }
+            }
+            let mut launch = ItemState::new(3, 1, 42);
+            launch.cars[1].slot = Some(Item::Siren);
+            cars[1].pressed = true;
+            launch.tick(rules, &cars, 0, 0, 0, fixed_destination)?;
+            cars[1].pressed = false;
+            cars[0].pos[2] = 1.;
+            assert_eq!(launch.rng, 1083814273);
+            let start = cars[2].pos;
+            for shield in [false, true] {
+                let mut before = launch.clone();
+                if shield {
+                    before.cars[0].shield_until = 30;
+                }
+                let mut previous = None;
+                for _ in 0..2 {
+                    let mut state = before.clone();
+                    cars[2].pos = start;
+                    state.tick(rules, &cars, 16, 1, 0, fixed_destination)?;
+                    let outcome = if shield {
+                        Outcome::Blocked
+                    } else {
+                        Outcome::Hit
+                    };
+                    assert!(state
+                        .events
+                        .iter()
+                        .any(|e| e.target == 0 && e.item == Item::Siren && e.outcome == outcome));
+                    let mut rng = if !shield && matches!(version, 872 | 3563) {
+                        378494188
+                    } else {
+                        launch.rng
+                    };
+                    assert_eq!(state.rng, rng, "P{version} teams={teams} shield={shield}");
+                    cars[2].pos = rules.cubes[0];
+                    let (name, _) = rules.draws.choose(&mut rng, &cars, &cars[2]);
+                    state.tick(rules, &cars, 32, 2, 0, fixed_destination)?;
+                    assert_eq!(state.cars[2].slot.unwrap().name(), name);
+                    assert_eq!(state.rng, rng);
+                    if let Some(first) = previous.replace(state.clone()) {
+                        assert_eq!(state, first);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn snowman_shrinks_through_protection_without_spending_it() -> Result<(), String> {
     use openkart_simulation::race_driver::ItemReaction;

@@ -216,7 +216,7 @@ impl StoryItems {
         } else {
             attr(level, "item").ok_or("missing item pool")?
         };
-        let known_pack = c.is_p872() || c.is_p3563();
+        let known_pack = c.is_p872() || c.is_p1141_to_p1616() || c.is_p3563();
         let pool: Vec<_> = if known_pack {
             list.split(';')
                 .filter_map(|s| mission_prize(s, c.is_p3563()))

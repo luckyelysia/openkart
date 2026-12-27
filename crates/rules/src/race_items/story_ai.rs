@@ -5,8 +5,8 @@ use super::{
 };
 use serde::Serialize;
 
-// The order is also the order of the cumulative draw. Only P872 can match
-// the cloud entry by name. Mine has no entry in the restricted list.
+// The order is also the order of the cumulative draw. Only legacy schedules
+// match the cloud entry by name. Mine has no entry in the restricted list.
 const TABLE: [(Item, u32, &str); 10] = [
     (Cloud2, 10, ""),
     (Ufo, 3, "Ufo"),
@@ -48,11 +48,11 @@ impl StoryAi {
         Self::for_pack(level, free, list, true)
     }
 
-    /// P872 and P3563 share the draw, but construct different cloud families.
+    /// P872 through P1616 and P3563 share the draw, but construct different cloud families.
     pub fn for_pack(level: u16, free: bool, list: &str, p3563: bool) -> Self {
         let mut ai = Self::with_basic_cloud(level, free, list);
         // Both mission maps yield ID 0 for their cloud key, but only the
-        // P872 selection table contains ID 0. The P3563 entry is 114.
+        // legacy selection table contains ID 0. The P3563 entry is 114.
         if !p3563 && !free && list.split(';').any(|key| key == "Cloud") {
             ai.weights[0] = TABLE[0].1;
         }

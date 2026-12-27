@@ -94,6 +94,7 @@ mod tests {
             let mut bank = RaceItems {
                 rules: ItemRules {
                     mode: Default::default(),
+                    siren_kart_roll: true,
                     draws: Draws::list(&["ufo".into()]),
                     defs: Default::default(),
                     gear: vec![Default::default(); 2],

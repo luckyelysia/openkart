@@ -37,8 +37,6 @@ fn check(version: u32) -> Result<(), String> {
                     Purpose::Grid,
                 )?;
                 let rules = &bank.rules;
-                // The packs differ in resistance data, but ordinary races
-                // use the same contact roll even when the column is absent.
                 assert_eq!(
                     rules
                         .bonuses
@@ -101,7 +99,7 @@ fn check(version: u32) -> Result<(), String> {
                                 assert!(game.events.is_empty());
                             }
                         }
-                        let expected = if guard {
+                        let expected = if guard || (version == 2626 && reward == Item::Siren) {
                             earned.rng
                         } else {
                             earned.rng.wrapping_mul(1664525).wrapping_add(1013904223)

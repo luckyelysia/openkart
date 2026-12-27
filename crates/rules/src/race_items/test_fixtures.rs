@@ -37,6 +37,7 @@ pub fn field() -> [Racer; 3] {
 pub fn test_rules(item: Item) -> ItemRules {
     ItemRules {
         mode: Default::default(),
+        siren_kart_roll: true,
         cubes: vec![],
         cube_ms: 0,
         radius: 1.,

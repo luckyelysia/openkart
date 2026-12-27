@@ -281,10 +281,10 @@ fn story_cubes_keep_their_own_prize_across_ranks_and_respawns() -> Result<(), St
 }
 
 #[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+#[ignore = "requires CN packs P872, P1141, P1243, P1616 and P3563"]
 fn story_prizes_require_an_exact_shield_token() -> Result<(), String> {
     use game::test_fixtures::{fixed_destination, racer};
-    for version in [872, 3563] {
+    for version in [872, 1141, 1243, 1616, 3563] {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         for (id, expected, first) in [
@@ -295,7 +295,9 @@ fn story_prizes_require_an_exact_shield_token() -> Result<(), String> {
             ("chapter3:13:0", &[7, 9, 6, 5, 4], WaterBomb),
             ("chapter_themePark:9:0", &[7, 9, 6, 4], WaterBomb),
         ] {
-            if version == 872 && matches!(id, "chapter3:13:0" | "chapter_themePark:9:0") {
+            if (version != 3563 && id == "chapter3:13:0")
+                || (version <= 1141 && id == "chapter_themePark:9:0")
+            {
                 continue;
             }
             let mut items = pack.story_mission(id)?.items.unwrap();
@@ -304,17 +306,35 @@ fn story_prizes_require_an_exact_shield_token() -> Result<(), String> {
                 .map(|name| game::Item::parse(name).unwrap().slot_id())
                 .collect::<Vec<_>>();
             assert_eq!(ids, expected, "P{version} {id}");
-            if version == 3563 {
-                // Seed 1 draws 41 at setup. Supply one contact in place of track geometry.
-                items.bank.rules.cubes = vec![[0.; 3]];
-                items.reset();
-                let cars: Vec<_> = (0..items.bank.rules.karts.len())
-                    .map(|i| racer(i as u8, 100. * i as f64))
-                    .collect();
-                items
-                    .game
-                    .tick(&items.bank.rules, &cars, 16, 1, 0, fixed_destination)?;
-                assert_eq!(items.game.cars[0].slot, Some(first), "{id}");
+            // Seed 1 gives P3563 a fixed prize at setup. The other packs
+            // draw on contact and draw again after the cube respawns.
+            let prizes = if version == 3563 {
+                [first, first]
+            } else {
+                match ids.len() {
+                    4 => [Rocket, Booster],
+                    5 | 6 => [WaterBomb, Magnet],
+                    _ => unreachable!(),
+                }
+            };
+            items.bank.rules.cubes = vec![[0.; 3]];
+            items.reset();
+            let cars: Vec<_> = (0..items.bank.rules.karts.len())
+                .map(|i| racer(i as u8, 100. * i as f64))
+                .collect();
+            for prize in prizes {
+                items.game.cars[0] = Default::default();
+                let step = items.game.ready[0].max(1);
+                items.game.tick(
+                    &items.bank.rules,
+                    &cars,
+                    16 * step as u32,
+                    step,
+                    0,
+                    fixed_destination,
+                )?;
+                assert_eq!(items.game.cars[0].slot, Some(prize), "P{version} {id}");
+                assert!(items.game.ready[0] > step);
             }
         }
         let shield = pack.story_mission("chapter2:19:0")?.items.unwrap();
@@ -329,10 +349,17 @@ fn story_prizes_require_an_exact_shield_token() -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+#[ignore = "requires CN packs P872, P1141, P1243, P1616, P2626 and P3563"]
 fn story_cloud_crossings_follow_the_cast_variant() -> Result<(), String> {
     use game::test_fixtures::racer;
-    for (version, white, dark) in [(872, Cloud, DarkCloud), (3563, Cloud2, DarkCloud2)] {
+    for (version, white, dark) in [
+        (872, Cloud, DarkCloud),
+        (1141, Cloud, DarkCloud),
+        (1243, Cloud, DarkCloud),
+        (1616, Cloud, DarkCloud),
+        (2626, Cloud2, Cloud2),
+        (3563, Cloud2, DarkCloud2),
+    ] {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         for (id, expected) in [("chapter_nymph:6:0", white), ("extra1:19:0", dark)] {
@@ -375,12 +402,12 @@ fn story_cloud_crossings_follow_the_cast_variant() -> Result<(), String> {
                     DarkCloud2 => Some(1),
                     _ => None,
                 };
-                if version == 872 && now >= 3704 {
+                if profile.is_none() && now >= 3704 {
                     assert_eq!((cast.phase, cast.end), ("disappear", 4370));
                 } else {
                     assert_eq!(
                         (cast.phase, cast.end),
-                        ("set", if version == 872 { 33682 } else { 13682 })
+                        ("set", if profile.is_none() { 33682 } else { 13682 })
                     );
                 }
                 for (slot, at) in [(0, 3704), (1, 3720)] {

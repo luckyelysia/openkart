@@ -227,7 +227,7 @@ mod tests {
             Ok(())
         };
         recover(&pending, None)?;
-        for revision in [44, 45, 46] {
+        for revision in 0..=47 {
             pending.manifest.rules.items.as_mut().unwrap().revision = revision;
             pending.manifest.rules_digest = pending.manifest.rules.digest();
             recover(&pending, Some("Incompatible rules.items.revision"))?;

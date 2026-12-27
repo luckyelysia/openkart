@@ -202,7 +202,7 @@ fn each_cloud_uses_the_course_frame_and_expires_on_the_authored_clock() -> Resul
 #[test]
 fn crossing_on_the_first_set_update_excludes_scenario_bots() -> Result<(), String> {
     use super::test_fixtures::*;
-    for item in [Item::Cloud, Item::Cloud2] {
+    for item in [Item::Cloud, Item::DarkCloud, Item::Cloud2, Item::DarkCloud2] {
         let mut bank = test_rules(item);
         let d = bank.defs.get_mut(item.name()).unwrap();
         d.duration.insert("disappear", 666);
@@ -217,17 +217,23 @@ fn crossing_on_the_first_set_update_excludes_scenario_bots() -> Result<(), Strin
                 cars[1].pressed = now == 0;
                 if now == 1504 {
                     cars[2].pos[2] = -1.;
+                    if !bot {
+                        // Two eligible drivers cross in the same update.
+                        cars[0].pos[2] = -1.;
+                    }
                 }
                 state.tick(&bank, &cars, now, steps(now), 0, fixed_destination)?;
             }
             assert_eq!(
                 state.casts[0].phase == "disappear",
-                item == Item::Cloud && !bot
+                item.cloud_profile().is_none() && !bot
             );
-            assert_eq!(
-                state.presentation().cloud_screen(2).is_some(),
-                item == Item::Cloud2 && !bot
-            );
+            for slot in [0, 2] {
+                assert_eq!(
+                    state.presentation().cloud_screen(slot),
+                    item.cloud_profile().filter(|_| !bot).map(|p| (p, 1504))
+                );
+            }
         }
     }
     Ok(())

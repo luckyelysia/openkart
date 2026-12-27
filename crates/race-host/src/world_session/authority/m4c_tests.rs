@@ -276,6 +276,13 @@ fn m4c_unique_pickup_respawn() -> Result<(), String> {
             w.grid.contact_fixture(i.into(), pos, [0.; 3])?;
         }
         let saved = w.checkpoint()?;
+        assert_eq!(saved.header.rules.items.as_ref().unwrap().revision, 48);
+        let mut old = saved.clone();
+        old.header.rules.items.as_mut().unwrap().revision = 47;
+        assert_eq!(
+            w.restore(&old).unwrap_err(),
+            "Incompatible rules.items.revision"
+        );
         for reverse in [false, true] {
             w.restore(&saved)?;
             let mut batch: Vec<_> = (1..=n).map(|i| tap(210, i.into())).collect();

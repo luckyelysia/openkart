@@ -558,6 +558,13 @@ impl<'a> Client<'a> {
         self.index == PackIndex::P872Cn
     }
 
+    pub(crate) fn is_p1141_to_p1616(&self) -> bool {
+        matches!(
+            self.index,
+            PackIndex::P1141Cn | PackIndex::P1243Cn | PackIndex::P1616Cn
+        )
+    }
+
     pub(crate) fn is_p3563(&self) -> bool {
         self.index == PackIndex::P3563Cn
     }
