@@ -9,9 +9,9 @@ const P872_ENV: &str = "OPENKART_TEST_P872_DATA";
 const TICK_MS: f64 = 1000.0 / 60.0;
 
 fn pack_dir(env: &str) -> PathBuf {
-    let path = std::env::var_os(env)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| panic!("set {env} to the local Data directory before running this test"));
+    let path = std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| {
+        panic!("set {env} to the local Data directory before running this test")
+    });
     assert!(
         path.is_dir(),
         "missing local pack for {env}: {}. Set {env} to the pack Data directory and rerun with --ignored.",
@@ -74,7 +74,12 @@ fn verify_initial_io(
     assert_eq!(step_io[1], 1.0, "COLLISION_SCALE_X");
     assert_eq!(step_io[2], 1.0, "COLLISION_SCALE_Y");
     assert_eq!(step_io[3], 1.0, "COLLISION_HEIGHT rawHeight");
-    for index in (4..14).chain(17..32).chain(33..40).chain([42usize].into_iter()).chain(44..64) {
+    for index in (4..14)
+        .chain(17..32)
+        .chain(33..40)
+        .chain([42usize].into_iter())
+        .chain(44..64)
+    {
         assert_eq!(
             step_io[index], 0.0,
             "unexpected step IO word {index}={}",
@@ -92,10 +97,17 @@ fn verify_initial_io(
 
     // Initial actor route state: seeded in lastSection with negative distance.
     let actor = read_words(session, 3, 6, 0, 0, 9);
-    assert_eq!(actor[0], route_io[1], "actor section starts at START_SECTION");
+    assert_eq!(
+        actor[0], route_io[1],
+        "actor section starts at START_SECTION"
+    );
     assert_eq!(actor[1], 0.0, "initial lap");
     assert!(actor[2] > 0.0, "initial local distance {}", actor[2]);
-    assert!(actor[3] < 0.0, "completed distance starts negative {}", actor[3]);
+    assert!(
+        actor[3] < 0.0,
+        "completed distance starts negative {}",
+        actor[3]
+    );
     assert!(
         actor[4] < 0.0,
         "initial continuous distance must be negative, got {}",
@@ -303,9 +315,8 @@ fn run_scripted_drive(
     );
 
     // 3. Turn RIGHT from fresh straight driving (same starting state)
-    let race_r =
-        Race::load_with_options(client_dir, track, kart, character, opts.clone())
-            .expect("load race right");
+    let race_r = Race::load_with_options(client_dir, track, kart, character, opts.clone())
+        .expect("load race right");
     let mut session_r = race_r.into_headless_session().expect("headless right");
     session_r.begin().expect("begin right");
     session_r.advance(TICK_MS, &[]).expect("spawn right");
@@ -351,8 +362,8 @@ fn run_scripted_drive(
     );
 
     // 4. Drift test (LEFT + DRIFT chord at speed)
-    let race_d = Race::load_with_options(client_dir, track, kart, character, opts)
-        .expect("load race drift");
+    let race_d =
+        Race::load_with_options(client_dir, track, kart, character, opts).expect("load race drift");
     let mut session_d = race_d.into_headless_session().expect("headless drift");
     session_d.begin().expect("begin drift");
     session_d.advance(TICK_MS, &[]).expect("spawn drift");
@@ -424,8 +435,9 @@ fn run_scripted_drive(
 }
 
 fn run_speed_tier(client_dir: &Path, kart: &str, character: &str, grade: SpeedGrade) -> f64 {
-    let race = Race::load_with_options(client_dir, "village_R01", kart, character, make_opts(grade))
-        .expect("load speed tier");
+    let race =
+        Race::load_with_options(client_dir, "village_R01", kart, character, make_opts(grade))
+            .expect("load speed tier");
     let mut s = race.into_headless_session().expect("session");
     s.begin().unwrap();
     s.advance(TICK_MS, &[]).unwrap();
@@ -491,8 +503,8 @@ fn p3563_scripted_driving_and_speed_tiers() {
         "dragonSaberX",
         "bazzi",
         SpeedGrade::Standard,
-        3.0, // Standard uses the extended camera.
-        0.0, // later engine grade keeps per-kart physics policy
+        3.0,                                      // Standard uses the extended camera.
+        0.0,   // later engine grade keeps per-kart physics policy
         -0.05, // modern grid offset
         true,  // p3553 parameter contract
         [0.7826187610626221, 1.2764452695846558], // golden p3563 footprint
@@ -517,10 +529,10 @@ fn p872_scripted_driving_and_speed_tiers() {
         "practiceR4",
         "dao",
         SpeedGrade::L1,
-        0.0,  // legacy BodyParam cars use policy grade 0
-        1.0,  // classic p872 physics policy
-        -0.5, // original start grid offset
-        false, // p872/se2009 parameter contract
+        0.0,                                      // legacy BodyParam cars use policy grade 0
+        1.0,                                      // classic p872 physics policy
+        -0.5,                                     // original start grid offset
+        false,                                    // p872/se2009 parameter contract
         [0.8075599670410156, 0.9008226990699768], // golden p872 footprint
     );
 
@@ -588,7 +600,10 @@ fn runtime_race_api_rejects_unwired_modes_and_invalid_ghost_before_loading_pack(
             Err(error) => error,
         };
         assert!(error.contains(mode.as_str()), "{error}");
-        assert!(error.contains("supported modes: time-attack, infinite-boost"), "{error}");
+        assert!(
+            error.contains("supported modes: time-attack, infinite-boost"),
+            "{error}"
+        );
     }
     // Explicit KSV playback fails loudly on a missing file before pack loading.
     let mut opts = make_opts(SpeedGrade::Standard);
@@ -687,8 +702,14 @@ fn start_booster_countdown_and_infinite_boost_slot_readbacks() {
     let ta_gauge = ta_slots[0];
     let ta_drift_infinite = ta_slots[15];
     let ta_booster_time = read_words(&mut time_attack, 1, 0, 0, 309, 1)[0];
-    assert!(ta_gauge > 1.0, "TimeAttack drift gauge authored value, got {ta_gauge}");
-    assert_eq!(ta_drift_infinite, 0.0, "TimeAttack has no infinite drift charge");
+    assert!(
+        ta_gauge > 1.0,
+        "TimeAttack drift gauge authored value, got {ta_gauge}"
+    );
+    assert_eq!(
+        ta_drift_infinite, 0.0,
+        "TimeAttack has no infinite drift charge"
+    );
     assert!(ta_booster_time > 0.0 && ta_booster_time < 2_000_000.0);
     time_attack.end();
 
@@ -704,8 +725,16 @@ fn start_booster_countdown_and_infinite_boost_slot_readbacks() {
         GhostMode::Off,
     );
     infinite.advance(TICK_MS, &[]).expect("infinite boost tick");
-    assert_eq!(read_words(&mut infinite, 1, 0, 0, 292, 1)[0], 1.0, "a[292] driftMaxGauge");
-    assert_eq!(read_words(&mut infinite, 1, 0, 0, 307, 1)[0], 0.0, "a[307] drift infinite charge");
+    assert_eq!(
+        read_words(&mut infinite, 1, 0, 0, 292, 1)[0],
+        1.0,
+        "a[292] driftMaxGauge"
+    );
+    assert_eq!(
+        read_words(&mut infinite, 1, 0, 0, 307, 1)[0],
+        0.0,
+        "a[307] drift infinite charge"
+    );
     assert_eq!(
         read_words(&mut infinite, 1, 0, 0, 309, 1)[0],
         ta_booster_time,
@@ -722,9 +751,14 @@ fn start_booster_countdown_and_infinite_boost_slot_readbacks() {
         )
         .expect("infinite boost forward");
     for tick in 3..=320 {
-        infinite.advance(tick as f64 * TICK_MS, &[]).expect("infinite boost tick");
+        infinite
+            .advance(tick as f64 * TICK_MS, &[])
+            .expect("infinite boost tick");
     }
-    assert!(infinite.last.speed_kmh > 100.0, "InfiniteBoost drives normally");
+    assert!(
+        infinite.last.speed_kmh > 100.0,
+        "InfiniteBoost drives normally"
+    );
     infinite.end();
 
     // N-1: Single-player S4 and Infinite speed grades never set a[307]
@@ -733,7 +767,11 @@ fn start_booster_countdown_and_infinite_boost_slot_readbacks() {
     for (speed, mode, expected_booster_time) in [
         (SpeedGrade::S4, RaceMode::TimeAttack, None),
         (SpeedGrade::S4, RaceMode::InfiniteBoost, None),
-        (SpeedGrade::Infinite, RaceMode::TimeAttack, Some(2_000_000.0)),
+        (
+            SpeedGrade::Infinite,
+            RaceMode::TimeAttack,
+            Some(2_000_000.0),
+        ),
     ] {
         let mut grade_session = load_session(
             &dir,
@@ -912,7 +950,9 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
         )
         .expect("beach forward");
     for tick in 3..=320 {
-        beach.advance(tick as f64 * TICK_MS, &[]).expect("beach tick");
+        beach
+            .advance(tick as f64 * TICK_MS, &[])
+            .expect("beach tick");
     }
     let moving_geom_after = read_words(&mut beach, 5, 1, 1, 0, 24 * 18);
     // Verify beach_R01's 24 moving-road triangles remain valid non-degenerate
@@ -952,7 +992,10 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
         );
     }
     assert!(beach.last.elapsed_ms > 1500.0, "beach race timer advances");
-    assert!(beach.last.speed_kmh > 80.0, "beach race drives over moving road");
+    assert!(
+        beach.last.speed_kmh > 80.0,
+        "beach race drives over moving road"
+    );
     beach.end();
 
     // Verify beach_R02's PRS-animated moving road actually moves across ticks
@@ -968,7 +1011,10 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
     );
     beach2.advance(TICK_MS, &[]).expect("beach_R02 spawn");
     let moving_id = read_words(&mut beach2, 2, 0, 0, 15, 1)[0];
-    assert!(moving_id >= 0.0, "beach_R02 must register a moving road owner");
+    assert!(
+        moving_id >= 0.0,
+        "beach_R02 must register a moving road owner"
+    );
     let moving_owner = moving_id as u32;
     let moving_cap = read_words(&mut beach2, 7, 0, 0, moving_owner, 1)[0] as usize;
     assert!(moving_cap > 0, "beach_R02 moving road triangle count");
@@ -997,9 +1043,7 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
     let max_surface_vel = (0..moving_cap)
         .map(|tri| {
             let base = tri * 18 + 12;
-            after[base]
-                .hypot(after[base + 1])
-                .hypot(after[base + 2])
+            after[base].hypot(after[base + 1]).hypot(after[base + 2])
         })
         .fold(0.0_f64, f64::max);
     assert!(
@@ -1037,7 +1081,14 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
             state[0], 1.0,
             "event {event_id} initial armed state must be uploaded to domain 3 kind 7"
         );
-        let geom = read_words(&mut castle, 3, 8, event_id as u32, 0, (tri_count * 9) as u32);
+        let geom = read_words(
+            &mut castle,
+            3,
+            8,
+            event_id as u32,
+            0,
+            (tri_count * 9) as u32,
+        );
         let mut max_world_mag = 0.0_f64;
         for tri in 0..tri_count {
             let base = tri * 9;
@@ -1071,10 +1122,18 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
         )
         .expect("castle forward");
     for tick in 3..=320 {
-        castle.advance(tick as f64 * TICK_MS, &[]).expect("castle tick");
+        castle
+            .advance(tick as f64 * TICK_MS, &[])
+            .expect("castle tick");
     }
-    assert!(castle.last.elapsed_ms > 1500.0, "castle race timer advances");
-    assert!(castle.last.speed_kmh > 80.0, "castle race drives with events");
+    assert!(
+        castle.last.elapsed_ms > 1500.0,
+        "castle race timer advances"
+    );
+    assert!(
+        castle.last.speed_kmh > 80.0,
+        "castle race drives with events"
+    );
     castle.end();
 
     // 3. N-2: mine_I08 uses unknown rail descriptor "donarispeed", which must
@@ -1102,7 +1161,10 @@ fn dynamic_moving_road_and_event_tracks_load_and_step() {
             .expect("mine_I08 tick");
     }
     assert!(mine.last.elapsed_ms > 500.0, "mine_I08 race timer advances");
-    assert!(mine.last.speed_kmh > 50.0, "mine_I08 drives cleanly on rail defaultConfig");
+    assert!(
+        mine.last.speed_kmh > 50.0,
+        "mine_I08 drives cleanly on rail defaultConfig"
+    );
     mine.end();
 }
 
@@ -1135,7 +1197,9 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
         RaceMode::TimeAttack,
     );
     let identity = legacy.clone().with_driving_rules(opts.era);
-    let peak = legacy.clone().with_driving_rules(openkart_runtime::Era::Peak);
+    let peak = legacy
+        .clone()
+        .with_driving_rules(openkart_runtime::Era::Peak);
     let modern = legacy
         .clone()
         .with_driving_rules(openkart_runtime::Era::Modern);
@@ -1191,11 +1255,18 @@ fn p3563_headless_best_ghost_requires_finish_and_loads_from_local_store() {
     let mut recorder =
         openkart_runtime::host::ghost::BestRecorder::new(identity.clone(), "village_R01");
     for tick in 1..=540 {
-        let edges = [InputEdge { action: action::FORWARD, down: true }];
+        let edges = [InputEdge {
+            action: action::FORWARD,
+            down: true,
+        }];
         let edges = if tick == 1 { &edges[..] } else { &[] };
-        let obs = session.advance(f64::from(tick) * TICK_MS, edges)
-            .expect("recorded tick").clone();
-        recorder.arm_before_start(&mut session, &obs).expect("arm before GO");
+        let obs = session
+            .advance(f64::from(tick) * TICK_MS, edges)
+            .expect("recorded tick")
+            .clone();
+        recorder
+            .arm_before_start(&mut session, &obs)
+            .expect("arm before GO");
     }
     // Seed the route state after the final gate, then let the native race
     // lifecycle publish its actual finish action and terminal recorder pose.
