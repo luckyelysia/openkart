@@ -164,11 +164,9 @@ impl<'a> Reader<'a> {
         let byte_count = (n as usize)
             .checked_mul(2)
             .ok_or_else(|| error("KSV read out of bounds."))?;
-        let data = self.take(byte_count)?;
+        let (pairs, _) = self.take(byte_count)?.as_chunks::<2>();
         Ok(string_value(
-            data.chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                .collect(),
+            pairs.iter().copied().map(u16::from_le_bytes).collect(),
         ))
     }
     fn blob(&mut self) -> Result<Vec<u8>> {
@@ -352,9 +350,7 @@ pub fn decode_bounded(data: &[u8], ceiling: f64, mut remaining: usize) -> Answer
     let mut r = Reader::new(data);
     let version = version(r.u32()?, true)?;
     let mut out = json!({"headerVersion":version});
-    for k in ["recordTitle"] {
-        out[k] = r.string()?;
-    }
+    out["recordTitle"] = r.string()?;
     out["regionCode"] = json!(r.i16()?);
     out["unknown1_1"] = json!(r.u8()?);
     out["contestType"] = json!(r.u8()?);
@@ -766,6 +762,13 @@ mod tests {
         let decoded = command(2, &args, "").unwrap();
         assert_eq!(decoded["stamps"].as_array().unwrap().len(), 9);
         assert_eq!(decoded["stamps"][8]["status"], 7);
+    }
+
+    #[test]
+    fn truncated_string_consumes_only_the_length() {
+        let mut reader = Reader::new(&[2, 0, 0, 0, 65, 0, 66]);
+        assert_eq!(reader.string().unwrap_err(), "KSV read out of bounds.");
+        assert_eq!(reader.offset, 4);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 type Stamp = [f64; 9];
 type Q = [f64; 4];
 type V = [f64; 3];
+type ActorState = (V, [V; 3], V, u32, f64);
 fn norm(q: Q) -> Q {
     let maximum = q.iter().map(|v| v.abs()).fold(0f64, f64::max);
     let n = if maximum == 0. {
@@ -179,12 +180,13 @@ pub struct Ghost {
 }
 impl Ghost {
     pub fn new(a: &[f64]) -> Result<Self, String> {
-        if a.is_empty() || a.len() % 9 != 0 {
+        let (frames, remainder) = a.as_chunks::<9>();
+        if frames.is_empty() || !remainder.is_empty() {
             return Err(error("KSV playback record has no frames."));
         }
-        let mut stamps: Vec<Stamp> = Vec::with_capacity(a.len() / 9);
+        let mut stamps: Vec<Stamp> = Vec::with_capacity(frames.len());
         let mut previous = None;
-        for a in a.chunks_exact(9) {
+        for a in frames {
             if !a.iter().all(|v| v.is_finite()) || previous.is_some_and(|tick| tick > a[0]) {
                 return Err(error("Invalid KSV playback frame"));
             }
@@ -297,7 +299,7 @@ impl Ghost {
         let (p, b) = self.pose()?;
         Some((p, b, self.camera_velocity))
     }
-    pub fn actor(&self) -> Option<(V, [[f64; 3]; 3], V, u32, f64)> {
+    pub fn actor(&self) -> Option<ActorState> {
         let s = self.current?;
         let b = self
             .render_basis
@@ -794,6 +796,15 @@ mod sampling_tests {
         [1., 200., 0., 0., 10000., 0., 0., 0., 2.],
         [2., 300., 0., 0., -10000., 0., 0., 0., 3.],
     ];
+
+    #[test]
+    fn rejects_empty_or_incomplete_frames() {
+        let data = FRAMES.as_flattened();
+        for len in [0, 8, 10, data.len() - 1] {
+            let err = Ghost::new(&data[..len]).err().unwrap();
+            assert_eq!(err, "KSV playback record has no frames.");
+        }
+    }
 
     #[test]
     fn rejects_bad_final_frame_before_and_after_conversion() {
