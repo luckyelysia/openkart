@@ -10,16 +10,16 @@ struct DriverBinding {
 
 struct TeamPacket {
     team: WireIdentity,
-    sequence: f64,
-    target: f64,
+    sequence: Option<f64>,
+    target: Option<f64>,
 }
 
 impl TeamPacket {
     fn from_wire(wire: &Value) -> Self {
         Self {
             team: WireIdentity::read(&wire["team"]),
-            sequence: wire["sequence"].as_f64().unwrap_or(f64::NAN),
-            target: wire["target"].as_f64().unwrap_or(f64::NAN),
+            sequence: wire["sequence"].as_f64(),
+            target: wire["target"].as_f64(),
         }
     }
 }
@@ -200,16 +200,27 @@ impl Policy {
         packet: TeamPacket,
         allowed: bool,
     ) -> Result<TeamReceipt, String> {
-        if self.team != packet.team || packet.sequence <= self.team_sequence || !allowed {
+        if self.team != packet.team
+            || !allowed
+            || packet.sequence.is_some_and(|s| s <= self.team_sequence)
+        {
             return Ok(TeamReceipt {
                 accepted: false,
                 native: false,
             });
         }
-        self.team_sequence = packet.sequence;
+        let sequence = packet
+            .sequence
+            .filter(|&s| super::safe(s))
+            .ok_or_else(|| error("Invalid team sequence"))?;
+        let target = packet
+            .target
+            .filter(|t| (0. ..=1.).contains(t))
+            .ok_or_else(|| error("Invalid team target"))?;
         if let Some(binding) = self.driver {
-            access.enqueue_team_target(binding.session, binding.race, packet.target)?;
+            access.enqueue_team_target(binding.session, binding.race, target)?;
         }
+        self.team_sequence = sequence;
         Ok(TeamReceipt {
             accepted: true,
             native: self.driver.is_some(),
@@ -303,17 +314,29 @@ impl Policy {
                 if !self.team_enabled {
                     return Ok(Value::Null);
                 }
+                let &[time, phase, ..] = a else {
+                    return Err(error("Missing team charge clock or phase"));
+                };
+                if !time.is_finite()
+                    || time < 0.
+                    || !super::safe(phase)
+                    || !(0. ..=5.).contains(&phase)
+                {
+                    return Err(error("Invalid team charge clock or phase"));
+                }
                 let charge = if let Some(binding) = self.driver {
                     access.consume_team_charge(binding.session, binding.race)?
                 } else {
                     a.get(2).copied().unwrap_or(0.)
                 };
-                self.team_charge = crate::actor_math::f(self.team_charge + charge);
-                let time = a[0];
-                if a[1] != 2. || !(self.team_charge > 0.) || !(time - self.team_sent_at >= 100.) {
+                let amount = crate::actor_math::f(self.team_charge + charge);
+                if charge < 0. || !(charge as f32).is_finite() || !amount.is_finite() {
+                    return Err(error("Invalid team charge"));
+                }
+                if phase != 2. || amount <= 0. || time - self.team_sent_at < 100. {
+                    self.team_charge = amount;
                     return Ok(Value::Null);
                 }
-                let amount = self.team_charge;
                 self.team_charge = 0.;
                 self.team_sent_at = time;
                 self.team_sent_sequence += 1.;
@@ -336,3 +359,156 @@ impl Policy {
 // counters and finish fences remain resident; transport promises stay at host
 // I/O. A typed shared outbound ring may remove snapshots. Gains NOT_MEASURED;
 // require reordered receipts, 100ms edges, authority/finish/error and CPU A/B.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::replay::{cadence::CadencePositions, io::Access, local::MotionSource, ItemPoseRow};
+
+    #[derive(Default)]
+    struct Driver {
+        reject: bool,
+        targets: Vec<f64>,
+        reads: usize,
+        charge: f64,
+    }
+
+    impl Access for Driver {
+        fn validate_driver(&mut self, _: u32, _: u32) -> Result<(), String> {
+            Ok(())
+        }
+        fn enqueue_team_target(&mut self, _: u32, _: u32, target: f64) -> Result<(), String> {
+            self.targets.push(target);
+            if self.reject {
+                return Err(error("Queue unavailable"));
+            }
+            Ok(())
+        }
+        fn consume_team_charge(&mut self, _: u32, _: u32) -> Result<f64, String> {
+            self.reads += 1;
+            Ok(std::mem::take(&mut self.charge))
+        }
+        fn is_motion_clock(&self, _: u32) -> bool {
+            unreachable!()
+        }
+        fn recipient_mask(
+            &mut self,
+            _: u32,
+            _: &[f64; 3],
+            _: &CadencePositions<'_>,
+            _: impl FnOnce() -> String,
+        ) -> Result<u32, String> {
+            unreachable!()
+        }
+        fn sender_observation(&mut self, _: u32, _: u32) -> Result<(f64, [f64; 3]), String> {
+            unreachable!()
+        }
+        fn motion_tick(&self, _: u32, _: f64) -> Result<u32, String> {
+            unreachable!()
+        }
+        fn source(&mut self, _: u32, _: u32, _: u32, _: bool) -> Result<MotionSource, String> {
+            unreachable!()
+        }
+        fn fleet_item_poses(&self, _: u32) -> Vec<ItemPoseRow> {
+            unreachable!()
+        }
+    }
+
+    fn team() -> Policy {
+        Policy::new(r#"{"mode":"team","team":1}"#).unwrap()
+    }
+
+    #[test]
+    fn team_sequence_advances_only_after_successful_enqueue() -> Result<(), String> {
+        let mut policy = team();
+        let mut driver = Driver::default();
+        policy.command(&mut driver, 0, &[1., 1.], "")?;
+        let ignored = json!({"accepted":false,"native":false});
+        for (allowed, wire) in [(1., r#"{"team":2}"#), (0., r#"{"team":1}"#)] {
+            assert_eq!(policy.command(&mut driver, 5, &[allowed], wire)?, ignored);
+        }
+        for wire in [
+            r#"{"team":1,"target":0}"#,
+            r#"{"team":1,"sequence":1.5,"target":0}"#,
+            r#"{"team":1,"sequence":9007199254740992,"target":0}"#,
+            r#"{"team":1,"sequence":2}"#,
+            r#"{"team":1,"sequence":2,"target":-0.1}"#,
+            r#"{"team":1,"sequence":2,"target":1.1}"#,
+        ] {
+            assert!(policy.command(&mut driver, 5, &[1.], wire).is_err());
+        }
+        assert!(driver.targets.is_empty());
+        let packet = r#"{"team":1,"sequence":2,"target":1}"#;
+        driver.reject = true;
+        assert!(policy.command(&mut driver, 5, &[1.], packet).is_err());
+        let state = policy.command(&mut driver, 10, &[], "")?;
+        assert_eq!(state["teamSequence"], 0.);
+        driver.reject = false;
+        let receipt = policy.command(&mut driver, 5, &[1.], packet)?;
+        assert_eq!(receipt, json!({"accepted":true,"native":true}));
+        for wire in [packet, r#"{"team":1,"sequence":1}"#] {
+            assert_eq!(policy.command(&mut driver, 5, &[1.], wire)?, ignored);
+        }
+        assert_eq!(driver.targets, [1., 1.]);
+        let state = policy.command(&mut driver, 10, &[], "")?;
+        assert_eq!(state["teamSequence"], 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_clock_or_phase_preserves_driver_charge_and_send_window() -> Result<(), String> {
+        let mut policy = team();
+        let mut driver = Driver::default();
+        policy.command(&mut driver, 0, &[1., 1.], "")?;
+        driver.charge = 3.;
+        assert!(policy.command(&mut driver, 9, &[], "").is_err());
+        assert!(policy.command(&mut driver, 9, &[0.], "").is_err());
+        for time in [-1., f64::NAN, f64::INFINITY] {
+            assert!(policy.command(&mut driver, 9, &[time, 2.], "").is_err());
+        }
+        for phase in [-1., 1.5, 6., f64::NAN, f64::INFINITY] {
+            assert!(policy.command(&mut driver, 9, &[0., phase], "").is_err());
+        }
+        assert_eq!(driver.reads, 0);
+        let first = policy.command(&mut driver, 9, &[0., 2.], "")?;
+        assert_eq!(first, json!({"amount":3.,"sequence":1.}));
+        driver.charge = 1.;
+        assert!(policy.command(&mut driver, 9, &[99., 2.], "")?.is_null());
+        driver.charge = 2.;
+        let second = policy.command(&mut driver, 9, &[100., 2.], "")?;
+        assert_eq!(second, json!({"amount":3.,"sequence":2.}));
+        assert!(policy.command(&mut driver, 9, &[200., 2.], "")?.is_null());
+        assert_eq!(driver.reads, 4);
+        let state = policy.command(&mut driver, 10, &[], "")?;
+        assert_eq!(state["teamSentAt"], 100.);
+        assert_eq!(state["teamSentSequence"], 2.);
+        assert_eq!(state["teamCharge"], 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn external_charge_rounds_after_addition_and_rejects_overflow() -> Result<(), String> {
+        let mut policy = team();
+        let mut driver = Driver::default();
+        let max = f64::from(f32::MAX);
+        assert!(policy
+            .command(&mut driver, 9, &[0., 1., max], "")?
+            .is_null());
+        for charge in [-1., f64::NAN, f64::INFINITY, f64::MAX, max] {
+            let args = [1., 2., charge];
+            assert!(policy.command(&mut driver, 9, &args, "").is_err());
+        }
+        let state = policy.command(&mut driver, 10, &[], "")?;
+        assert_eq!(state["teamCharge"], max);
+        assert_eq!(state["teamSentSequence"], 0.);
+        assert_eq!(state["teamSentAt"], Value::Null);
+        let sent = policy.command(&mut driver, 9, &[1., 2.], "")?;
+        assert_eq!(sent["amount"], max);
+        policy.command(&mut driver, 9, &[100., 2., 1.], "")?;
+        let epsilon = f64::from(f32::EPSILON);
+        let above_half = epsilon / 2. + f64::EPSILON;
+        let sent = policy.command(&mut driver, 9, &[101., 2., above_half], "")?;
+        assert_eq!(sent["amount"], 1. + epsilon);
+        Ok(())
+    }
+}
