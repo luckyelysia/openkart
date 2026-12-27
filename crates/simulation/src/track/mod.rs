@@ -613,11 +613,26 @@ fn sample_from(
         let a = w.geometry.frame(start + i);
         let b = w.geometry.frame(start + i + 1);
         let length = rlength(sub(b.position(), a.position()));
+        if length == 0.0 {
+            continue;
+        }
+        if !length.is_finite() {
+            return 0;
+        }
         let end = f(distance + length);
         if local >= distance && local <= end {
             let weight = f(f(local - distance) / length);
+            if !weight.is_finite() {
+                return 0;
+            }
+            let mut axes = [[0.; 3]; 3];
             for (axis, (from, to)) in a.axes().into_iter().zip(b.axes()).enumerate() {
-                let value = add(from, scale(sub(to, from), weight));
+                axes[axis] = add(from, scale(sub(to, from), weight));
+            }
+            if axes.iter().flatten().any(|v| !v.is_finite()) {
+                return 0;
+            }
+            for (axis, value) in axes.into_iter().enumerate() {
                 w.io.set_sample_axis(axis, value);
             }
             w.io[route_io::SAMPLE_FOUND] = 1.0;
@@ -1406,6 +1421,71 @@ pub(crate) fn access_buffer_state<A: crate::app_runtime::BufferAccess>(
         ),
         11 => access.access(&mut w.maps.get_mut(id as usize).ok_or("Stale map item")?.life),
         _ => Err("Unknown track buffer"),
+    }
+}
+
+#[cfg(all(test, feature = "app-world"))]
+mod route_samples {
+    use super::*;
+
+    const A: [f64; 9] = [1., 2., 3., 0., 0., 1., 0., 1., 0.];
+    const B: [f64; 9] = [1., 2., 7., 0., 1., 0., 0., 0., -1.];
+
+    fn lookahead(frames: &[[f64; 9]], distance: f64) -> Option<[f64; 9]> {
+        let mut w = World::default();
+        let count = frames.len() as u32;
+        assert_eq!(w.configure([1, count, 0, 0, 0, 0], &[0; 512]), 0);
+        let g = Arc::make_mut(&mut w.geometry);
+        g.sections[0] = 4.;
+        g.sections[2] = count as f64;
+        g.frames.copy_from_slice(frames.as_flattened());
+        w.io[route_io::SAMPLE_FOUND] = 1.;
+        let previous = w.io.sample_frame();
+        assert_eq!(sample_from(&mut w, 0, 0., distance, 0), 0);
+        if w.io[route_io::SAMPLE_FOUND] == 0. {
+            assert_eq!(w.io.sample_frame(), previous);
+            return None;
+        }
+        assert_eq!(w.io[route_io::SAMPLE_FOUND], 1.);
+        let frame = w.io.sample_frame();
+        assert!(frame.into_iter().all(f64::is_finite));
+        Some(frame)
+    }
+
+    #[test]
+    fn at10_repeated_start_matches_the_first_nonzero_segment() {
+        let start = lookahead(&[A, B], 0.);
+        assert_eq!(start, Some(A));
+        assert_eq!(lookahead(&[A, A, B], 0.), start);
+    }
+
+    #[test]
+    fn at10_all_repeated_frames_have_no_sample() {
+        assert_eq!(lookahead(&[A, A, A], 0.), None);
+    }
+
+    #[test]
+    fn at10_repeated_start_preserves_interpolation_and_endpoint() {
+        assert_eq!(
+            lookahead(&[A, A, B], 2.),
+            Some([1., 2., 5., 0., 0.5, 0.5, 0., 0.5, -0.5])
+        );
+        assert_eq!(lookahead(&[A, A, B], 4.), Some(B));
+    }
+
+    #[test]
+    fn at10_overflowing_length_has_no_sample() {
+        let mut far = B;
+        far[2] = 1.0e30;
+        assert_eq!(lookahead(&[A, far], 2.), None);
+    }
+
+    #[test]
+    fn at10_overflowing_up_axis_leaves_the_entire_frame_untouched() {
+        let (mut a, mut b) = (A, B);
+        a[8] = -(f32::MAX as f64);
+        b[8] = f32::MAX as f64;
+        assert_eq!(lookahead(&[a, b], 2.), None);
     }
 }
 
