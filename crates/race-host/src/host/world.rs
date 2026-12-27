@@ -9,6 +9,7 @@ mod insets;
 mod pending;
 mod podium;
 mod reticle;
+mod scene_loading;
 pub(crate) mod studio;
 
 use super::cosmetics::{rider_body_details, RiderCostume, UniformError};
@@ -38,7 +39,7 @@ use openkart_race_engine::{
     race_frame_presentation::{
         append_warp_bars, ActionWindows, FrameCapabilities, FramePass, FrameSettings, RaceWorldLook,
     },
-    race_track_events::{RaceTrackEventPlan, TrackEventTemplate, TRACK_EVENT_TEXTURE_ROOT},
+    race_track_events::TRACK_EVENT_TEXTURE_ROOT,
     race_vehicle::{
         BoostBlurPlan, BoosterSource, DrivingFxAssets, DrivingFxPlan, EffectDraw,
         RaceVehicleOptions, RaceVehiclePlan, SurfaceEffect, SurfaceTexture,
@@ -1556,110 +1557,20 @@ impl WorldScene {
             }
         }
 
-        let mut story_models = Vec::new();
         let item_media = story
             .and_then(|m| m.items.as_ref().map(|i| &i.bank.media))
             .or(field_items);
-        if let Some(items) = item_media {
+        let story_models = if let Some(items) = item_media {
             let reticle = pending.reticle.get_or_insert_default();
             reticle.load(uploader.renderer, uploader.client);
             let item_screens = pending.item_screens.get_or_insert_default();
             item_screens.load(uploader.renderer, uploader.client, boot.session, items);
-            let mut paths = std::collections::BTreeMap::new();
-            for (key, path) in &items.models {
-                // A shared model can have different cloud opacity or coin artwork.
-                let alpha = items.texture_alpha(key).map(f32::to_bits);
-                paths
-                    .entry((path, alpha, items.lucci_amount(key), items.red_water(key)))
-                    .or_insert_with(Vec::new)
-                    .push(key.clone());
-            }
-            for ((path, alpha, lucci, red), keys) in paths {
-                let result = (|| -> Result<(), String> {
-                    let file = uploader
-                        .client
-                        .find_exact(path)?
-                        .ok_or("story visual missing")?;
-                    let asset = ResourceAsset::new("track", &file.bytes).map_err(msg)?;
-                    let mut roots = vec![parent(path)?.to_owned(), "item/common".to_owned()];
-                    if path.contains("Rocket/") {
-                        roots.push("item/rocket".to_owned());
-                    }
-                    if path.starts_with("item/bossPrison/") {
-                        roots.push("item/waterFly".to_owned());
-                    }
-                    let bindings = uploader.item_bindings(
-                        &asset,
-                        &roots,
-                        &mut missing,
-                        lucci,
-                        red.then_some(&items.water_textures),
-                    )?;
-                    // All course markers can be present at once. Item
-                    // animations need one warm instance per distinct asset.
-                    let count = keys
-                        .iter()
-                        .filter(|key| matches!(key.as_str(), "cube" | "target"))
-                        .map(|key| items.instances(key))
-                        .sum::<usize>()
-                        .max(1);
-                    let mut pool = ItemScenes {
-                        alpha: alpha.map(f32::from_bits),
-                        asset,
-                        bindings,
-                        keys,
-                        scenes: Vec::with_capacity(count),
-                    };
-                    for _ in 0..count {
-                        pool.add(uploader.renderer, view)?;
-                    }
-                    story_models.push(pool);
-                    Ok(())
-                })();
-                if let Err(e) = result {
-                    return Err(format!("item visual {path}: {e}"));
-                }
-            }
-        }
-        let mut track_event_plan =
-            RaceTrackEventPlan::from_admission(&boot.admitted_events).map_err(msg)?;
-        let mut event_templates = Vec::new();
-        let mut missing_models = BTreeSet::new();
-        let mut missing_textures = BTreeSet::new();
-        for path in track_event_plan.paths() {
-            let Some(file) = uploader.client.find_exact(path)? else {
-                missing_models.insert(path.clone());
-                continue;
-            };
-            let asset = ResourceAsset::new("track", &file.bytes)
-                .map_err(|error| format!("{path}: {error}"))?;
-            let bindings = uploader.scene_bindings(
-                &asset,
-                &[TRACK_EVENT_TEXTURE_ROOT.into()],
-                &mut missing_textures,
-            )?;
-            event_templates.push((asset, bindings));
-        }
-        if !missing_textures.is_empty() {
-            return Err(format!(
-                "Missing track event template textures {missing_textures:?}"
-            ));
-        }
-        track_event_plan.omit_missing_templates(&missing_models);
-        let event_effects = (0..boot.admitted_events.len())
-            .map(|index| track_event_plan.has_effect(index))
-            .collect();
-        let track_event_bank = uploader
-            .renderer
-            .map_race_event_templates(
-                view,
-                track_event_plan,
-                &event_templates
-                    .iter()
-                    .map(|(asset, textures)| TrackEventTemplate { asset, textures })
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(msg)?;
+            scene_loading::warm_item_scenes(&mut uploader, items, &mut missing)?
+        } else {
+            Vec::new()
+        };
+        let (track_event_bank, event_effects) =
+            scene_loading::install_event_templates(&mut uploader, &boot.admitted_events)?;
 
         let layers = CharacterLayers::read(
             uploader.client,
