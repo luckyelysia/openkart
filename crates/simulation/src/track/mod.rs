@@ -13,7 +13,7 @@ use super::{cross, f, sub, v, V};
 use events_and_map::{track_event_geometry_count_state, track_event_state, track_map_state};
 use geometry::Gate;
 pub(crate) use query::track_query_state;
-use std::{ops::DerefMut, sync::Arc};
+use std::{cmp::Ordering::Less, ops::DerefMut, sync::Arc};
 pub(crate) use wire::SampledFrame;
 use wire::{
     event as event_io, map as map_io, route as route_io, EventField, EventState, MapField,
@@ -300,7 +300,7 @@ impl World {
             positions: vec![0.0; POINTS * 3],
             actors: (0..ACTORS).map(|_| ActorRouteState::default()).collect(),
             io: TrackIo::configured(),
-            jobs: (0..JOBS).map(|_| Job::new(gates as usize)).collect(),
+            jobs: (0..JOBS).map(|_| Job::new(gates)).collect(),
             events: counts
                 .iter()
                 .map(|count| Event {
@@ -411,7 +411,7 @@ fn triangle(t: &[f64], origin: V, direction: V) -> Option<f64> {
         return None;
     }
     let fraction = f(rdot(e2, q) * inv);
-    (fraction >= 0.0 && fraction <= 1.0).then_some(fraction)
+    (0.0..=1.0).contains(&fraction).then_some(fraction)
 }
 fn crossing(g: Gate<'_>, from: V, to: V) -> i32 {
     gate_hit(g, from, to).map_or(0, |(direction, _)| direction)
@@ -439,7 +439,10 @@ fn project(w: &World, section: usize, position: V) -> f64 {
     }
     let frame = |i: usize| w.geometry.frame(start + i);
     let mut end = 0;
-    while end < count && !(rdot(sub(position, frame(end).position()), frame(end).forward()) < 0.0) {
+    while end < count
+        && rdot(sub(position, frame(end).position()), frame(end).forward()).partial_cmp(&0.0)
+            != Some(Less)
+    {
         end += 1;
     }
     if end == 0 {
@@ -898,10 +901,10 @@ fn emax(values: [f64; 3]) -> f64 {
 }
 fn event_overlap(t: &[f64], q: &TrackIo) -> bool {
     let mut points = [[0.0; 3]; 3];
-    for i in 0..3 {
+    for (i, point) in points.iter_mut().enumerate() {
         let relative = sub(v(t, i * 3), q.box_center());
-        for axis in 0..3 {
-            points[i][axis] = dot(relative, q.box_axis(axis));
+        for (axis, coordinate) in point.iter_mut().enumerate() {
+            *coordinate = dot(relative, q.box_axis(axis));
         }
     }
     let edges = [
@@ -1341,17 +1344,17 @@ pub fn camera_anchor(position: [f64; 3], distance: f64) -> Option<([f64; 3], [f6
     WORLD.with(|cell| camera_anchor_state(&mut cell.borrow_mut(), position, distance))
 }
 fn camera_anchor_state(
-    mut w: &mut World,
+    w: &mut World,
     position: [f64; 3],
     distance: f64,
 ) -> Option<([f64; 3], [f64; 3])> {
     if !w.configured || position.iter().any(|n| !n.is_finite()) || !distance.is_finite() {
         return None;
     }
-    let section = nearest(&w, position)?;
-    let local = project(&w, section, position);
+    let section = nearest(w, position)?;
+    let local = project(w, section, position);
     let saved = w.io.clone();
-    let code = sample_from(&mut w, section, local, distance, 0);
+    let code = sample_from(w, section, local, distance, 0);
     let sampled = code == 0 && w.io[route_io::SAMPLE_FOUND] != 0.;
     let result = if sampled {
         Some((

@@ -58,7 +58,9 @@ pub(super) fn track_event_state(w: &mut World, operation: u32, id: u32) -> i32 {
         }
         5 => {
             if e.geometry
-                .chunks_exact(EVENT_TRIANGLE_WORDS)
+                .as_chunks::<EVENT_TRIANGLE_WORDS>()
+                .0
+                .iter()
                 .take(e.active)
                 .any(|t| event_overlap(t, io))
             {
@@ -71,7 +73,9 @@ pub(super) fn track_event_state(w: &mut World, operation: u32, id: u32) -> i32 {
             if e.state[EventField::HasRearmAnchor] == 0.0
                 || !e
                     .geometry
-                    .chunks_exact(EVENT_TRIANGLE_WORDS)
+                    .as_chunks::<EVENT_TRIANGLE_WORDS>()
+                    .0
+                    .iter()
                     .take(e.active)
                     .any(|t| event_overlap(t, io))
                 || e.state[EventField::Armed] == 0.0

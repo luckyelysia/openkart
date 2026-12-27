@@ -95,7 +95,7 @@ impl<'a> Gate<'a> {
     }
     #[cfg(feature = "app-world")]
     pub fn vertices(self) -> impl Iterator<Item = &'a [f64]> {
-        self.0[..18].chunks_exact(3)
+        self.0[..18].as_chunks::<3>().0.iter().map(|v| v.as_slice())
     }
 }
 
