@@ -213,7 +213,8 @@ pub(crate) fn practice_best_lap(
 pub(crate) fn reset_visible(reset_phase: f64, reset_start: f64, simulation_time: u32) -> bool {
     reset_phase == 0.
         || reset_start == 0.
-        || (((simulation_time as f64 - reset_start).max(0.) / 100.).floor() as u64) % 2 == 0
+        || (((simulation_time as f64 - reset_start).max(0.) / 100.).floor() as u64)
+            .is_multiple_of(2)
 }
 
 #[cfg(feature = "desktop")]

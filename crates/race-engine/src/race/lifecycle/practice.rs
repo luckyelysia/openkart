@@ -48,7 +48,6 @@ pub fn release_race(world: &mut World, session: u32, race: u32) {
 pub fn clear(world: &mut World) {
     if let Some(mut owners) = world.get_resource_mut::<Checkpoints>() {
         let entries = std::mem::take(&mut owners.entries);
-        drop(owners);
         for (_, entity) in entries {
             world.despawn(entity);
         }

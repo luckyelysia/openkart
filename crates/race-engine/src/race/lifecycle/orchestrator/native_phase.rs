@@ -336,7 +336,6 @@ pub(super) fn run<T>(
     world.resource_scope(|world, mut access: Mut<Access>| {
         let mut params = access.0.get_mut(world);
         let result = run(&mut params);
-        drop(params);
         access.0.apply(world);
         result
     })

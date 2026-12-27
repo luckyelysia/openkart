@@ -76,7 +76,10 @@ fn a_shared_gauge_publishes_one_target_per_team_and_discards_excess() {
     assert_eq!(first[..4], [Some(0.5), Some(0.25), Some(0.5), Some(0.25)]);
     let mut swapped = TeamNitro::new(&[1, 2, 1, 2], 4).unwrap();
     let alternate = swapped.targets([800., 3000., 1200., 1000., 0., 0., 0., 0.]);
-    assert_eq!(alternate[..4], [Some(0.25), Some(0.5), Some(0.25), Some(0.5)]);
+    assert_eq!(
+        alternate[..4],
+        [Some(0.25), Some(0.5), Some(0.25), Some(0.5)]
+    );
     let full = gauge.targets([3000., 0., 3000., 0., 0., 0., 0., 0.]);
     assert_eq!(full[..4], [Some(1.), None, Some(1.), None]);
     assert_eq!(gauge.pools[..2], [0.25, 0.]);
