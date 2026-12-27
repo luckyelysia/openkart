@@ -109,7 +109,8 @@ pub(super) fn text_encoding(d: &[u8], loose: bool) -> Result<Vec<u8>> {
         offset = 2;
     } else if loose {
         let length = d.len().min(128) / 2 * 2;
-        let zeros = d[..length].chunks_exact(2).filter(|c| c[1] == 0).count();
+        let (pairs, _) = d[..length].as_chunks::<2>();
+        let zeros = pairs.iter().filter(|c| c[1] == 0).count();
         if length >= 8 && zeros > length / 8 {
             encoding = "utf-16le";
         }

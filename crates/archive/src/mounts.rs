@@ -239,7 +239,7 @@ pub(crate) fn resource_version(version: &str) -> bool {
         && version
             .bytes()
             .enumerate()
-            .all(|(i, b)| b.is_ascii_alphanumeric() || i > 0 && [b'.', b'_', b'-'].contains(&b))
+            .all(|(i, b)| b.is_ascii_alphanumeric() || i > 0 && b"._-".contains(&b))
 }
 
 #[derive(Serialize)]

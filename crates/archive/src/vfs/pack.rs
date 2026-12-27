@@ -91,9 +91,10 @@ fn micro_header(bytes: &[u8]) -> Result<(usize, Vec<usize>, &[u8])> {
     if count == 0 || first + count > u16::MAX as usize + 1 || end >= bytes.len() {
         return Err("WKPK_MICRO_COUNT".into());
     }
-    let lengths: Vec<_> = bytes[8..end]
-        .chunks_exact(2)
-        .map(|b| read_u16(b, 0) as usize)
+    let (pairs, _) = bytes[8..end].as_chunks::<2>();
+    let lengths: Vec<_> = pairs
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair) as usize)
         .collect();
     if lengths.iter().any(|&length| length == 0 || length >= 8192)
         || lengths.iter().sum::<usize>() > MAX_MICRO
@@ -329,7 +330,8 @@ impl Pack {
             return Err("WKPK_IDENTITY".into());
         }
         let mut entries = Vec::with_capacity(count);
-        for row in bytes[HEADER..HEADER + ENTRY * count].chunks_exact(ENTRY) {
+        let (rows, _) = bytes[HEADER..HEADER + ENTRY * count].as_chunks::<ENTRY>();
+        for row in rows {
             let entry = Entry {
                 offset: read_u32(row, 0),
                 stored_len: read_u32(row, 4),
@@ -545,7 +547,8 @@ fn write_table(output: &mut [u8], start: usize, entries: &[Entry], root: Hash) {
     let wire_len = output.len() as u32;
     put_u32(output, 16, wire_len);
     output[20..52].copy_from_slice(&root);
-    for (row, entry) in output[HEADER..start].chunks_exact_mut(ENTRY).zip(entries) {
+    let (rows, _) = output[HEADER..start].as_chunks_mut::<ENTRY>();
+    for (row, entry) in rows.iter_mut().zip(entries) {
         put_u32(row, 0, entry.offset);
         put_u32(row, 4, entry.stored_len);
         put_u32(row, 8, entry.raw_len);

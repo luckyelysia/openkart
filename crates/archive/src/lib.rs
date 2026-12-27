@@ -53,10 +53,8 @@ fn word(d: &[u8], at: usize) -> Result<u32> {
         .ok_or_else(|| err("RHO_TRUNCATED"))
 }
 fn utf16(d: &[u8], strict: bool) -> Result<String> {
-    let words: Vec<u16> = d
-        .chunks_exact(2)
-        .map(|x| u16::from_le_bytes([x[0], x[1]]))
-        .collect();
+    let (pairs, _) = d.as_chunks::<2>();
+    let words: Vec<u16> = pairs.iter().copied().map(u16::from_le_bytes).collect();
     if strict {
         String::from_utf16(&words).map_err(|_| err("RHO5_UTF16"))
     } else {

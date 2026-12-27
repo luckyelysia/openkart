@@ -888,11 +888,10 @@ impl<'a> RuleRequest<'a> {
                     entries
                         .iter()
                         .enumerate()
-                        .filter_map(|(index, entry)| {
-                            (!entry.is_null()
-                                && entry["containerId"] == wire["model"]["containerId"])
-                                .then(|| (index, s(entry, "extension") == "bml"))
+                        .filter(|(_, entry)| {
+                            !entry.is_null() && entry["containerId"] == wire["model"]["containerId"]
                         })
+                        .map(|(index, entry)| (index, s(entry, "extension") == "bml"))
                         .collect()
                 }),
             },
