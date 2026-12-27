@@ -197,6 +197,7 @@ pub(crate) fn is_complete_data_pack(name: &str, part_ids: &[u32]) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PackIndex {
+    P219Cn,
     P872Cn,
     P1141Cn,
     P1243Cn,
@@ -216,6 +217,9 @@ pub(crate) struct LegacyTimeAttack {
 impl PackIndex {
     fn identify(digest: &str, region: &str) -> Self {
         match (digest, region) {
+            ("7850d362ea9b67c7a0bc861ccf70915da7d6d5ebdd790bdf37b79aaaf094d15c", "cn") => {
+                Self::P219Cn
+            }
             ("87d914c04bfaa623d92dec7c4415bd022e8caa58ce19ca934b00bf5545258bf3", "cn") => {
                 Self::P872Cn
             }
@@ -552,6 +556,10 @@ impl<'a> Client<'a> {
 
     pub(crate) fn pack_region(&self) -> &str {
         &self.pack_region
+    }
+
+    pub(crate) fn is_p219(&self) -> bool {
+        self.index == PackIndex::P219Cn
     }
 
     pub(crate) fn is_p872(&self) -> bool {
@@ -1681,8 +1689,15 @@ impl<'a> Client<'a> {
     }
 
     pub(crate) fn shared_model_folder(&mut self, logical: &str) -> Result<Option<String>, String> {
+        Ok(self.kart_model_layers(logical)?.0)
+    }
+
+    pub(crate) fn kart_model_layers(
+        &mut self,
+        logical: &str,
+    ) -> Result<(Option<String>, Option<[u32; 2]>), String> {
         let Some((_, document)) = self.kart_parameter_document(logical)? else {
-            return Ok(None);
+            return Ok((None, None));
         };
         let body = if document["name"].as_str() == Some("BodyParam") {
             Some(&document)
@@ -1693,10 +1708,19 @@ impl<'a> Client<'a> {
                 .flatten()
                 .find(|node| node["name"] == "BodyParam")
         };
-        self.shared_kart_folder(
+        let shared = self.shared_kart_folder(
             logical,
             body.and_then(|node| table_attr(node, "addModelFolder")),
-        )
+        )?;
+        // As in driver_appearance, a known single-palette body has no
+        // secondary paint. A missing body or an authored color stays strict.
+        let secondary = (self.is_p219()
+            && body.is_some_and(|node| {
+                table_attr(node, "secondColor").is_none()
+                    && table_attr(node, "secondHighColor").is_none()
+            }))
+        .then_some([0, 0]);
+        Ok((shared, secondary))
     }
 
     pub(crate) fn shared_kart_folder(

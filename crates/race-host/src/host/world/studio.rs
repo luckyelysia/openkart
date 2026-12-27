@@ -119,25 +119,38 @@ impl Scene {
                 uploader.skydome(root, &dirs, &mut missing)?;
             }
             let bindings = uploader.scene_bindings(&asset, &dirs, &mut missing)?;
-            uploader
+            let scene = uploader
                 .renderer
                 .map_raw_source(view, &asset, &CLIENT_TO_WORLD_TRACK, &bindings)
                 .map_err(msg)?;
             if let Some(replay) = chase {
                 replay_audio = uploader.replay_drivers(catalog, replay, toon)?;
             }
-            asset.display_bounds().map_err(msg)?
+            if chase.is_none() && uploader.client.is_p219() {
+                uploader
+                    .renderer
+                    .initial_track_bounds(&asset, scene)
+                    .map_err(msg)?
+            } else {
+                asset.display_bounds().map_err(msg)?
+            }
         } else {
             let paint = catalog.actor_paint(kind, id);
-            let (mask, details, overlay) = if matches!(kind, AssetKind::Kart) {
-                let shared = uploader.client.shared_model_folder(root)?;
+            let (body, _) = if matches!(kind, AssetKind::Kart) {
+                let (shared, secondary) = uploader.client.kart_model_layers(root)?;
                 let (mask, details, overlay) = uploader.kart_layers(root, shared.as_deref())?;
-                (mask, details, Some(overlay))
+                uploader.layered_actor_with_plate(
+                    &mask,
+                    &details,
+                    Some(&overlay),
+                    paint,
+                    None,
+                    secondary,
+                )?
             } else {
                 let details = ["1.png", "body.dds", "body.tga"].map(|f| format!("{root}/{f}"));
-                (format!("{root}/0.png"), details.to_vec(), None)
+                uploader.layered_actor(&format!("{root}/0.png"), &details, None, paint)?
             };
-            let (body, _) = uploader.layered_actor(&mask, &details, overlay.as_deref(), paint)?;
             let (face, clips, motions) = if matches!(kind, AssetKind::Character) {
                 let split = ["f00_1.png", "f00_1.tga"].map(|f| format!("{root}/{f}"));
                 let face = if uploader.client.find_first(&split)?.is_some() {
@@ -680,5 +693,58 @@ impl TextureUploader<'_, '_> {
             },
             audio,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P219_DATA and an offscreen GPU"]
+    fn p219_track_and_kart_previews() -> Result<(), String> {
+        // Disposing the offscreen Bevy app ends its process-wide lifetime.
+        const CASE: &str = "OPENKART_TEST_P219_PREVIEW_CASE";
+        let cases = [
+            (AssetKind::Track, "desert_I03"),
+            (AssetKind::Track, "ice_I02"),
+            (AssetKind::Track, "village_C005"),
+            (AssetKind::Kart, "superJuniorT1"),
+            (AssetKind::Kart, "mine1"),
+        ];
+        let Some(case) = std::env::var_os(CASE) else {
+            for (_, id) in cases {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--ignored",
+                        "--exact",
+                        std::thread::current().name().unwrap(),
+                    ])
+                    .env(CASE, id)
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                assert!(status.success(), "{id}");
+            }
+            return Ok(());
+        };
+        let (kind, id) = cases.into_iter().find(|(_, id)| case == *id).unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P219_DATA").unwrap());
+        let output = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let (pack, catalog) = RacePack::discover(&dir, crate::Region::Cn, &mut |_| {})?;
+        let path = output.path().join(format!("{id}.png"));
+        let preview = render_preview(pack, &catalog, kind, id, [96, 96], &path);
+        if id == "mine1" {
+            assert!(preview
+                .unwrap_err()
+                .contains("Missing actor texture kart/mine1/0.png"));
+            assert!(!path.exists());
+            return Ok(());
+        }
+        preview?;
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let (size, pixels) = decode_image("preview.png", &bytes)?;
+        assert_eq!(size, [96, 96]);
+        assert!(pixels.chunks_exact(4).any(|p| p[3] != 0), "{id}");
+        Ok(())
     }
 }

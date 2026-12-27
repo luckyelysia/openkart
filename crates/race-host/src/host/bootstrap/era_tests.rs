@@ -687,3 +687,80 @@ fn legacy_series_requires_an_exact_ungraded_registration() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P219_DATA"]
+fn p219_baseline_keeps_authored_body_adjustments() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_TEST_P219_DATA").unwrap());
+    let mut client = Client::open_with_region(&dir, Region::Cn)?;
+    assert!(client.is_p219());
+    let speed = SpeedGrade::L1;
+    let base = speed.baseline_json_in("cn");
+    let mut karts = vec![
+        ("mine1".to_owned(), false),
+        ("cnturtle1".to_owned(), true),
+        ("cnoctopus1".to_owned(), true),
+    ];
+    for i in 0..=5 {
+        karts.push((format!("practice{i}"), false));
+        karts.push((format!("practiceblack{i}"), true));
+    }
+    for (kart, has_body) in karts {
+        let root = format!("kart/{kart}");
+        let document = client.kart_parameter_document(&root)?;
+        assert_eq!(document.is_some(), has_body, "{kart}");
+        if let Some((path, body)) = &document {
+            assert_eq!(path, &format!("{root}/param.bml"));
+            assert_eq!(body["name"], "BodyParam");
+        }
+        let mut options = RaceOptions::new(1);
+        options.speed = speed;
+        let mut prepared =
+            crate::PreparedRace::load(&dir, "village_R01", &kart, "dao", options, Region::Cn)?;
+        drop(prepared.rollout()?);
+        let race = &prepared.0;
+        assert_eq!(race.stock_source(), "baseline", "{kart}");
+        let (spec, _) = race
+            .legacy()?
+            .preparation
+            .as_ref()
+            .unwrap()
+            .driving_parameters()
+            .unwrap();
+        for (key, field) in [
+            ("ForwardAccelForce", "forwardAccel"),
+            ("BackwardAccelForce", "backwardAccel"),
+            ("DragFactor", "dragFactor"),
+            ("SteerConstraint", "steerConstraint"),
+            ("DriftEscapeForce", "driftEscapeForce"),
+            ("CornerDrawFactor", "cornerDrawFactor"),
+        ] {
+            let delta = match &document {
+                Some((_, body)) => crate::assets::table_attr(body, key)
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap(),
+                None => 0.,
+            };
+            assert_eq!(
+                spec[field].as_f64().unwrap() as f32,
+                (base[field].as_f64().unwrap() + delta) as f32,
+                "{kart} {field}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P219_DATA"]
+fn p219_empty_course_does_not_invent_a_loop() -> Result<(), String> {
+    let dir = PathBuf::from(std::env::var_os("OPENKART_TEST_P219_DATA").unwrap());
+    let mut client = Client::open_with_region(&dir, Region::Cn)?;
+    let track = client.read_track("village_C005")?;
+    let graph = crate::parse_track(&track.bytes)?;
+    let result =
+        openkart_resources::track_summary::run(&graph, "runtimeSummary", None, false, true);
+    assert_eq!(result.unwrap_err(), "route graph cannot be closed");
+    Ok(())
+}

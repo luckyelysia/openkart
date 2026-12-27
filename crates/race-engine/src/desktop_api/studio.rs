@@ -22,42 +22,59 @@ impl ResourceAsset {
     }
 
     pub fn display_bounds(&self) -> Result<[[f64; 3]; 2], RuntimeError> {
+        self.display_bounds_for(None).map_err(RuntimeError::message)
+    }
+
+    fn display_bounds_for(
+        &self,
+        initial_pose: Option<&openkart_simulation::app_runtime::SceneInstance<'_>>,
+    ) -> Result<[[f64; 3]; 2], &'static str> {
         let graph = &self.graph;
-        let scene = asset_core_scene::compile(graph, &[]).map_err(RuntimeError::message)?;
+        let scene = asset_core_scene::compile(graph, &[])?;
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
-        for n in &scene.nodes {
-            let m = n.authored_world;
-            let mut include = |p: [openkart_resources::ResourceFloat; 3]| {
+        for (index, n) in scene.nodes.iter().enumerate() {
+            let vertices = match n.source.class() {
+                Some("ReToonRigid") => match n.source.geometry_field(graph, "rigidGeometry") {
+                    Some(AssetField::Rigid(mesh)) => Some(&mesh.positions),
+                    _ => None,
+                },
+                Some("ReTriList" | "ReTriStrip") => {
+                    match n.source.geometry_field(graph, "vertexData") {
+                        Some(AssetField::Vertex(mesh)) => mesh.columns.positions.as_ref(),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let Some(vertices) = vertices else { continue };
+            let mut m = n.authored_world;
+            if let Some(instance) = initial_pose {
+                // A billboard needs the camera we are fitting. Retain its
+                // authored bounds, including for geometry below the billboard.
+                let mut parent = n.parent;
+                while parent >= 0 {
+                    let ancestor = &scene.nodes[parent as usize];
+                    if ancestor.source.class() == Some("ReBillboard") {
+                        break;
+                    }
+                    parent = ancestor.parent;
+                }
+                if parent < 0 {
+                    m = instance.sample_authored_motion(index as u32, 0.)?;
+                }
+            }
+            for p in vertices {
                 let [x, y, z] = p.map(|v| f32::from_bits(v.0) as f64);
                 let axis = |i: usize| m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i];
                 for (i, v) in [axis(0), axis(2), -axis(1)].into_iter().enumerate() {
                     min[i] = min[i].min(v);
                     max[i] = max[i].max(v);
                 }
-            };
-            match n.source.class() {
-                Some("ReToonRigid") => {
-                    if let Some(AssetField::Rigid(mesh)) =
-                        n.source.geometry_field(graph, "rigidGeometry")
-                    {
-                        mesh.positions.iter().copied().for_each(&mut include);
-                    }
-                }
-                Some("ReTriList" | "ReTriStrip") => {
-                    if let Some(AssetField::Vertex(mesh)) =
-                        n.source.geometry_field(graph, "vertexData")
-                    {
-                        if let Some(vertices) = &mesh.columns.positions {
-                            vertices.iter().copied().for_each(&mut include);
-                        }
-                    }
-                }
-                _ => {}
             }
         }
         if min.iter().chain(&max).any(|v| !v.is_finite()) || min == max {
-            return Err(RuntimeError::message("No display geometry"));
+            return Err("No display geometry");
         }
         Ok([min, max])
     }
@@ -91,6 +108,22 @@ pub fn display_camera(
 }
 
 impl BevyRenderer {
+    /// Fit the first frame of a full track admitted by `map_raw_source`.
+    /// Position controllers can replace an off-map serialized translation.
+    /// Sampling the resident scene leaves its playback clocks untouched.
+    pub fn initial_track_bounds(
+        &mut self,
+        asset: &ResourceAsset,
+        scene: u32,
+    ) -> Result<[[f64; 3]; 2], RuntimeError> {
+        openkart_simulation::app_runtime::scenes::with_instance(
+            &mut *self.main_world()?,
+            scene,
+            |instance| asset.display_bounds_for(Some(instance)),
+        )
+        .map_err(RuntimeError::message)
+    }
+
     pub fn result_camera(
         eye: [f64; 3],
         back: [f64; 3],
