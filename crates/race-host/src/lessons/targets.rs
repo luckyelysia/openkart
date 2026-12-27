@@ -43,6 +43,42 @@ pub(super) fn select(step: u8, row: &Value) -> Option<Drill> {
     .then_some(drill)
 }
 
+pub(super) fn p2626(key: Id, row: &Value) -> Option<Drill> {
+    let get = |name| attr(row, name);
+    let Id::School(step) = key else { return None };
+    let (drill, track, model) = match (step, get("id")?) {
+        (4, "3") => (Drill::P2626Missile, "village_C005", Some("target2")),
+        (5, "2") => (Drill::P2626Magnet, "village_C107", Some("iron")),
+        (11, "2") => (Drill::P2626Water, "village_C108", None),
+        _ => return None,
+    };
+    let missile = drill == Drill::P2626Missile;
+    (get("step")? == step.to_string()
+        && get("track")? == track
+        && get("time")? == drill.limit_ms().to_string()
+        && get("itemSlotCnt")? == "1"
+        && get("itemslot0")? == drill.slot()?.name()
+        && get("targetName") == model
+        && get("targetArrow") == (drill != Drill::P2626Magnet).then_some("true")
+        && get("goalArrow") == (!missile).then_some("true")
+        && get("wrongWayOff") == missile.then_some("true")
+        && get("hideMiniMap") == missile.then_some("true")
+        && get("showTimeUI")? == "false"
+        && get("nonLimitItem") == drill.unlimited().then_some("true")
+        && get("startTutoScene") == drill.prompt()
+        && [
+            "speed",
+            "lap",
+            "itemslot1",
+            "itemslot2",
+            "cubeItem",
+            "oneTime",
+        ]
+        .iter()
+        .all(|k| get(k).is_none()))
+    .then_some(drill)
+}
+
 pub(super) fn exam(id: u8, row: &Value) -> Option<Drill> {
     let (drill, track, model) = match (id, attr(row, "id")?) {
         (0x04, "0x04") => (Drill::ExamMissile, "village_C005", Some("target2")),
@@ -261,7 +297,15 @@ impl Field {
             {
                 ("etc/riderSchool/riderSchool@cn.bml", "item")
             }
-            Id::School(_) if !legacy && client.is_p3563() => {
+            Id::School(_)
+                if !legacy
+                    && course.p2626
+                    && client.is_p2626()
+                    && course.speed == Some(crate::SpeedGrade::S2) =>
+            {
+                ("etc_/riderSchool/riderSchool@cn.xml", "item")
+            }
+            Id::School(_) if !legacy && !course.p2626 && client.is_p3563() => {
                 ("etc_/riderSchool/riderSchool@cn.xml", "item")
             }
             _ => return Err("Unsupported target lesson pack".into()),
@@ -272,6 +316,7 @@ impl Field {
                 let drill = match course.key {
                     Id::Exam(id) => exam(id, row),
                     Id::School(id) if legacy => classic(id, row),
+                    Id::School(_) if course.p2626 => p2626(course.key, row),
                     Id::School(step) => select(step, row),
                 }?;
                 Some((row, drill))
@@ -356,23 +401,32 @@ impl Field {
                 return Err("Overlapping school cube contacts".into());
             }
         }
-        if matches!(drill, Drill::ClassicMissile | Drill::ExamMissile)
-            && bank.rules.defs.get(Item::Rocket.name()).map(|d| d.use_ms) != Some(1500)
+        if matches!(
+            drill,
+            Drill::ClassicMissile | Drill::ExamMissile | Drill::P2626Missile
+        ) && bank.rules.defs.get(Item::Rocket.name()).map(|d| d.use_ms) != Some(1500)
         {
             return Err("Unexpected school rocket duration".into());
         }
-        if matches!(drill, Drill::ClassicMagnet | Drill::ExamMagnet)
-            && bank.rules.defs.get(Item::Magnet.name()).map(|d| d.use_ms) != Some(3000)
+        if matches!(
+            drill,
+            Drill::ClassicMagnet | Drill::ExamMagnet | Drill::P2626Magnet
+        ) && bank.rules.defs.get(Item::Magnet.name()).map(|d| d.use_ms) != Some(3000)
         {
             return Err("Unexpected school magnet duration".into());
         }
-        if matches!(drill, Drill::Water | Drill::ClassicWater | Drill::ExamWater) {
+        if matches!(
+            drill,
+            Drill::Water | Drill::ClassicWater | Drill::ExamWater | Drill::P2626Water
+        ) {
             let water = bank
                 .rules
                 .defs
                 .get(Item::WaterBomb.name())
                 .ok_or("Missing school water bomb")?;
-            if (water.use_ms, water.life("set"), water.radius) != (1000, 1000, 10.) {
+            if (water.use_ms, water.life("set"), water.radius) != (1000, 1000, 10.)
+                || (drill == Drill::P2626Water && water.affect_ms != 2000)
+            {
                 return Err("Unexpected school water bomb".into());
             }
         }
@@ -385,11 +439,13 @@ impl Field {
             }],
         )?;
         let session = race.session_for_grid(0, &mut [])?;
-        if legacy || is_exam && drill != Drill::ExamSeries {
+        if course.p2626 || legacy || is_exam && drill != Drill::ExamSeries {
             let expected: &[&str] = match drill {
-                Drill::ClassicMissile | Drill::ExamMissile => &[""; 2],
-                Drill::ClassicWater | Drill::ExamWater => &["", "", "event:waterbomb", "", "", ""],
-                Drill::ClassicMagnet | Drill::ExamMagnet => &[""; 5],
+                Drill::ClassicMissile | Drill::ExamMissile | Drill::P2626Missile => &[""; 2],
+                Drill::ClassicWater | Drill::ExamWater | Drill::P2626Water => {
+                    &["", "", "event:waterbomb", "", "", ""]
+                }
+                Drill::ClassicMagnet | Drill::ExamMagnet | Drill::P2626Magnet => &[""; 5],
                 Drill::ExamPair => &[""; 7],
                 _ => return Err("Unexpected classic school target".into()),
             };
@@ -474,10 +530,11 @@ impl Field {
         )?;
         let mut frame = input.frame().clone();
         let mut pressed = false;
-        let slot_uses_item = !matches!(
-            self.drill,
-            Drill::ExamMissile | Drill::ExamWater | Drill::ExamMagnet | Drill::ExamPair
-        );
+        let slot_uses_item = !self.drill.p2626()
+            && !matches!(
+                self.drill,
+                Drill::ExamMissile | Drill::ExamWater | Drill::ExamMagnet | Drill::ExamPair
+            );
         frame.edges.retain(|edge| {
             let use_item = crate::action::uses_item(edge.action as u32);
             pressed |= use_item
@@ -486,6 +543,7 @@ impl Field {
             !use_item
         });
         let mut pulling = false;
+        let water_hit = self.drill == Drill::P2626Water && self.items.cars[1].hit_until != 0;
         self.grid.advance_with_item_routes(
             std::iter::once(&frame),
             [true; 8],
@@ -500,7 +558,14 @@ impl Field {
                     anchor: kart_pose(f.position, f.right, f.forward, f.up),
                     distance: f.continuous_distance,
                     finish_ms: f.finish_ms,
-                    active: eligible[0],
+                    active: eligible[0]
+                        && (!self.drill.p2626()
+                            || (f.phase == 2
+                                && f.elapsed_ms as u32 <= self.drill.limit_ms()
+                                && !left
+                                && !f.left_course
+                                && !f.reset_kart_action
+                                && (self.drill == Drill::P2626Missile || f.lap <= 1))),
                     pressed,
                     held: action.boost || (slot_uses_item && action.swap),
                     booster_ready: f.item_booster_ready,
@@ -560,6 +625,9 @@ impl Field {
             },
         )?;
         self.previous = action;
+        if water_hit && self.items.cars[1].hit_until == 0 {
+            self.script.target_recovered();
+        }
         if self.drill.unlimited() {
             self.items.cars[0].slot = self.drill.slot();
         }
@@ -572,17 +640,25 @@ impl Field {
                     at_ms: driver.time_ms as u32,
                 });
             }
-            for e in &self.items.events {
-                self.script.resolve(e, pulling);
-            }
         }
+        let finished = if self.drill.p2626() {
+            driver.lap > 1
+        } else {
+            driver.finish_ms.is_some()
+        };
         let elapsed_ms = driver.elapsed_ms as u32;
         let verdict = self
             .script
-            .verdict(
-                driver.finish_ms.is_some(),
+            .advance(
+                finished,
                 elapsed_ms,
                 left || driver.left_course,
+                if driver.phase >= 2 {
+                    &self.items.events
+                } else {
+                    &[]
+                },
+                pulling,
             )
             .map(|passed| Verdict { passed, elapsed_ms });
         Ok(Frame {

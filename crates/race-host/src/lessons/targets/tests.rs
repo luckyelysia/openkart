@@ -378,15 +378,19 @@ fn classic_target_rows_and_callbacks() -> Result<(), String> {
     Ok(())
 }
 
+// Release one shot facing away, then steer and hold for a lock.
+fn missile_input(pass: bool, tick: u32) -> Action {
+    Action {
+        forward: pass && tick >= 186,
+        right: pass && (201..250).contains(&tick),
+        boost: tick == 193 || (pass && (211..219).contains(&tick)),
+        ..Default::default()
+    }
+}
+
 fn classic_input(s: &mut Session, id: u8, pass: bool, tick: u32) -> Result<Action, String> {
     if id == 3 {
-        // Release one shot facing away, then steer and hold for a lock.
-        return Ok(Action {
-            forward: pass && tick >= 186,
-            right: pass && (201..250).contains(&tick),
-            boost: tick == 193 || (pass && (211..219).contains(&tick)),
-            ..Default::default()
-        });
+        return Ok(missile_input(pass, tick));
     }
     let o = s.observe(DRIVER)?;
     let x = o.ahead[1].or(o.ahead[0]).unwrap_or_default()[0];
@@ -701,4 +705,189 @@ fn exam_factory_targets() -> Result<(), String> {
         check_save(&s, both.then_some(v.elapsed_ms));
     }
     reset(&mut s)
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_target_rows_are_pack_specific() -> Result<(), String> {
+    let data = pack(2626);
+    let mut client = Client::open_with_region(&data, Region::Cn)?;
+    let table = document(&mut client, "etc_/riderSchool/riderSchool@cn.xml")?;
+    for (step, drill) in [
+        (5, Drill::P2626Magnet),
+        (11, Drill::P2626Water),
+        (4, Drill::P2626Missile),
+    ] {
+        let key = Id::School(step);
+        let number = step.to_string();
+        let row = rows(&table, "item")
+            .find(|r| attr(r, "step") == Some(&number))
+            .unwrap();
+        assert_eq!(p2626(key, row), Some(drill));
+        assert_eq!(select(step, row), None);
+        for name in [
+            "step",
+            "id",
+            "track",
+            "speed",
+            "time",
+            "lap",
+            "itemSlotCnt",
+            "itemslot0",
+            "itemslot1",
+            "itemslot2",
+            "targetName",
+            "goalArrow",
+            "targetArrow",
+            "nonLimitItem",
+            "startTutoScene",
+            "cubeItem",
+            "oneTime",
+        ] {
+            let mut altered = row.clone();
+            let value = match (step, name) {
+                (5, "time") => "5500",
+                (11, "time") => "8000",
+                _ => "unexpected",
+            };
+            let attrs = altered["attributes"].as_array_mut().unwrap();
+            attrs.retain(|a| a["name"] != name);
+            attrs.push(serde_json::json!({"name":name,"value":value}));
+            assert_eq!(p2626(key, &altered), None, "{step} {name}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P2626_DATA"]
+fn p2626_target_drives() -> Result<(), String> {
+    use Outcome::{Cast, Hit, Miss};
+    for step in [5, 11, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Session::enter(
+            &pack(2626),
+            dir.path(),
+            Id::School(step),
+            "kart_/baramX",
+            "dao",
+        )?;
+        assert_eq!(s.course().kind, Kind::Targets);
+        assert_eq!(s.roster().entries().len(), 1);
+        assert_eq!(field(&s).layout.targets.len(), 1);
+        let drill = field(&s).drill;
+        let missile = step == 4;
+        let water = step == 11;
+        for pass in [false, true] {
+            reset(&mut s)?;
+            let mut events = Vec::new();
+            let mut prompts = 0;
+            let mut locked = false;
+            let mut in_range = None;
+            let mut water_gate = false;
+            let mut hit = None;
+            for tick in 1..2200 {
+                let mut action = if missile {
+                    missile_input(pass, tick)
+                } else {
+                    let o = s.observe(DRIVER)?;
+                    let x = o.ahead[1].or(o.ahead[0]).unwrap_or_default()[0];
+                    Action {
+                        forward: tick >= 186,
+                        left: x > 2.,
+                        right: x < -2.,
+                        boost: if water {
+                            // A second press within range cannot refill a spent bomb.
+                            let shot = if pass { 310 } else { 300 };
+                            tick == shot || tick == 319
+                        } else {
+                            tick == 211 || (!pass && tick > 211)
+                        },
+                        ..Default::default()
+                    }
+                };
+                action.swap = tick == 190;
+                let frame = s.advance(action, false, false)?;
+                let f = field(&s);
+                for cue in frame.cues {
+                    assert!(matches!(
+                        cue,
+                        LessonAction::ShowAction {
+                            name: "아이템_미사일",
+                            ..
+                        }
+                    ));
+                    prompts += 1;
+                }
+                assert_eq!(frame.driver.slot_count, 1);
+                let car = f.items.cars[0];
+                locked |= car.aim == Aim::Locked(1);
+                if water {
+                    water_gate |= f.grid.gate_events().iter().any(|e| e.pass.gate == 2);
+                    if let Some(c) = f.items.casts.iter().find(|c| c.phase == "set") {
+                        in_range = Some(game::diff(c.from, f.layout.targets[0].pos) <= 100.);
+                    }
+                }
+                for e in &f.items.events {
+                    assert_eq!(e.owner, 0);
+                    assert_eq!(Some(e.item), drill.slot());
+                    assert!(frame.verdict.is_none());
+                    if e.outcome == Hit || (!water && e.outcome == Cast) {
+                        assert_eq!(e.target, 1);
+                    }
+                    if e.outcome == Hit {
+                        hit = Some(tick);
+                    }
+                    events.push(e.outcome);
+                }
+                if water {
+                    let recovered = hit.is_some_and(|at| tick >= at + 125);
+                    assert_eq!(f.script.removed(0), recovered);
+                    assert_eq!(f.script.verdict(true, 0, false), Some(hit.is_some()));
+                }
+                assert_eq!(
+                    car.slot,
+                    if water && !events.is_empty() {
+                        None
+                    } else {
+                        drill.slot()
+                    }
+                );
+                if let Some(v) = frame.verdict {
+                    assert_eq!(v.passed, pass);
+                    assert_eq!(frame.driver.lap > 1, water || (step == 5 && pass));
+                    assert_eq!(v.elapsed_ms <= drill.limit_ms(), water || pass);
+                    if missile && pass {
+                        assert_eq!(hit, Some(tick - 1));
+                        assert!(frame.driver.finish_ms.is_none());
+                    }
+                    break;
+                }
+            }
+            assert_eq!(s.verdict().map(|v| v.passed), Some(pass));
+            assert_eq!(prompts, usize::from(missile));
+            assert_eq!(locked, step == 5 || (missile && pass));
+            assert_eq!(water_gate, water);
+            assert_eq!(in_range, water.then_some(pass));
+            let expected: &[_] = match (step, pass) {
+                (4, false) => &[Miss],
+                (4, true) => &[Miss, Cast, Hit],
+                (5, false) => &[],
+                (5, true) | (11, false) => &[Cast],
+                (11, true) => &[Cast, Hit],
+                _ => unreachable!(),
+            };
+            assert_eq!(events, expected);
+            check_save(&s, None);
+        }
+        reset(&mut s)?;
+        assert!(
+            !s.advance(Action::default(), false, true)?
+                .verdict
+                .unwrap()
+                .passed
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+    Ok(())
 }

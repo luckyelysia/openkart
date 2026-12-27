@@ -329,6 +329,8 @@ fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> 
             Kind::Timed
         } else if booster && (track, time, laps) == ("village_L03_03_short", 24000, 1) {
             Kind::SpeedBoosterUse
+        } else if targets::p2626(key, row).is_some() {
+            Kind::Targets
         } else {
             super::school_items::select(key, row)
         };

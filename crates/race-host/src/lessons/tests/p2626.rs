@@ -238,10 +238,7 @@ fn unsupported_steps_do_not_load_another_school_or_replay() -> Result<(), String
         .filter(|c| c.kind == Kind::Unsupported)
         .map(|c| c.key)
         .collect();
-    assert_eq!(
-        rejected,
-        [1, 2, 4, 5, 9, 11, 13, 15, 20, 22, 25, 26].map(Id::School)
-    );
+    assert_eq!(rejected, [1, 2, 9, 13, 15, 20, 22, 25, 26].map(Id::School));
     for c in all.iter().filter(|c| c.kind == Kind::Unsupported) {
         assert!(
             matches!(Session::enter(&data, dir.path(), c.key, "kart_/baramX", "dao"), Err(e) if e == "Unsupported course objective")
@@ -646,6 +643,7 @@ fn school_pack_identity() -> Result<(), String> {
 
     for step in [
         3, 7, 10, 12, 16, 17, 18, 24, 27, 28, 30, 31, 33, 35, 6, 21, 23, 29, 32, 34, 36, 8, 19, 14,
+        4, 5, 11,
     ] {
         let key = Id::School(step);
         let other = Client::open_with_region(&data, Region::Kr)?;

@@ -16,29 +16,46 @@ pub enum Drill {
     ClassicMissile,
     ClassicWater,
     ClassicMagnet,
+    P2626Magnet,
+    P2626Water,
+    P2626Missile,
 }
 
 impl Drill {
     pub fn limit_ms(self) -> u32 {
         match self {
-            Self::Missile | Self::ClassicMissile | Self::ExamMissile => 30000,
+            Self::Missile | Self::ClassicMissile | Self::ExamMissile | Self::P2626Missile => 30000,
             Self::Magnet => 5500,
+            Self::P2626Magnet => 4700,
             Self::Water | Self::ExamMagnet => 8000,
             Self::ExamPair => 60000,
             Self::Series => 23500,
             Self::ExamSeries => 27000,
-            Self::ClassicWater | Self::ExamWater => 11000,
+            Self::ClassicWater | Self::ExamWater | Self::P2626Water => 11000,
             Self::ClassicMagnet => 5000,
         }
     }
 
     pub fn slot(self) -> Option<Item> {
         match self {
-            Self::Missile | Self::ClassicMissile | Self::ExamMissile => Some(Item::Rocket),
-            Self::Magnet | Self::ClassicMagnet | Self::ExamMagnet => Some(Item::Magnet),
-            Self::Water | Self::ClassicWater | Self::ExamWater => Some(Item::WaterBomb),
+            Self::Missile | Self::ClassicMissile | Self::ExamMissile | Self::P2626Missile => {
+                Some(Item::Rocket)
+            }
+            Self::Magnet | Self::ClassicMagnet | Self::ExamMagnet | Self::P2626Magnet => {
+                Some(Item::Magnet)
+            }
+            Self::Water | Self::ClassicWater | Self::ExamWater | Self::P2626Water => {
+                Some(Item::WaterBomb)
+            }
             Self::Series | Self::ExamSeries | Self::ExamPair => None,
         }
+    }
+
+    pub fn p2626(self) -> bool {
+        matches!(
+            self,
+            Self::P2626Magnet | Self::P2626Water | Self::P2626Missile
+        )
     }
 
     pub fn series(self) -> bool {
@@ -56,13 +73,21 @@ impl Drill {
     pub fn unlimited(self) -> bool {
         matches!(
             self,
-            Self::Missile | Self::Magnet | Self::ClassicMissile | Self::ExamMissile
+            Self::Missile
+                | Self::Magnet
+                | Self::ClassicMissile
+                | Self::ExamMissile
+                | Self::P2626Missile
+                | Self::P2626Magnet
         )
     }
 
     pub fn prompt(self) -> Option<&'static str> {
-        matches!(self, Self::Missile | Self::ClassicMissile)
-            .then_some("\u{c544}\u{c774}\u{d15c}_\u{bbf8}\u{c0ac}\u{c77c}")
+        matches!(
+            self,
+            Self::Missile | Self::ClassicMissile | Self::P2626Missile
+        )
+        .then_some("\u{c544}\u{c774}\u{d15c}_\u{bbf8}\u{c0ac}\u{c77c}")
     }
 }
 
@@ -78,6 +103,7 @@ pub struct Script {
     drill: Drill,
     prompted: bool,
     hits: u8,
+    water_target_retired: bool,
 }
 
 impl Script {
@@ -86,6 +112,7 @@ impl Script {
             drill,
             prompted: false,
             hits: 0,
+            water_target_retired: false,
         }
     }
 
@@ -135,11 +162,22 @@ impl Script {
                     state: 1,
                 });
             }
-            (Drill::Missile | Drill::ExamMissile, 1, Item::Rocket, Outcome::Hit)
+            // Only the driver and one dummy exist here. Either can receive
+            // the bomb. The course counts a resolved hit, never the launch.
+            (Drill::P2626Water, 0 | 1, Item::WaterBomb, Outcome::Hit)
+            | (
+                Drill::Missile | Drill::ExamMissile | Drill::P2626Missile,
+                1,
+                Item::Rocket,
+                Outcome::Hit,
+            )
             | (Drill::Water | Drill::ExamWater, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
-            (Drill::Magnet | Drill::ExamMagnet, 1, Item::Magnet, Outcome::Cast) if pulling => {
-                self.hits = 1
-            }
+            (
+                Drill::Magnet | Drill::ExamMagnet | Drill::P2626Magnet,
+                1,
+                Item::Magnet,
+                Outcome::Cast,
+            ) if pulling => self.hits = 1,
             (drill, target @ 1.., Item::Rocket, Outcome::Hit)
                 if drill.series() && usize::from(target) <= drill.target_count() =>
             {
@@ -149,10 +187,46 @@ impl Script {
         }
     }
 
+    /// The school bomb scores on impact. The dummy leaves only once
+    /// its reaction ends, independently of the driver's own recovery.
+    pub fn target_recovered(&mut self) {
+        if self.drill == Drill::P2626Water {
+            self.water_target_retired = true;
+        }
+    }
+
     pub fn removed(&self, index: usize) -> bool {
+        if self.water_target_retired {
+            return index == 0;
+        }
         (matches!(self.drill, Drill::Missile | Drill::ExamMissile) || self.drill.series())
             && index < self.drill.target_count()
             && self.hits & (1 << index) != 0
+    }
+
+    /// P2626 judges the previous objective before dispatching this update's
+    /// callbacks. The other schools include callbacks from the current tick.
+    pub fn advance(
+        &mut self,
+        finished: bool,
+        elapsed_ms: u32,
+        left: bool,
+        events: &[ItemEvent],
+        pulling: bool,
+    ) -> Option<bool> {
+        if self.drill.p2626() {
+            if let Some(result) = self.verdict(finished, elapsed_ms, left) {
+                return Some(result);
+            }
+        }
+        for event in events {
+            self.resolve(event, pulling);
+        }
+        if self.drill.p2626() {
+            None
+        } else {
+            self.verdict(finished, elapsed_ms, left)
+        }
     }
 
     pub fn verdict(&self, finished: bool, elapsed_ms: u32, left: bool) -> Option<bool> {
@@ -161,7 +235,9 @@ impl Script {
         }
         let complete = self.hits == (1 << self.drill.target_count()) - 1;
         match self.drill {
-            Drill::Missile | Drill::ClassicMissile | Drill::ExamMissile => complete.then_some(true),
+            Drill::Missile | Drill::ClassicMissile | Drill::ExamMissile | Drill::P2626Missile => {
+                complete.then_some(true)
+            }
             Drill::ExamSeries | Drill::ExamPair if complete => Some(true),
             _ => finished.then_some(complete),
         }
@@ -181,6 +257,79 @@ mod tests {
             outcome,
             cast: Some(0),
         }
+    }
+
+    #[test]
+    fn p2626_judges_before_callbacks_at_the_deadline() {
+        for (drill, item, limit) in [
+            (Drill::P2626Magnet, Item::Magnet, 4700),
+            (Drill::P2626Water, Item::WaterBomb, 11000),
+            (Drill::P2626Missile, Item::Rocket, 30000),
+        ] {
+            let missile = item == Item::Rocket;
+            let pulling = item == Item::Magnet;
+            let outcome = if pulling { Outcome::Cast } else { Outcome::Hit };
+            let hit = event(1, item, outcome);
+            let mut s = Script::new(drill);
+            assert_eq!(drill.limit_ms(), limit);
+            assert_eq!(drill.slot(), Some(item));
+            assert_eq!(drill.unlimited(), item != Item::WaterBomb);
+            s.classic(ClassicEvent::Section);
+            s.classic(ClassicEvent::TargetDied);
+            s.resolve(&event(1, item, Outcome::Cast), false);
+            for e in [
+                event(1, item, Outcome::Blocked),
+                event(1, item, Outcome::Miss),
+                event(1, Item::Shield, Outcome::Hit),
+                event(2, item, outcome),
+                ItemEvent { owner: 1, ..hit },
+            ] {
+                s.resolve(&e, pulling);
+            }
+            if item != Item::WaterBomb {
+                s.resolve(&event(0, item, outcome), pulling);
+            }
+            assert_eq!(s, Script::new(drill));
+            assert_eq!(s.verdict(true, limit, false), (!missile).then_some(false));
+            assert_eq!(s.verdict(false, limit, false), None);
+            assert_eq!(s.verdict(false, limit + 1, false), Some(false));
+
+            let mut same_tick = s;
+            assert_eq!(
+                same_tick.advance(true, limit, false, &[hit], pulling),
+                (!missile).then_some(false)
+            );
+            assert_eq!(
+                same_tick.advance(false, limit + 1, false, &[], false),
+                Some(false)
+            );
+
+            assert_eq!(s.advance(false, limit - 2, false, &[hit], pulling), None);
+            for now in [limit - 1, limit, limit + 1] {
+                assert_eq!(
+                    s.advance(!missile, now, false, &[], false),
+                    Some(now <= limit)
+                );
+            }
+            assert_eq!(s.verdict(false, limit, false), missile.then_some(true));
+            assert_eq!(s.verdict(true, limit, true), Some(false));
+        }
+    }
+
+    #[test]
+    fn p2626_bomb_counts_a_resolved_self_hit_but_not_placement() {
+        let mut retired = Script::new(Drill::P2626Water);
+        retired.target_recovered();
+        assert!(retired.removed(0));
+        assert_eq!(retired.verdict(true, 1000, false), Some(false));
+
+        let mut s = Script::new(Drill::P2626Water);
+        s.resolve(&event(0, Item::WaterBomb, Outcome::Cast), false);
+        assert_eq!(s.verdict(true, 1000, false), Some(false));
+        s.resolve(&event(0, Item::WaterBomb, Outcome::Hit), false);
+        assert_eq!(s.verdict(false, 2000, false), None);
+        assert_eq!(s.verdict(true, 11000, false), Some(true));
+        assert!(!s.removed(0));
     }
 
     #[test]
