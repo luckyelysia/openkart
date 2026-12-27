@@ -1,3 +1,4 @@
+use super::launch::records_policy;
 use super::*;
 use clap::Parser;
 
@@ -140,7 +141,10 @@ fn records_policy_is_independent_of_replay_and_never_writes_for_scripts() {
                 records_policy(&args, &GhostMode::Off).unwrap(),
                 Records::Disabled
             );
-            assert!(records_policy(&args, &GhostMode::Best).is_err());
+            assert_eq!(
+                records_policy(&args, &GhostMode::Best).unwrap_err(),
+                "--ghost best requires --records local"
+            );
         }
         args.records = Some(RecordMode::Local);
         assert_eq!(
@@ -183,6 +187,37 @@ fn era_is_a_validated_run_setting() {
     assert!(execute(parse(&["openkart", "--era", "modern", "run"]))
         .unwrap_err()
         .contains("--era"));
+}
+
+#[test]
+fn one_shot_share_preserves_the_selected_era_and_hides_the_pack() -> Result<(), String> {
+    use openkart_runtime::Era;
+    let config = ResolvedConfig::from_file(Path::new(""), None)?;
+    let mut args = parse(&["openkart", "--one-shot", "--content", "private"]).run;
+    let request = args.request(&config)?;
+    let assemble = |options| {
+        race_share(
+            ["track", "kart", "driver"].map(String::from),
+            Region::Cn,
+            options,
+            Default::default(),
+            None,
+        )
+    };
+    for era in [None, Some(Era::Auto), Some(Era::Origin)] {
+        args.era = era;
+        let share = assemble(request.options(&args))?;
+        let token = share.token()?;
+        assert_eq!(Share::decode(&token)?.era, era.unwrap_or(Era::Auto));
+        assert_eq!(
+            args.share_command(&share)?,
+            format!("openkart run --one-shot --content CONTENT --share {token}")
+        );
+    }
+    let mut invalid = request.options(&args);
+    invalid.laps = 0;
+    assert_eq!(assemble(invalid).unwrap_err(), "zero laps");
+    Ok(())
 }
 
 #[test]
