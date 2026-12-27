@@ -822,16 +822,25 @@ pub(crate) fn parse_argb(text: &str) -> Option<u32> {
     Some((values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3])
 }
 
-fn track_table_candidates() -> Vec<String> {
+fn track_table_paths([first, second]: [&str; 2]) -> Vec<String> {
     let mut out = Vec::new();
     for root in ["track_/common", "track/common"] {
-        for name in ["track", "track@zz", "track@cn", "track@us", "track@id"] {
+        for name in [first, second, "track@cn", "track@us", "track@id"] {
             for extension in ["bml", "xml", "kml"] {
                 out.push(format!("{root}/{name}.{extension}"));
             }
         }
     }
     out
+}
+
+fn track_table_candidates() -> Vec<String> {
+    track_table_paths(["track", "track@zz"])
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn track_metadata_candidates() -> Vec<String> {
+    track_table_paths(["track@zz", "track"])
 }
 
 pub(crate) fn is_catalog_track(client: &mut Client<'_>, id: &str) -> bool {
@@ -1195,6 +1204,33 @@ mod tests {
         let overlays = item_table_overlay_candidates(&["cn".into(), "zz".into()]);
         assert_eq!(overlays[0], "etc_/itemTable@cn.xml");
         assert_eq!(overlays[6], "etc_/itemTable@zz.xml");
+    }
+
+    #[test]
+    fn track_tables_preserve_root_name_and_extension_order() {
+        let mut paths = track_table_candidates().into_iter();
+        for root in ["track_/common", "track/common"] {
+            for name in ["track", "track@zz", "track@cn", "track@us", "track@id"] {
+                let stem = format!("{root}/{name}");
+                assert_eq!(paths.next(), Some(format!("{stem}.bml")));
+                assert_eq!(paths.next(), Some(format!("{stem}.xml")));
+                assert_eq!(paths.next(), Some(format!("{stem}.kml")));
+            }
+        }
+        assert_eq!(paths.next(), None);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn catalog_and_audio_try_opposite_files_first_when_both_tables_exist() {
+        let plain = "track_/common/track.bml";
+        let zz = "track_/common/track@zz.xml";
+        let present = |mut paths: Vec<String>| {
+            paths.retain(|path| path == plain || path == zz);
+            paths
+        };
+        assert_eq!(present(track_table_candidates()), [plain, zz]);
+        assert_eq!(present(track_metadata_candidates()), [zz, plain]);
     }
 
     #[test]

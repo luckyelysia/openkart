@@ -8,6 +8,7 @@
 //! when running headless or without an available output device.
 
 use crate::assets::{parse_pack_document, table_attr as node_attr, Client};
+use crate::discovery::track_metadata_candidates;
 use crate::options::AudioConfig;
 use openkart_race_hud::finish::{FinishOutcome, ResultMusic, ResultMusicBank};
 use rand::Rng;
@@ -1318,27 +1319,33 @@ impl AudioOutput {
                 voice.stop();
             }
         }
-        for player in self
-            .motor
-            .iter()
-            .chain(self.drift.iter())
-            .chain(self.road.iter())
-            .chain(self.one_shots.iter())
-            .chain(self.finish.iter())
-            .chain(self.wrong_way.iter())
-            .chain(self.shock.iter())
-            .chain(self.collision.iter())
-            .chain(self.boost.iter())
-            .chain(self.dual.iter())
-            .chain(self.charger.iter())
-            .chain(self.exceed.iter())
-        {
+        for player in self.race_players(std::iter::empty()) {
             if paused {
                 player.pause();
             } else {
                 player.play();
             }
         }
+    }
+
+    fn race_players<'a>(
+        &'a self,
+        extra_voices: impl Iterator<Item = &'a Player>,
+    ) -> impl Iterator<Item = &'a Player> {
+        self.motor
+            .iter()
+            .chain(&self.drift)
+            .chain(&self.road)
+            .chain(&self.one_shots)
+            .chain(extra_voices)
+            .chain(&self.finish)
+            .chain(&self.wrong_way)
+            .chain(&self.shock)
+            .chain(&self.collision)
+            .chain(&self.boost)
+            .chain(&self.dual)
+            .chain(&self.charger)
+            .chain(&self.exceed)
     }
 
     fn apply_config(&mut self, config: &AudioConfig) {
@@ -1683,24 +1690,8 @@ impl AudioOutput {
 
     fn stop(&mut self) {
         self.states.stop();
-        for player in self
-            .bgm
-            .iter()
-            .chain(self.motor.iter())
-            .chain(self.drift.iter())
-            .chain(self.road.iter())
-            .chain(self.one_shots.iter())
-            .chain(self.pet.iter())
-            .chain(self.countdown_one_shots.iter())
-            .chain(self.finish.iter())
-            .chain(self.wrong_way.iter())
-            .chain(self.shock.iter())
-            .chain(self.collision.iter())
-            .chain(self.boost.iter())
-            .chain(self.dual.iter())
-            .chain(self.charger.iter())
-            .chain(self.exceed.iter())
-        {
+        let extra_voices = self.pet.iter().chain(&self.countdown_one_shots);
+        for player in self.bgm.iter().chain(self.race_players(extra_voices)) {
             player.stop();
         }
     }
@@ -2202,18 +2193,6 @@ fn road_volume_level(config: &RoadSoundConfig, speed: f64) -> f64 {
     } else {
         0.0
     }
-}
-
-fn track_metadata_candidates() -> Vec<String> {
-    let mut out = Vec::new();
-    for root in ["track_/common", "track/common"] {
-        for name in ["track@zz", "track", "track@cn", "track@us", "track@id"] {
-            for extension in ["bml", "xml", "kml"] {
-                out.push(format!("{root}/{name}.{extension}"));
-            }
-        }
-    }
-    out
 }
 
 pub(super) fn load_track_metadata(
@@ -3121,6 +3100,48 @@ mod tests {
         assert_eq!(output.pet.as_ref().unwrap().volume(), 0.5);
         output.set_paused(true);
         assert!(output.pet.is_none());
+    }
+
+    #[test]
+    fn pause_resume_and_stop_cover_the_entire_race_player_pool() {
+        let (mixer, mut samples) =
+            rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+        let clip = SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![1.; 1024]);
+        let voice = || new_clip_player(&mixer, &clip, 1.);
+        let mut output = AudioOutput::new(mixer.clone(), None, AudioBank::default());
+        output.one_shots = vec![voice(), voice()];
+        let slots = [
+            &mut output.motor,
+            &mut output.drift,
+            &mut output.road,
+            &mut output.finish,
+            &mut output.wrong_way,
+            &mut output.shock,
+            &mut output.collision,
+            &mut output.boost,
+            &mut output.dual,
+            &mut output.charger,
+            &mut output.exceed,
+        ];
+        let pool_size = slots.len() + output.one_shots.len();
+        for slot in slots {
+            *slot = Some(voice());
+        }
+        output.bgm = Some(voice());
+        output.pet = Some(voice());
+        output.countdown_one_shots = vec![voice(), voice()];
+
+        // Each voice contributes one unit. Allow 16 ms for mixer startup and control changes.
+        let mut level = || samples.nth(128).unwrap();
+        output.set_paused(true);
+        assert_eq!(level(), 1.); // BGM only
+        output.set_paused(false);
+        assert_eq!(level(), pool_size as f32 + 1.);
+        output.pet = Some(voice());
+        output.countdown_one_shots = vec![voice(), voice()];
+        assert_eq!(level(), pool_size as f32 + 4.);
+        output.stop();
+        assert_eq!(level(), 0.);
     }
 
     #[test]
