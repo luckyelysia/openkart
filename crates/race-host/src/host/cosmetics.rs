@@ -503,6 +503,25 @@ pub(crate) fn resolve_rider(
     })
 }
 
+fn rider_model_name(slot: EquipmentSlot, name: &str) -> bool {
+    let token = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
+    };
+    if slot != EquipmentSlot::HandGearL {
+        return token(name);
+    }
+    // Keep the catalog spelling (including regional overrides) for exact lookup.
+    if let Some((stem, region)) = name.split_once('@') {
+        return token(stem) && matches!(region, "cn" | "zz");
+    }
+    if let Some((stem, qualifier)) = name.split_once('(') {
+        return token(stem) && qualifier.strip_suffix(')').is_some_and(token);
+    }
+    name.split(' ').all(token)
+}
+
 pub(crate) fn resolve_rows(
     catalog: &EquipmentCatalog,
     character: &str,
@@ -569,12 +588,11 @@ pub(crate) fn resolve_rows(
         let Some(selected) = selected else { continue };
         let item = catalog.select(category, selected, 0., character)?;
         rider.equip(&item)?;
-        let Some(name) = item.internal.as_deref().filter(|name| {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-'))
-        }) else {
+        let Some(name) = item
+            .internal
+            .as_deref()
+            .filter(|name| rider_model_name(category, name))
+        else {
             eprintln!(
                 "openkart: warning: {} item {} has no usable decoration model",
                 item.tag, item.id
@@ -792,7 +810,53 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_plate_stems_accept_regional_suffixes_and_decimal_points() {
+    fn left_hand_model_names_stay_in_one_path_component() {
+        use EquipmentSlot::*;
+        for name in ["flag(country)", "snow pole", "pole_1@zz", "기념@cn"] {
+            assert!(rider_model_name(HandGearL, name));
+            for slot in [HeadPhone, Goggle, HeadBand, Balloon, Aura] {
+                assert!(!rider_model_name(slot, name), "{slot:?} {name}");
+            }
+        }
+        for name in [
+            "", " x", "x ", "x  y", "x\ty", "x\0", "..", "../x", "a/b", r"a\b", "x:", "x.y", "x()",
+            "(x)", "x(y", "x)y", "x((y))", "x(y)/z", "@cn", "x@", "x@xx", "x@cn@zz", "x@cn/..",
+        ] {
+            assert!(!rider_model_name(HandGearL, name), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn left_hand_model_uses_only_the_exact_localized_owner() {
+        let table = |name| {
+            json!({"children":[{"name":"handGearL","attributes":[
+                {"name":"id","value":"1"}, {"name":"name","value":name}
+            ]}]})
+        };
+        let catalog = EquipmentCatalog::new(table("pole"), table("pole@cn"), Default::default());
+        let selection = RaceEquipmentSelection {
+            hand_gear_l_id: Some(EquipmentItem::Id(1)),
+            ..Default::default()
+        };
+        let local = "stuff2_/handGearL/pole@cn.1s";
+        let base = "stuff/handGearL/pole.1s";
+        let resolve = |files: &[&str]| {
+            resolve_rows(&catalog, "bazzi", &selection, None, |path| {
+                Ok(files.contains(&path))
+            })
+        };
+        let (rider, mounts) = resolve(&[base, local]).unwrap();
+        assert_eq!(rider, Rider::default());
+        assert_eq!(mounts.len(), 1);
+        assert_eq!(mounts[0].paths, [local]);
+        assert!(resolve(&[base]).unwrap().1.is_empty());
+        assert!(resolve(&[local, "stuff/handGearL/pole@cn.1s"])
+            .unwrap_err()
+            .contains("multiple exact owners"));
+    }
+
+    #[test]
+    fn plate_stems_accept_regional_suffixes_and_decimal_points() {
         for name in [
             "curvy_plate@zz",
             "사자번호판@cn",

@@ -21,7 +21,8 @@ pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize
     use openkart_rules::race_items::Item::*;
     row.target == focus
         && match row.item {
-            WaterBomb | PrisonBomb | WaterMine => row.phase == "hit",
+            WaterBomb | PrisonBomb | WaterMine | SnowBomb | GoldRocket | CandyRocket
+            | DinoEggRocket | FoxTailRocket => row.phase == "hit",
             item if item.placed_mine() => row.phase == "hit",
             item if item.lockdown() || matches!(item, Rocket | GuideRocket | RandomRocket) => {
                 matches!(row.phase.as_str(), "hit" | "small")
@@ -415,10 +416,16 @@ fn flying_hit_only_switches_the_affected_rider() {
         SpringMine,
         CogWheelMine,
         WaterMine,
+        GoldRocket,
+        CandyRocket,
+        DinoEggRocket,
+        FoxTailRocket,
+        SnowBomb,
     ] {
         row.item = item;
         for phase in [
-            "use", "set", "explode", "eat", "eatBonus", "guard", "special", "escape", "hit",
+            "use", "set", "explode", "eat", "eatBonus", "guard", "special", "escape", "small",
+            "post", "hit",
         ] {
             row.phase = phase.into();
             assert_eq!(flying_hit(&row, 0), phase == "hit", "{item:?} {phase}");
@@ -426,6 +433,9 @@ fn flying_hit_only_switches_the_affected_rider() {
         }
     }
     for (item, phase, want) in [
+        (Snowman, "hit", false),
+        (TimeSnowBomb, "hit", false),
+        (SnowWaterFly, "hit", false),
         (Rocket, "use", false),
         (Rocket, "hit", true),
         (Rocket, "small", true),
@@ -464,6 +474,40 @@ fn flying_hit_only_switches_the_affected_rider() {
         row.owner = 1;
         row.target = 0;
     }
+}
+
+#[test]
+fn gold_rockets_and_snow_bombs_release_only_the_receivers_flying_pet() -> Result<(), String> {
+    use openkart_rules::race_items::{
+        test_fixtures::{field, fixed_destination, racer, test_rules},
+        Item::*,
+        ItemState,
+    };
+    for item in [
+        GoldRocket,
+        CandyRocket,
+        DinoEggRocket,
+        FoxTailRocket,
+        SnowBomb,
+    ] {
+        let rules = test_rules(item);
+        let mut state = ItemState::new(3, 0, 42);
+        let mut cars = field();
+        cars[2] = racer(2, 100.);
+        state.cars[1].slot = Some(item);
+        for (now, hit) in [(0, false), (1504, true), (2992, true), (3008, false)] {
+            cars[1].pressed = now == 0;
+            state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+            let view = state.presentation();
+            // The area remains active after the individual snow hit ends.
+            if item == SnowBomb && now >= 1504 {
+                assert!(view.active.iter().any(|row| row.phase == "set"));
+            }
+            let switched = [0, 1, 2].map(|slot| view.active.iter().any(|r| flying_hit(r, slot)));
+            assert_eq!(switched, [hit, false, false], "{item:?} at {now}");
+        }
+    }
+    Ok(())
 }
 
 #[test]

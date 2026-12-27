@@ -35,9 +35,6 @@ P1141	goggle	property:item.trans	1..114,116..125,22#2
 P1141	goggle	resource:goggle-scene	1..125
 P1141	goggle	resource:goggle-scene/texture-0	1..125
 P1141	goggle	resource:goggle-scene/texture-1	73..74,77,98,112
-P1141	handGearL	load	21,118,146,150,162
-P1141	handGearL	resource:accessory-scene	21,118,146,150,162
-P1141	handGearL	resource:accessory-scene/texture-0	21,118,146,150,162
 P1141	handGearL	resource:accessory-scene/texture-2	112
 P1141	headBand	load	216
 P1141	headBand	resource:scene-0	216
@@ -232,9 +229,8 @@ P1243	goggle	property:item.trans	1..114,116..144,30000..30009,22#2
 P1243	goggle	resource:goggle-scene	1..144,30000..30009
 P1243	goggle	resource:goggle-scene/texture-0	1..129,131
 P1243	goggle	resource:goggle-scene/texture-1	73..74,77,98,112
-P1243	handGearL	load	21,118,146,150,162,244
-P1243	handGearL	resource:accessory-scene	21,118,146,150,162,244,255..286,30000..30011
-P1243	handGearL	resource:accessory-scene/texture-0	21,118,146,150,162,189
+P1243	handGearL	resource:accessory-scene	244,255..286,30000..30011
+P1243	handGearL	resource:accessory-scene/texture-0	189
 P1243	handGearL	resource:accessory-scene/texture-2	112
 P1243	headBand	load	216
 P1243	headBand	resource:scene-0	216,275,349..371,373..467,30000..30016
@@ -436,9 +432,7 @@ P1616	goggle	property:item.trans	1..114,116..144,30000..30009,22#2
 P1616	goggle	resource:goggle-scene	1..144,30000..30009
 P1616	goggle	resource:goggle-scene/texture-0	1..144,30000..30009
 P1616	goggle	resource:goggle-scene/texture-1	73..74,77,98,112,144
-P1616	handGearL	load	21,118,146,150,162,244
-P1616	handGearL	resource:accessory-scene	21,118,146,150,162,244
-P1616	handGearL	resource:accessory-scene/texture-0	21,118,146,150,162,189,244
+P1616	handGearL	resource:accessory-scene/texture-0	189
 P1616	handGearL	resource:accessory-scene/texture-2	112
 P1616	headBand	load	216
 P1616	headBand	resource:scene-0	216,467
@@ -644,9 +638,7 @@ P2626	goggle	property:item.trans	1..114,116..211,30000..30009,22#2
 P2626	goggle	resource:goggle-scene	1..211,30000..30009
 P2626	goggle	resource:goggle-scene/texture-0	1..211,30000..30009
 P2626	goggle	resource:goggle-scene/texture-1	73..74,77,98,112,144,148,151,160
-P2626	handGearL	load	21,118,146,150,162,244,316,333
-P2626	handGearL	resource:accessory-scene	21,118,146,150,162,244,316,333
-P2626	handGearL	resource:accessory-scene/texture-0	21,118,146,150,162,189,244,316,333
+P2626	handGearL	resource:accessory-scene/texture-0	189
 P2626	handGearL	resource:accessory-scene/texture-2	112
 P2626	headBand	ambiguous	529,529#2
 P2626	headBand	load	1..528,530..598,30000..30016
@@ -845,10 +837,8 @@ P3563	goggle	load	34,92
 P3563	goggle	property:item.trans	1..114,116..258,30000..30009
 P3563	goggle	resource:goggle-scene	34,92
 P3563	goggle	resource:goggle-scene/texture-0	34,92
-P3563	handGearL	load	21,118,146,150,162,244,316,333
 P3563	handGearL	property:item.customView	425
-P3563	handGearL	resource:accessory-scene	21,118,146,150,162,244,316,333
-P3563	handGearL	resource:accessory-scene/texture-0	21,118,146,150,162,189,244,316,333
+P3563	handGearL	resource:accessory-scene/texture-0	189
 P3563	handGearL	resource:accessory-scene/texture-2	112
 P3563	headBand	load	216
 P3563	headBand	resource:scene-0	216,631..632,636
@@ -1045,9 +1035,7 @@ P872	goggle	property:item.trans	1..109,22#2
 P872	goggle	resource:goggle-scene	1..109
 P872	goggle	resource:goggle-scene/texture-0	1..109
 P872	goggle	resource:goggle-scene/texture-1	73..74,77,98
-P872	handGearL	load	21,118,146,150,162
-P872	handGearL	resource:accessory-scene	21,118,146,150,162,224..225
-P872	handGearL	resource:accessory-scene/texture-0	21,118,146,150,162
+P872	handGearL	resource:accessory-scene	224..225
 P872	handGearL	resource:accessory-scene/texture-2	112
 P872	headBand	load	216
 P872	headBand	resource:scene-0	216,244
