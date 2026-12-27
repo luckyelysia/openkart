@@ -1,7 +1,41 @@
 //! Camera fit uses authored world transforms and the same vertex columns as the scene.
 use crate::*;
+use bevy::math::DVec3;
 use openkart_resources::AssetField;
 use resources::ResourceAsset;
+
+struct PreviewBounds {
+    min: DVec3,
+    max: DVec3,
+}
+
+impl PreviewBounds {
+    fn new() -> Self {
+        Self {
+            min: DVec3::splat(f64::INFINITY),
+            max: DVec3::splat(f64::NEG_INFINITY),
+        }
+    }
+
+    // Scalar min/max ignore a NaN component. Keep the actor's original
+    // vector comparisons, which can instead leave a NaN in the extrema.
+    fn include_display(&mut self, point: [f64; 3]) {
+        for (i, v) in point.into_iter().enumerate() {
+            self.min[i] = self.min[i].min(v);
+            self.max[i] = self.max[i].max(v);
+        }
+    }
+
+    fn include_actor(&mut self, point: DVec3) {
+        self.min = self.min.min(point);
+        self.max = self.max.max(point);
+    }
+
+    fn finish(self) -> Option<[[f64; 3]; 2]> {
+        (self.min.is_finite() && self.max.is_finite() && self.min != self.max)
+            .then(|| [self.min.to_array(), self.max.to_array()])
+    }
+}
 
 impl ResourceAsset {
     /// Parent transforms are already composed by the same scene compiler
@@ -31,8 +65,7 @@ impl ResourceAsset {
     ) -> Result<[[f64; 3]; 2], &'static str> {
         let graph = &self.graph;
         let scene = asset_core_scene::compile(graph, &[])?;
-        let mut min = [f64::INFINITY; 3];
-        let mut max = [f64::NEG_INFINITY; 3];
+        let mut bounds = PreviewBounds::new();
         for (index, n) in scene.nodes.iter().enumerate() {
             let vertices = match n.source.class() {
                 Some("ReToonRigid") => match n.source.geometry_field(graph, "rigidGeometry") {
@@ -67,16 +100,10 @@ impl ResourceAsset {
             for p in vertices {
                 let [x, y, z] = p.map(|v| f32::from_bits(v.0) as f64);
                 let axis = |i: usize| m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i];
-                for (i, v) in [axis(0), axis(2), -axis(1)].into_iter().enumerate() {
-                    min[i] = min[i].min(v);
-                    max[i] = max[i].max(v);
-                }
+                bounds.include_display([axis(0), axis(2), -axis(1)]);
             }
         }
-        if min.iter().chain(&max).any(|v| !v.is_finite()) || min == max {
-            return Err("No display geometry");
-        }
-        Ok([min, max])
+        bounds.finish().ok_or("No display geometry")
     }
 }
 
@@ -173,7 +200,7 @@ impl BevyRenderer {
         skeleton: &[f64],
         config: &serde_json::Value,
     ) -> Result<[[f64; 3]; 2], RuntimeError> {
-        use bevy::math::{DMat4, DVec3};
+        use bevy::math::DMat4;
         let mut transforms = Vec::<DMat4>::new();
         for row in skeleton[1..].chunks_exact(19) {
             let local = DMat4::from_cols_array(row[3..].try_into().unwrap());
@@ -183,16 +210,14 @@ impl BevyRenderer {
                 transforms[row[0] as usize] * local
             });
         }
-        let mut min = DVec3::splat(f64::INFINITY);
-        let mut max = -min;
+        let mut bounds = PreviewBounds::new();
         for binding in config["models"][0]["nodes"].as_array().unwrap() {
             let id = binding[0].as_u64().unwrap() as u16;
             let m = transforms[binding[1].as_u64().unwrap() as usize];
             let mut include = |p: [openkart_resources::ResourceFloat; 3]| {
                 let p =
                     m.transform_point3(DVec3::from_array(p.map(|x| f32::from_bits(x.0) as f64)));
-                min = min.min(p);
-                max = max.max(p);
+                bounds.include_actor(p);
             };
             match asset
                 .graph
@@ -216,11 +241,57 @@ impl BevyRenderer {
                 _ => {}
             }
         }
-        if !min.is_finite() || !max.is_finite() || min == max {
-            return Err(RuntimeError::message("No actor geometry"));
-        }
-        Ok([min.to_array(), max.to_array()])
+        bounds
+            .finish()
+            .ok_or_else(|| RuntimeError::message("No actor geometry"))
     }
+}
+
+#[test]
+fn empty_bounds_have_no_geometry() {
+    assert_eq!(PreviewBounds::new().finish(), None);
+}
+
+#[test]
+fn single_point_has_no_extent() {
+    let mut bounds = PreviewBounds::new();
+    bounds.include_display([1., -2., 3.]);
+    assert_eq!(bounds.finish(), None);
+}
+
+#[test]
+fn nonfinite_extrema_have_no_geometry() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut bounds = PreviewBounds::new();
+        bounds.include_display([value, 0., 0.]);
+        bounds.include_display([value, 1., 2.]);
+        assert_eq!(bounds.finish(), None);
+    }
+}
+
+#[test]
+fn trailing_nan_preserves_only_the_display_axis_extrema() {
+    let mut display = PreviewBounds::new();
+    let mut actor = PreviewBounds::new();
+    for point in [[1., 0., 2.], [3., 0., 2.], [f64::NAN, 4., 2.]] {
+        display.include_display(point);
+        actor.include_actor(DVec3::from_array(point));
+    }
+    assert_eq!(display.finish(), Some([[1., 0., 2.], [3., 4., 2.]]));
+    assert_eq!(actor.finish(), None);
+}
+
+#[test]
+fn mixed_coordinates_take_each_axis_extremum_independently() {
+    let mut display = PreviewBounds::new();
+    let mut actor = PreviewBounds::new();
+    for point in [[-2., 4., 7.], [5., -3., 7.], [1., 8., 7.]] {
+        display.include_display(point);
+        actor.include_actor(DVec3::from_array(point));
+    }
+    let expected = Some([[-2., -3., 7.], [5., 8., 7.]]);
+    assert_eq!(display.finish(), expected);
+    assert_eq!(actor.finish(), expected);
 }
 
 #[test]
