@@ -30,7 +30,16 @@ pub struct PracticeRecording {
     owner: BoundRecorder,
     state: Metadata,
     length: usize,
+    // finish_frame can replace the last sample in an otherwise append-only prefix.
+    tail: Option<Stamp>,
     durable: Option<Vec<Stamp>>,
+}
+impl PracticeRecording {
+    fn restore_tail(&self, prefix: &mut [Stamp]) {
+        if let (Some(last), Some(saved)) = (prefix.last_mut(), self.tail) {
+            *last = saved;
+        }
+    }
 }
 #[cfg(feature = "desktop")]
 pub fn practice_metadata(snapshot: &PracticeRecording) -> serde_json::Value {
@@ -44,6 +53,7 @@ pub fn capture_practice(bound: &BoundRecorder) -> Result<PracticeRecording, &'st
         owner: bound.clone(),
         state: recorder.state.clone(),
         length: recorder.stamps.len(),
+        tail: recorder.stamps.last().copied(),
         durable: None,
     })
 }
@@ -56,38 +66,47 @@ pub fn retain_practice(snapshot: &PracticeRecording) -> Result<PracticeRecording
     if snapshot.length > recorder.stamps.len() {
         return Err("Practice recorder prefix was discarded");
     }
+    let mut prefix = recorder.stamps[..snapshot.length].to_vec();
+    snapshot.restore_tail(&mut prefix);
     let mut retained = snapshot.clone();
-    retained.durable = Some(recorder.stamps[..snapshot.length].to_vec());
+    retained.durable = Some(prefix);
     Ok(retained)
 }
-pub fn validate_practice(
+fn with_validated_practice(
     bound: &BoundRecorder,
     snapshot: &PracticeRecording,
+    apply: impl FnOnce(&mut Recorder),
 ) -> Result<(), &'static str> {
     if !bound.ptr_eq(&snapshot.owner) {
         return Err("Foreign practice recorder");
     }
     let owner = bound.upgrade().ok_or("Stale practice recorder")?;
-    let recorder = owner.lock().map_err(|_| "Busy practice recorder")?;
+    let mut recorder = owner.lock().map_err(|_| "Busy practice recorder")?;
     if snapshot.durable.is_none() && snapshot.length > recorder.stamps.len() {
         return Err("Practice recorder prefix was discarded");
     }
+    apply(&mut recorder);
     Ok(())
+}
+pub fn validate_practice(
+    bound: &BoundRecorder,
+    snapshot: &PracticeRecording,
+) -> Result<(), &'static str> {
+    with_validated_practice(bound, snapshot, |_| {})
 }
 pub fn restore_practice(
     bound: &BoundRecorder,
     snapshot: &PracticeRecording,
 ) -> Result<(), &'static str> {
-    validate_practice(bound, snapshot)?;
-    let owner = bound.upgrade().ok_or("Stale practice recorder")?;
-    let mut recorder = owner.lock().map_err(|_| "Busy practice recorder")?;
-    recorder.state = snapshot.state.clone();
-    if let Some(stamps) = &snapshot.durable {
-        recorder.stamps.clone_from(stamps);
-    } else {
-        recorder.stamps.truncate(snapshot.length);
-    }
-    Ok(())
+    with_validated_practice(bound, snapshot, |recorder| {
+        if let Some(stamps) = &snapshot.durable {
+            recorder.stamps.clone_from(stamps);
+        } else {
+            recorder.stamps.truncate(snapshot.length);
+            snapshot.restore_tail(&mut recorder.stamps);
+        }
+        recorder.state = snapshot.state.clone();
+    })
 }
 #[derive(Resource, Default)]
 struct Recorders {
@@ -526,6 +545,105 @@ mod tests {
 
     fn pose(time: f64) -> Stamp {
         [time, time / 1000., 0., 0., 1., 0., 0., 0., 0.]
+    }
+
+    fn recording(world: &mut World) -> (u32, BoundRecorder) {
+        let id = command(world, 0, 0, &[1500.]).unwrap()[0] as u32;
+        (id, bound(world, id).unwrap())
+    }
+
+    fn continue_and_export(world: &mut World, id: u32) -> Vec<u8> {
+        let owner = bound(world, id).unwrap();
+        advance(&owner, pose(200.)).unwrap();
+        finish(&owner, pose(250.), 250.).unwrap();
+        assert_eq!(command(world, id, 11, &[]).unwrap(), [1., 250.]);
+        let words = command(world, id, 5, &[]).unwrap();
+        assert_eq!(words.len(), 4 * 9);
+        let stamps: Vec<_> = words
+            .chunks_exact(9)
+            .map(|s| {
+                serde_json::json!({
+                    "time": s[0], "x": s[1], "y": s[2], "z": s[3], "w": s[4],
+                    "qx": s[5], "qy": s[6], "qz": s[7], "status": s[8],
+                })
+            })
+            .collect();
+        let record = serde_json::json!({ "stamps": stamps });
+        let bytes = openkart_replay::ksv::command(3, &[1500.], &record.to_string()).unwrap();
+        serde_json::from_value(bytes).unwrap()
+    }
+
+    fn check_same_time_finish(retain: bool) {
+        let mut world = World::new();
+        let (control_id, control) = recording(&mut world);
+        let (id, owner) = recording(&mut world);
+        let empty = capture_practice(&owner).unwrap();
+        for recorder in [&control, &owner] {
+            advance(recorder, pose(0.)).unwrap();
+            advance(recorder, pose(100.)).unwrap();
+        }
+        let snapshot = capture_practice(&owner).unwrap();
+        assert!(snapshot.durable.is_none());
+        let original = command(&mut world, id, 4, &[]).unwrap();
+        assert_eq!(original.len(), 2 * 9);
+        let mut terminal = pose(100.);
+        terminal[1] = 42.;
+        terminal[8] = 7.;
+        finish(&owner, terminal, 100.).unwrap();
+        assert!(command(&mut world, id, 4, &[]).unwrap()[9..] == terminal);
+        assert_eq!(command(&mut world, id, 11, &[]).unwrap(), [1., 100.]);
+        let target = if retain {
+            let durable = retain_practice(&snapshot).unwrap();
+            restore_practice(&owner, &empty).unwrap();
+            assert!(command(&mut world, id, 4, &[]).unwrap().is_empty());
+            retain_practice(&durable).unwrap()
+        } else {
+            snapshot
+        };
+        restore_practice(&owner, &target).unwrap();
+        assert!(command(&mut world, id, 4, &[]).unwrap() == original);
+        assert_eq!(command(&mut world, id, 11, &[]).unwrap(), [0.]);
+        assert!(continue_and_export(&mut world, id) == continue_and_export(&mut world, control_id));
+    }
+
+    #[test]
+    fn practice_restores_tail_replaced_by_same_time_finish() {
+        check_same_time_finish(false);
+    }
+
+    #[test]
+    fn practice_retained_after_same_time_finish_preserves_original_tail() {
+        check_same_time_finish(true);
+    }
+
+    #[test]
+    fn practice_truncates_appends_and_rejects_foreign_or_discarded_prefix_atomically() {
+        let mut world = World::new();
+        let (id, owner) = recording(&mut world);
+        let (_, other) = recording(&mut world);
+        let foreign = capture_practice(&other).unwrap();
+        advance(&owner, pose(0.)).unwrap();
+        let start = capture_practice(&owner).unwrap();
+        advance(&owner, pose(100.)).unwrap();
+        advance(&owner, pose(200.)).unwrap();
+        let later = capture_practice(&owner).unwrap();
+        finish(&owner, pose(250.), 250.).unwrap();
+        restore_practice(&owner, &start).unwrap();
+        assert!(command(&mut world, id, 4, &[]).unwrap() == pose(0.));
+        assert_eq!(command(&mut world, id, 11, &[]).unwrap(), [0.]);
+        finish(&owner, pose(50.), 50.).unwrap();
+        assert!(retain_practice(&later).is_err());
+        let metadata = command(&mut world, id, 3, &[]).unwrap();
+        let stamps = command(&mut world, id, 4, &[]).unwrap();
+        assert_eq!(metadata.len(), 17);
+        let retained_foreign = retain_practice(&foreign).unwrap();
+        for invalid in [&foreign, &retained_foreign, &later] {
+            assert!(validate_practice(&owner, invalid).is_err());
+            assert!(restore_practice(&owner, invalid).is_err());
+            assert!(command(&mut world, id, 3, &[]).unwrap() == metadata);
+            assert!(command(&mut world, id, 4, &[]).unwrap() == stamps);
+            assert_eq!(command(&mut world, id, 11, &[]).unwrap(), [1., 50.]);
+        }
     }
 
     #[test]
