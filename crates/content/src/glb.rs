@@ -172,9 +172,9 @@ fn check_vectors<const N: usize>(a: &Value, data: &[u8], positions: bool) -> Res
     }
     let mut lo = [f32::INFINITY; N];
     let mut hi = [f32::NEG_INFINITY; N];
-    for row in data.chunks_exact(N * 4) {
+    for row in data.as_chunks::<4>().0.as_chunks::<N>().0 {
         for axis in 0..N {
-            let x = float(&row[axis * 4..]);
+            let x = float(&row[axis]);
             require(x.is_finite() && (!positions || x.abs() <= 8192.))?;
             lo[axis] = lo[axis].min(x);
             hi[axis] = hi[axis].max(x);
