@@ -364,11 +364,11 @@ pub(crate) fn invoke(
             .and_then(|command| x.apply(command))
             .map_err(err)
             .and_then(|reply| serde_json::to_value(reply).map_err(err)),
-        Mode::MagnetVisual(x) => x.command(&cmd),
-        Mode::Maze(x) => x.command(&cmd),
-        Mode::Giant(x) => x.command(&cmd),
-        Mode::Lte(x) => x.command(&cmd),
-        Mode::LicenseTargets(x) => x.command(world, &cmd),
+        Mode::MagnetVisual(x) => x.command(cmd),
+        Mode::Maze(x) => x.command(cmd),
+        Mode::Giant(x) => x.command(cmd),
+        Mode::Lte(x) => x.command(cmd),
+        Mode::LicenseTargets(x) => x.command(world, cmd),
         Mode::LicenseArrow(x) => x.command(&mut LegacyModeContext(world), cmd),
         Mode::Collision(x) => x.command(cmd).map_err(err),
         Mode::Drift(x) => x.command(cmd).map_err(err),

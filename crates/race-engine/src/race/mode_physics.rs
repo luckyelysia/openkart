@@ -4,6 +4,7 @@ use openkart_rules::wire::{boolean_or_false, number_or_zero, text_or_empty};
 use openkart_simulation::app_runtime::number_word as tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cmp::Ordering::Greater;
 fn err(s: &str) -> RuntimeError {
     RuntimeError::message(s)
 }
@@ -165,18 +166,18 @@ impl Giant {
                 y: frame.packet[19],
                 z: frame.packet[20],
             };
-            if frame.io[23] != 0. || frame.io[25] != 0. {
-                if self.gate(
+            if (frame.io[23] != 0. || frame.io[25] != 0.)
+                && self.gate(
                     time,
                     if [1., 2., 3., 7., 8., 11.].contains(&frame.values[32 + 35]) {
                         1
                     } else {
                         0
                     },
-                ) && frame.flags[29] == 0
-                {
-                    self.grow(time);
-                }
+                )
+                && frame.flags[29] == 0
+            {
+                self.grow(time);
             }
         }
         if frame.stage == 1 {
@@ -479,7 +480,7 @@ pub(crate) struct Lte {
     lock_tick: Option<u32>,
 }
 impl Lte {
-    pub fn from_core(&mut self, mode: &[f64]) {
+    pub fn load_from_core(&mut self, mode: &[f64]) {
         self.direction = mode[3];
         self.pending = mode[4] != 0.;
         self.elapsed = mode[5];
@@ -585,7 +586,7 @@ impl Lte {
                 let mut force = V::value(&c["force"]);
                 if !self.disposed && self.direction != 0. {
                     let delta = f(number_or_zero(&c["delta"]));
-                    if !(delta > 0.) || delta > f(0.002) {
+                    if delta.partial_cmp(&0.) != Some(Greater) || delta > f(0.002) {
                         return Err(err("LTE avoidance substep must be in (0, 2ms]"));
                     }
                     let right = V::value(&c["right"]);

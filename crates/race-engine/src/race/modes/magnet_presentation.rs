@@ -5,6 +5,7 @@ use openkart_simulation::app_runtime as core;
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
+use std::cmp::Ordering::Greater;
 type Result<T> = std::result::Result<T, RuntimeError>;
 type V = [f64; 3];
 type M = [f64; 16];
@@ -523,7 +524,7 @@ impl Overlay {
         let (z, tz) = if coordinate == 2000. {
             (-2. * id, (1. + (-1.)) * id)
         } else {
-            (-1. * id, -1. * id)
+            (-id, -id)
         };
         let m = [
             2. * iw,
@@ -705,7 +706,9 @@ impl Owner {
             .iter()
             .find(|(id, _)| id == input.id)
             .map_or(0., |(_, value)| *value);
-        if input.end && input.instance < previous || !input.end && !(input.instance > previous) {
+        if input.end && input.instance < previous
+            || !input.end && input.instance.partial_cmp(&previous) != Some(Greater)
+        {
             return EffectOutcome::Ignored;
         }
         if let Some((_, value)) = self.instances.iter_mut().find(|(id, _)| id == input.id) {

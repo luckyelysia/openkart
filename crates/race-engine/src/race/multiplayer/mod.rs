@@ -640,7 +640,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
         )?;
         if let Some(lte) = &mut self.state.lte {
             let mode = self.driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
-            lte.from_core(&mode);
+            lte.load_from_core(&mode);
         }
         Ok(())
     }
@@ -693,7 +693,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
             && get_native(self.driver.kernel(), 0, 32 + 63, 1)?[0] == 0.;
         if let Some(lte) = &mut self.state.lte {
             let mut mode = self.driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
-            lte.from_core(&mode);
+            lte.load_from_core(&mode);
             lte.command(&json!({"op":"update-input","time":time,"available":lte_available}))
                 .map_err(|_| "Native LTE frame rejected")?;
             lte.to_core(&mut mode);
@@ -800,7 +800,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
                 }
             }
         } else {
-            self.coordinator(now, input, peer_frame.as_deref_mut())?;
+            self.coordinator(now, input, peer_frame)?;
             if let Some(action) = &mut self.state.action {
                 let result = self.driver.consume_ground_boost_result()?;
                 action
@@ -823,9 +823,10 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
                     .gauge(elapsed, allowed)
                     .map_err(|_| "Ability gauge rejected")?;
                 if value > 0. {
-                    self.driver
-                        .kernel()
-                        .physics(|phase| Ok(phase.add_gauge(value)))?;
+                    self.driver.kernel().physics(|phase| {
+                        phase.add_gauge(value);
+                        Ok(())
+                    })?;
                 }
             }
             self.driver.mode_inventory()?;
@@ -893,7 +894,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
             BoundModeKind::Lte => {
                 let lte = self.state.lte.as_mut().ok_or("Native LTE mode missing")?;
                 let mut mode = self.driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
-                lte.from_core(&mode);
+                lte.load_from_core(&mode);
                 let result = lte.command(c);
                 lte.to_core(&mut mode);
                 self.driver.kernel().buffer(1, 4, 0, 0, 64, Some(&mode))?;
@@ -1151,7 +1152,7 @@ impl<K: core::Kernel> DrivingKernel<'_, K> {
                     && get_native(self.driver.kernel(), 0, 32 + 63, 1)?[0] == 0.;
                 if let Some(lte) = &mut self.state.lte {
                     let mut mode = self.driver.kernel().buffer(1, 4, 0, 0, 64, None)?;
-                    lte.from_core(&mode);
+                    lte.load_from_core(&mode);
                     lte.command(&json!({
                         "op": "dispatch",
                         "kind": "unsupported-action",
