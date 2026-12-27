@@ -7,7 +7,7 @@ use crate::{
     host::{
         audio::{AudioBank, AudioEngine},
         ghost::{GhostPlayback, GhostSample, GhostSampler},
-        world::studio::{Display, Scene},
+        world::studio::{Display, ReplayEngine, Scene},
     },
     session::{
         remote::{Op, Remote},
@@ -204,22 +204,6 @@ impl From<PathBuf> for Source {
 enum Assets {
     Animated(Client<'static>, Catalog),
     Rigid(openkart_content::Collection),
-}
-
-pub(crate) enum ReplayEngine {
-    Archive { engine: String, grade: u16 },
-    Content(openkart_content::Pcm),
-}
-
-impl ReplayEngine {
-    fn content(
-        sound: openkart_content::Result<Option<openkart_content::Pcm>>,
-    ) -> Result<Self, &'static str> {
-        sound
-            .map_err(|err| err.code)?
-            .map(Self::Content)
-            .ok_or("no engine sound configured")
-    }
 }
 
 impl Assets {

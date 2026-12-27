@@ -1,16 +1,49 @@
 //! Pack-backed, race-independent scenes. No race lifecycle or records.
 use super::*;
-use crate::viewer::ReplayEngine;
 use crate::{AssetKind, Catalog, RacePack};
+pub(super) use scene_assets::scene_settings_or_default;
+pub(crate) use scene_assets::ReplayEngine;
 use std::path::Path;
 
-pub(super) fn scene_settings_or_default(
-    graph: &openkart_resources::AssetGraph,
-) -> openkart_resources::asset_graph::SceneSettings {
-    scene_settings(graph).unwrap_or_else(|reason| {
-        eprintln!("Track scene settings unavailable: {reason}; using default environment");
-        Default::default()
-    })
+// The race world and viewer share asset defaults without needing a renderer or audio device.
+mod scene_assets {
+    use super::scene_settings;
+    use openkart_resources::{asset_graph::SceneSettings, AssetGraph};
+    use serde_json::Value;
+
+    pub(crate) fn scene_settings_or_default(graph: &AssetGraph) -> SceneSettings {
+        scene_settings(graph).unwrap_or_else(|reason| {
+            eprintln!("Track scene settings unavailable: {reason}; using default environment");
+            SceneSettings::default()
+        })
+    }
+
+    pub(crate) enum ReplayEngine {
+        Archive { engine: String, grade: u16 },
+        Content(openkart_content::Pcm),
+    }
+
+    impl ReplayEngine {
+        pub(super) fn archive(presentation: &Value, grade: u16) -> Self {
+            // An empty engine name still selects the common archive sounds.
+            Self::Archive {
+                engine: presentation["engineSound"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+                grade,
+            }
+        }
+
+        pub(crate) fn content(
+            sound: openkart_content::Result<Option<openkart_content::Pcm>>,
+        ) -> Result<Self, &'static str> {
+            sound
+                .map_err(|err| err.code)?
+                .map(Self::Content)
+                .ok_or("no engine sound configured")
+        }
+    }
 }
 
 pub struct Scene {
@@ -594,13 +627,7 @@ impl TextureUploader<'_, '_> {
         let root = parent(&kp)?;
         let (mut options, mut presentation, grade) =
             crate::host::bootstrap::ghost_driver(self.client, root, catalog.modern_pack())?;
-        let audio = ReplayEngine::Archive {
-            engine: presentation["engineSound"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            grade,
-        };
+        let audio = ReplayEngine::archive(&presentation, grade);
         // Only OpenKart's optional first-rider metadata identifies these
         // cosmetics. Never assign a meaning to the opaque KSV equipment slots.
         let gear = recorded.and_then(|m| m.equipment.as_deref());
@@ -696,6 +723,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn archive_engine_keeps_the_grade_even_for_common_sounds() {
+        use serde_json::json;
+        for (presentation, expected) in [
+            (json!({"engineSound": "custom"}), "custom"),
+            (json!({"engineSound": 42}), ""),
+            (json!({}), ""),
+        ] {
+            let ReplayEngine::Archive { engine, grade } = ReplayEngine::archive(&presentation, 7)
+            else {
+                panic!("expected an archive engine");
+            };
+            assert_eq!((engine.as_str(), grade), (expected, 7));
+        }
+    }
+
+    #[test]
     #[ignore = "requires an isolated offscreen GPU process"]
     fn failed_preview_upload_releases_handles_for_retry() -> Result<(), String> {
         use openkart_content::{MeshNode, ModelData, Primitive};
@@ -749,14 +792,18 @@ mod tests {
             scene_settings(&graph),
             Err("Asset graph field reference is dangling")
         ));
+        let fallback = scene_settings_or_default(&graph);
+        assert_eq!(serde_json::to_value(&fallback).unwrap(), json!({}));
         assert_eq!(
-            serde_json::to_value(scene_settings_or_default(&graph)).unwrap(),
-            json!({})
+            RaceWorldLook::from_scene(&fallback).camera_far,
+            RaceWorldLook::from_scene(&Default::default()).camera_far
         );
         graph.root["root"]["trackObjects"][0]["property"] = json!({
             "children":[{"name":"camera","attributes":[{"name":"far","value":"250"}]}]
         });
-        assert_eq!(scene_settings_or_default(&graph).camera_far, Some(250.));
+        let settings = scene_settings_or_default(&graph);
+        assert_eq!(settings.camera_far, Some(250.));
+        assert_eq!(RaceWorldLook::from_scene(&settings).camera_far, 250.);
     }
 
     #[test]
