@@ -132,7 +132,8 @@ fn infinite_covered_nodes(
     };
     // Index the first valid bounds per ID instead of rescanning every geometry row per node.
     let mut bounds = BTreeMap::new();
-    for row in geometry.chunks_exact(17) {
+    let (rows, _) = geometry.as_chunks::<17>();
+    for row in rows {
         let id = row[0] as u32;
         if f64::from(id) == row[0] {
             if let Some(rect) = openkart_native_ui::tree::decode_geometry_bounds(row, id) {

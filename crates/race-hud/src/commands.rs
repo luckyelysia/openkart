@@ -150,14 +150,14 @@ pub fn retained_paint(
     barriers: &[u32],
     overview: Option<(u32, Option<RewindOverviewDraw>)>,
 ) -> Result<Vec<RetainedPaint>, &'static str> {
-    let pairs = barriers.chunks_exact(2);
-    if !pairs.remainder().is_empty() {
+    let (pairs, tail) = barriers.as_chunks::<2>();
+    if !tail.is_empty() {
         return Err("Invalid NativeUI barrier pairs");
     }
     let count = pairs.len() as u32;
     let mut draw = None;
     if let Some((node, expected)) = overview {
-        for (segment, pair) in pairs.enumerate().filter(|(_, pair)| pair[0] == node) {
+        for (segment, pair) in pairs.iter().enumerate().filter(|(_, pair)| pair[0] == node) {
             let sample = expected
                 .as_ref()
                 .cloned()
@@ -260,6 +260,14 @@ mod tests {
             [HudLayer::ClassicFinish]
         );
         assert_eq!(overlay_layers(false, false, true), [HudLayer::ClassicStart]);
+    }
+
+    #[test]
+    fn incomplete_barrier_pair_is_rejected_before_checking_the_owner() {
+        assert_eq!(
+            retained_paint(&[5, 0, 9], Some((5, None))),
+            Err("Invalid NativeUI barrier pairs")
+        );
     }
 
     #[test]

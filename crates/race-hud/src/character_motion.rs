@@ -152,13 +152,16 @@ pub const EXTRA_MOTIONS: [MotionBinding; 1] = [MotionBinding {
     optional: true,
 }];
 
+/// Loaded clips, driving rows, award rows and resolved paths in clip order.
+pub type CharacterBindings<T> = (Vec<T>, Vec<[i32; 5]>, Vec<[i32; 5]>, Vec<String>);
+
 /// Resolve and load the character and award controllers together. Clip zero is the source
 /// pose. Shared clips are opened once and both controllers refer to their index.
 pub fn bind_character<T>(
     root: &str,
     animation_type: u8,
     load: impl FnMut(&str) -> Result<Option<T>, String>,
-) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<[i32; 5]>, Vec<String>), String> {
+) -> Result<CharacterBindings<T>, String> {
     bind_character_layers(&[root], animation_type, load)
 }
 
@@ -168,7 +171,7 @@ pub fn bind_character_layers<T>(
     roots: &[&str],
     animation_type: u8,
     load: impl FnMut(&str) -> Result<Option<T>, String>,
-) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<[i32; 5]>, Vec<String>), String> {
+) -> Result<CharacterBindings<T>, String> {
     let names: &[&str] = match animation_type {
         0 => &DRIVING_MOTION_NAMES,
         1 => &[
@@ -218,18 +221,18 @@ pub fn bind_character_layers<T>(
     }
     Ok((clips, driving, award, paths))
 }
+
+type LoadedClips<T> = (
+    Vec<T>,
+    Vec<String>,
+    std::collections::BTreeMap<&'static str, i32>,
+);
+
 fn load_clips<T>(
     roots: &[&str],
     names: &[&'static str],
     mut load: impl FnMut(&str) -> Result<Option<T>, String>,
-) -> Result<
-    (
-        Vec<T>,
-        Vec<String>,
-        std::collections::BTreeMap<&'static str, i32>,
-    ),
-    String,
-> {
+) -> Result<LoadedClips<T>, String> {
     let mut clips = Vec::new();
     let mut paths = Vec::new();
     let mut slots = std::collections::BTreeMap::new();
@@ -277,12 +280,15 @@ fn driving_rows(slots: &std::collections::BTreeMap<&str, i32>, linked: bool) -> 
     driving
 }
 
+/// Loaded clips, linked driving rows and resolved paths in clip order.
+pub type LinkedBindings<T> = (Vec<T>, Vec<[i32; 5]>, Vec<String>);
+
 /// Linked controllers start in state zero. Their idle and moving clips
 /// replace the steering states of a seated rider.
 pub fn bind_linked<T>(
     root: &str,
     load: impl FnMut(&str) -> Result<Option<T>, String>,
-) -> Result<(Vec<T>, Vec<[i32; 5]>, Vec<String>), String> {
+) -> Result<LinkedBindings<T>, String> {
     let (clips, paths, slots) = load_clips(
         &[root],
         &[
