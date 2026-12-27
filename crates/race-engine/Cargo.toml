@@ -34,7 +34,7 @@ diagnostics = ["desktop", "bevy_render/trace", "dep:tracing"]
 browser = ["webgl"]
 browser-host = ["desktop", "openkart-race-core/browser-host", "dep:js-sys", "dep:web-sys", "dep:getrandom"]
 webgl = ["browser-host", "bevy_internal/webgl"]
-browser-gpu = ["browser-host"]
+browser-gpu = ["browser-host", "bevy_internal/webgpu"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 bevy_internal = { version = "=0.17.3", default-features = false, optional = true }

@@ -33,6 +33,9 @@ RESIDUE = re.compile(
     r")(?![A-Za-z0-9_])",
     re.IGNORECASE,
 )
+BEVY_BROWSER_GPU = re.compile(
+    r'^browser-gpu = \["browser-host", "bevy_internal/(webgpu)"\]$', re.MULTILINE
+)
 # Split the private identifier so the scanner text never repeats it verbatim.
 PRIVATE_ORG = re.compile(r"sus" + r"pace[-]" + r"lab", re.IGNORECASE)
 PUBLIC_RELEASES = re.compile(r"\]\(https://github\.com/(sus" + r"pace-lab)/openkart/releases\)")
@@ -284,9 +287,15 @@ def findings(relative, source):
     if relative.as_posix() in {"README.md", "README.zh-CN.md"}:
         public_org_offsets = {link.start(1) for link in PUBLIC_RELEASES.finditer(source)}
         public_org_offsets.update(link.start(1) for link in PUBLIC_INSTALLERS.finditer(source))
+    # Exempt only the upstream Bevy feature name in this exact declaration.
+    bevy_feature = None
+    if relative.as_posix() == "crates/race-engine/Cargo.toml":
+        bevy_feature = BEVY_BROWSER_GPU.search(source)
     for pattern, label in patterns:
         for match in pattern.finditer(source):
             if pattern is PRIVATE_ORG and match.start() in public_org_offsets:
+                continue
+            if pattern is RESIDUE and bevy_feature and match.start() == bevy_feature.start(1):
                 continue
             text_findings.append(
                 (match.start(), label, " ".join(match.group().split()))
