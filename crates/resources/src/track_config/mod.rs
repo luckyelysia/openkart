@@ -162,6 +162,8 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
                 }
                 let mut v = defaults.clone();
                 v["id"] = attr(c, "id", false)?.unwrap_or("").into();
+                // Compatibility: a matched record divides even its fallback
+                // (already in m/s). An unknown ID uses defaultConfig unchanged.
                 for n in ["minVelocity", "maxVelocity"] {
                     v[n] = float(
                         (rail_float(c, n, defaults[n].as_f64().unwrap()) as f32
@@ -284,3 +286,58 @@ pub fn run(operation: &str, input: &Value) -> Result<Value> {
 // The XML projection preserves identity-compatible output for configuration
 // consumers, including duplicate/first-attribute and null-name rules, the rail
 // double fallback conversion, and the established error ordering.
+
+#[cfg(test)]
+mod rail_tests {
+    use super::*;
+
+    #[test]
+    fn rail_record_defaults_are_converted_again_only_on_a_matched_row() {
+        let velocity = |kmh: f32| kmh / 3.6_f32;
+        let (min, max) = (velocity(50.), velocity(300.));
+        let twice = [velocity(min), velocity(max)];
+        for (attributes, expected) in [
+            (
+                vec![("minVelocity", "61.7"), ("maxVelocity", "257")],
+                [velocity(61.7), velocity(257.)],
+            ),
+            (vec![("minVelocity", "0")], [0., twice[1]]),
+            (vec![("maxVelocity", "0")], [twice[0], 0.]),
+            (vec![], twice),
+            (vec![("minVelocity", " \t"), ("maxVelocity", "")], twice),
+            (vec![("minVelocity", "bad"), ("maxVelocity", "NaN")], twice),
+            (
+                vec![
+                    ("minVelocity", "36"),
+                    ("minVelocity", "72"),
+                    ("maxVelocity", "360"),
+                ],
+                [10., 100.],
+            ),
+        ] {
+            let attrs = std::iter::once(("id", "test"))
+                .chain(attributes)
+                .map(|(name, value)| json!({"name":name,"value":value}))
+                .collect::<Vec<_>>();
+            let config = run(
+                "rail",
+                &json!({"root":{"name":"railList","children":[
+                    {"name":"rail","attributes":attrs},
+                    {"name":"rail","attributes":[{"name":"id","value":"test"}]}
+                ]}}),
+            )
+            .unwrap();
+            for (key, default, value) in [
+                ("minVelocity", min, expected[0]),
+                ("maxVelocity", max, expected[1]),
+            ] {
+                assert_eq!(config["defaultConfig"][key], f64::from(default));
+                assert_eq!(config["records"][0][key], f64::from(value), "{config}");
+            }
+            let select = |id| run("selectRail", &json!({"config":config,"id":id})).unwrap();
+            assert_eq!(select("test"), json!({"index":0}));
+            assert_eq!(select("absent"), Value::Null);
+        }
+        assert!(run("rail", &Value::Null).is_err());
+    }
+}

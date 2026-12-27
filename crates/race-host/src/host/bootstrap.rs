@@ -5046,6 +5046,49 @@ mod tests {
     }
 
     #[test]
+    fn rail_words_preserve_the_record_and_registry_default_units() {
+        let row = |attrs: &[(&str, &str)]| {
+            let attributes = std::iter::once(("id", "a"))
+                .chain(attrs.iter().copied())
+                .map(|(name, value)| json!({"name":name,"value":value}))
+                .collect::<Vec<_>>();
+            json!({"name":"rail","attributes":attributes})
+        };
+        let (lo, hi) = (50_f32 / 3.6, 300_f32 / 3.6);
+        for (attrs, expected) in [
+            (
+                vec![("minVelocity", "36"), ("maxVelocity", "360")],
+                [10., 100.],
+            ),
+            (vec![("minVelocity", "0")], [0., hi / 3.6]),
+            (
+                vec![("maxVelocity", "180"), ("maxVelocity", "0")],
+                [lo / 3.6, 50.],
+            ),
+            (
+                vec![("minVelocity", "bad"), ("maxVelocity", " ")],
+                [lo / 3.6, hi / 3.6],
+            ),
+        ] {
+            let config = Some(
+                track_config::run(
+                    "rail",
+                    &json!({"root":{"name":"railList","children":[row(&attrs),row(&[])]}}),
+                )
+                .unwrap(),
+            );
+            assert_eq!(
+                rail_row(&config, "a").unwrap(),
+                [f64::from(expected[0]), f64::from(expected[1]), 1., 0.5]
+            );
+            assert_eq!(
+                rail_row(&config, "b").unwrap(),
+                [f64::from(lo), f64::from(hi), 1., 0.5]
+            );
+        }
+        assert!(rail_row(&None, "a").is_err());
+    }
+    #[test]
     fn rail_row_falls_back_to_default_config_and_rejects_missing_registry() {
         let config = json!({
             "records": [{
