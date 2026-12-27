@@ -12,8 +12,8 @@ pub fn checksum(d: &[u8], seed: u32) -> u32 {
 pub fn xor(d: &[u8], key: u32) -> Vec<u8> {
     let mut k = [0u8; 64];
     let mut w = key ^ 0x8473fbc1;
-    for c in k.chunks_exact_mut(4) {
-        c.copy_from_slice(&w.to_le_bytes());
+    for c in k.as_chunks_mut::<4>().0 {
+        *c = w.to_le_bytes();
         w = w.wrapping_sub(0x7b8c043f);
     }
     d.iter().enumerate().map(|(i, x)| x ^ k[i % 64]).collect()
@@ -28,18 +28,18 @@ pub(super) fn repeating(d: &[u8], key: &[u8]) -> Result<Vec<u8>> {
         .collect())
 }
 pub(super) fn words(d: &[u8], key: u32) -> Result<Vec<u8>> {
-    if d.len() % 4 != 0 {
+    if !d.len().is_multiple_of(4) {
         return Err(err("RHO_WORD_ALIGNMENT"));
     }
     let (mut state, mut sum) = (key, 0u32);
     let mut out = Vec::with_capacity(d.len());
-    for c in d.chunks_exact(4) {
+    for c in d.as_chunks::<4>().0 {
         let t = &rho_table::WORDS;
         let mask = t[(state & 255) as usize]
             ^ t[256 + ((state >> 8) & 255) as usize]
             ^ t[512 + ((state >> 16) & 255) as usize]
             ^ t[768 + (state >> 24) as usize];
-        let w = u32::from_le_bytes(c.try_into().unwrap()) ^ mask ^ sum;
+        let w = u32::from_le_bytes(*c) ^ mask ^ sum;
         out.extend(w.to_le_bytes());
         sum = sum.wrapping_add(w);
         state = state.wrapping_add(1);
@@ -94,7 +94,7 @@ impl RhoBlock {
         if self.processing_flags & !15 != 0 {
             return Err(err("RHO_BLOCK_PROPERTY"));
         }
-        if self.offset % 256 != 0
+        if !self.offset.is_multiple_of(256)
             || self.offset < 256
             || self.logical_size > 256 * 1024 * 1024
             || self.end()? > media_size
@@ -310,12 +310,12 @@ impl RhoState {
                 Ok(RhoStep::Read([256, end as u64]))
             }
             1 => {
-                if d.len() % 32 != 0 || d.len() / 32 != word(&self.header, 8)? as usize {
+                if !d.len().is_multiple_of(32) || d.len() / 32 != word(&self.header, 8)? as usize {
                     return Err(err("RHO_TRUNCATED"));
                 }
                 let mut blocks = RhoBlockTable::default();
                 let mut key = word(&self.header, 12)? ^ self.key;
-                for c in d.chunks_exact(32) {
+                for c in d.as_chunks::<32>().0 {
                     let r = if self.version == 0 {
                         repeating(c, &self.header[16..48])?
                     } else {

@@ -42,21 +42,22 @@ fn alpha(mut b: u8, e: usize) -> u8 {
 }
 pub(super) fn tables() -> [[u32; 256]; 6] {
     let mut t = [[0u32; 256]; 6];
-    for x in 0..256 {
-        let b = substitute(x as u8);
+    for x in 0u8..=u8::MAX {
+        let index = usize::from(x);
+        let b = substitute(x);
         let d = double(b, 0x1b);
         let w = (d as u32) << 24 | ((d ^ b) as u32) << 16 | (b as u32) << 8 | b as u32;
-        for i in 0..4 {
-            t[i][x] = w.rotate_right(i as u32 * 8);
+        for (i, row) in t[..4].iter_mut().enumerate() {
+            row[index] = w.rotate_right(i as u32 * 8);
         }
-        t[4][x] = (alpha(x as u8, 16) as u32) << 24
-            | (alpha(x as u8, 39) as u32) << 16
-            | (alpha(x as u8, 6) as u32) << 8
-            | alpha(x as u8, 64) as u32;
-        t[5][x] = (alpha(x as u8, 23) as u32) << 24
-            | (alpha(x as u8, 245) as u32) << 16
-            | (alpha(x as u8, 48) as u32) << 8
-            | alpha(x as u8, 239) as u32;
+        t[4][index] = (alpha(x, 16) as u32) << 24
+            | (alpha(x, 39) as u32) << 16
+            | (alpha(x, 6) as u32) << 8
+            | alpha(x, 64) as u32;
+        t[5][index] = (alpha(x, 23) as u32) << 24
+            | (alpha(x, 245) as u32) << 16
+            | (alpha(x, 48) as u32) << 8
+            | alpha(x, 239) as u32;
     }
     t
 }
@@ -233,7 +234,7 @@ pub(super) fn rho5_table(
             payload_start: 0,
         });
     }
-    let begin = (table_offset + r.at + 1023) / 1024 * 1024;
+    let begin = (table_offset + r.at).div_ceil(1024) * 1024;
     if begin > media_size {
         return Err(err("RHO5_DATA_BEGIN"));
     }
