@@ -1,6 +1,50 @@
 use super::*;
 
 #[test]
+fn bootstrap_xml_keeps_strict_text_detection_and_table_boms_separate() {
+    let strict = |bytes: &[u8]| parse_xml_bytes("track", bytes);
+    let table = |bytes: &[u8]| parse_pack_table_root("table", bytes);
+    let xml = "<?xml version='1.0' encoding='UTF-16'?><x/>";
+    let wide: Vec<_> = [0xff, 0xfe]
+        .into_iter()
+        .chain(xml.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    let mixed = [b"\xef\xbb\xbf".as_slice(), &wide].concat();
+    assert_eq!(strict(&wide).unwrap()["name"], "x");
+    assert_eq!(table(&mixed).unwrap(), strict(&wide).unwrap());
+    assert!(crate::assets::read_pack_document(&mixed).is_err());
+    assert_eq!(table(xml.as_bytes()).unwrap()["name"], "x");
+    let error = |bytes: &[u8]| strict(bytes).unwrap_err();
+    for bytes in [xml.as_bytes(), b"<x/>"] {
+        assert_eq!(error(bytes), "track: XML requires UTF-16LE BOM");
+    }
+    for bytes in [mixed.as_slice(), b"\xef\xbb\xbf<x/>", b" \t<x/>"] {
+        assert!(error(bytes).starts_with("track: resource count "));
+    }
+    assert_eq!(error(b"\xff\xfe\x00"), "track: invalid XML UTF-16LE");
+}
+
+#[test]
+fn binary_xml_requires_a_complete_root_and_preserves_string_limits() {
+    use crate::assets::read_pack_document as pack;
+    let strict = |bytes: &[u8]| parse_xml_bytes("rail", bytes);
+    let table = |bytes: &[u8]| parse_pack_table_root("items", bytes);
+    assert_eq!(strict(&[0; 16]).unwrap(), pack(&[0; 16]).unwrap());
+    for (bytes, error) in [
+        ([0; 15].as_slice(), "resource truncated at 0xc"),
+        (&[0; 17], "resource has 1 trailing bytes"),
+    ] {
+        assert_eq!(pack(bytes).unwrap_err(), error);
+        assert_eq!(strict(bytes).unwrap_err(), format!("rail: {error}"));
+        assert_eq!(table(bytes).unwrap_err(), format!("items: {error}"));
+    }
+    let count = 1_000_001u32.to_le_bytes();
+    let rejected = "rail: resource count 1000001 exceeds 1000000";
+    assert_eq!(strict(&count).unwrap_err(), rejected);
+    assert_eq!(pack(&count).unwrap_err(), "resource truncated at 0x4");
+}
+
+#[test]
 fn invisible_nodes_allow_absence_and_keep_valid_ids_in_order() {
     let warning = OnceLock::new();
     for features in [json!({}), json!({"invisibleNodes":[]})] {

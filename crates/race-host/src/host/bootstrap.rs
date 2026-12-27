@@ -1,7 +1,7 @@
 //! Cold race bootstrap over the shared `crates/resources` and
 //! `crates/race-engine` simulation/lifecycle contracts.
 use crate::{
-    assets::Client,
+    assets::{Client, XmlPolicy},
     host::{
         engine::{call_sim, RaceEngine},
         textures::scene_texture_candidates,
@@ -11,8 +11,8 @@ use crate::{
 };
 use openkart_race_engine::{race_vehicle::RoadDust, resources::ResourceAsset, DriverActorOptions};
 use openkart_resources::{
-    binary_xml, parameters, resource_number, road, text_xml_root, track_admission, track_config,
-    track_summary, vehicle, AssetGraph, Reader,
+    parameters, resource_number, road, track_admission, track_config, track_summary, vehicle,
+    AssetGraph,
 };
 use openkart_rules::race_items::ItemMode;
 use openkart_simulation::{peer_driving, race_driver::StartBoost};
@@ -911,14 +911,9 @@ impl RoadKey<'_> {
 }
 
 pub(crate) fn parse_xml_bytes(path: &str, bytes: &[u8]) -> Result<Value, String> {
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(b"<?xml") || bytes.starts_with(b"<") {
-        text_xml_root(bytes, false).map_err(|err| format!("{path}: {err}"))
-    } else {
-        let mut reader = Reader::new(bytes, 1_000_000);
-        let root = binary_xml(&mut reader).map_err(|err| format!("{path}: {err}"))?;
-        reader.finish().map_err(|err| format!("{path}: {err}"))?;
-        Ok(root)
-    }
+    XmlPolicy::Bootstrap
+        .read(bytes)
+        .map_err(|err| format!("{path}: {err}"))
 }
 
 fn load_rail_config(client: &mut Client<'_>, track_root: &str) -> Result<Option<Value>, String> {

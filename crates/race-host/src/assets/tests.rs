@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn pack_xml_sniffs_whitespace_without_trimming_the_parser_input() {
+    let xml = b"<?xml version='1.0' encoding='UTF-16'?><x/>";
+    let bom = b"\xef\xbb\xbf";
+    let error = |bytes: &[u8]| read_pack_document(bytes).unwrap_err();
+    for prefix in [b"".as_slice(), bom] {
+        let body = [prefix, xml].concat();
+        assert_eq!(read_pack_document(&body).unwrap()["name"], "x");
+        let spaced = [prefix, b" \r\n", xml].concat();
+        assert_eq!(error(&spaced), "XML expects <?xml at 0");
+    }
+    assert_eq!(error(b"<\xff"), "Invalid archive XML UTF-8");
+    // A BOM that didn't identify text still belongs to the binary length field.
+    let raw = [bom.as_slice(), &[0; 16]].concat();
+    let count = u32::from_le_bytes([0xef, 0xbb, 0xbf, 0]);
+    assert_eq!(
+        error(&raw),
+        format!("resource count {count} exceeds 4000000")
+    );
+}
+
+#[test]
 #[ignore = "requires the P2626 CN client pack"]
 fn p2626_missing_shared_character_and_crazy_member_fail_closed() -> Result<(), String> {
     let data = std::env::var("OPENKART_TEST_P2626_DATA").map_err(|e| e.to_string())?;

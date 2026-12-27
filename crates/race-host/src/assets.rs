@@ -439,9 +439,7 @@ impl<'a> Client<'a> {
             .and_then(|file| file.take(32 * 1024 * 1024 + 1).read_to_end(&mut data))
             .map_err(|e| format!("{}: {e}", index.display()))?;
         let payload = decode_pack_index(&data)?;
-        let mut reader = Reader::new(&payload, 1_000_000);
-        let manifest = binary_xml(&mut reader)?;
-        reader.finish()?;
+        let manifest = read_binary_document(&payload, 1_000_000)?;
         let region = pack_region(&manifest);
         Ok(Self {
             directory,
@@ -1870,15 +1868,37 @@ pub(crate) fn parse_pack_document(bytes: &[u8]) -> Option<serde_json::Value> {
     read_pack_document(bytes).ok()
 }
 
-pub(crate) fn read_pack_document(bytes: &[u8]) -> Result<serde_json::Value, String> {
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        return text_xml_root(bytes, false);
+pub(crate) fn read_pack_document(bytes: &[u8]) -> Result<Value, String> {
+    XmlPolicy::Pack.read(bytes)
+}
+
+pub(crate) enum XmlPolicy {
+    Pack,
+    Bootstrap,
+}
+
+impl XmlPolicy {
+    pub(crate) fn read(self, bytes: &[u8]) -> Result<Value, String> {
+        if bytes.starts_with(&[0xFF, 0xFE]) {
+            return text_xml_root(bytes, false);
+        }
+        match self {
+            Self::Pack => {
+                let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+                if body.trim_ascii_start().starts_with(b"<") {
+                    return text_archive_xml(body);
+                }
+                read_binary_document(bytes, 4_000_000)
+            }
+            // A leading `<` selects the strict parser, which still requires a UTF-16LE BOM.
+            Self::Bootstrap if bytes.starts_with(b"<") => text_xml_root(bytes, false),
+            Self::Bootstrap => read_binary_document(bytes, 1_000_000),
+        }
     }
-    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    if body.trim_ascii_start().starts_with(b"<") {
-        return text_archive_xml(body);
-    }
-    let mut reader = Reader::new(bytes, 4_000_000);
+}
+
+fn read_binary_document(bytes: &[u8], string_limit: usize) -> Result<Value, String> {
+    let mut reader = Reader::new(bytes, string_limit);
     let root = binary_xml(&mut reader)?;
     reader.finish()?;
     Ok(root)
