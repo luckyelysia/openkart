@@ -524,7 +524,10 @@ fn static_selection_checks_mode_before_capabilities_and_ghost_files() {
         Race::prepare_static_checked(&source, None, None, None, None, options, Records::Disabled)
     };
     let err = check(options.clone()).err().unwrap();
-    assert_eq!(err.code, "invalid_selection");
+    assert_eq!(
+        (err.code, err.field.as_str()),
+        ("invalid_selection", "--input")
+    );
     assert!(err.message.contains("speed-team"));
     options.mode = RaceMode::TimeAttack;
     let err = check(options.clone()).err().unwrap();
@@ -539,4 +542,106 @@ fn static_selection_checks_mode_before_capabilities_and_ghost_files() {
         (err.code, err.field.as_str()),
         ("missing_capability", "era")
     );
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn grid_rejects_incomplete_rows_and_invalid_slots() -> Result<(), String> {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let race = Race::load_content(&path, "ring", "box", "pilot", None)?;
+    let grid = race.content().unwrap();
+    for (slots, focus) in [(&[0][..], 1), (&[0, 1][..], 0), (&[][..], 0)] {
+        assert_eq!(
+            grid.grid_positions(slots, focus, &[]),
+            Err("Incomplete grid vehicles".into())
+        );
+    }
+    assert!(grid
+        .grid(&[0, 0])
+        .unwrap_err()
+        .contains("footprints overlap"));
+    let missing = grid.grid(&[8]).unwrap_err();
+    assert!(missing.contains("Missing grid slot 8"));
+    assert_eq!(grid.grid_positions(&[8], 0, &[]), Err(missing));
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn grid_checks_the_footprint_at_the_actual_focus_slot() -> Result<(), String> {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let source = Collection::open(&path).unwrap();
+    let mut race = Race::prepare_content(&source, None, None, None, None)?;
+    let RaceSource::Content(grid) = &mut race.source else {
+        unreachable!()
+    };
+    // Slot 1 is one metre from the edge. Only the narrower focus kart fits.
+    grid.inputs.course.slots[1][2] = -71.;
+    let mut peer = source.prepare(None, None, None, None).unwrap().vehicle;
+    peer.values[257] = 1.; // half width in metres
+    let peers = [peer];
+    assert_eq!(
+        grid.grid_positions(&[0, 1], 1, &peers)?,
+        grid.grid(&[0, 1])?
+    );
+    assert!(grid
+        .grid_positions(&[0, 1], 0, &peers)
+        .unwrap_err()
+        .contains("insufficient gate margin"));
+    Ok(())
+}
+
+#[cfg(all(test, unix, feature = "desktop"))]
+#[test]
+fn projected_grid_must_cover_every_requested_slot() -> Result<(), String> {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let mut race = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?;
+    let RaceSource::Content(grid) = &mut race.0.source else {
+        unreachable!()
+    };
+    grid.projected_grid = Some(grid.grid(&[0])?);
+    let mut extra = [(1, [0.; 3])];
+    let err = race.session_for_grid(0, &mut extra).err().unwrap();
+    assert_eq!(err, "Mismatched projected grid");
+    assert_eq!(extra, [(1, [0.; 3])]);
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn static_driver_preserves_admission_errors_and_display_policy() -> Result<(), String> {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let load =
+        |kart, display| PreparedRace::load_static_driver(&path, "ring", kart, "pilot", display);
+    let err = load("missing", true).err().unwrap();
+    assert!(err.starts_with("missing_asset --kart:"), "{err}");
+    let driver = load("box", false)?;
+    assert_eq!(driver.0.mode, RaceMode::TimeAttack);
+    driver.0.check_content()?;
+    #[cfg(not(feature = "desktop"))]
+    assert_eq!(
+        load("box", true).err().unwrap(),
+        "Desktop scene support required"
+    );
+    #[cfg(feature = "desktop")]
+    {
+        assert!(driver.0.content().unwrap().scene.is_none());
+        assert!(load("box", true)?.0.content().unwrap().scene.is_some());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn content_scene_requires_the_preparation_snapshot() -> Result<(), String> {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let source = Collection::open(&path).unwrap();
+    let race = Race::prepare_content(&source, None, None, None, Some(3))?;
+    let (ids, laps) = race.check_content()?;
+    assert_eq!(laps, 3);
+    assert_eq!(&race.content_scene(&source)?.ids, ids);
+    let reopened = Collection::open(&path).unwrap();
+    let err = race.content_scene(&reopened).err().unwrap();
+    assert!(err.starts_with("stale_revision"), "{err}");
+    Ok(())
 }

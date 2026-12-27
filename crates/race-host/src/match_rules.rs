@@ -234,6 +234,81 @@ pub(crate) fn sample(policy: Policy) -> MatchRules {
 }
 
 #[test]
+fn published_component_revisions() {
+    assert_eq!(ITEM_REVISION, 49);
+    assert_eq!(PHYSICS_REVISION, 5);
+    assert_eq!(CONTACT_REVISION, 3);
+    assert_eq!(TEAM_REVISION, 2);
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn grid_manifest_retains_selected_mode_and_rules_when_contact_is_enabled() -> Result<(), String> {
+    use crate::{
+        authority::Limits,
+        host::inputs::{Entry, ParticipantId, RaceId, VehicleId},
+        PreparedRace,
+    };
+
+    let (_dir, path) = crate::world_session::content::fixture();
+    let collection = openkart_content::Collection::open(&path).unwrap();
+    let seats = Roster::new(
+        RaceId(42),
+        (0..2)
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(u64::from(slot) + 1),
+                vehicle: VehicleId(u64::from(slot) + 10),
+            })
+            .collect(),
+    )?;
+    let policy = Policy {
+        ahead: 2,
+        hold_steps: 1,
+    };
+    let limits = Limits {
+        loading_steps: 10,
+        grace_steps: 10,
+        first_finish_steps: None,
+        finish_steps: 500,
+    };
+    for (mode, team) in [
+        (RaceMode::SpeedSolo, false),
+        (RaceMode::SpeedTeam, true),
+        (RaceMode::ItemSolo, false),
+        (RaceMode::ItemTeam, true),
+    ] {
+        let mut race =
+            PreparedRace::static_driver(&collection, "ring", "box", "pilot", false, mode)?;
+        let roster = if team {
+            seats.clone().with_teams(vec![2, 1])?
+        } else {
+            seats.clone()
+        };
+        let mut expected = MatchRules {
+            mode,
+            kart: race.0.selection().0[1].clone(),
+            source: RuleSource::ContentV1 {
+                driving_profile: 1,
+                room_rules: race.content_identity().unwrap().1.room_rules,
+            },
+            teams: team.then(|| TeamRules {
+                revision: TEAM_REVISION,
+                ids: vec![2, 1],
+                points: TEAM_POINTS,
+            }),
+            ..sample(policy)
+        };
+        let mut grid = race.authority(roster, policy, limits)?;
+        assert_eq!(grid.manifest().rules, expected);
+        grid.enable_car_contact()?;
+        expected.contact = Some(CONTACT_REVISION);
+        assert_eq!(grid.manifest().rules, expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn item_revision_rejects_older_rules() {
     let mut current = sample(Policy {
         ahead: 1,
