@@ -181,6 +181,8 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
     let mut color = 0;
     let mut interlace = 0;
     let mut header = false;
+    let mut transparent_rgb = None;
+    let mut saw_idat = false;
     let mut end = false;
     let mut chunks = Vec::new();
     while offset + 12 <= bytes.len() {
@@ -219,10 +221,21 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
                 }
                 header = true
             }
+            b"tRNS" => {
+                if color != 2 || transparent_rgb.is_some() || saw_idat {
+                    return Err("unexpected PNG tRNS".into());
+                }
+                // Each RGB8 sample occupies a big-endian 16-bit field.
+                let [0, r, 0, g, 0, b] = data else {
+                    return Err("invalid PNG RGB8 tRNS".into());
+                };
+                transparent_rgb = Some([*r, *g, *b]);
+            }
             b"IDAT" => {
                 if !header {
                     return Err("PNG IDAT before IHDR".into());
                 }
+                saw_idat = true;
                 chunks.extend_from_slice(data)
             }
             b"IEND" => {
@@ -237,12 +250,15 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
         return Err("PNG missing IHDR/IDAT/IEND".into());
     }
     let channels = if color == 6 { 4 } else { 3 };
-    let size = width
-        .checked_mul(height)
-        .and_then(|n| n.checked_mul(channels))
+    let pixel_count = width.checked_mul(height).ok_or("PNG decoded size limit")?;
+    let source_size = pixel_count
+        .checked_mul(channels)
+        .ok_or("PNG decoded size limit")?;
+    let rgba_size = pixel_count
+        .checked_mul(4)
         .filter(|n| *n <= 512 * 1024 * 1024)
         .ok_or("PNG decoded size limit")?;
-    let max_inflated = size
+    let max_inflated = source_size
         .checked_add(height * 7)
         .and_then(|n| n.checked_add(1))
         .ok_or("PNG inflated limit")?;
@@ -252,10 +268,10 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
         .read_to_end(&mut inflated)
         .map_err(|e| format!("PNG inflate: {e}"))?;
     let mut cursor = 0;
-    let mut pixels = vec![0; size];
-    if interlace == 0 {
-        pixels = png_pass(&inflated, &mut cursor, width, height, channels)?
+    let pixels = if interlace == 0 {
+        png_pass(&inflated, &mut cursor, width, height, channels)?
     } else {
+        let mut pixels = vec![0; source_size];
         for (x0, y0, dx, dy) in [
             (0, 0, 8, 8),
             (4, 0, 8, 8),
@@ -288,17 +304,22 @@ pub fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
                 }
             }
         }
-    }
+        pixels
+    };
     if cursor != inflated.len() {
         return Err("PNG inflated size mismatch".into());
     }
     if channels == 3 {
-        pixels = pixels
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|&[r, g, b]| [r, g, b, 255])
-            .collect()
+        let mut rgba = Vec::with_capacity(rgba_size);
+        for &[r, g, b] in pixels.as_chunks::<3>().0 {
+            let alpha = if transparent_rgb == Some([r, g, b]) {
+                0
+            } else {
+                255
+            };
+            rgba.extend_from_slice(&[r, g, b, alpha]);
+        }
+        return Ok((width as u32, height as u32, rgba));
     }
     Ok((width as u32, height as u32, pixels))
 }
@@ -316,4 +337,137 @@ fn aq_pixel_dxt1_interpolation() {
         decode_dxt(&opaque, 2, 1, "DXT1").unwrap(),
         [170, 2, 85, 255, 85, 1, 170, 255]
     );
+}
+
+#[cfg(test)]
+mod png_tests {
+    use super::{decode_png, png_crc};
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    const KEY: &[u8] = &[0, 17, 0, 128, 0, 255];
+    const RGB: &[u8] = &[0, 17, 128, 255, 17, 128, 254];
+
+    fn compress(rows: &[u8]) -> Vec<u8> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(rows).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn png(
+        width: u32,
+        height: u32,
+        color: u8,
+        interlace: u8,
+        chunks: &[(&[u8; 4], &[u8])],
+    ) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let start = bytes.len();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(data);
+            bytes.extend_from_slice(&png_crc(&bytes[start..]).to_be_bytes());
+        };
+        let mut header = width.to_be_bytes().to_vec();
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, color, 0, 0, interlace]);
+        chunk(b"IHDR", &header);
+        for (kind, data) in chunks {
+            chunk(kind, data);
+        }
+        chunk(b"IEND", &[]);
+        bytes
+    }
+
+    #[test]
+    fn at07_rgb_checks_rgba_budget_before_inflate() {
+        // 432 MiB RGB becomes 576 MiB RGBA. Invalid zlib data must never be read.
+        let bytes = png(12288, 12288, 2, 0, &[(b"IDAT", &[0, 0])]);
+        assert_eq!(decode_png(&bytes).unwrap_err(), "PNG decoded size limit");
+    }
+
+    #[test]
+    fn at07_rgb_transparency_matches_all_three_channels() {
+        let bytes = png(2, 1, 2, 0, &[(b"tRNS", KEY), (b"IDAT", &compress(RGB))]);
+        assert_eq!(
+            decode_png(&bytes).unwrap().2,
+            [17, 128, 255, 0, 17, 128, 254, 255]
+        );
+    }
+
+    #[test]
+    fn at07_adam7_rgb_applies_transparency_across_passes() {
+        // A 2x1 image has one pixel each in passes 1 and 6.
+        let idat = compress(&[0, 17, 129, 255, 0, 17, 128, 255]);
+        let bytes = png(2, 1, 2, 1, &[(b"tRNS", KEY), (b"IDAT", &idat)]);
+        assert_eq!(
+            decode_png(&bytes).unwrap().2,
+            [17, 129, 255, 255, 17, 128, 255, 0]
+        );
+    }
+
+    #[test]
+    fn at07_without_trns_rgb_is_opaque_and_rgba_keeps_alpha() {
+        let rgb = png(2, 1, 2, 0, &[(b"IDAT", &compress(RGB))]);
+        assert_eq!(
+            decode_png(&rgb).unwrap().2,
+            [17, 128, 255, 255, 17, 128, 254, 255]
+        );
+        let rows = [0, 17, 128, 255, 31, 17, 128, 254, 0];
+        let rgba = png(2, 1, 6, 0, &[(b"IDAT", &compress(&rows))]);
+        assert_eq!(decode_png(&rgba).unwrap().2, &rows[1..]);
+    }
+
+    #[test]
+    fn at07_rejects_invalid_rgb_transparency_samples() {
+        let idat = compress(RGB);
+        for key in [&KEY[..5], &[0; 7], &[1, 17, 0, 128, 0, 255]] {
+            let bytes = png(2, 1, 2, 0, &[(b"tRNS", key), (b"IDAT", &idat)]);
+            assert!(decode_png(&bytes).is_err(), "accepted {key:?}");
+        }
+    }
+
+    #[test]
+    fn at07_rejects_duplicate_trns() {
+        let bytes = png(
+            2,
+            1,
+            2,
+            0,
+            &[(b"tRNS", KEY), (b"tRNS", KEY), (b"IDAT", &compress(RGB))],
+        );
+        assert!(decode_png(&bytes).is_err());
+    }
+
+    #[test]
+    fn at07_rejects_trns_after_any_idat() {
+        let idat = compress(RGB);
+        for split in [0, idat.len()] {
+            let bytes = png(
+                2,
+                1,
+                2,
+                0,
+                &[
+                    (b"IDAT", &idat[..split]),
+                    (b"tRNS", KEY),
+                    (b"IDAT", &idat[split..]),
+                ],
+            );
+            assert!(decode_png(&bytes).is_err(), "accepted at split {split}");
+        }
+    }
+
+    #[test]
+    fn at07_rejects_trns_on_rgba() {
+        let bytes = png(
+            1,
+            1,
+            6,
+            0,
+            &[(b"tRNS", KEY), (b"IDAT", &compress(&[0, 17, 128, 255, 31]))],
+        );
+        assert!(decode_png(&bytes).is_err());
+    }
 }
