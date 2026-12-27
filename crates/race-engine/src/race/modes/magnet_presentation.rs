@@ -160,6 +160,7 @@ struct View {
     #[serde(serialize_with = "serialize_view_matrix")]
     matrix: Option<M>,
 }
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) struct CrosshairSprite {
     pub index: usize,
     pub position: V,
@@ -621,6 +622,7 @@ impl Owner {
             views: &self.views,
         })
     }
+    #[cfg(feature = "desktop")]
     pub fn stats(&self) -> [f64; 4] {
         [
             self.models.len() as f64,
@@ -629,6 +631,7 @@ impl Owner {
             self.views.len() as f64,
         ]
     }
+    #[cfg(feature = "desktop")]
     pub fn placements(&self) -> Vec<(String, M, bool)> {
         self.views
             .iter()
@@ -645,6 +648,7 @@ impl Owner {
             })
             .collect()
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub fn overlay(&self) -> Option<(M, Option<CrosshairSprite>)> {
         let OverlayOutput::Projection { matrix, .. } = &self.overlay.as_ref()?.output else {
             return None;
@@ -847,6 +851,7 @@ mod intent_tests {
             "height":480,"time":0,"worldInverse":identity,"projection":identity}))
             .unwrap();
         let sprite = owner.overlay().unwrap().1.unwrap();
+        assert_eq!(sprite.index, 0);
         assert_eq!(crosshair["position"][0], json!({"$number":"Infinity"}));
         assert_eq!(sprite.position, [f64::INFINITY, 0., 0.]);
         assert_eq!(sprite.size, 256.);

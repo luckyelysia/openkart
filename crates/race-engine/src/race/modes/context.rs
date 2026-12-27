@@ -47,10 +47,12 @@ impl ModeBuffer for LegacyModeContext<'_> {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[derive(SystemParam)]
 pub(crate) struct ModeReadParams<'w> {
     owners: Res<'w, ModeOwners>,
 }
+#[cfg(feature = "desktop")]
 impl ModeReadParams<'_> {
     pub(crate) fn magnet_visual_placements(
         &self,
@@ -65,6 +67,13 @@ impl ModeReadParams<'_> {
 #[derive(SystemParam)]
 pub(crate) struct ModeParams<'w, 's> {
     owners: ResMut<'w, ModeOwners>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Preserve the scenario ECS borrow and system lifetime outside view systems"
+        )
+    )]
     scenario: crate::scenario_ai::ScenarioParams<'w, 's>,
 }
 pub(crate) struct ModeFrame<'a> {
@@ -92,6 +101,7 @@ impl<'a> ModeReferences<'a> {
     }
 }
 impl<'w, 's> ModeParams<'w, 's> {
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn giant_scale_with_driver(
         &self,
         id: u32,
@@ -109,6 +119,7 @@ impl<'w, 's> ModeParams<'w, 's> {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn scenario_actor_input(
         &mut self,
         id: u32,
@@ -121,6 +132,7 @@ impl<'w, 's> ModeParams<'w, 's> {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn scenario_pose(&self, id: u32, actor: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
         match self.owners.states.get(&id)? {
             Mode::Scenario(fleet) => self.scenario.pose(fleet, actor),

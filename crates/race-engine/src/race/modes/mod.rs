@@ -17,14 +17,15 @@ mod magnet_presentation;
 mod maze;
 use magnet::MagnetCommand;
 pub(crate) use magnet::{Magnet, MagnetBody, MagnetPeer};
+#[cfg(feature = "desktop")]
 pub(crate) use magnet_presentation::CrosshairSprite;
 use maze::Maze;
-pub(crate) use openkart_rules::ability::{Ability, RandomAbility, RandomAbilityIdentity};
+pub(crate) use openkart_rules::ability::{Ability, RandomAbility};
 use openkart_rules::lesson::Lesson;
-pub(crate) use openkart_rules::race_lifecycle::{
-    Lifecycle, LifecycleAction, LifecycleCommand, TimingSignal,
-};
+pub(crate) use openkart_rules::race_lifecycle::{Lifecycle, LifecycleAction, LifecycleCommand};
 pub(crate) use openkart_rules::warp::{Warp, WarpAction, WarpFrame, WarpSettings};
+#[cfg(any(test, feature = "desktop"))]
+pub(crate) use openkart_rules::{ability::RandomAbilityIdentity, race_lifecycle::TimingSignal};
 use openkart_rules::{
     ability::{AbilityCommand, RandomAbilityCommand},
     lesson::{LessonCommand, LessonProfile},
@@ -43,17 +44,44 @@ pub struct ModeOwners {
     next: u32,
     states: BTreeMap<u32, Mode>,
 }
+
+/// Dispatch and mutation policy match every alias kind. Headless replay also reads Giant scale.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoundModeKind {
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Bound only by desktop and tests")
+    )]
     Lifecycle,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Bound only by desktop and tests")
+    )]
     Warp,
     Giant,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Bound only by desktop and tests")
+    )]
     Lte,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Bound only by desktop and tests")
+    )]
     Magnet,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Bound only by desktop and tests")
+    )]
     Random,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Bound only by desktop and tests")
+    )]
     Ability,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 impl BoundModeKind {
     fn from_wire(kind: &str) -> Option<Self> {
         Some(match kind {
@@ -86,6 +114,7 @@ impl BoundModeKind {
 struct BoundConsumer {
     owner: Entity,
 }
+#[cfg(any(test, feature = "desktop"))]
 fn bind_consumer(
     world: &mut World,
     handle: u32,
@@ -155,6 +184,13 @@ enum Mode {
     Coins(crate::license_coins::Fleet),
     Giant(crate::race_mode_physics::Giant),
     Lte(crate::race_mode_physics::Lte),
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Only desktop and tests create aliases for lookup and release"
+        )
+    )]
     Bound {
         session: u32,
         race: u32,
@@ -165,6 +201,7 @@ enum Mode {
 /// Install the one mode authority before schedules validate their SystemParams.
 /// Empty menu/map views need no mode entities, but share the same registry.
 #[cfg(test)]
+#[cfg(feature = "desktop")]
 pub(crate) fn initialize_context_resources(world: &mut World) {
     world.init_resource::<ModeOwners>();
 }
@@ -399,6 +436,7 @@ pub(crate) fn scenario_command(
     result
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn scenario_pose(
     world: &World,
     id: u32,
@@ -410,6 +448,7 @@ pub(crate) fn scenario_pose(
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn bind_driving_aliases(
     world: &mut World,
     session: u32,
@@ -466,6 +505,7 @@ pub fn giant_scale(world: &World, id: u32) -> Option<[f64; 3]> {
         _ => None,
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 /// Total mode owners, bound race aliases and standalone owners.
 pub fn stats(world: &World) -> Vec<f64> {
     let Some(owners) = world.get_resource::<ModeOwners>() else {
@@ -480,6 +520,7 @@ pub fn stats(world: &World) -> Vec<f64> {
     vec![total as f64, bound as f64, (total - bound) as f64]
 }
 
+#[cfg(feature = "desktop")]
 pub fn detail_stats(world: &World) -> Vec<f64> {
     let mut scenario = [0.; 6];
     let mut magnet_visual = [0.; 4];
@@ -503,12 +544,14 @@ pub fn detail_stats(world: &World) -> Vec<f64> {
     scenario.into_iter().chain(magnet_visual).collect()
 }
 
+#[cfg(feature = "desktop")]
 pub fn magnet_visual_placements(world: &World, id: u32) -> Option<Vec<(String, [f64; 16], bool)>> {
     match world.get_resource::<ModeOwners>()?.states.get(&id)? {
         Mode::MagnetVisual(owner) => Some(owner.placements()),
         _ => None,
     }
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn magnet_visual_overlay(
     world: &World,
     id: u32,
@@ -713,8 +756,13 @@ mod admission_tests {
             .into_observations()
             .unwrap();
         assert!(restarted == rows);
-        assert!(scenario_pose(&world, retry, 1).is_some());
+        let pose = scenario_pose(&world, retry, 1);
+        assert!(pose.is_some());
         assert!(scenario_pose(&world, id, 1).is_none());
+        let mut access = bevy::ecs::system::SystemState::<ModeParams>::new(&mut world);
+        let modes = access.get_mut(&mut world);
+        assert_eq!(modes.scenario_pose(retry, 1), pose);
+        assert!(modes.scenario_pose(id, 1).is_none());
         drop_owner(&mut world, retry);
     }
     #[test]
