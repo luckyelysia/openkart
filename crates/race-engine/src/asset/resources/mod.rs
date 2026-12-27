@@ -248,7 +248,7 @@ impl ResourceAsset {
                 "Render-only track asset has no course data",
             ));
         }
-        if object_id < -1 || object_id > 65535 {
+        if !(-1..=65535).contains(&object_id) {
             return Err(RuntimeError::message("Native track object id range"));
         }
         openkart_resources::track_summary::wire_json(
@@ -365,7 +365,9 @@ pub fn resource_parse(kind: &str, bytes: &[u8]) -> std::result::Result<String, R
         "textShopXml" => openkart_resources::text_shop_xml(bytes).map_err(byte_error)?,
         "textXml2009" => text_xml_root(bytes, true).map_err(byte_error)?,
         "uiTemplate" => openkart_native_ui::dialect::template(bytes).map_err(byte_error)?,
-        "uiStageProfile" => openkart_native_ui::dialect::stage_profile(bytes).map_err(byte_error)?,
+        "uiStageProfile" => {
+            openkart_native_ui::dialect::stage_profile(bytes).map_err(byte_error)?
+        }
         _ => return ResourceAsset::new(kind, bytes)?.projection(),
     };
     serde_json::to_string(&value).map_err(|e| RuntimeError::message(&e.to_string()))

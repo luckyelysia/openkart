@@ -25,10 +25,7 @@ impl Controller {
         {
             return Err("Invalid scalar controller");
         }
-        let keys: Vec<[f64; 4]> = v[17..]
-            .chunks_exact(4)
-            .map(|v| v.try_into().unwrap())
-            .collect();
+        let keys = v[17..].as_chunks::<4>().0.to_vec();
         // FloatTontroller consumes DWORDs in file order. The P1616 sampler
         // resets and advances its cursor using unsigned comparisons.
         // Authored pre-roll and descending tails both reach this sampler.

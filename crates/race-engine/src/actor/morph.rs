@@ -1,8 +1,8 @@
 //! MorphController ordered f32 position accumulation and retained UV blends.
 use crate::{
     actor_math::{f, Reader},
-    world_animation::Controller,
     asset::geometry::Geometry,
+    world_animation::Controller,
 };
 #[derive(Clone)]
 pub struct Morph {
@@ -53,7 +53,7 @@ impl Morph {
         self.last = Some(time);
         let size = if self.channel == 0 { 3 } else { 2 };
         if self.channel == 0 {
-            for v in g.vertices.chunks_exact_mut(9) {
+            for v in g.vertices.as_chunks_mut::<9>().0 {
                 v[..3].fill(0.);
             }
         }

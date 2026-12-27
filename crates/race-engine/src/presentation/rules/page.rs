@@ -300,7 +300,7 @@ impl Owner {
                 let elapsed = now - *started.get_or_insert(now);
                 let matchup = if *round == 0 { 8200. } else { 2700. };
                 let mut event = 0;
-                if *round == 0 && elapsed >= 1000. && elapsed < 5500. && *cues & 1 == 0 {
+                if *round == 0 && (1000.0..5500.0).contains(&elapsed) && *cues & 1 == 0 {
                     event |= 1;
                 }
                 if elapsed >= if *round == 0 { 5500. } else { 500. }
@@ -314,7 +314,7 @@ impl Owner {
                 }
                 *cues |= event;
                 let show_next = elapsed >= 2000.;
-                let visible = ((elapsed / 200.).floor() as u64) % 2 == 0;
+                let visible = ((elapsed / 200.).floor() as u64).is_multiple_of(2);
                 let mut output = vec![
                     elapsed,
                     ((elapsed - 500.) / 1500.).clamp(0., 1.),

@@ -244,11 +244,12 @@ fn flag_hold_times(v: &[f64]) -> Result<Vec<f64>, RuntimeError> {
     let Some((&server_time, rows)) = v.split_first() else {
         return Err(err("Missing flag display clock"));
     };
-    if rows.len() % 2 != 0 || rows.len() > 16 {
+    let (pairs, remainder) = rows.as_chunks::<2>();
+    if !remainder.is_empty() || rows.len() > 16 {
         return Err(err("Invalid flag display roster"));
     }
-    Ok(rows
-        .chunks_exact(2)
+    Ok(pairs
+        .iter()
         .map(|row| {
             openkart_rules::flag_race::hold_ms(
                 row[0],
@@ -607,7 +608,7 @@ pub fn sound(
     if flags & 2 == 0
         && v[2] > 0.
         && a.last_collision
-            .map_or(true, |old| now.wrapping_sub(old) > 2000)
+            .is_none_or(|old| now.wrapping_sub(old) > 2000)
     {
         sound_push(&mut out, 2., f(v[2] * 0.1).clamp(0.1, 1.), 0.);
         a.last_collision = Some(now);
@@ -676,10 +677,8 @@ pub fn sound(
             }
         }
         // Bit 16: exceed without the grade-9 charger (grade 8 and later).
-        if policy & 17 != 0 {
-            if (v[17] != 0.0) != (flags & 128 != 0) {
-                sound_push(&mut out, 12.0, v[17], 0.0);
-            }
+        if policy & 17 != 0 && (v[17] != 0.0) != (flags & 128 != 0) {
+            sound_push(&mut out, 12.0, v[17], 0.0);
         }
         if policy & 2 != 0 && f(v[22]) != 0.0 && v[21] == 1.0 && flags & 256 == 0 {
             sound_push(&mut out, 13.0, 0.0, 0.0);
@@ -797,10 +796,12 @@ pub fn sources(
 ) -> Result<Vec<u32>, RuntimeError> {
     crate::simulation::validate(world, session)?;
     valid(v)?;
-    if v.len() % 4 != 0
+    let (edges, remainder) = v.as_chunks::<4>();
+    if !remainder.is_empty()
         || v.iter()
             .any(|n| *n < 0. || *n > u32::MAX as f64 || n.fract() != 0.)
-        || v.chunks_exact(4)
+        || edges
+            .iter()
             .any(|e| e[0] > 2. || e[2] > 1. || e[0] == 2. && e[2] != 1.)
     {
         return Err(err("Invalid source edges"));
@@ -812,7 +813,7 @@ pub fn sources(
         input.held.clear();
     }
     let mut accepted = vec![];
-    for (i, edge) in v.chunks_exact(4).enumerate() {
+    for (i, edge) in edges.iter().enumerate() {
         let action = edge[1] as u32;
         let source = edge[3] as u32;
         let emit = if edge[0] == 2. {

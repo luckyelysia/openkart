@@ -414,10 +414,7 @@ impl Lamp {
                 if v.len() != 6 + count * 16 {
                     return Err(error("Lamp frame matrix count"));
                 }
-                let attachments = v[6..]
-                    .chunks_exact(16)
-                    .map(|m| m.try_into().unwrap())
-                    .collect::<Vec<_>>();
+                let attachments = v[6..].as_chunks::<16>().0.to_vec();
                 self.update(v[0], [v[2], v[3], v[4]], &attachments, v[1] != 0.)?;
                 Ok(self.state())
             }
@@ -910,7 +907,9 @@ impl Tail {
                     return Err(error("Tail frame layout"));
                 }
                 let frames = v[2..]
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|v| {
                         if v[0] == 0. {
                             None
@@ -948,14 +947,18 @@ impl Tail {
                     return Err(error("Tail matrices layout"));
                 }
                 let matrices = v[18..]
-                    .chunks_exact(17)
-                    .map(|v| {
-                        if v[0] == 0. {
-                            None
-                        } else {
-                            Some(v[1..].try_into().unwrap())
-                        }
-                    })
+                    .as_chunks::<17>()
+                    .0
+                    .iter()
+                    .map(
+                        |[present, matrix @ ..]| {
+                            if *present == 0. {
+                                None
+                            } else {
+                                Some(*matrix)
+                            }
+                        },
+                    )
                     .collect::<Vec<_>>();
                 self.update_matrices(v[0], &v[1..17].try_into().unwrap(), &matrices)?;
                 Ok(vec![])

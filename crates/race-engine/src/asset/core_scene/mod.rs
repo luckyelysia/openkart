@@ -86,7 +86,7 @@ pub fn create(
     roots: &[u32],
 ) -> Result<String, RuntimeError> {
     crate::simulation::validate(world, session)?;
-    let compiled = compile(&asset.graph, roots).map_err(|e| RuntimeError::message(e))?;
+    let compiled = compile(&asset.graph, roots).map_err(RuntimeError::message)?;
     let bank = bank::Bank::new(&asset.graph, &compiled.nodes).map_err(RuntimeError::message)?;
     let scene = compiled.install(world).map_err(RuntimeError::message)?;
     #[derive(serde::Serialize)]
