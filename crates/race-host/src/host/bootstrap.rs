@@ -1702,6 +1702,17 @@ impl TrainingPreparation {
             .as_array_mut()
             .unwrap()
     }
+    #[cfg(test)]
+    pub(crate) fn driving_fixture(&mut self) -> (&mut Value, &mut Value) {
+        assert!(self
+            .authority
+            .as_ref()
+            .is_none_or(|cell| cell.get().is_none()));
+        assert!(self.input_resources.get().is_none());
+        let kart = self.kart.get_mut().unwrap();
+        (&mut kart.spec, &mut kart.mapped)
+    }
+
     pub(crate) fn driving_parameters(&self) -> Option<(&Value, &Value)> {
         self.kart.get().map(|kart| (&kart.spec, &kart.mapped))
     }

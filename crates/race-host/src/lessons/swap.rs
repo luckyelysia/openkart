@@ -1005,6 +1005,37 @@ mod tests {
         Session::enter(data.as_ref(), dir, Id::Exam(id), kart, "dao")
     }
 
+    #[test]
+    #[ignore = "requires P872 and isolated ghost storage"]
+    fn l1_scripted_attacks_keep_speed_start_on_retry() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = exam(0x41, dir.path(), "burst6")?;
+        let data = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+        let mut speed = session
+            .course
+            .prepare(data.as_ref(), "burst6", "dao")?
+            .session()?;
+        let values = speed
+            .engine
+            .simulation_read(speed.session, 1, 0, 0, 0, 357)
+            .map_err(|e| e.to_string())?;
+        let expected = [267, 312, 269, 355, 356].map(|i| values[i]);
+        assert_ne!(
+            [expected[0], expected[1]],
+            [speed.item_start.forward_accel, speed.item_start.duration_ms]
+        );
+        for retry in [false, true] {
+            if retry {
+                session.retry()?;
+            }
+            let Simulation::Swap(field) = &mut session.simulation else {
+                unreachable!()
+            };
+            assert_eq!(field.grid.boost_words_fixture(0)?, expected);
+        }
+        Ok(())
+    }
+
     fn exam_boundaries(
         f: &Field,
         driver: &crate::RolloutFrame,

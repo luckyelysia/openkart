@@ -2076,6 +2076,95 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires P2626 and isolated ghost storage"]
+    fn item_rooms_bind_the_selected_vehicle_before_enabling_items() -> Outcome<()> {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P2626_DATA").unwrap());
+        let race = RaceId(42);
+        let track = "village_I01";
+        for team in [false, true] {
+            let mut previous = None;
+            for karts in [
+                ["kart/cotton_9th", "kart_/baramX"],
+                ["kart_/baramX", "kart/cotton_9th"],
+            ] {
+                let rules = Rules {
+                    riders: Some(
+                        karts
+                            .map(|kart| Rider {
+                                kart: Some(kart.into()),
+                                character: Some("dao".into()),
+                                ..Default::default()
+                            })
+                            .to_vec(),
+                    ),
+                    teams: team.then(|| vec![1, 2]),
+                    items: Some(ItemRules {
+                        seed: 1,
+                        boxes: vec![[1e5; 3]],
+                    }),
+                    ..Default::default()
+                };
+                let (mut driver, mut room) =
+                    prepare(&rules, Source::legacy(&data), track, 2, race)?;
+                let m = room.manifest().clone();
+                assert_eq!(m.rules.mode, RaceMode::grid(true, team));
+                assert!(m.rules.items.is_some());
+                let hashes = [m.vehicle, m.rules.peers[0].vehicle];
+                assert_ne!(hashes[0], hashes[1]);
+                if let Some(before) = previous {
+                    assert_eq!(before, [hashes[1], hashes[0]]);
+                }
+                previous = Some(hashes);
+                let mut session = driver.session()?;
+                let words = session
+                    .engine
+                    .simulation_read(session.session, 1, 0, 0, 0, 357)?;
+                assert_eq!((words[267], words[312]), (2300., 1000.));
+                assert!(words[269] > 0. && words[356] > 0.);
+                eprintln!(
+                    "{:?} {karts:?} {:?} {hashes:02x?}",
+                    m.rules.mode,
+                    [267, 312, 269, 355, 356].map(|i| words[i])
+                );
+                room.begin_loading(0)?;
+                for entry in m.roster.entries() {
+                    room.loaded(0, race, entry.participant, &m)?;
+                }
+                let drive = |room: &mut Authority, tick: u32| -> Outcome<_> {
+                    let batch = m
+                        .roster
+                        .entries()
+                        .iter()
+                        .map(|entry| {
+                            Controls(u8::from(tick >= 200), vec![]).input(
+                                race,
+                                entry.participant,
+                                tick,
+                                u8::from(tick > 200),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    room.advance(race, u64::from(tick) + 1, &batch)?;
+                    Ok([0, 1].map(|i| room.frames()[i].velocity.map(f64::to_bits)))
+                };
+                for tick in 0..210 {
+                    drive(&mut room, tick)?;
+                }
+                let saved = room.checkpoint()?;
+                let trace = (210..240)
+                    .map(|tick| drive(&mut room, tick))
+                    .collect::<Outcome<Vec<_>>>()?;
+                room.restore(&saved)?;
+                for (tick, expected) in (210..240).zip(trace) {
+                    assert_eq!(drive(&mut room, tick)?, expected);
+                }
+                m.validate(room.manifest())?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn preflight_keeps_peer_slot_and_mode_when_skipping_focus() -> Outcome<()> {
         let rules: Rules = serde_json::from_str(
             r#"{"riders":[{},{"character":"second","balloonId":1},{}],"teams":[1,2,1],"items":{"seed":1}}"#,

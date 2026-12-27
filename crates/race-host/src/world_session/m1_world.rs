@@ -1245,3 +1245,265 @@ fn grid_slipstream_native_restart_clears_burst_and_old_trails() -> Result<(), St
     assert!(!audio.draft_active && !audio.slipstream_charging);
     Ok(())
 }
+
+fn set_boost_fixture(
+    race: &mut PreparedRace,
+    factor: Option<f64>,
+    early: bool,
+) -> Result<(), String> {
+    // Warm only the authored data. Resolve input and admission hashes after the edit.
+    race.session_for_grid(0, &mut [])?;
+    let preparation = race.0.legacy_mut()?.preparation.as_mut().unwrap();
+    let (spec, mapped) = preparation.driving_fixture();
+    spec["boostAccelFactor"] = 1.75.into();
+    spec["useTransformBooster"] = 0.into();
+    spec["startForwardAccelSpeed"] = 2500.into();
+    spec["startForwardAccelItem"] = 3000.into();
+    spec["startBoosterTimeSpeed"] = 800.into();
+    spec["startBoosterTimeItem"] = 1200.into();
+    spec["useExtendedAfterBooster"] = 0.into();
+    spec["useExtendedAfterBoosterMore"] = 1.into();
+    spec.as_object_mut()
+        .unwrap()
+        .remove("boostAccelFactorOnlyItem");
+    if let Some(factor) = factor {
+        spec["boostAccelFactorOnlyItem"] = factor.into();
+    }
+    mapped["itemRecoveryProfile"] = if early { "early" } else { "mid" }.into();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn item_grid_activation_preserves_vehicle_policy_through_reset_and_restore() -> Result<(), String> {
+    use items::Item;
+    use openkart_rules::race_items::recovery::landing_boost;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (_, grades) = landing_boost(44, Some(1000)).unwrap();
+    for team in [false, true] {
+        let mut seats = roster(2);
+        if team {
+            seats = seats.with_teams(vec![1, 2])?;
+        }
+        let mode = RaceMode::grid(true, team);
+        for (reverse, factors) in [(false, [Some(1.25), Some(2.)]), (true, [None, Some(1.25)])] {
+            let cars = if reverse {
+                ["waveX", "dragonSaberX"]
+            } else {
+                ["dragonSaberX", "waveX"]
+            };
+            let make = |mode, i: usize| {
+                let options = RaceOptions {
+                    mode,
+                    ..RaceOptions::new(1)
+                };
+                let mut race = if mode == RaceMode::TimeAttack {
+                    PreparedRace::load(
+                        data.as_ref(),
+                        "village_I01",
+                        cars[i],
+                        "bazzi",
+                        options,
+                        Region::Cn,
+                    )?
+                } else {
+                    PreparedRace::load_room_driver(
+                        data.as_ref(),
+                        "village_I01",
+                        cars[i],
+                        "bazzi",
+                        options,
+                        Region::Cn,
+                        None,
+                    )?
+                };
+                set_boost_fixture(&mut race, factors[i], cars[i] == "waveX")?;
+                Ok::<_, String>(race)
+            };
+            let build = |mode| {
+                let mut primary = make(mode, 0)?;
+                primary.0.request_digests();
+                let world = primary.world_with_peers(
+                    seats.clone(),
+                    POLICY,
+                    Some("fixture".into()),
+                    std::iter::once(make(mode, 1)),
+                )?;
+                let digests = [
+                    primary.0.digests()?.0[2],
+                    world.header.rules.peers[0].vehicle,
+                ];
+                Ok::<_, String>((world, digests))
+            };
+            let (mut late, late_hash) = build(RaceMode::TimeAttack)?;
+            let (mut room, room_hash) = build(mode)?;
+            let check = |world: &mut WorldSession,
+                         stage: &str,
+                         hashes: [[u8; 32]; 2]|
+             -> Result<(), String> {
+                let ordinary = world.header.rules.mode == mode;
+                let item_start = ordinary || world.items.is_some();
+                assert_eq!(world.header.rules.peers[0].vehicle, hashes[1]);
+                for i in 0..2 {
+                    let words = world.grid.boost_words_fixture(i)?;
+                    let expected = [
+                        if item_start { 3000. } else { 2500. },
+                        if item_start { 1200. } else { 800. },
+                        if ordinary {
+                            factors[i].unwrap_or(1.75)
+                        } else {
+                            1.75
+                        },
+                        2.,
+                        if !ordinary {
+                            0.
+                        } else if cars[i] == "waveX" {
+                            1.
+                        } else {
+                            2.
+                        },
+                    ];
+                    assert_eq!(words, expected, "{mode:?} {stage} slot {i}");
+                    let mut receiver = [0.; 357];
+                    receiver[355..].copy_from_slice(&words[3..]);
+                    assert_eq!(grades.accepts(&receiver), !ordinary);
+                    eprintln!(
+                        "{:?} {stage} {} {words:?} {:02x?}",
+                        world.header.rules.mode, cars[i], hashes[i]
+                    );
+                }
+                Ok(())
+            };
+            for (world, hashes) in [(&mut late, late_hash), (&mut room, room_hash)] {
+                check(world, "built", hashes)?;
+                world.enable_items(23, vec![[1e5; 3]])?;
+                check(world, "enabled", hashes)?;
+            }
+            assert_eq!(late.header.rules.items, room.header.rules.items);
+            for i in 0..2 {
+                assert_ne!(late_hash[i], room_hash[i]);
+            }
+            let run = |world: &mut WorldSession, tick| -> Result<_, String> {
+                let mut edges = Vec::new();
+                if tick == 200 {
+                    edges.push(InputEdge {
+                        action: action::FORWARD,
+                        down: true,
+                    });
+                }
+                if tick == 210 {
+                    for car in &mut world.items.as_mut().unwrap().cars {
+                        car.slot = Some(Item::Booster);
+                    }
+                    edges.extend([true, false].map(|down| InputEdge {
+                        action: action::BOOST,
+                        down,
+                    }));
+                }
+                let batch = (1..=2)
+                    .map(|id| {
+                        StepInput::from_edges(
+                            RACE,
+                            ParticipantId(id),
+                            tick,
+                            tick,
+                            Action {
+                                forward: tick >= 200,
+                                ..Default::default()
+                            },
+                            &edges,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let frames = world.advance(&batch)?;
+                Ok([0, 1].map(|i| frames[i].velocity.map(f64::to_bits)))
+            };
+            let mut first_difference = [None; 2];
+            for tick in 0..275 {
+                let a = run(&mut late, tick)?;
+                let b = run(&mut room, tick)?;
+                for i in 0..2 {
+                    if tick < 210 || factors[i].is_none() {
+                        assert_eq!(a[i], b[i], "{mode:?} tick {tick} slot {i}");
+                    }
+                    if a[i] != b[i] && first_difference[i].is_none() {
+                        first_difference[i] = Some(tick);
+                        eprintln!(
+                            "{mode:?} {} tick {tick} {:?} {:?}",
+                            cars[i],
+                            a[i].map(f64::from_bits),
+                            b[i].map(f64::from_bits)
+                        );
+                    }
+                }
+                if tick == 200 {
+                    check(&mut late, "countdown", late_hash)?;
+                    check(&mut room, "countdown", room_hash)?;
+                }
+            }
+            assert_eq!(
+                first_difference.map(|v| v.is_some()),
+                factors.map(|v| v.is_some())
+            );
+            for (world, hashes) in [(&mut late, late_hash), (&mut room, room_hash)] {
+                let saved = world.checkpoint()?;
+                let baseline = run(world, 275)?;
+                assert!(world.request_reset(ParticipantId(1))?);
+                run(world, 276)?;
+                check(world, "reset", hashes)?;
+                world.restore(&saved)?;
+                check(world, "restored", hashes)?;
+                assert_eq!(baseline, run(world, 275)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn story_and_ranked_choose_boost_policy_before_driving() -> Result<(), String> {
+    use openkart_rules::race_items::ItemMode::{CrossoverIndi, DeathMatchTeam, Ordinary};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, _) = crate::RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
+    let mut mission = pack.story_mission("Castle_Episode1:5")?;
+    pack.prepare_story_kart(&mut mission, "888Item9")?;
+    let mut race = PreparedRace::load(
+        data.as_ref(),
+        &mission.track,
+        "888Item9",
+        "bazzi",
+        RaceOptions::new(mission.laps),
+        Region::Cn,
+    )?;
+    set_boost_fixture(&mut race, Some(1.25), true)?;
+    race.0.attach_story(mission)?;
+    let read = |race: &mut PreparedRace| -> Result<_, String> {
+        let mut driver = race.session_for_grid(0, &mut [])?;
+        let words = driver
+            .engine
+            .simulation_read(driver.session, 1, 0, 0, 0, 357)
+            .map_err(|e| e.to_string())?;
+        Ok([267, 312, 269, 355, 356].map(|i| words[i]))
+    };
+    for (mode, attack, expected) in [
+        (Ordinary, false, [3000., 1200., 1.25, 2., 1.]),
+        (Ordinary, true, [2500., 800., 1.75, 2., 0.]),
+        (CrossoverIndi, false, [3000., 1200., 1.75, 2., 1.]),
+        (DeathMatchTeam, false, [3000., 1200., 1.75, 2., 1.]),
+    ] {
+        let items = race.0.story.as_mut().unwrap().items.as_mut().unwrap();
+        items.bank.rules.mode = mode;
+        items.attack = attack;
+        assert_eq!(read(&mut race)?, expected, "{mode:?} attack={attack}");
+    }
+    race.0.story = None;
+    race.0
+        .legacy_mut()?
+        .preparation
+        .as_mut()
+        .unwrap()
+        .ranked_lesson = true;
+    assert_eq!(read(&mut race)?, [3000., 1200., 1.25, 2., 1.]);
+    Ok(())
+}

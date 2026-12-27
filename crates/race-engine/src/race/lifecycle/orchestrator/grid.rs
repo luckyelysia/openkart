@@ -644,6 +644,22 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    pub fn boost_words_fixture(&mut self, index: usize) -> core::Result<[f64; 5]> {
+        let binding = if index == 0 {
+            self.primary
+        } else {
+            self.field()
+                .peers
+                .get(index - 1)
+                .ok_or("Unknown grid car")?
+                .0
+        };
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.physics_for(binding, |phase| {
+            Ok([267, 312, 269, 355, 356].map(|i| phase.values()[i]))
+        })
+    }
+
     pub fn catch_up_fixture(&mut self, index: usize) -> core::Result<[f64; 2]> {
         let binding = if index == 0 {
             self.primary
