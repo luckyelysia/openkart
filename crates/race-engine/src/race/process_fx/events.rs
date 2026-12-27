@@ -243,13 +243,21 @@ impl State {
         Self::default()
     }
     pub(crate) fn resident() -> Self {
-        Self { resident_visuals: true, ..Self::default() }
+        Self {
+            resident_visuals: true,
+            ..Self::default()
+        }
     }
     pub(crate) fn resident_audio_bind(&mut self, placement: u32) -> Result<u32, RuntimeError> {
         if !self.resident_visuals {
-            return Err(error("Event audio already uses the platform event dispatcher"));
+            return Err(error(
+                "Event audio already uses the platform event dispatcher",
+            ));
         }
-        let id = self.driver_effects.get(placement as usize).copied()
+        let id = self
+            .driver_effects
+            .get(placement as usize)
+            .copied()
             .ok_or_else(|| error("Event audio placement missing"))?;
         let effect = self.effect(id)?;
         if !has_sound(effect.sound_type, effect.distance) {
@@ -369,18 +377,32 @@ impl State {
             resolve(*id)?;
         }
         if self.resident_visuals {
-            let triggers = triggers.iter().map(|(id, at)| {
-                let effect = resolve(*id)?;
-                let template = self.available(effect).map_err(|_| "Unknown event effect identity")?
-                    .ok_or("Resident event effect template missing")?;
-                Ok((effect, template, *at))
-            }).collect::<Result<Vec<_>, &'static str>>()?;
-            self.next_scene.checked_add(u32::try_from(triggers.len()).map_err(|_| "Event scene identity budget")?)
+            let triggers = triggers
+                .iter()
+                .map(|(id, at)| {
+                    let effect = resolve(*id)?;
+                    let template = self
+                        .available(effect)
+                        .map_err(|_| "Unknown event effect identity")?
+                        .ok_or("Resident event effect template missing")?;
+                    Ok((effect, template, *at))
+                })
+                .collect::<Result<Vec<_>, &'static str>>()?;
+            self.next_scene
+                .checked_add(
+                    u32::try_from(triggers.len()).map_err(|_| "Event scene identity budget")?,
+                )
                 .ok_or("Event scene identity budget")?;
             for (effect, template, at) in triggers {
                 self.next_scene += 1;
                 let scene = self.next_scene;
-                self.scenes.insert(scene, Scene { template, at: uint(at) });
+                self.scenes.insert(
+                    scene,
+                    Scene {
+                        template,
+                        at: uint(at),
+                    },
+                );
                 self.active.push(Active { effect, scene });
                 if self.buffers.contains(&self.effects[&effect].sound_key)
                     && !self.resident_audio.contains(&effect)
@@ -390,7 +412,11 @@ impl State {
             }
             for id in expired {
                 let effect = self.driver_effects[*id as usize];
-                if let Some(index) = self.active.iter().position(|active| active.effect == effect) {
+                if let Some(index) = self
+                    .active
+                    .iter()
+                    .position(|active| active.effect == effect)
+                {
                     let active = self.active.remove(index);
                     self.scenes.remove(&active.scene);
                 }
@@ -874,12 +900,12 @@ impl State {
                     return Err(error("Observed event layout"));
                 }
                 let effects = &values[3..3 + count];
-                let observations = &values[3 + count..];
-                if observations.len() % 2 != 0 {
+                let (observations, remainder) = values[3 + count..].as_chunks::<2>();
+                if !remainder.is_empty() {
                     return Err(error("Observed event layout"));
                 }
                 let mut desired = Vec::<(String, u32, f64)>::new();
-                for entry in observations.chunks_exact(2) {
+                for entry in observations {
                     if !entry[0].is_finite() || entry[0] < 0. || entry[0].fract() != 0. {
                         return Err(error("Unknown observed track event"));
                     }
@@ -1162,7 +1188,9 @@ mod resident_tests {
     #[test]
     fn driver_triggers_publish_resident_frames_once_and_expiry_removes_them() {
         let mut owner = State::resident();
-        let effect = owner.command(0, &[2., 300., -1.], r#"{"model":"jump","soundName":""}"#).unwrap()[0];
+        let effect = owner
+            .command(0, &[2., 300., -1.], r#"{"model":"jump","soundName":""}"#)
+            .unwrap()[0];
         let template = owner.command(1, &[1., effect], "").unwrap()[0];
         owner.command(4, &[template], "").unwrap();
         owner.command(29, &[0., effect], "").unwrap();
@@ -1185,7 +1213,9 @@ mod resident_tests {
     #[test]
     fn one_driver_trigger_owns_visuals_and_one_audio_source_until_completion() {
         let mut owner = State::resident();
-        let effect = owner.command(0, &[2., 300., 1.], r#"{"model":"jump","soundName":"Cue"}"#).unwrap()[0];
+        let effect = owner
+            .command(0, &[2., 300., 1.], r#"{"model":"jump","soundName":"Cue"}"#)
+            .unwrap()[0];
         let template = owner.command(1, &[1., effect], "").unwrap()[0];
         owner.command(4, &[template], "").unwrap();
         owner.command(29, &[effect], "").unwrap();

@@ -63,11 +63,20 @@ fn retry_resets_camera_weather_and_sample_owners() {
         )
         .unwrap();
 
-    assert_eq!(world.resource::<FxOwners>().random_state(random).unwrap(), 23);
-    assert_eq!(command(&mut world, shake, 4, &[], "").unwrap(), vec![0., 0., 0., 0., 0., 0., 0., 0.]);
+    assert_eq!(
+        world.resource::<FxOwners>().random_state(random).unwrap(),
+        23
+    );
+    assert_eq!(
+        command(&mut world, shake, 4, &[], "").unwrap(),
+        vec![0., 0., 0., 0., 0., 0., 0., 0.]
+    );
     assert_eq!(command(&mut world, wave, 3, &[], "").unwrap(), vec![0., 0.]);
     assert_eq!(command(&mut world, anchor, 0, &[], "").unwrap(), vec![0.]);
-    assert_eq!(command(&mut world, sample, 0, &[], "").unwrap(), vec![0., 0., 0.]);
+    assert_eq!(
+        command(&mut world, sample, 0, &[], "").unwrap(),
+        vec![0., 0., 0.]
+    );
     assert_eq!(command(&mut world, rain, 4, &[], "").unwrap()[2], 0.);
     assert_eq!(command(&mut world, snow, 4, &[], "").unwrap()[2], 1.);
 }
@@ -433,25 +442,59 @@ fn route_environment_enables_real_draws_then_drains_snow_and_hides_lens() {
     let ids = [light, 0, snow, lens];
     let mut owners = world.resource_mut::<FxOwners>();
     let input = |time| WeatherInput {
-        time, width: 800., height: 600., camera_view: identity(), camera_position: [0.; 3],
-        body: Body::default(), mirror: false,
+        time,
+        width: 800.,
+        height: 600.,
+        camera_view: identity(),
+        camera_position: [0.; 3],
+        body: Body::default(),
+        mirror: false,
     };
-    assert_eq!(owners.lens_frame(lens, identity(), identity(), 800., 600.).unwrap().count, 0);
-    let mut route = RoutePresentation { lens: true, ..Default::default() };
+    assert_eq!(
+        owners
+            .lens_frame(lens, identity(), identity(), 800., 600.)
+            .unwrap()
+            .count,
+        0
+    );
+    let mut route = RoutePresentation {
+        lens: true,
+        ..Default::default()
+    };
     owners.route_environment(ids, route, false, true).unwrap();
     assert!(matches!(owners.owners.get(&light), Some(Owner::Light(value)) if value.active));
-    assert_eq!(owners.lens_frame(lens, identity(), identity(), 800., 600.).unwrap().count, 60);
-    assert!((16..4000).step_by(16).any(|time| owners.weather_frame(snow, input(time)).unwrap().count > 0));
+    assert_eq!(
+        owners
+            .lens_frame(lens, identity(), identity(), 800., 600.)
+            .unwrap()
+            .count,
+        60
+    );
+    assert!((16..4000).step_by(16).any(|time| owners
+        .weather_frame(snow, input(time))
+        .unwrap()
+        .count
+        > 0));
 
     route.snow = Some(false);
     route.lens = false;
     owners.route_environment(ids, route, false, false).unwrap();
-    assert_eq!(owners.lens_frame(lens, identity(), identity(), 800., 600.).unwrap().count, 0);
+    assert_eq!(
+        owners
+            .lens_frame(lens, identity(), identity(), 800., 600.)
+            .unwrap()
+            .count,
+        0
+    );
     for time in (4000..15000).step_by(16) {
         owners.weather_frame(snow, input(time)).unwrap();
     }
     assert_eq!(owners.weather_frame(snow, input(15000)).unwrap().count, 0);
     route.snow = Some(true);
     owners.route_environment(ids, route, false, false).unwrap();
-    assert!((15016..19000).step_by(16).any(|time| owners.weather_frame(snow, input(time)).unwrap().count > 0));
+    assert!((15016..19000).step_by(16).any(|time| owners
+        .weather_frame(snow, input(time))
+        .unwrap()
+        .count
+        > 0));
 }

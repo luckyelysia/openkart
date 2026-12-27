@@ -223,7 +223,10 @@ impl FxOwners {
         let Some(Owner::Light(light)) = self.owners.get_mut(&ids[1]) else {
             return Err(error("Race light owner missing"));
         };
-        *light = Light { random: ids[0], ..Default::default() };
+        *light = Light {
+            random: ids[0],
+            ..Default::default()
+        };
         for (id, enabled) in [(ids[4], rain_on_start), (ids[5], true)] {
             if id != 0 {
                 let Some(Owner::Weather(weather)) = self.owners.get_mut(&id) else {
@@ -437,10 +440,8 @@ pub fn create(
         Owner::Wave(v) => {
             anchor_get(&owners, v.anchor)?;
         }
-        Owner::Weather(v) => {
-            if !matches!(owners.owners.get(&v.random), Some(Owner::Random(_))) {
-                return Err(error("Process CRT random owner missing"));
-            }
+        Owner::Weather(v) if !matches!(owners.owners.get(&v.random), Some(Owner::Random(_))) => {
+            return Err(error("Process CRT random owner missing"));
         }
         _ => {}
     }
@@ -1031,7 +1032,7 @@ pub fn command(
                     match uint(get(0)) {
                         0 => v.count = uint(get(1)),
                         1 => v.duration_anchor = uint(get(1)),
-                        2 | 3 | 4 => v.sample[uint(get(0)) as usize - 2] = get(1),
+                        2..=4 => v.sample[uint(get(0)) as usize - 2] = get(1),
                         _ => return Err(error("Unknown camera shake field")),
                     }
                     vec![]
@@ -1154,7 +1155,7 @@ pub fn command(
                         return Err(error("Lens frame packet too short"));
                     }
                     v.update(
-                        std::array::from_fn(|i| get(i)),
+                        std::array::from_fn(get),
                         std::array::from_fn(|i| get(i + 16)),
                         get(32),
                         get(33),
@@ -1184,7 +1185,9 @@ pub(crate) fn camera_surface_transition(
     current: &str,
 ) -> Result<(), RuntimeError> {
     for (tag, suffix) in [(previous, "out"), (current, "in")] {
-        if (shake != 0 && shake_parameters(tag).is_some()) || (wave != 0 && wave_parameters(tag).is_some()) {
+        if (shake != 0 && shake_parameters(tag).is_some())
+            || (wave != 0 && wave_parameters(tag).is_some())
+        {
             surface_mask(world, 0, shake, wave, &format!("{tag}:{suffix}:next"), 2)?;
         }
     }
@@ -1352,7 +1355,9 @@ pub fn validate_kind(world: &World, id: u32, kind: &str) -> Result<(), RuntimeEr
 }
 
 pub(crate) fn contains_owner(world: &World, id: u32) -> bool {
-    world.get_resource::<FxOwners>().is_some_and(|owners| owners.owners.contains_key(&id))
+    world
+        .get_resource::<FxOwners>()
+        .is_some_and(|owners| owners.owners.contains_key(&id))
 }
 
 pub(crate) fn light_evidence(world: &World, id: u32) -> Option<[f64; 3]> {
