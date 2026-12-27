@@ -65,19 +65,7 @@ impl Scene {
     pub(super) fn resize(&mut self, g: &mut Gpu, size: [u32; 2]) -> ResultGpu<()> {
         match self {
             Self::Legacy(s) => s.resize(g, size),
-            Self::Content(s) => {
-                if s.size != size && !size.contains(&0) {
-                    g.resize(size[0], size[1])?;
-                    let next = target(g, size)?;
-                    let _ = g.port_remove(2, s.target);
-                    if let Some(mask) = s.crt_overlay.take() {
-                        let _ = g.port_remove(2, mask);
-                    }
-                    s.target = next;
-                    s.size = size;
-                }
-                Ok(())
-            }
+            Self::Content(s) => s.resize(g, size),
         }
     }
     pub(super) fn project_drivers(
@@ -91,36 +79,14 @@ impl Scene {
     ) -> Result<(), String> {
         match self {
             Self::Legacy(s) => s.project_drivers(g, frames, step, receipt, dnf),
-            Self::Content(s) => {
-                if frames.len() != s.drivers.len() {
-                    return Err("Wrong content driver count".into());
-                }
-                if focus >= frames.len() || receipt.is_some_and(|r| r.len() != frames.len()) {
-                    return Err("Mismatched projected grid".into());
-                }
-                let rank = receipt.and_then(|r| r[focus]);
-                s.hud.focus_slot = focus;
-                s.hud.ranks =
-                    crate::host::hud::ParticipantProgress::grid_ranks(frames, focus, receipt, dnf);
-                g.map_race_projection(s.view, frames, step, None)
-                    .map_err(|e| e.to_string())?;
-                s.hud.room_peers.clear();
-                s.hud
-                    .room_peers
-                    .extend(frames[1..].iter().map(|f| f.position));
-                s.standing = hud::Standing::Projected(rank);
-                Ok(())
-            }
+            Self::Content(s) => s.project_drivers(g, frames, step, focus, receipt, dnf),
         }
     }
     pub(super) fn set_receipt(&mut self, ranks: &[Option<u8>]) -> Result<(), String> {
         match self {
             Self::Legacy(s) => s.set_receipt(ranks),
             Self::Content(s) => {
-                if ranks.len() != s.drivers.len() {
-                    return Err("Mismatched receipt".into());
-                }
-                s.standing = hud::Standing::Local(ranks.to_vec());
+                s.standing = local_standing(s.drivers.len(), ranks)?;
                 Ok(())
             }
         }
@@ -301,6 +267,41 @@ pub(super) struct StaticScene {
 fn target(g: &mut Gpu, [w, h]: [u32; 2]) -> ResultGpu<u32> {
     g.port_image(w, h, &[1001, 1001, 1006, 1006], &[], true)
 }
+
+fn release_image(g: &mut Gpu, id: u32, label: &str) {
+    if let Err(err) = g.port_remove(2, id) {
+        eprintln!("Failed to release content {label} {id}: {err}");
+    }
+}
+
+fn release_view(g: &mut Gpu, view: u32) {
+    if let Err(err) = g.remove_view(view) {
+        eprintln!("Failed to release content view {view}: {err}");
+    }
+}
+
+fn local_standing(driver_count: usize, ranks: &[Option<u8>]) -> Result<hud::Standing, String> {
+    if ranks.len() != driver_count {
+        return Err("Mismatched receipt".into());
+    }
+    Ok(hud::Standing::Local(ranks.to_vec()))
+}
+
+fn projected_standing(
+    driver_count: usize,
+    frames: &[crate::RolloutFrame],
+    focus: usize,
+    receipt: Option<&[Option<u8>]>,
+) -> Result<hud::Standing, String> {
+    if frames.len() != driver_count {
+        return Err("Wrong content driver count".into());
+    }
+    if focus >= frames.len() || receipt.is_some_and(|r| r.len() != frames.len()) {
+        return Err("Mismatched projected grid".into());
+    }
+    Ok(hud::Standing::Projected(receipt.and_then(|r| r[focus])))
+}
+
 pub(crate) fn upload(
     g: &mut Gpu,
     view: u32,
@@ -342,6 +343,46 @@ pub(crate) fn upload(
 }
 
 impl StaticScene {
+    fn resize(&mut self, g: &mut Gpu, size: [u32; 2]) -> ResultGpu<()> {
+        if self.size == size || size.contains(&0) {
+            return Ok(());
+        }
+        g.resize(size[0], size[1])?;
+        // Keep both images live until the replacement target is available.
+        let next = target(g, size)?;
+        let old = std::mem::replace(&mut self.target, next);
+        self.size = size;
+        release_image(g, old, "render target");
+        if let Some(mask) = self.crt_overlay.take() {
+            release_image(g, mask, "CRT overlay");
+        }
+        Ok(())
+    }
+
+    fn project_drivers(
+        &mut self,
+        g: &mut Gpu,
+        frames: &[crate::RolloutFrame],
+        step: u32,
+        focus: usize,
+        receipt: Option<&[Option<u8>]>,
+        dnf: [bool; 8],
+    ) -> Result<(), String> {
+        let standing = projected_standing(self.drivers.len(), frames, focus, receipt)?;
+        self.hud.focus_slot = focus;
+        self.hud.ranks =
+            crate::host::hud::ParticipantProgress::grid_ranks(frames, focus, receipt, dnf);
+        g.map_race_projection(self.view, frames, step, None)
+            .map_err(|e| e.to_string())?;
+        // The camera driver is already first, even when its grid slot is nonzero.
+        self.hud.room_peers.clear();
+        self.hud
+            .room_peers
+            .extend(frames[1..].iter().map(|f| f.position));
+        self.standing = standing;
+        Ok(())
+    }
+
     fn for_race(
         session: &mut NativeSession<Gpu>,
         race: &Race,
@@ -498,9 +539,9 @@ impl StaticScene {
                 }
                 hud.dispose(g);
                 if let Some(id) = output {
-                    let _ = g.port_remove(2, id);
+                    release_image(g, id, "render target");
                 }
-                let _ = g.remove_view(view);
+                release_view(g, view);
                 Err(e)
             }
         }
@@ -514,11 +555,11 @@ impl StaticScene {
             split.dispose(g);
         }
         if let Some(mask) = self.crt_overlay.take() {
-            let _ = g.port_remove(2, mask);
+            release_image(g, mask, "CRT overlay");
         }
         self.hud.dispose(g);
-        let _ = g.port_remove(2, self.target);
-        let _ = g.remove_view(self.view);
+        release_image(g, self.target, "render target");
+        release_view(g, self.view);
     }
     fn draw(
         &mut self,
@@ -610,6 +651,43 @@ impl StaticScene {
         })?;
         Ok(frame.hud.finish)
     }
+}
+
+#[test]
+fn projection_rejects_invalid_counts_before_indexing_the_receipt() {
+    let frames = [crate::RolloutFrame::default(); 2];
+    assert_eq!(
+        projected_standing(2, &frames[..1], 1, Some(&[])).unwrap_err(),
+        "Wrong content driver count"
+    );
+    for (focus, receipt) in [(2, None), (0, Some(&[None][..]))] {
+        assert_eq!(
+            projected_standing(2, &frames, focus, receipt).unwrap_err(),
+            "Mismatched projected grid"
+        );
+    }
+    assert_eq!(
+        local_standing(2, &[None]).unwrap_err(),
+        "Mismatched receipt"
+    );
+}
+
+#[test]
+fn projected_receipt_uses_the_original_grid_slot() {
+    let frames = [crate::RolloutFrame::default(); 2];
+    let ranks = [None, Some(1)];
+    assert_eq!(
+        projected_standing(2, &frames, 1, Some(&ranks)).unwrap(),
+        hud::Standing::Projected(Some(1))
+    );
+    assert_eq!(
+        projected_standing(2, &frames, 0, Some(&ranks)).unwrap(),
+        hud::Standing::Projected(None)
+    );
+    assert_eq!(
+        local_standing(2, &ranks).unwrap(),
+        hud::Standing::Local(ranks.to_vec())
+    );
 }
 
 #[cfg(all(test, unix))]
