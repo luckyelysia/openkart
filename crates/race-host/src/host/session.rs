@@ -1,9 +1,9 @@
 //! Thin shared race session driving `crates/race-engine`'s real
 //! `race/lifecycle/orchestrator` and binary hot-frame protocol over any
 //! `RaceEngine` (`BevyRenderer` or `HeadlessRaceHost`).
+mod audio_extract;
 pub mod inputs;
 use crate::host::engine::RaceEngine;
-use crate::host::AudioFrame;
 use openkart_race_engine::RuntimeError;
 
 pub(crate) use openkart_rules::race_items::ItemParameters;
@@ -382,6 +382,8 @@ pub struct NativeSession<E: RaceEngine> {
     pending_cancel: bool,
     packet: Vec<f64>,
     retain_audio_cues: bool,
+    audio_errors: u64,
+    short_audio_frames: u64,
     /// Reset on this advance, before desktop audio carries pending cues forward.
     pub(crate) advanced_reset: bool,
     road_sounds: Vec<Option<String>>,
@@ -438,6 +440,8 @@ impl<E: RaceEngine> NativeSession<E> {
             pending_cancel: false,
             packet: Vec::new(),
             retain_audio_cues: false,
+            audio_errors: 0,
+            short_audio_frames: 0,
             advanced_reset: false,
             road_sounds,
             last,
@@ -921,40 +925,6 @@ impl<E: RaceEngine> NativeSession<E> {
             ],
             _ => [false; 4],
         }
-    }
-
-    /// Build the audio-driving frame from the latest race observation plus
-    /// the audio edges acknowledged by the shared physics planner.
-    pub fn audio_frame(&mut self, total_laps: u32, paused: bool, reset: bool) -> AudioFrame {
-        let mut frame = AudioFrame::from_observation(&self.last, total_laps);
-        frame.paused = paused;
-        frame.reset = reset;
-        if let Ok(raw) = self.engine.race_audio_extract(self.session) {
-            if raw.len() >= 12 {
-                frame.speed = raw[0].max(0.0);
-                frame.collision = raw[1].max(0.0);
-                frame.landing_strength = (raw[10] != 0.).then_some(raw[11]);
-                frame.steering_collision = raw[2].max(0.0);
-                frame.boost_state = raw[3].max(0.0) as u32;
-                frame.dual_boost = raw[4] as u32;
-                frame.charger = raw[7] != 0.;
-                frame.exceed = raw[8] != 0.;
-                frame.transforming = raw[9] == 1.;
-                if let Some(&[charge, active, pressed]) = raw.get(12..15) {
-                    frame.slipstream_charging = charge != 0.;
-                    frame.draft_active = active != 0.;
-                    frame.pressed = pressed != 0.;
-                }
-                frame.drifting = raw[5] != 0.0;
-                let triangle = raw[6];
-                if triangle >= 0.0 && triangle.is_finite() {
-                    if let Some(Some(name)) = self.road_sounds.get(triangle as usize) {
-                        frame.road_sound = Some(name.clone());
-                    }
-                }
-            }
-        }
-        frame
     }
 
     /// End the simulation session cleanly.
