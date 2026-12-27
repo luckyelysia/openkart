@@ -12,17 +12,22 @@ fn float(v: &Value) -> Result<f64, String> {
         .ok_or_else(|| error("Invalid motion float"))
 }
 fn id(v: &str) -> Result<[u8; 16], String> {
-    let b = v.as_bytes();
-    if b.len() != 36 || [8, 13, 18, 23].iter().any(|i| b[*i] != b'-') {
-        return Err(error("Invalid motion identity"));
+    let invalid = || error("Invalid motion identity");
+    if v.len() != 36 {
+        return Err(invalid());
     }
-    let h = v.replace('-', "");
-    let mut a = [0; 16];
-    for i in 0..16 {
-        a[i] = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16)
-            .map_err(|_| error("Invalid motion identity"))?;
+    let mut bytes = v.bytes();
+    let digit = |byte: u8| char::from(byte).to_digit(16);
+    let mut decoded = [0; 16];
+    for (i, byte) in decoded.iter_mut().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) && bytes.next() != Some(b'-') {
+            return Err(invalid());
+        }
+        let high = bytes.next().and_then(digit).ok_or_else(invalid)?;
+        let low = bytes.next().and_then(digit).ok_or_else(invalid)?;
+        *byte = ((high << 4) | low) as u8;
     }
-    Ok(a)
+    Ok(decoded)
 }
 fn identity(a: &[u8]) -> String {
     let h = a.iter().map(|v| format!("{v:02x}")).collect::<String>();
@@ -655,6 +660,10 @@ fn motion_dword(value: &Value) -> Result<u32, String> {
     uint(value, u32::MAX as u64, "Invalid motion dword").map(|value| value as u32)
 }
 
+fn motion_sequence(value: f64) -> Option<u32> {
+    (super::safe(value) && (0. ..=f64::from(u32::MAX)).contains(&value)).then_some(value as u32)
+}
+
 fn wire_legacy(value: &Value) -> Result<LegacyMotion, String> {
     let flags = value["flags"]
         .as_array()
@@ -891,7 +900,7 @@ pub(super) struct MotionPacket {
 pub(super) struct Codec {
     header: [u8; 56],
     sent_sequence: u32,
-    received: BTreeMap<String, f64>,
+    received: BTreeMap<String, u32>,
 }
 impl Codec {
     pub(super) fn new(text: &str) -> Result<Self, String> {
@@ -914,9 +923,7 @@ impl Codec {
 
     fn encode_wire(&self, sequence: f64, mask: f64, text: &str) -> Result<Vec<u8>, String> {
         let payload = input(text)?;
-        if !super::safe(sequence) || !(0. ..=4294967295.).contains(&sequence) {
-            return Err(error("Invalid motion sequence"));
-        }
+        let sequence = motion_sequence(sequence).ok_or_else(|| error("Invalid motion sequence"))?;
         if !super::safe(mask) || !(0. ..=255.).contains(&mask) {
             return Err(error("Invalid recipient mask"));
         }
@@ -931,7 +938,7 @@ impl Codec {
         let mut bytes = self.header.to_vec();
         bytes[2] = format;
         bytes[3] = mask as u8;
-        bytes[52..56].copy_from_slice(&(sequence as u32).to_le_bytes());
+        bytes[52..56].copy_from_slice(&sequence.to_le_bytes());
         bytes.extend(body);
         Ok(bytes)
     }
@@ -949,20 +956,22 @@ impl Codec {
                 Ok(json!({"sequence":sequence,"bytes":bytes}))
             }
             3 => {
-                let sequence = a.first().copied().unwrap_or(f64::NAN);
-                if !super::safe(sequence) || !(0. ..=4294967295.).contains(&sequence) {
-                    return Err(error("Invalid motion sequence"));
-                }
-                self.sent_sequence = sequence as u32;
+                self.sent_sequence = a
+                    .first()
+                    .copied()
+                    .and_then(motion_sequence)
+                    .ok_or_else(|| error("Invalid motion sequence"))?;
                 Ok(Value::Null)
             }
             4 => Ok(json!(self.sent_sequence)),
             5 => {
-                let sequence = a.first().copied().unwrap_or(f64::NAN);
+                let Some(sequence) = a.first().copied().and_then(motion_sequence) else {
+                    return Ok(json!(false));
+                };
                 if self
                     .received
                     .get(text)
-                    .is_some_and(|previous| !super::newer(sequence, *previous))
+                    .is_some_and(|&previous| !super::newer(sequence.into(), previous.into()))
                 {
                     return Ok(json!(false));
                 }
@@ -1038,6 +1047,100 @@ mod tests {
     const MOTION: &str = r#"{"kind":"kinematic","tick":17,"position":[-0.0,2.5,3],
         "quaternion":[1,0,0,0],"linearVelocity":[1,0,0],"angularVelocity":[0,0,0],
         "vector5C":[0,0,0],"vector68":[0,0,0]}"#;
+
+    const ID: &str = "01234567-89ab-cdef-fedc-ba9876543210";
+
+    #[test]
+    fn motion_identity_preserves_byte_order_and_decodes_lowercase() {
+        let expected = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210_u128.to_be_bytes();
+        let header = json!({"roomId":ID,"raceId":ID.to_ascii_uppercase(),"playerId":ID});
+        let codec = Codec::new(&header.to_string()).unwrap();
+        let bytes = codec.encode_wire(1., 0., MOTION).unwrap();
+        assert!(bytes[4..52].chunks_exact(16).all(|field| field == expected));
+        assert!(identities(&bytes).unwrap() == json!([ID, ID, ID]));
+        let packet = decode_packet(&bytes).unwrap();
+        assert!(packet.header.race_id == ID);
+    }
+
+    #[test]
+    fn malformed_motion_identities_keep_header_and_routing_errors() {
+        let mut payload = json!({
+            "kind":"kinematic", "tick":0, "presentation":{"animation":{}},
+            "raceProgress":{"distance":0,"lap":0},
+            "collision":{"active":true,"scaleX":1,"scaleY":1},
+            "routing":{"motionMode":1,"observedPlayerId":ID}
+        });
+        let codec = Codec::new("").unwrap();
+        let failure = |p: &Value| codec.encode_wire(1., 0., &p.to_string()).err();
+        // Routing validation precedes the missing vectors and incomplete presentation.
+        assert_eq!(failure(&payload), Some(error("Invalid kinematic vector")));
+        for malformed in [
+            "",
+            "0123456-789ab-cdef-fedc-ba9876543210",
+            "01234567-89ab-cdef-fedc-ba987654321-",
+            "0é34567-89ab-cdef-fedc-ba9876543210",
+            "+1234567-89ab-cdef-fedc-ba9876543210",
+            "01234567-89ab-cdef-fedc-ba987654321g",
+        ] {
+            for key in ["roomId", "raceId", "playerId"] {
+                let mut header = json!({"roomId":ID,"raceId":ID,"playerId":ID});
+                header[key] = json!(malformed);
+                assert_eq!(
+                    Codec::new(&header.to_string()).err(),
+                    Some(error("Invalid motion identity"))
+                );
+            }
+            payload["routing"]["observedPlayerId"] = json!(malformed);
+            assert_eq!(failure(&payload), Some(error("Invalid motion routing")));
+        }
+    }
+
+    #[test]
+    fn invalid_sequences_never_create_or_advance_cursors() {
+        let mut codec = Codec::new("").unwrap();
+        codec.command(3, &[7.], "").unwrap();
+        assert_eq!(codec.command(5, &[7.], "a").unwrap(), true);
+        for args in [
+            &[][..],
+            &[-1.],
+            &[f64::from(u32::MAX) + 1.],
+            &[8.5],
+            &[f64::NAN],
+            &[f64::INFINITY],
+            &[f64::NEG_INFINITY],
+        ] {
+            assert_eq!(codec.command(5, args, "b").unwrap(), false);
+            assert_eq!(codec.command(5, args, "a").unwrap(), false);
+            assert!(!codec.received.contains_key("b"));
+            assert_eq!(codec.received.get("a"), Some(&7));
+            assert_eq!(
+                codec.command(3, args, "").unwrap_err(),
+                error("Invalid motion sequence")
+            );
+        }
+        assert_eq!(codec.command(4, &[], "").unwrap(), 7);
+        assert_eq!(codec.command(5, &[0.], "b").unwrap(), true);
+        assert_eq!(codec.command(5, &[7.], "a").unwrap(), false);
+        assert_eq!(codec.command(5, &[8.], "a").unwrap(), true);
+    }
+
+    #[test]
+    fn receive_cursors_wrap_per_player_and_reset_together() {
+        let mut codec = Codec::new("").unwrap();
+        let max = f64::from(u32::MAX);
+        let half = f64::from(1_u32 << 31);
+        assert_eq!(codec.command(5, &[max], "a").unwrap(), true);
+        assert_eq!(codec.command(5, &[0.], "a").unwrap(), true);
+        assert_eq!(codec.command(5, &[0.], "a").unwrap(), false);
+        assert_eq!(codec.command(5, &[max], "a").unwrap(), false);
+        assert_eq!(codec.command(5, &[half], "a").unwrap(), false);
+        assert_eq!(codec.command(5, &[half], "b").unwrap(), true);
+        assert_eq!(codec.command(5, &[half - 1.], "a").unwrap(), true);
+        assert_eq!(codec.command(5, &[half], "b").unwrap(), false);
+        codec.command(6, &[], "").unwrap();
+        assert_eq!(codec.command(5, &[half - 1.], "a").unwrap(), true);
+        assert_eq!(codec.command(5, &[half], "b").unwrap(), true);
+    }
 
     #[test]
     fn motion_plan_matches_direct_bytes_and_commits_only_on_request() {
