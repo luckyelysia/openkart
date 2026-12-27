@@ -1,5 +1,9 @@
 use super::*;
 
+mod raster;
+mod scene;
+mod transfer;
+
 impl Port {
     pub fn render<'w>(
         &'w self,
@@ -87,116 +91,19 @@ impl Port {
                 let (target_scene, phase) = scene_draw.unwrap();
                 let drift = target_scene.drift_ext.as_deref();
                 let hdr_target = drift.map(|ext| ext.hdr_target(device, image.size));
-                let depth = if r[8] == 2 {
-                    r[7] as usize + 4
-                } else {
-                    r[7] as usize
-                };
-                let depth_range = if r[8] != 0 {
-                    [f.values[depth], f.values[depth + 1]]
-                } else {
-                    [0., 1.]
-                };
-                let clip = [r[3], r[4], r[5], r[6]];
-                if drift.is_some_and(|ext| ext.has_contact_occlusion())
-                    && depth_range[1] > depth_range[0]
-                {
-                    let projection_viewport = if r[8] == 2 {
-                        f.values[r[7] as usize..r[7] as usize + 4]
-                            .try_into()
-                            .unwrap()
-                    } else {
-                        clip.map(|v| v as f32)
-                    };
-                    draw_drift_contact_scene(
-                        device,
-                        encoder,
-                        world,
-                        target_scene,
-                        phase,
-                        f.panel_viewports.get(&i),
-                        hdr_target.as_ref().unwrap(),
-                        image.depth.as_ref().unwrap(),
-                        wgpu::LoadOp::Load,
-                        clip,
-                        projection_viewport,
-                        depth_range,
-                    )?;
-                    executed.special += 1;
-                } else {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("Rust HUD portrait"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: hdr_target.as_ref().unwrap_or(&image.view),
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: if hdr_target.is_some() {
-                                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                                } else {
-                                    wgpu::LoadOp::Load
-                                },
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: image.depth.as_ref().unwrap(),
-                            depth_ops: Some(wgpu::Operations {
-                                load: if clear_hud {
-                                    wgpu::LoadOp::Clear(1.)
-                                } else {
-                                    wgpu::LoadOp::Load
-                                },
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    pass.set_viewport(
-                        r[3] as f32,
-                        r[4] as f32,
-                        r[5] as f32,
-                        r[6] as f32,
-                        depth_range[0],
-                        depth_range[1],
-                    );
-                    pass.set_scissor_rect(r[3], r[4], r[5], r[6]);
-                    let mut pass = bevy::render::render_phase::TrackedRenderPass::new(
-                        world.resource::<bevy::render::renderer::RenderDevice>(),
-                        pass,
-                    );
-                    target_scene.render_phase_in_world(
-                        world,
-                        &mut pass,
-                        phase,
-                        f.panel_viewports.get(&i),
-                    )?;
-                    drop(pass);
-                }
-                if let Some(drift) = drift {
-                    drift.resolve_hdr(encoder, &image.view, false, true, Some(clip));
-                    executed.special += 1;
-                    let range = target_scene.drift_display_range(phase);
-                    if !range.is_empty() {
-                        draw_drift_range(
-                            encoder,
-                            world,
-                            target_scene,
-                            phase,
-                            f.panel_viewports.get(&i),
-                            &image.view,
-                            image.depth.as_ref().unwrap(),
-                            clip,
-                            depth_range,
-                            range,
-                            wgpu::LoadOp::Load,
-                            wgpu::LoadOp::Load,
-                        )?;
-                        executed.special += 1;
-                    }
-                }
+                scene::portrait(
+                    device,
+                    encoder,
+                    world,
+                    target_scene,
+                    phase,
+                    image,
+                    hdr_target.as_ref(),
+                    f,
+                    i,
+                    clear_hud,
+                    &mut executed,
+                )?;
                 executed.hud += 1;
                 if let Some(content) = target_scene.hud_content_fingerprint(capture_content) {
                     executed.hud_fingerprint = Some(crate::native_scene_graph::fingerprint(
@@ -213,22 +120,7 @@ impl Port {
             if let Some(mode) = PostProcess::for_row_kind(r[0]) {
                 executed.special += 1;
                 let target = &self.images[&attachment.target.unwrap()];
-                match mode {
-                    PostProcess::Fxaa => self.fxaa.as_ref().unwrap().render(
-                        encoder,
-                        &target.texture,
-                        &target.view,
-                        r[1],
-                        [r[2], r[3], r[4], r[5]],
-                    ),
-                    PostProcess::Smaa => self.smaa.as_ref().unwrap().render(
-                        encoder,
-                        &target.texture,
-                        &target.view,
-                        r[1],
-                        [r[2], r[3], r[4], r[5]],
-                    ),
-                }
+                self.encode_post_process(encoder, mode, target, &r);
                 i += 1;
                 continue;
             }
@@ -272,80 +164,19 @@ impl Port {
                 } else {
                     wgpu::LoadOp::Load
                 };
-                let [width, height] = image.size;
-                let clip = [0, 0, width, height];
-                if phase_idx != 2 && drift.is_some_and(|ext| ext.has_contact_occlusion()) {
-                    draw_drift_contact_scene(
-                        device,
-                        encoder,
-                        world,
-                        target_scene,
-                        phase_idx,
-                        None,
-                        hdr_target.as_ref().unwrap(),
-                        depth_view,
-                        depth_load,
-                        clip,
-                        clip.map(|v| v as f32),
-                        [0., 1.],
-                    )?;
-                    executed.special += 1;
-                } else {
-                    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("M4 resident M2/M3 world"),
-                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                            view: hdr_target.as_ref().unwrap_or(&image.view),
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: if clear_color || hdr_target.is_some() {
-                                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                                } else {
-                                    wgpu::LoadOp::Load
-                                },
-                                store: wgpu::StoreOp::Store,
-                            },
-                        })],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: depth_view,
-                            depth_ops: Some(wgpu::Operations {
-                                load: depth_load,
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                    });
-                    let mut pass = bevy::render::render_phase::TrackedRenderPass::new(
-                        world.resource::<bevy::render::renderer::RenderDevice>(),
-                        pass,
-                    );
-                    target_scene.render_phase_in_world(world, &mut pass, phase_idx, None)?;
-                    drop(pass);
-                }
-                if let Some(drift) = drift {
-                    drift.resolve_hdr(encoder, &image.view, phase_idx != 2, !clear_color, None);
-                    executed.special += 1;
-                    let range = target_scene.drift_display_range(phase_idx);
-                    if !range.is_empty() {
-                        draw_drift_range(
-                            encoder,
-                            world,
-                            target_scene,
-                            phase_idx,
-                            None,
-                            &image.view,
-                            depth_view,
-                            clip,
-                            [0., 1.],
-                            range,
-                            wgpu::LoadOp::Load,
-                            wgpu::LoadOp::Load,
-                        )?;
-                        executed.special += 1;
-                    }
-                }
+                scene::world(
+                    device,
+                    encoder,
+                    world,
+                    target_scene,
+                    phase_idx,
+                    image,
+                    hdr_target.as_ref(),
+                    depth_view,
+                    clear_color,
+                    depth_load,
+                    &mut executed,
+                )?;
                 if let Some(depth) =
                     depth.filter(|_| cfg!(target_arch = "wasm32") || !f.plan.depth_overwritten(i))
                 {
@@ -360,196 +191,22 @@ impl Port {
             }
             if r[0] == 5 {
                 let image = &self.images[&attachment.target.unwrap()];
-                encoder.copy_buffer_to_texture(
-                    wgpu::TexelCopyBufferInfo {
-                        buffer: f.uploads.as_ref().unwrap_or(&f.bytes),
-                        layout: wgpu::TexelCopyBufferLayout {
-                            offset: r[6] as u64,
-                            bytes_per_row: Some(r[7]),
-                            rows_per_image: Some(r[5]),
-                        },
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &image.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: r[2],
-                            y: r[3],
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: r[4],
-                        height: r[5],
-                        depth_or_array_layers: 1,
-                    },
-                );
+                transfer::upload(encoder, f, image, &r);
                 i += 1;
                 continue;
             }
             if r[0] == 2 {
                 let a = &self.images[&attachment.source.unwrap()];
                 let b = &self.images[&attachment.target.unwrap()];
-                encoder.copy_texture_to_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &a.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: r[3],
-                            y: r[4],
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &b.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: r[7],
-                            y: r[8],
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    wgpu::Extent3d {
-                        width: r[5],
-                        height: r[6],
-                        depth_or_array_layers: 1,
-                    },
-                );
+                transfer::copy(encoder, a, b, &r);
                 i += 1;
                 continue;
             }
             let target_id = attachment.target.unwrap();
             let image = &self.images[&target_id];
-            let clear = r[0] == 0;
-            // Full-target clear is fast. Scoped clears are submitted as ordinary
-            // solid/depth draws by the host, preserving its original clip.
-            let color = if attachment.color == AttachmentLoad::Clear {
-                let c = &f.values[r[3] as usize..r[3] as usize + 4];
-                wgpu::LoadOp::Clear(wgpu::Color {
-                    r: c[0] as f64,
-                    g: c[1] as f64,
-                    b: c[2] as f64,
-                    a: c[3] as f64,
-                })
-            } else {
-                wgpu::LoadOp::Load
-            };
-            let depth = if attachment.depth == AttachmentLoad::Clear {
-                wgpu::LoadOp::Clear(1.)
-            } else {
-                wgpu::LoadOp::Load
-            };
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("M4 ordered view/pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &image.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: color,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: f.plan.raster_depth(i).then(|| {
-                    wgpu::RenderPassDepthStencilAttachment {
-                        view: image.depth.as_ref().unwrap(),
-                        depth_ops: Some(wgpu::Operations {
-                            load: depth,
-                            store: wgpu::StoreOp::Store,
-                        }),
-                        stencil_ops: None,
-                    }
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            if clear {
-                i += 1;
-            }
-            let mut pass = TrackedRenderPass::new(world.resource::<RenderDevice>(), pass);
-            let mut last_index = None;
-            let mut last_viewport = None;
-            let mut last_scissor = None;
-            while i < f.commands.len() {
-                let r = &f.commands[i];
-                if r[0] == 3 || r[0] == 4 {
-                    i += 1;
-                    continue;
-                }
-                if r[0] != 1 || r[1] != target_id {
-                    break;
-                }
-                if r[5] != 0 && r[23] != 0 && r[24] != 0 {
-                    let draw = f.prepared[i].as_ref().unwrap();
-                    let m = &self.meshes[&r[3]];
-                    let v = &f.values[r[20] as usize..r[20] as usize + 6];
-                    let (index, index_offset, index_size) = draw
-                        .index
-                        .map_or((&m.index, 0, m.index.size()), |[offset, size]| {
-                            (&f.index_bytes, offset, size)
-                        });
-                    // Bevy 0.17 tracks the index buffer ID and offset, but not the
-                    // slice length. Invalidate only when those two keys collide.
-                    if last_index.is_some_and(|(id, offset, size)| {
-                        id == index.id() && offset == index_offset && size != index_size
-                    }) {
-                        pass.wgpu_pass();
-                    }
-                    pass.set_render_pipeline(&draw.pipeline);
-                    let viewport: [u32; 6] = std::array::from_fn(|j| v[j].to_bits());
-                    if last_viewport != Some(viewport) {
-                        pass.set_viewport(v[0], v[1], v[2], v[3], v[4], v[5]);
-                        last_viewport = Some(viewport);
-                    }
-                    let scissor = [r[21], r[22], r[23], r[24]];
-                    if last_scissor != Some(scissor) {
-                        pass.set_scissor_rect(r[21], r[22], r[23], r[24]);
-                        last_scissor = Some(scissor);
-                    }
-                    pass.set_bind_group(0, &draw.uniforms, &[r[19]]);
-                    pass.set_bind_group(1, &draw.images, &[]);
-                    let (vertex, offset, size) = draw
-                        .vertex
-                        .map_or((&m.vertex, 0, m.vertex.size()), |[offset, size]| {
-                            (&f.floats, offset, size)
-                        });
-                    pass.set_vertex_buffer(0, vertex.slice(offset..offset + size));
-                    pass.set_index_buffer(
-                        index.slice(index_offset..index_offset + index_size),
-                        index_offset,
-                        wgpu::IndexFormat::Uint32,
-                    );
-                    last_index = Some((index.id(), index_offset, index_size));
-                    pass.draw_indexed(r[4]..r[4] + r[5], 0, 0..1);
-                }
-                i += 1;
-            }
+            i = self.encode_raster_batch(encoder, world, f, i, attachment, target_id, image);
         }
-        for (id, [offset, size]) in &f.vertices {
-            if *size != 0 {
-                encoder.copy_buffer_to_buffer(
-                    &f.floats,
-                    *offset,
-                    &self.meshes[id].vertex,
-                    0,
-                    *size,
-                );
-            }
-        }
-        for (id, [offset, size]) in &f.indices {
-            if *size != 0 {
-                encoder.copy_buffer_to_buffer(
-                    &f.index_bytes,
-                    *offset,
-                    &self.meshes[id].index,
-                    0,
-                    *size,
-                );
-            }
-        }
+        self.commit_mesh_updates(encoder, f);
         if !f.offscreen {
             self.present_image(device, encoder, surface, f.plan.present())
                 .expect("Validated native composition image");
@@ -569,6 +226,32 @@ impl Port {
         }
         Ok(executed)
     }
+
+    fn encode_post_process(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        mode: PostProcess,
+        target: &Image,
+        r: &[u32; STRIDE],
+    ) {
+        match mode {
+            PostProcess::Fxaa => self.fxaa.as_ref().unwrap().render(
+                encoder,
+                &target.texture,
+                &target.view,
+                r[1],
+                [r[2], r[3], r[4], r[5]],
+            ),
+            PostProcess::Smaa => self.smaa.as_ref().unwrap().render(
+                encoder,
+                &target.texture,
+                &target.view,
+                r[1],
+                [r[2], r[3], r[4], r[5]],
+            ),
+        }
+    }
+
     fn copy_depth(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -595,113 +278,6 @@ impl Port {
         pass.set_bind_group(0, source, &[]);
         pass.draw(0..3, 0..1);
     }
-}
-fn draw_drift_contact_scene<'w>(
-    device: &wgpu::Device,
-    encoder: &mut wgpu::CommandEncoder,
-    world: &'w bevy::prelude::World,
-    scene: &'w crate::world_gpu::GpuWorld,
-    phase: u32,
-    viewport_group: Option<&'w bevy::render::render_resource::BindGroup>,
-    hdr: &wgpu::TextureView,
-    depth: &wgpu::TextureView,
-    depth_load: wgpu::LoadOp<f32>,
-    clip: [u32; 4],
-    projection_viewport: [f32; 4],
-    depth_range: [f32; 2],
-) -> Result<(), bevy::render::render_phase::DrawError> {
-    let render = |encoder: &mut wgpu::CommandEncoder, range, color_load, depth_load| {
-        draw_drift_range(
-            encoder,
-            world,
-            scene,
-            phase,
-            viewport_group,
-            hdr,
-            depth,
-            clip,
-            depth_range,
-            range,
-            color_load,
-            depth_load,
-        )
-    };
-    let (opaque_end, end) = scene.drift_opaque_range_end(phase);
-    render(
-        encoder,
-        0..opaque_end,
-        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        depth_load,
-    )?;
-    if opaque_end != 0 {
-        scene.drift_ext.as_ref().unwrap().apply_contact_occlusion(
-            device,
-            encoder,
-            hdr,
-            depth,
-            projection_viewport,
-            clip,
-            depth_range,
-        );
-    }
-    if opaque_end < end {
-        render(
-            encoder,
-            opaque_end..end,
-            wgpu::LoadOp::Load,
-            wgpu::LoadOp::Load,
-        )?;
-    }
-    Ok(())
-}
-
-fn draw_drift_range<'w>(
-    encoder: &mut wgpu::CommandEncoder,
-    world: &'w bevy::prelude::World,
-    scene: &'w crate::world_gpu::GpuWorld,
-    phase: u32,
-    viewport_group: Option<&'w bevy::render::render_resource::BindGroup>,
-    color: &wgpu::TextureView,
-    depth: &wgpu::TextureView,
-    clip: [u32; 4],
-    depth_range: [f32; 2],
-    range: std::ops::Range<usize>,
-    color_load: wgpu::LoadOp<wgpu::Color>,
-    depth_load: wgpu::LoadOp<f32>,
-) -> Result<(), bevy::render::render_phase::DrawError> {
-    let [x, y, width, height] = clip;
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Drift ordered world draws"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: color,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: color_load,
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth,
-            depth_ops: Some(wgpu::Operations {
-                load: depth_load,
-                store: wgpu::StoreOp::Store,
-            }),
-            stencil_ops: None,
-        }),
-        ..Default::default()
-    });
-    pass.set_viewport(
-        x as f32,
-        y as f32,
-        width as f32,
-        height as f32,
-        depth_range[0],
-        depth_range[1],
-    );
-    pass.set_scissor_rect(x, y, width, height);
-    let mut pass = TrackedRenderPass::new(world.resource::<RenderDevice>(), pass);
-    scene.render_drift_range(world, &mut pass, phase, viewport_group, range)
 }
 
 // Optimization note (port-render-bundles): pass-local state dedup and owner-scoped
