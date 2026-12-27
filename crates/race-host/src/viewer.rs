@@ -211,6 +211,17 @@ pub(crate) enum ReplayEngine {
     Content(openkart_content::Pcm),
 }
 
+impl ReplayEngine {
+    fn content(
+        sound: openkart_content::Result<Option<openkart_content::Pcm>>,
+    ) -> Result<Self, &'static str> {
+        sound
+            .map_err(|err| err.code)?
+            .map(Self::Content)
+            .ok_or("no engine sound configured")
+    }
+}
+
 impl Assets {
     fn open(source: Source, region: Region) -> Result<Self, String> {
         match source {
@@ -280,11 +291,13 @@ impl Assets {
                     let inputs = crate::content::replay_inputs(c, file, replay)?;
                     let [_, kart, rider] = &inputs.ids;
                     if audible {
-                        audio = c
-                            .replay_engine_sound(kart)
-                            .ok()
-                            .flatten()
-                            .map(ReplayEngine::Content);
+                        audio = ReplayEngine::content(c.replay_engine_sound(kart))
+                            .inspect_err(|reason| {
+                                eprintln!(
+                                    "KSV engine sound unavailable: {reason}; continuing silently"
+                                );
+                            })
+                            .ok();
                     }
                     Some(c.driver_models(kart, rider).map_err(|e| e.to_string())?)
                 } else {
@@ -828,6 +841,30 @@ impl ApplicationHandler for Player {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn optional_engine_sound_distinguishes_missing_and_unreadable_audio() {
+        assert_eq!(
+            ReplayEngine::content(Ok(None)).err(),
+            Some("no engine sound configured")
+        );
+        let error = openkart_content::Error {
+            code: "io_error",
+            field: "private/engine.wav".into(),
+            message: "read failed".into(),
+        };
+        assert_eq!(ReplayEngine::content(Err(error)).err(), Some("io_error"));
+        let pcm = openkart_content::Pcm {
+            channels: 1,
+            rate: 8000,
+            samples: vec![1, 2],
+        };
+        let Ok(ReplayEngine::Content(sound)) = ReplayEngine::content(Ok(Some(pcm))) else {
+            panic!("expected the recorded engine sound");
+        };
+        assert_eq!(sound.samples, [1, 2]);
+    }
+
     #[cfg(unix)]
     pub(crate) fn recorded_frames(
         gpu: &mut BevyRenderer,

@@ -4,6 +4,15 @@ use crate::viewer::ReplayEngine;
 use crate::{AssetKind, Catalog, RacePack};
 use std::path::Path;
 
+pub(super) fn scene_settings_or_default(
+    graph: &openkart_resources::AssetGraph,
+) -> openkart_resources::asset_graph::SceneSettings {
+    scene_settings(graph).unwrap_or_else(|reason| {
+        eprintln!("Track scene settings unavailable: {reason}; using default environment");
+        Default::default()
+    })
+}
+
 pub struct Scene {
     pub(crate) view: u32,
     pub(crate) target: u32,
@@ -83,8 +92,7 @@ impl Scene {
         } else {
             crate::parse_model(&bytes, "model")?
         };
-        let look =
-            chase.map(|_| RaceWorldLook::from_scene(&scene_settings(&graph).unwrap_or_default()));
+        let look = chase.map(|_| RaceWorldLook::from_scene(&scene_settings_or_default(&graph)));
         let asset = ResourceAsset::from_graph(graph, bytes.len()).map_err(msg)?;
 
         let [w, h] = gpu.surface_size();
@@ -579,14 +587,8 @@ impl TextureUploader<'_, '_> {
         toon: u32,
         stamps: &'a [f64],
     ) -> Result<(openkart_race_engine::ReplayDriver<'a>, ReplayEngine), String> {
-        let equipment = &player["equipment"];
-        let item = |field: &str| {
-            equipment[field]
-                .as_i64()
-                .and_then(|id| i16::try_from(id).ok())
-                .map(|id| id as u16)
-                .filter(|id| *id != 0)
-        };
+        let equipment = crate::host::ghost::ReplayEquipment::new(player, recorded, None);
+        let item = |field: &str| equipment.item(field);
         let resolve = |kind: AssetKind, fallback: Option<&str>| {
             if let Some(id) = item(kind.label()) {
                 return catalog.resolve_item(kind, &crate::EquipmentItem::Id(id));
@@ -664,8 +666,8 @@ impl TextureUploader<'_, '_> {
             crate::host::cosmetics::resolve_decorations(self.client, &character, &selection)?;
         let decorations =
             self.driver_decorations(mounts.iter(), kart_paint, &mut BTreeSet::new())?;
-        let character_id = item("character").or_else(|| recorded.and_then(|m| m.character_item_id));
-        options.disable_character_root = self.client.disable_character_root(character_id);
+        options.disable_character_root =
+            self.client.disable_character_root(equipment.character_id());
         let layers =
             CharacterLayers::read(self.client, parent(&cp)?, options.disable_character_root)?;
         let appearance = self.driver_appearance(
@@ -703,6 +705,30 @@ impl TextureUploader<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dangling_environment_uses_defaults_but_valid_camera_settings_survive() {
+        use serde_json::json;
+        let mut graph = openkart_resources::AssetGraph {
+            root: json!({"root":{"trackObjects":[{"name":"track","property":{"$field":42}}]}}),
+            objects: Default::default(),
+            fields: Default::default(),
+            road_records: Default::default(),
+            base: None,
+        };
+        assert!(matches!(
+            scene_settings(&graph),
+            Err("Asset graph field reference is dangling")
+        ));
+        assert_eq!(
+            serde_json::to_value(scene_settings_or_default(&graph)).unwrap(),
+            json!({})
+        );
+        graph.root["root"]["trackObjects"][0]["property"] = json!({
+            "children":[{"name":"camera","attributes":[{"name":"far","value":"250"}]}]
+        });
+        assert_eq!(scene_settings_or_default(&graph).camera_far, Some(250.));
+    }
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P219_DATA and an offscreen GPU"]

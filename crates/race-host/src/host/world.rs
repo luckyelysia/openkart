@@ -1760,7 +1760,7 @@ impl WorldScene {
         let kart_root = parent(&visuals.kart.path)?;
         let character_root = visuals.character_root.as_str();
 
-        let settings = scene_settings(&visuals.track.graph).unwrap_or_default();
+        let settings = studio::scene_settings_or_default(&visuals.track.graph);
         let RaceWorldLook {
             camera_far,
             clear_color,
@@ -2300,17 +2300,9 @@ impl WorldScene {
                                recorded: Option<&super::ghost::RecordMetadata>,
                                story_uniform: Option<u16>,
                                npc: crate::story::NpcAppearance| {
-                let equipment = &player["equipment"];
-                let recorded = recorded.filter(|_| story_uniform.is_none());
-                let item = |field: &str| {
-                    let id = equipment[field].as_i64()?;
-                    let id = if story_uniform.is_some() && id >= 0 {
-                        u16::try_from(id).ok()?
-                    } else {
-                        i16::try_from(id).ok()? as u16
-                    };
-                    (id != 0 || story_uniform.is_some()).then_some(u32::from(id))
-                };
+                let equipment = super::ghost::ReplayEquipment::new(player, recorded, story_uniform);
+                let recorded = equipment.recorded;
+                let item = |field: &str| equipment.item(field).map(u32::from);
                 let kart_name = item("kart")
                     .and_then(|id| paints.actor_name(AssetKind::Kart, id))
                     .or_else(|| {
@@ -2397,10 +2389,9 @@ impl WorldScene {
                         driver_options.character_scale = f64::from(0.1_f32);
                     }
                     driver_options.disable_character_root = if ghost_character.is_some() {
-                        let id = item("character")
-                            .and_then(|n| u16::try_from(n).ok())
-                            .or_else(|| recorded.and_then(|meta| meta.character_item_id));
-                        uploader.client.disable_character_root(id)
+                        uploader
+                            .client
+                            .disable_character_root(equipment.character_id())
                     } else {
                         visuals.disable_character_root
                     };

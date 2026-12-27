@@ -116,6 +116,44 @@ pub struct RecordMetadata {
     pub performance_modified: bool,
 }
 
+/// KSV stores signed words. A story preset can replace them with unsigned
+/// IDs (including zero), and overrides the first rider's optional metadata.
+#[cfg(feature = "desktop")]
+pub(super) struct ReplayEquipment<'a> {
+    slots: &'a Value,
+    preset: bool,
+    pub recorded: Option<&'a RecordMetadata>,
+}
+
+#[cfg(feature = "desktop")]
+impl<'a> ReplayEquipment<'a> {
+    pub fn new(
+        player: &'a Value,
+        recorded: Option<&'a RecordMetadata>,
+        uniform: Option<u16>,
+    ) -> Self {
+        Self {
+            slots: &player["equipment"],
+            preset: uniform.is_some(),
+            recorded: recorded.filter(|_| uniform.is_none()),
+        }
+    }
+
+    pub fn item(&self, field: &str) -> Option<u16> {
+        let id = self.slots[field].as_i64()?;
+        if self.preset && id >= 0 {
+            return u16::try_from(id).ok();
+        }
+        let id = i16::try_from(id).ok()? as u16;
+        (id != 0).then_some(id)
+    }
+
+    pub fn character_id(&self) -> Option<u16> {
+        self.item("character")
+            .or_else(|| self.recorded.and_then(|m| m.character_item_id))
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct StoredRecord {
@@ -273,11 +311,7 @@ impl CompetitionIdentity {
                 )));
             }
         }
-        let blob: Vec<u8> = serde_json::from_value(playback.info()["opaqueBlob"].clone())
-            .map_err(|err| error(format!("invalid metadata blob: {err}")))?;
-        if let Some(bytes) = blob.strip_prefix(COMPETITION_TAG) {
-            let actual: Self = serde_json::from_slice(bytes)
-                .map_err(|err| error(format!("invalid competition identity: {err}")))?;
+        if let Some(actual) = playback.decode_competition().map_err(error)? {
             if self.track.contains('/') {
                 let ([track, kart, _], _) = playback.qualified_selection().map_err(error)?;
                 if !self.track.eq_ignore_ascii_case(&track)
@@ -321,8 +355,7 @@ impl CompetitionIdentity {
                 }
                 .into(),
             ));
-        }
-        if self.physics.is_some() && !stored && !blob.starts_with(COMPETITION_TAG) {
+        } else if self.physics.is_some() {
             eprintln!(
                 "{}: legacy KSV has no physics identity; playback cannot establish a local best",
                 path.display()
@@ -698,9 +731,19 @@ impl GhostPlayback {
             .filter_map(|(slot, used)| (!used).then_some(slot as u8))
     }
 
+    // Only untagged recordings are legacy. A malformed tag is an error for
+    // admission even when the viewer can display the recorded trajectory.
+    fn decode_competition(&self) -> Result<Option<CompetitionIdentity>, String> {
+        let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone())
+            .map_err(|err| format!("invalid metadata blob: {err}"))?;
+        blob.strip_prefix(COMPETITION_TAG)
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|err| format!("invalid competition identity: {err}"))
+    }
+
     fn competition_identity(&self) -> Option<CompetitionIdentity> {
-        let blob: Vec<u8> = serde_json::from_value(self.info["opaqueBlob"].clone()).ok()?;
-        serde_json::from_slice(blob.strip_prefix(COMPETITION_TAG)?).ok()
+        self.decode_competition().ok().flatten()
     }
 
     /// Overview renders positions only. Older files can still identify a
@@ -763,7 +806,12 @@ impl GhostPlayback {
     }
 
     pub fn recorded_metadata(&self) -> Option<RecordMetadata> {
-        self.competition_identity()?.record_metadata
+        self.decode_competition()
+            .unwrap_or_else(|_| {
+                eprintln!("KSV competition metadata invalid; ignoring optional rider details");
+                None
+            })?
+            .record_metadata
     }
 
     pub fn info(&self) -> &Value {
@@ -918,14 +966,14 @@ fn record_from_ghost(playback: &GhostPlayback) -> Result<StoredRecord, String> {
         .ok()
         .filter(|time| *time > 0)
         .ok_or_else(|| "saved best has an invalid bestTimeMs".to_owned())?;
-    let metadata = playback.recorded_metadata().unwrap_or_default();
+    let identity = playback.competition_identity();
     Ok(StoredRecord {
         version: 1,
-        physics: playback
-            .competition_identity()
-            .and_then(|identity| identity.physics),
+        physics: identity.as_ref().and_then(|id| id.physics),
         best_time_ms,
-        metadata,
+        metadata: identity
+            .and_then(|id| id.record_metadata)
+            .unwrap_or_default(),
     })
 }
 
@@ -2651,6 +2699,33 @@ mod tests {
             cases.push((tagged, Some("competition")));
         }
         cases
+    }
+
+    #[test]
+    #[cfg(feature = "desktop")]
+    fn replay_equipment_preserves_signed_slots_and_unsigned_story_overrides() {
+        let metadata = RecordMetadata {
+            character_item_id: Some(84),
+            ..Default::default()
+        };
+        let player = json!({"equipment": {
+            "character": 0, "kart": 65535, "balloon": -1, "kartPaint": -32768,
+            "characterColor": 65536, "aura": -32769,
+        }});
+        let replay = ReplayEquipment::new(&player, Some(&metadata), None);
+        assert_eq!(replay.item("character"), None);
+        assert_eq!(replay.character_id(), Some(84));
+        assert_eq!(replay.item("kart"), None);
+        let story = ReplayEquipment::new(&player, Some(&metadata), Some(0));
+        assert!(story.recorded.is_none());
+        assert_eq!(story.character_id(), Some(0));
+        assert_eq!(story.item("kart"), Some(65535));
+        for equipment in [story, replay] {
+            assert_eq!(equipment.item("balloon"), Some(65535));
+            assert_eq!(equipment.item("kartPaint"), Some(32768));
+            assert_eq!(equipment.item("characterColor"), None);
+            assert_eq!(equipment.item("aura"), None);
+        }
     }
 
     #[test]
