@@ -7,6 +7,16 @@ use crate::tree::{
     bits, clamp, frame_client, parse_numbers, require, Layout, Node, Rect, Result, Tree,
 };
 use crate::tree_animation::{character_panel, control_sample, panel_text};
+use crate::tree_source::FrameSource;
+
+struct ControlPaint<'a> {
+    t: &'a Tree,
+    n: &'a Node,
+    base: Option<&'a FrameSource>,
+    r: Rect,
+    state: u32,
+    ctx: Context,
+}
 
 impl PaintState {
     fn icon_token(n: &Node, state: u32) -> Option<String> {
@@ -142,22 +152,7 @@ impl PaintState {
         }
         let base = n.frame();
         let ratio = t.frame[4];
-        let root = compose(
-            [ratio, 0., 0., ratio, t.frame[5] * ratio, t.frame[6] * ratio],
-            [1., 0., 0., 1., l.horizontal, 0.],
-        );
-        let mut matrix = l
-            .projection
-            .map_or(root, |p| compose(root, [p.sx, 0., 0., p.sy, p.ox, p.oy]));
-        let mut clip = Rect {
-            x: 0.,
-            y: 0.,
-            w: t.frame[2],
-            h: t.frame[3],
-        };
-        if let Some(c) = l.clip {
-            clip = clip.intersect(transformed(root, l.projection.map_or(c, |p| p.display(c))));
-        }
+        let (mut matrix, clip) = Self::node_transform(t, l, ratio);
         let r = l.rect;
         let barrier = |kind, matrix| PaintBarrier {
             node: n.id,
@@ -206,6 +201,58 @@ impl PaintState {
                 QuadDepth::None
             },
         };
+
+        self.paint_slots(t, n, r, ctx, out)?;
+        let state = self.control_state(t, n, time)?;
+        let control = ControlPaint {
+            t,
+            n,
+            base,
+            r,
+            state,
+            ctx,
+        };
+        self.paint_control_contents(&control, time, elapsed, out)?;
+
+        if n.kind == "Edit" {
+            segments.push(std::mem::take(out));
+            barriers.push(barrier(1, matrix));
+        }
+        if n.presentation.paint_node {
+            segments.push(std::mem::take(out));
+            barriers.push(barrier(2, matrix));
+        }
+        Ok(())
+    }
+
+    fn node_transform(t: &Tree, l: &Layout, ratio: f64) -> ([f64; 6], Rect) {
+        let root = compose(
+            [ratio, 0., 0., ratio, t.frame[5] * ratio, t.frame[6] * ratio],
+            [1., 0., 0., 1., l.horizontal, 0.],
+        );
+        let matrix = l
+            .projection
+            .map_or(root, |p| compose(root, [p.sx, 0., 0., p.sy, p.ox, p.oy]));
+        let mut clip = Rect {
+            x: 0.,
+            y: 0.,
+            w: t.frame[2],
+            h: t.frame[3],
+        };
+        if let Some(c) = l.clip {
+            clip = clip.intersect(transformed(root, l.projection.map_or(c, |p| p.display(c))));
+        }
+        (matrix, clip)
+    }
+
+    fn paint_slots(
+        &mut self,
+        t: &Tree,
+        n: &Node,
+        r: Rect,
+        ctx: Context,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
         if let Some(values) = t.slots.0.get(&n.id) {
             let origin = crate::slots::origin(n);
             for slot in values.chunks_exact(15) {
@@ -257,7 +304,10 @@ impl PaintState {
                 }
             }
         }
+        Ok(())
+    }
 
+    fn control_state(&mut self, t: &Tree, n: &Node, time: f64) -> Result<u32> {
         let mut state = self.state(n, t.interaction);
         if let Some(period) = n
             .a("scrollArrowBlink")
@@ -321,122 +371,31 @@ impl PaintState {
                 )
             };
         }
-        // TabButton swaps TabSelectorNoShadow to TabSelector on selection and
-        // paints TabSelector's Normal (0) frame while icons still use Select (2).
-        let frame_state =
-            if crate::tree_source::selected_tab(n) && n.a("frame") == Some("TabSelectorNoShadow") {
-                0
-            } else {
-                state as usize
-            };
-        let frame = n
-            .presentation
-            .frames
-            .get(frame_state)
-            .and_then(Option::as_ref)
-            .or(base);
-        let client_rect = frame_client(frame, r);
-        let empty_tooltip = n.kind == "ToolTipWindow"
-            && n.presentation.text.display.trim().is_empty()
-            && n.children.is_empty();
-        if let Some(frame) = frame.filter(|_| n.a("paintFrame") != Some("false") && !empty_tooltip)
-        {
-            let alpha = if n.kind == "ToolTipWindow" {
-                n.nums("color", "255")?.first().copied().unwrap_or(255.) / 255.
-            } else {
-                1.
-            };
-            let alpha = alpha * opacity;
-            self.frame(n, frame, r, Context { alpha, ..ctx }, out);
-            if n.kind == "ToolTipWindow" && n.a("regStyle").is_some() {
-                let leg = n.presentation.leg.as_ref();
-                let pos = n.s("regPos", "right").to_lowercase();
-                let offsets = n.nums("regPosv", "0 0")?;
-                require(&offsets, 2)?;
-                let c = n.client(r);
-                let [w, h] = leg.map_or([0.; 2], |frame| frame.client_extent);
-                let dest = Rect {
-                    x: c.x + offsets[0] + if pos.contains("right") { c.w - w } else { 0. },
-                    y: offsets[1]
-                        + if pos.starts_with("up") {
-                            r.y - h + t.defaults.tooltip.upper_seam
-                        } else {
-                            c.y + c.h + t.defaults.tooltip.lower_offset
-                        },
-                    w,
-                    h,
-                };
-                if let Some(leg) = leg {
-                    self.frame(n, leg, dest, Context { alpha, ..ctx }, out);
-                }
-            }
-        }
-        if let Some(backing) = &n.presentation.backing {
-            self.frame(n, backing, frame_client(base, r), ctx, out);
-        }
-        if n.kind == "Edit" && n.a("enable") != Some("false") {
-            // Authored Edits default textBgColor to transparent black; the
-            // skin frame or page art owns the interior. Only an explicit
-            // non-transparent textBgColor fills the client.
-            if let Some(bg) = n.a("textBgColor") {
-                if bg != "none" && bg.split_whitespace().next() != Some("0") {
-                    self.fill(bg, client_rect, ctx, out);
-                }
-            }
-        }
+        Ok(state)
+    }
+
+    fn paint_control_contents(
+        &mut self,
+        control: &ControlPaint<'_>,
+        time: f64,
+        elapsed: Option<f64>,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
+        let &ControlPaint {
+            t,
+            n,
+            r,
+            state,
+            ctx,
+            ..
+        } = control;
+        let (frame, client_rect) = self.paint_control_frame(control, out)?;
         let ton = matches!(n.kind.as_str(), "TonPanel" | "TonCharPanel");
-        if let Some(color) = n.a("color") {
-            if !ton && !matches!(n.kind.as_str(), "ToolTipWindow" | "ImageBoard") {
-                let rect = if n.presentation.viewport_backdrop && t.frame[7] != 0. {
-                    Rect {
-                        x: -t.frame[5],
-                        y: -t.frame[6],
-                        w: t.frame[2] / ratio,
-                        h: t.frame[3] / ratio,
-                    }
-                } else {
-                    r
-                };
-                self.fill(color, rect, ctx, out);
-            }
-        }
-        if n.kind == "ImageBoard" {
-            if let Some(token) = n.a("image") {
-                self.image_board(n, token, r, ctx, out)?;
-            }
-        }
-        if n.kind == "ImageBoardButton" {
-            // ImageBoardButton owns four state boards, each drawn through the
-            // ImageBoard tile path.
-            if let Some(stem) = n.a("autoLoadImageBoard") {
-                self.image_board(n, &Self::image_state(stem, state + 1), r, ctx, out)?;
-            }
-        }
+        self.paint_control_background(control, ton, out)?;
         let hovered = t.interaction[0] == n.id;
         let selected = n.is("selected");
-        if n.is("useBackgroundFocusTex") && focus_card_state(n, hovered) == 0 {
-            // FocusCard creates a lower z-order panel and shows it in hovered
-            // state 0.
-            if let Some((token, key)) = n
-                .a("focusedTexture")
-                .and_then(|token| n.presentation.image(token).map(|key| (token, key)))
-            {
-                let [w, h] = n.presentation.image_size(token);
-                let dest = if let Some(edges) = n.a("focuseWindowRect") {
-                    let edges = parse_numbers(edges)?;
-                    require(&edges, 4)?;
-                    Rect {
-                        x: r.x + edges[0],
-                        y: r.y + edges[1],
-                        w: edges[2] - edges[0],
-                        h: edges[3] - edges[1],
-                    }
-                } else {
-                    r
-                };
-                self.image(key, Rect { x: 0., y: 0., w, h }, dest, ctx, false, out);
-            }
-        }
+        self.paint_focus_texture(control, hovered, out)?;
+
         let rider_texture = (n.kind == "RiderCard")
             .then(|| n.a("autoMultiTexture"))
             .flatten()
@@ -480,62 +439,267 @@ impl PaintState {
             } else if n.kind == "Graduation" {
                 self.graduation(n, key, w, h, r, ctx, out)?;
             } else if r.w != 0. && r.h != 0. {
-                let authored_uv = bitmap_uv(n, hovered);
-                let unstretched_check = authored_uv.is_none()
-                    && n.dialect.image_check.is_some()
-                    && w > 0.
-                    && h > 0.
-                    && (w < r.w || h < r.h);
-                let mut v = authored_uv
-                    .map(parse_numbers)
-                    .transpose()?
-                    .unwrap_or_else(|| {
-                        default_bitmap_uv(n, hovered, t.interaction[1] == n.id, r, w, h)
-                    });
-                require(&v, 4)?;
-                let mut c = ctx;
-                let mut dest = if unstretched_check {
+                self.paint_bitmap(control, key, [w, h], hovered, ton, out)?;
+            }
+        }
+
+        self.paint_control_icon(control, time, out)?;
+        self.paint_button_images(control, client_rect, out);
+        self.paint_choice_frame(control, out)?;
+        let text = n.presentation.text.display.as_str();
+        if !text.is_empty() && !character {
+            self.node_text(
+                t,
+                n,
+                r,
+                frame,
+                state,
+                Context {
+                    alpha: ctx.alpha * clamp(n.n("textOpacity", 1.), 0., 1.),
+                    ..ctx
+                },
+                out,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn paint_control_frame<'a>(
+        &mut self,
+        control: &ControlPaint<'a>,
+        out: &mut Vec<Batch>,
+    ) -> Result<(Option<&'a FrameSource>, Rect)> {
+        let &ControlPaint {
+            t,
+            n,
+            base,
+            r,
+            state,
+            ctx,
+        } = control;
+        // TabButton swaps TabSelectorNoShadow to TabSelector on selection and
+        // paints TabSelector's Normal (0) frame while icons still use Select (2).
+        let frame_state =
+            if crate::tree_source::selected_tab(n) && n.a("frame") == Some("TabSelectorNoShadow") {
+                0
+            } else {
+                state as usize
+            };
+        let frame = n
+            .presentation
+            .frames
+            .get(frame_state)
+            .and_then(Option::as_ref)
+            .or(base);
+        let client_rect = frame_client(frame, r);
+        let empty_tooltip = n.kind == "ToolTipWindow"
+            && n.presentation.text.display.trim().is_empty()
+            && n.children.is_empty();
+        if let Some(frame) = frame.filter(|_| n.a("paintFrame") != Some("false") && !empty_tooltip)
+        {
+            let alpha = if n.kind == "ToolTipWindow" {
+                n.nums("color", "255")?.first().copied().unwrap_or(255.) / 255.
+            } else {
+                1.
+            };
+            let alpha = alpha * ctx.alpha;
+            self.frame(n, frame, r, Context { alpha, ..ctx }, out);
+            if n.kind == "ToolTipWindow" && n.a("regStyle").is_some() {
+                let leg = n.presentation.leg.as_ref();
+                let pos = n.s("regPos", "right").to_lowercase();
+                let offsets = n.nums("regPosv", "0 0")?;
+                require(&offsets, 2)?;
+                let c = n.client(r);
+                let [w, h] = leg.map_or([0.; 2], |frame| frame.client_extent);
+                let dest = Rect {
+                    x: c.x + offsets[0] + if pos.contains("right") { c.w - w } else { 0. },
+                    y: offsets[1]
+                        + if pos.starts_with("up") {
+                            r.y - h + t.defaults.tooltip.upper_seam
+                        } else {
+                            c.y + c.h + t.defaults.tooltip.lower_offset
+                        },
+                    w,
+                    h,
+                };
+                if let Some(leg) = leg {
+                    self.frame(n, leg, dest, Context { alpha, ..ctx }, out);
+                }
+            }
+        }
+        if let Some(backing) = &n.presentation.backing {
+            self.frame(n, backing, frame_client(base, r), ctx, out);
+        }
+        if n.kind == "Edit" && n.a("enable") != Some("false") {
+            // Authored Edits default textBgColor to transparent black; the
+            // skin frame or page art owns the interior. Only an explicit
+            // non-transparent textBgColor fills the client.
+            if let Some(bg) = n.a("textBgColor") {
+                if bg != "none" && bg.split_whitespace().next() != Some("0") {
+                    self.fill(bg, client_rect, ctx, out);
+                }
+            }
+        }
+        Ok((frame, client_rect))
+    }
+
+    fn paint_control_background(
+        &mut self,
+        control: &ControlPaint<'_>,
+        ton: bool,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
+        let &ControlPaint {
+            t,
+            n,
+            r,
+            state,
+            ctx,
+            ..
+        } = control;
+        let ratio = ctx.ratio;
+        if let Some(color) = n.a("color") {
+            if !ton && !matches!(n.kind.as_str(), "ToolTipWindow" | "ImageBoard") {
+                let rect = if n.presentation.viewport_backdrop && t.frame[7] != 0. {
                     Rect {
-                        x: r.x,
-                        y: r.y,
-                        w: w.min(r.w),
-                        h: h.min(r.h),
+                        x: -t.frame[5],
+                        y: -t.frame[6],
+                        w: t.frame[2] / ratio,
+                        h: t.frame[3] / ratio,
                     }
                 } else {
                     r
                 };
-                dest.x += n.n("hudOffsetX", 0.);
-                if n.a("hudFillX").is_some() {
-                    let ratio = n.n("hudFillX", 1.);
-                    dest.w *= ratio;
-                    v[2] = v[0] + (v[2] - v[0]) * ratio;
-                }
-                if n.a("hudFillY").is_some() {
-                    let ratio = n.n("hudFillY", 1.);
-                    dest.y += dest.h * (1. - ratio);
-                    dest.h *= ratio;
-                    v[1] = v[3] - (v[3] - v[1]) * ratio;
-                }
-                if n.is("flip") {
-                    c.matrix[4] += c.matrix[0] * (r.x + r.w);
-                    c.matrix[5] += c.matrix[1] * (r.x + r.w);
-                    c.matrix[0] *= -1.;
-                    c.matrix[1] *= -1.;
-                    dest.x = 0.;
-                }
-                let src = Rect {
-                    x: v[0],
-                    y: v[1],
-                    w: v[2] - v[0],
-                    h: v[3] - v[1],
-                };
-                if let Some(tint) = n.a("hudTint") {
-                    self.tinted_image(key, src, dest, Some(tint), c, out);
-                } else {
-                    self.image(key, src, dest, c, ton || n.is("hudRetainedPaint"), out);
-                }
+                self.fill(color, rect, ctx, out);
             }
         }
+        if n.kind == "ImageBoard" {
+            if let Some(token) = n.a("image") {
+                self.image_board(n, token, r, ctx, out)?;
+            }
+        }
+        if n.kind == "ImageBoardButton" {
+            // ImageBoardButton owns four state boards, each drawn through the
+            // ImageBoard tile path.
+            if let Some(stem) = n.a("autoLoadImageBoard") {
+                self.image_board(n, &Self::image_state(stem, state + 1), r, ctx, out)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn paint_focus_texture(
+        &mut self,
+        control: &ControlPaint<'_>,
+        hovered: bool,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
+        let &ControlPaint { n, r, ctx, .. } = control;
+        if n.is("useBackgroundFocusTex") && focus_card_state(n, hovered) == 0 {
+            // FocusCard creates a lower z-order panel and shows it in hovered
+            // state 0.
+            if let Some((token, key)) = n
+                .a("focusedTexture")
+                .and_then(|token| n.presentation.image(token).map(|key| (token, key)))
+            {
+                let [w, h] = n.presentation.image_size(token);
+                let dest = if let Some(edges) = n.a("focuseWindowRect") {
+                    let edges = parse_numbers(edges)?;
+                    require(&edges, 4)?;
+                    Rect {
+                        x: r.x + edges[0],
+                        y: r.y + edges[1],
+                        w: edges[2] - edges[0],
+                        h: edges[3] - edges[1],
+                    }
+                } else {
+                    r
+                };
+                self.image(key, Rect { x: 0., y: 0., w, h }, dest, ctx, false, out);
+            }
+        }
+        Ok(())
+    }
+
+    fn paint_bitmap(
+        &mut self,
+        control: &ControlPaint<'_>,
+        key: &str,
+        [w, h]: [f64; 2],
+        hovered: bool,
+        ton: bool,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
+        let &ControlPaint { t, n, r, ctx, .. } = control;
+        let authored_uv = bitmap_uv(n, hovered);
+        let unstretched_check = authored_uv.is_none()
+            && n.dialect.image_check.is_some()
+            && w > 0.
+            && h > 0.
+            && (w < r.w || h < r.h);
+        let mut v = authored_uv
+            .map(parse_numbers)
+            .transpose()?
+            .unwrap_or_else(|| default_bitmap_uv(n, hovered, t.interaction[1] == n.id, r, w, h));
+        require(&v, 4)?;
+        let mut c = ctx;
+        let mut dest = if unstretched_check {
+            Rect {
+                x: r.x,
+                y: r.y,
+                w: w.min(r.w),
+                h: h.min(r.h),
+            }
+        } else {
+            r
+        };
+        dest.x += n.n("hudOffsetX", 0.);
+        if n.a("hudFillX").is_some() {
+            let ratio = n.n("hudFillX", 1.);
+            dest.w *= ratio;
+            v[2] = v[0] + (v[2] - v[0]) * ratio;
+        }
+        if n.a("hudFillY").is_some() {
+            let ratio = n.n("hudFillY", 1.);
+            dest.y += dest.h * (1. - ratio);
+            dest.h *= ratio;
+            v[1] = v[3] - (v[3] - v[1]) * ratio;
+        }
+        if n.is("flip") {
+            c.matrix[4] += c.matrix[0] * (r.x + r.w);
+            c.matrix[5] += c.matrix[1] * (r.x + r.w);
+            c.matrix[0] *= -1.;
+            c.matrix[1] *= -1.;
+            dest.x = 0.;
+        }
+        let src = Rect {
+            x: v[0],
+            y: v[1],
+            w: v[2] - v[0],
+            h: v[3] - v[1],
+        };
+        if let Some(tint) = n.a("hudTint") {
+            self.tinted_image(key, src, dest, Some(tint), c, out);
+        } else {
+            self.image(key, src, dest, c, ton || n.is("hudRetainedPaint"), out);
+        }
+        Ok(())
+    }
+
+    fn paint_control_icon(
+        &mut self,
+        control: &ControlPaint<'_>,
+        time: f64,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
+        let &ControlPaint {
+            n,
+            base,
+            r,
+            state,
+            ctx,
+            ..
+        } = control;
         let mut icon_state = if n.animation_inputs.icon.is_none() {
             state
         } else {
@@ -608,6 +772,18 @@ impl PaintState {
                 );
             }
         }
+        Ok(())
+    }
+
+    fn paint_button_images(
+        &mut self,
+        control: &ControlPaint<'_>,
+        client_rect: Rect,
+        out: &mut Vec<Batch>,
+    ) {
+        let &ControlPaint {
+            n, r, state, ctx, ..
+        } = control;
         if let Some(images) = n.a("autoLoadImage").or(n.a("autoLoadNoDisable")) {
             let ordinary = if n.kind == "BlinkButton" && n.a("hudBlink") == Some("true") {
                 Self::image_state(images, 5)
@@ -664,6 +840,16 @@ impl PaintState {
                 }
             }
         }
+    }
+
+    fn paint_choice_frame(
+        &mut self,
+        control: &ControlPaint<'_>,
+        out: &mut Vec<Batch>,
+    ) -> Result<()> {
+        let &ControlPaint {
+            t, n, base, r, ctx, ..
+        } = control;
         if n.presentation.choice {
             let disabled = !n.presentation.action || n.a("enable") == Some("false");
             let state = if disabled {
@@ -684,29 +870,6 @@ impl PaintState {
                 let bounds = combo_rect(n, r, base, frame, &t.defaults.combo_box)?;
                 self.frame(n, frame, bounds, ctx, out);
             }
-        }
-        let text = n.presentation.text.display.as_str();
-        if !text.is_empty() && !character {
-            self.node_text(
-                t,
-                n,
-                r,
-                frame,
-                state,
-                Context {
-                    alpha: opacity * clamp(n.n("textOpacity", 1.), 0., 1.),
-                    ..ctx
-                },
-                out,
-            )?;
-        }
-        if n.kind == "Edit" {
-            segments.push(std::mem::take(out));
-            barriers.push(barrier(1, matrix));
-        }
-        if n.presentation.paint_node {
-            segments.push(std::mem::take(out));
-            barriers.push(barrier(2, matrix));
         }
         Ok(())
     }
@@ -730,11 +893,20 @@ mod pause_button_state_tests {
         let paint = PaintState::default();
 
         assert_eq!(paint.state(&button, [0, 0, 0]), 0);
-        assert_eq!(PaintState::icon_token(&button, 0).as_deref(), Some("btn_singleAgain_1@zz"));
+        assert_eq!(
+            PaintState::icon_token(&button, 0).as_deref(),
+            Some("btn_singleAgain_1@zz")
+        );
         assert_eq!(paint.state(&button, [0, 0, 17]), 1);
-        assert_eq!(PaintState::icon_token(&button, 1).as_deref(), Some("btn_singleAgain_2@zz"));
+        assert_eq!(
+            PaintState::icon_token(&button, 1).as_deref(),
+            Some("btn_singleAgain_2@zz")
+        );
         assert_eq!(paint.state(&button, [17, 17, 0]), 2);
-        assert_eq!(PaintState::icon_token(&button, 2).as_deref(), Some("btn_singleAgain_3@zz"));
+        assert_eq!(
+            PaintState::icon_token(&button, 2).as_deref(),
+            Some("btn_singleAgain_3@zz")
+        );
 
         let disabled = Node::parse(&json!({
             "id": 17,
@@ -745,6 +917,9 @@ mod pause_button_state_tests {
         }))
         .unwrap();
         assert_eq!(paint.state(&disabled, [0, 0, 17]), 3);
-        assert_eq!(PaintState::icon_token(&disabled, 3).as_deref(), Some("btn_singleAgain_4@zz"));
+        assert_eq!(
+            PaintState::icon_token(&disabled, 3).as_deref(),
+            Some("btn_singleAgain_4@zz")
+        );
     }
 }

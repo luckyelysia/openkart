@@ -1,16 +1,33 @@
 use super::constraints::AnchorEdge;
 use super::geometry::{encode_layouts, layout_revision, screen_rect};
 use super::{
-    clamp, entity, layout_class, min, require, Arrangement, Layout, LayoutClass, NodeMotion,
+    clamp, entity, layout_class, min, require, Arrangement, Layout, LayoutClass, Node, NodeMotion,
     Projection, Rect, Result, Tree,
 };
 use bevy_ecs::world::World;
 use std::collections::{BTreeMap, BTreeSet};
 
+type LayoutPlanes = [Vec<(Vec<(f64, usize)>, Layout)>; 3];
+
 struct ResolvedWindow {
     rect: Rect,
     screen: Rect,
     enabled: bool,
+}
+
+struct WindowGeometry {
+    rect: Rect,
+    clip: Option<Rect>,
+    projection: Option<Projection>,
+    animated_motion: bool,
+}
+
+struct ChildLayout {
+    rect: Rect,
+    client: Rect,
+    children: Vec<u32>,
+    arranged: Vec<u32>,
+    arrangement: Option<Arrangement>,
 }
 
 fn hover_label_position(
@@ -101,7 +118,7 @@ impl Tree {
     }
 
     pub(super) fn compute_layout(&self) -> Result<(Vec<Layout>, BTreeMap<u32, Arrangement>)> {
-        let mut planes: [Vec<(Vec<(f64, usize)>, Layout)>; 3] = Default::default();
+        let mut planes: LayoutPlanes = Default::default();
         let mut resolved = BTreeMap::new();
         let mut arrangements = BTreeMap::new();
         let mut path = vec![(0., 0)];
@@ -193,19 +210,19 @@ impl Tree {
     fn walk(
         &self,
         id: u32,
-        mut parent: Rect,
+        parent: Rect,
         assigned: Option<Rect>,
-        mut clip: Option<Rect>,
+        clip: Option<Rect>,
         inherited: usize,
-        mut p: Option<Projection>,
+        p: Option<Projection>,
         mut horizontal: f64,
         mut control_window: Option<u32>,
         mut fade_window: Option<u32>,
         mut tooltip_source: Option<u32>,
-        mut animated_motion: bool,
+        animated_motion: bool,
         parent_enabled: bool,
         path: &mut Vec<(f64, usize)>,
-        planes: &mut [Vec<(Vec<(f64, usize)>, Layout)>; 3],
+        planes: &mut LayoutPlanes,
         resolved: &mut BTreeMap<u32, ResolvedWindow>,
         arrangements: &mut BTreeMap<u32, Arrangement>,
         depth: usize,
@@ -225,6 +242,107 @@ impl Tree {
             fade_window = Some(id);
         }
         horizontal += n.presentation.layout.horizontal;
+
+        let (parent, clip, p) = Self::project_parent(n, parent, assigned, clip, p)?;
+        let plane = Self::paint_plane(n, inherited);
+        let Some(r) = self.place_window(id, n, parent, assigned, resolved, &mut tooltip_source)?
+        else {
+            return Ok(());
+        };
+        let WindowGeometry {
+            rect: r,
+            clip,
+            projection: p,
+            animated_motion,
+        } = Self::transform_window(n, r, clip, p, animated_motion)?;
+        let ChildLayout {
+            rect: r,
+            client,
+            children,
+            arranged,
+            arrangement,
+        } = self.arrange_children(id, n, parent, assigned, r)?;
+
+        let layout = Layout {
+            node: id,
+            control_window,
+            fade_window,
+            tooltip_source,
+            rect: r,
+            clip,
+            projection: p,
+            horizontal,
+            plane,
+            animated_motion,
+        };
+        Self::record_layout(layout, enabled, path, planes, resolved)?;
+        if let Some(a) = &arrangement {
+            arrangements.insert(id, a.clone());
+        }
+        let overflowing = arrangement.as_ref().is_some_and(|a| a.max_scroll > 0.);
+        let rigid = arrangement
+            .as_ref()
+            .and_then(|a| a.rigid_visibility.as_ref());
+        let scroll = rigid.map_or(n.presentation.layout.scroll, |_| 0.);
+        let show_chrome =
+            overflowing || (n.is("forceScrollVisible") && !n.is("hideScrollAtNoScrollableArea"));
+        for (child_index, child) in children.into_iter().enumerate() {
+            let node = &self.nodes[&child];
+            if node.a("layoutRole") == Some("chrome") && !show_chrome {
+                continue;
+            }
+            let index = arranged.iter().position(|id| *id == child);
+            if index.is_some_and(|i| rigid.is_some_and(|visible| !visible[i])) {
+                continue;
+            }
+            let placement = arrangement.as_ref().and_then(|a| {
+                index.and_then(|i| {
+                    a.children.get(i).map(|r| Rect {
+                        x: client.x + r.x - if a.vertical { 0. } else { scroll },
+                        y: client.y + r.y - if a.vertical { scroll } else { 0. },
+                        ..*r
+                    })
+                })
+            });
+            let placement = self.place_scrollbar_or_menu(n, child, node, r, client, placement)?;
+            let next_clip = Self::child_clip(n, node, client, arrangement.as_ref(), clip);
+            let bias = node.n("depthBias", 0.);
+            if !bias.is_finite() {
+                return Err("Invalid UI depthBias".into());
+            }
+            path.push((if bias == 0. { 0. } else { bias }, child_index));
+            let walk_result = self.walk(
+                child,
+                client,
+                placement,
+                next_clip,
+                plane,
+                p,
+                horizontal,
+                control_window,
+                fade_window,
+                tooltip_source,
+                animated_motion,
+                enabled,
+                path,
+                planes,
+                resolved,
+                arrangements,
+                depth + 1,
+            );
+            path.pop();
+            walk_result?;
+        }
+        Ok(())
+    }
+
+    fn project_parent(
+        n: &Node,
+        mut parent: Rect,
+        assigned: Option<Rect>,
+        mut clip: Option<Rect>,
+        mut p: Option<Projection>,
+    ) -> Result<(Rect, Option<Rect>, Option<Projection>)> {
         if let Some(reference) = n.presentation.layout.coordinate {
             let value = reference.dimension;
             let dimension = if reference.vertical {
@@ -253,7 +371,11 @@ impl Tree {
                 parent.h /= s;
             }
         }
-        let plane = match n.a("paintLayer") {
+        Ok((parent, clip, p))
+    }
+
+    fn paint_plane(n: &Node, inherited: usize) -> usize {
+        match n.a("paintLayer") {
             Some("overlay") => 2,
             Some("foreground") => inherited.max(1),
             _ => {
@@ -265,7 +387,18 @@ impl Tree {
                     inherited
                 }
             }
-        };
+        }
+    }
+
+    fn place_window(
+        &self,
+        id: u32,
+        n: &Node,
+        parent: Rect,
+        assigned: Option<Rect>,
+        resolved: &BTreeMap<u32, ResolvedWindow>,
+        tooltip_source: &mut Option<u32>,
+    ) -> Result<Option<Rect>> {
         let mut r = if let Some(a) = assigned {
             a
         } else {
@@ -284,9 +417,9 @@ impl Tree {
             // altRelativePos overrides the measured placement.
             let owner = n.presentation.hover_state_source;
             let Some(origin) = resolved.get(&owner).filter(|window| window.enabled) else {
-                return Ok(());
+                return Ok(None);
             };
-            tooltip_source = Some(owner);
+            *tooltip_source = Some(owner);
             if n.kind == "ToolTipWindow" && n.a("regPos") == Some("right") {
                 r.x = origin.rect.x + origin.rect.w * 0.5 - r.w;
                 r.y = origin.rect.y - r.h;
@@ -310,6 +443,24 @@ impl Tree {
                 );
             }
         }
+        r = self.place_relative_window(id, n, parent, r, resolved)?;
+        // Translate the placed window so anchoring cannot discard its offset.
+        if let Some([x, y]) = c.offset {
+            r.x += x;
+            r.y += y;
+        }
+        Ok(Some(r))
+    }
+
+    fn place_relative_window(
+        &self,
+        id: u32,
+        n: &Node,
+        parent: Rect,
+        mut r: Rect,
+        resolved: &BTreeMap<u32, ResolvedWindow>,
+    ) -> Result<Rect> {
+        let c = &n.presentation.constraints;
         if let Some(popover) = &c.popover {
             let a = resolved
                 .get(&popover.target)
@@ -395,11 +546,16 @@ impl Tree {
                 r.y = origin.y - r.h + adjust[1];
             }
         }
-        // Translate the placed window so anchoring cannot discard its offset.
-        if let Some([x, y]) = c.offset {
-            r.x += x;
-            r.y += y;
-        }
+        Ok(r)
+    }
+
+    fn transform_window(
+        n: &Node,
+        mut r: Rect,
+        mut clip: Option<Rect>,
+        mut p: Option<Projection>,
+        mut animated_motion: bool,
+    ) -> Result<WindowGeometry> {
         if let Some(motion) = &n.motion {
             if motion.clip {
                 clip = Some(clip.map_or(r, |c| c.intersect(r)));
@@ -465,6 +621,22 @@ impl Tree {
             clip = display.map(|c| next.source(c));
             p = Some(next);
         }
+        Ok(WindowGeometry {
+            rect: r,
+            clip,
+            projection: p,
+            animated_motion,
+        })
+    }
+
+    fn arrange_children(
+        &self,
+        id: u32,
+        n: &Node,
+        parent: Rect,
+        assigned: Option<Rect>,
+        mut r: Rect,
+    ) -> Result<ChildLayout> {
         let mut client = n.client(r);
         let menu_child = self.menu_child(id);
         let children = n
@@ -506,52 +678,91 @@ impl Tree {
             .collect::<Result<Vec<_>>>()?;
         let arrangement = self.arrange(n, client, &arranged, &sizes)?;
         if let Some(a) = &arrangement {
-            if layout_class(&n.kind) == LayoutClass::Grid || n.kind == "NativeTrackDifficulty" {
-                if n.kind == "NativeTrackDifficulty" {
-                    r.x = a.rect.x;
-                    r.y = a.rect.y;
-                }
-                r.w = a.rect.w + r.w - client.w;
-                r.h = a.rect.h + r.h - client.h;
-                client = n.client(r);
-                if n.is("fitGridHeader") {
-                    // Reserve space for authored negative offsets, including Skip
-                    // captions that do not participate in the grid's card sizing.
-                    let mut top = a.children.iter().map(|card| card.y).fold(0., min);
-                    for child in children
-                        .iter()
-                        .filter(|child| self.nodes[child].dialect.static_child)
-                    {
-                        top = min(top, self.intrinsic(*child, client, 0)?.y - client.y);
-                    }
-                    r.h -= top;
-                    client.y -= top;
-                }
-                if layout_class(&n.kind) == LayoutClass::Grid
-                    && assigned.is_none()
-                    && !c.fill
-                    && c.position.is_none()
-                    && c.anchor.is_none()
-                    && c.popover.is_none()
-                    && c.tooltip.is_none()
-                    && c.row.is_none()
-                    && n.a("align").is_some()
+            (r, client) = self.fit_grid(n, parent, assigned, (r, client), &children, a)?;
+        }
+        Ok(ChildLayout {
+            rect: r,
+            client,
+            children,
+            arranged,
+            arrangement,
+        })
+    }
+
+    fn fit_grid(
+        &self,
+        n: &Node,
+        parent: Rect,
+        assigned: Option<Rect>,
+        (mut r, mut client): (Rect, Rect),
+        children: &[u32],
+        a: &Arrangement,
+    ) -> Result<(Rect, Rect)> {
+        let c = &n.presentation.constraints;
+        if layout_class(&n.kind) == LayoutClass::Grid || n.kind == "NativeTrackDifficulty" {
+            if n.kind == "NativeTrackDifficulty" {
+                r.x = a.rect.x;
+                r.y = a.rect.y;
+            }
+            r.w = a.rect.w + r.w - client.w;
+            r.h = a.rect.h + r.h - client.h;
+            client = n.client(r);
+            if n.is("fitGridHeader") {
+                // Reserve space for authored negative offsets, including Skip
+                // captions that do not participate in the grid's card sizing.
+                let mut top = a.children.iter().map(|card| card.y).fold(0., min);
+                for child in children
+                    .iter()
+                    .filter(|child| self.nodes[child].dialect.static_child)
                 {
-                    // GridSelector resizes its window to the arranged card bounds;
-                    // re-evaluate alignment (e.g. align="hcenter") against the parent
-                    // so cards stay centered when their extent differs from the
-                    // template placeholder windowRect.
-                    let before = self.window(n, parent, [None, None])?;
-                    let after = self.window(n, parent, [Some(r.w), Some(r.h)])?;
-                    let dx = after.x - before.x;
-                    let dy = after.y - before.y;
-                    r.x += dx;
-                    r.y += dy;
-                    client.x += dx;
-                    client.y += dy;
+                    top = min(top, self.intrinsic(*child, client, 0)?.y - client.y);
                 }
+                r.h -= top;
+                client.y -= top;
+            }
+            if layout_class(&n.kind) == LayoutClass::Grid
+                && assigned.is_none()
+                && !c.fill
+                && c.position.is_none()
+                && c.anchor.is_none()
+                && c.popover.is_none()
+                && c.tooltip.is_none()
+                && c.row.is_none()
+                && n.a("align").is_some()
+            {
+                // GridSelector resizes its window to the arranged card bounds;
+                // re-evaluate alignment (e.g. align="hcenter") against the parent
+                // so cards stay centered when their extent differs from the
+                // template placeholder windowRect.
+                let before = self.window(n, parent, [None, None])?;
+                let after = self.window(n, parent, [Some(r.w), Some(r.h)])?;
+                let dx = after.x - before.x;
+                let dy = after.y - before.y;
+                r.x += dx;
+                r.y += dy;
+                client.x += dx;
+                client.y += dy;
             }
         }
+        Ok((r, client))
+    }
+
+    fn record_layout(
+        layout: Layout,
+        enabled: bool,
+        path: &[(f64, usize)],
+        planes: &mut LayoutPlanes,
+        resolved: &mut BTreeMap<u32, ResolvedWindow>,
+    ) -> Result<()> {
+        let Layout {
+            node: id,
+            rect: r,
+            clip,
+            projection: p,
+            horizontal,
+            plane,
+            ..
+        } = layout;
         if r.array().iter().any(|n| !n.is_finite())
             || !horizontal.is_finite()
             || clip.is_some_and(|r| r.array().iter().any(|n| !n.is_finite()))
@@ -572,110 +783,60 @@ impl Tree {
             let i = r.intersect(c);
             i.w != 0. && i.h != 0.
         }) {
-            planes[plane].push((
-                path.clone(),
-                Layout {
-                    node: id,
-                    control_window,
-                    fade_window,
-                    tooltip_source,
-                    rect: r,
-                    clip,
-                    projection: p,
-                    horizontal,
-                    plane,
-                    animated_motion,
-                },
-            ));
-        }
-        if let Some(a) = &arrangement {
-            arrangements.insert(id, a.clone());
-        }
-        let overflowing = arrangement.as_ref().is_some_and(|a| a.max_scroll > 0.);
-        let rigid = arrangement
-            .as_ref()
-            .and_then(|a| a.rigid_visibility.as_ref());
-        let scroll = rigid.map_or(n.presentation.layout.scroll, |_| 0.);
-        let show_chrome =
-            overflowing || (n.is("forceScrollVisible") && !n.is("hideScrollAtNoScrollableArea"));
-        for (child_index, child) in children.into_iter().enumerate() {
-            let node = &self.nodes[&child];
-            if node.a("layoutRole") == Some("chrome") && !show_chrome {
-                continue;
-            }
-            let index = arranged.iter().position(|id| *id == child);
-            if index.is_some_and(|i| rigid.is_some_and(|visible| !visible[i])) {
-                continue;
-            }
-            let mut placement = arrangement.as_ref().and_then(|a| {
-                index.and_then(|i| {
-                    a.children.get(i).map(|r| Rect {
-                        x: client.x + r.x - if a.vertical { 0. } else { scroll },
-                        y: client.y + r.y - if a.vertical { scroll } else { 0. },
-                        ..*r
-                    })
-                })
-            });
-            if n.kind == "ScrollBar" {
-                placement = Some(
-                    self.scrollbar(n, r)?
-                        .get(node.s("scrollPart", ""))
-                        .copied()
-                        .ok_or("Missing UI scrollbar part")?,
-                );
-            }
-            if n.kind == "MenuButton"
-                && n.a("menuName")
-                    .is_some_and(|name| node.a("name") == Some(name))
-            {
-                let v = n.nums("menuLeftTop", "")?;
-                require(&v, 2)?;
-                let mut a = self.intrinsic(child, client, 0)?;
-                a.x = client.x + r.w + v[0];
-                a.y = client.y + v[1];
-                placement = Some(a);
-            }
-            let static_child = node.dialect.static_child;
-            let view = if static_child || node.a("layoutRole") == Some("chrome") {
-                client
-            } else {
-                arrangement.as_ref().and_then(|a| a.view).unwrap_or(client)
-            };
-            let next_clip = if (!static_child && arrangement.as_ref().is_some_and(|a| a.scrollable))
-                || n.is("clipChildren")
-            {
-                Some(clip.map_or(view, |c| c.intersect(view)))
-            } else {
-                clip
-            };
-            let bias = node.n("depthBias", 0.);
-            if !bias.is_finite() {
-                return Err("Invalid UI depthBias".into());
-            }
-            path.push((if bias == 0. { 0. } else { bias }, child_index));
-            let walk_result = self.walk(
-                child,
-                client,
-                placement,
-                next_clip,
-                plane,
-                p,
-                horizontal,
-                control_window,
-                fade_window,
-                tooltip_source,
-                animated_motion,
-                enabled,
-                path,
-                planes,
-                resolved,
-                arrangements,
-                depth + 1,
-            );
-            path.pop();
-            walk_result?;
+            planes[plane].push((path.to_vec(), layout));
         }
         Ok(())
+    }
+
+    fn place_scrollbar_or_menu(
+        &self,
+        n: &Node,
+        child: u32,
+        node: &Node,
+        r: Rect,
+        client: Rect,
+        mut placement: Option<Rect>,
+    ) -> Result<Option<Rect>> {
+        if n.kind == "ScrollBar" {
+            placement = Some(
+                self.scrollbar(n, r)?
+                    .get(node.s("scrollPart", ""))
+                    .copied()
+                    .ok_or("Missing UI scrollbar part")?,
+            );
+        }
+        if n.kind == "MenuButton"
+            && n.a("menuName")
+                .is_some_and(|name| node.a("name") == Some(name))
+        {
+            let v = n.nums("menuLeftTop", "")?;
+            require(&v, 2)?;
+            let mut a = self.intrinsic(child, client, 0)?;
+            a.x = client.x + r.w + v[0];
+            a.y = client.y + v[1];
+            placement = Some(a);
+        }
+        Ok(placement)
+    }
+
+    fn child_clip(
+        n: &Node,
+        node: &Node,
+        client: Rect,
+        arrangement: Option<&Arrangement>,
+        clip: Option<Rect>,
+    ) -> Option<Rect> {
+        let static_child = node.dialect.static_child;
+        let view = if static_child || node.a("layoutRole") == Some("chrome") {
+            client
+        } else {
+            arrangement.and_then(|a| a.view).unwrap_or(client)
+        };
+        if (!static_child && arrangement.is_some_and(|a| a.scrollable)) || n.is("clipChildren") {
+            Some(clip.map_or(view, |c| c.intersect(view)))
+        } else {
+            clip
+        }
     }
 }
 
