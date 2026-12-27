@@ -3,7 +3,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
+import tempfile
 
 # Test one mission per family and exercise AI types 34 and 35 separately.
 # Pin the sample so adding a chapter cannot silently replace a regression case.
@@ -24,48 +26,86 @@ CASES = [
 ]
 
 
+class StoryError(RuntimeError):
+    """A validation error safe to print without the client report."""
+
+
+def require(condition, message):
+    if not condition:
+        raise StoryError(message)
+
+
 def validate(row, mission):
-    if "error" in row:
-        raise RuntimeError(f"{mission} {row['error']}")
+    require("error" not in row, "mission failed to start")
     run = row["run"]
     story = run["story"]
-    assert row["mission"] == story["mission"] == mission, row
-    assert run["mode"] == "story" and run["elapsed_ms"] > 0, row
-    assert not run["new_record"] and run["ghost"] in ("off", "story") and run["best_ms"] is None, row
+    require(row["mission"] == story["mission"] == mission, "wrong mission")
+    require(run["mode"] == "story" and run["elapsed_ms"] > 0, "story clock did not start")
+    require(run["new_record"] is False and run["ghost"] in ("off", "story")
+            and run["best_ms"] is None, "unexpected story record or ghost")
     reason = story["reason"]
-    assert (story["passed"] is None) == (reason is None) == (story["finish_ms"] is None), row
-    if reason:
-        assert story["passed"] == (reason in {
-            "finishLine", "heldZone", "overtook", "escaped", "allSpeedGates", "survived"
-        }), row
+    require((story["passed"] is None) == (reason is None) == (story["finish_ms"] is None),
+            "incomplete verdict")
+    if reason is not None:
+        wins = {"finishLine", "heldZone", "overtook", "escaped", "allSpeedGates", "survived"}
+        losses = {"timeout", "collisionLimit", "zoneNotHeld", "missedGate", "remainingTargets",
+                  "opponentFinished", "speedBelowTarget", "eliminated", "lostContact", "caught"}
+        require(reason in wins | losses and story["passed"] is (reason in wins), "wrong verdict")
     if reason == "timeout":
-        assert story["finish_ms"] > story["limit_ms"], row
+        require(story["finish_ms"] > story["limit_ms"], "premature timeout")
     if reason == "speedBelowTarget":
         speed, target = story["checkpoint_speed"]
-        assert speed < target, row
+        require(speed < target, "speed target met")
     if reason == "collisionLimit":
-        assert story["collisions"] >= story["collision_limit"] > 0, row
+        require(story["collisions"] >= story["collision_limit"] > 0, "invalid collision limit")
     if reason == "caught":
-        assert story["lead_m"] < 0, row
+        require(story["lead_m"] < 0, "invalid pursuit lead")
     if reason == "finishLine":
-        assert run["completed_laps"] >= run["laps"], row
+        require(run["completed_laps"] >= run["laps"], "incomplete laps")
     return story
 
 
 def sample(rows, idle):
-    assert len(rows) == len(CASES)
+    require(len(rows) == len(CASES), "wrong sample size")
     for row, (mission, kind, expected) in zip(rows, CASES):
         # The first time trial has no deadline, so use the next one for idle.
         if idle and kind == "TimeAttack":
             mission = "chapter1:2:0"
         story = validate(row, mission)
-        assert story["kind"] == kind, row
-        assert row["run"]["inputSource"] == ("storyIdle" if idle else "storyPilot")
+        require(story["kind"] == kind, f"{mission} wrong family")
+        require(row["run"]["inputSource"] == ("storyIdle" if idle else "storyPilot"),
+                f"{mission} wrong input")
         if idle:
-            assert story["passed"] is False and story["reason"] == expected, row
+            require(story["passed"] is False and story["reason"] == expected,
+                    f"{mission} wrong idle result")
         if kind == "AiKart":
-            assert (story["ai_paths"] > 0) == (mission == "chapter_NewChina2:8:0"), row
+            require((story["ai_paths"] > 0) == (mission == "chapter_NewChina2:8:0"),
+                    f"{mission} wrong AI paths")
         print(mission, kind, row["run"]["inputSource"], story["reason"] or "unfinished")
+
+
+def check_scripted(output):
+    # Single-threaded libtest can put --nocapture output between the name and ok.
+    passed = []
+    pending = None
+    lines = output.rstrip().splitlines()
+    require(lines and lines[-1].startswith("test result: "), "invalid test summary")
+    summary = lines.pop()
+    for line in lines:
+        require(not line.startswith("test result: "), "invalid test summary")
+        match = re.fullmatch(r"test (\S+) \.\.\.(?: |$)(.*)", line)
+        if match:
+            require(pending is None, "missing test result")
+            pending, line = match.groups()
+        if pending is not None:
+            require(not line.startswith(("ignored", "FAILED")), "scripted test did not pass")
+            if line == "ok":
+                passed.append(pending)
+                pending = None
+    require(pending is None and passed.count("story::outcomes::story_p3563_outcomes") == 1,
+            "story_p3563_outcomes did not pass")
+    require(summary.startswith(
+        f"test result: ok. {len(passed)} passed; 0 failed; 0 ignored;"), "invalid test summary")
 
 
 def main():
@@ -76,22 +116,33 @@ def main():
     parser.add_argument("--scripted", action="store_true",
                         help="run the Rust tests with simulated inputs instead of driving")
     args = parser.parse_args()
+    try:
+        with tempfile.TemporaryDirectory() as ghosts:
+            check(args, dict(os.environ, OPENKART_GHOST_DIR=ghosts))
+    except StoryError as exc:
+        raise SystemExit(str(exc)) from None
+    except subprocess.CalledProcessError as exc:
+        raise SystemExit(f"story command failed with exit code {exc.returncode}") from None
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        raise SystemExit("cannot run story checks or read their output") from None
 
+
+def check(args, env):
     def invoke(choice, *flags, stdin=""):
         return subprocess.run(
             [args.exe, "run", "--client", args.data, "--story", choice, *flags],
-            input=stdin, text=True, stdout=subprocess.PIPE, check=True,
+            input=stdin, text=True, capture_output=True, check=True, env=env,
         ).stdout
 
     def sweep(ids, ticks, *flags):
         raw = invoke("sweep", "--headless", "--ticks", str(ticks), *flags,
                      stdin="".join(key + "\n" for key in ids))
         result = [json.loads(line) for line in raw.splitlines()]
-        assert [row["mission"] for row in result] == ids
+        require([row["mission"] for row in result] == ids, "wrong sweep order or count")
         return result
 
     if args.scripted:
-        env = dict(os.environ, OPENKART_P3563_DATA=str(Path(args.data).resolve()))
+        env["OPENKART_P3563_DATA"] = str(Path(args.data).resolve())
         env.pop("OPENKART_STORY_PROBES", None)
         if args.all:
             entries = json.loads(invoke("audit"))["missions"]
@@ -102,29 +153,33 @@ def main():
                 raise SystemExit("No driving missions resolved")
             env["OPENKART_STORY_PROBES"] = "\n".join(
                 f"{r['mission']} {r['runtime_kind']}" for r in ready)
-        subprocess.run(
-            ["cargo", "test", "-p", "openkart-race-host", "--features", "desktop",
-             "--lib", "story_p3563_", "--", "--ignored", "--nocapture"],
-            cwd=Path(__file__).resolve().parents[1], env=env, check=True,
+        result = subprocess.run(
+            ["cargo", "test", "--locked", "-p", "openkart-race-host", "--features", "desktop",
+             "--lib", "story_p3563_", "--", "--ignored", "--nocapture",
+             "--test-threads=1", "--format=pretty", "--color=never"],
+            cwd=Path(__file__).resolve().parents[1], env=env, text=True, capture_output=True,
         )
+        require(result.returncode == 0, f"cargo test failed with exit code {result.returncode}")
+        check_scripted(result.stdout)
         if args.all:
-            print(len(ready), "scripted wins on original courses")
             if missing:
-                raise SystemExit("\n".join(f"{r['mission']} {r.get('error', r['status'])}"
-                                           for r in missing))
+                raise SystemExit(f"{len(missing)} unresolved driving missions")
+            print(len(ready), "scripted wins on original courses")
         return
 
     # A second choice on stdin must never start a second race.
     flags = ["--headless", "--story-idle", "--ticks", "37700"]
     play = [args.exe, "run", "--client", args.data, "--story", "play", *flags]
     result = subprocess.run(play, input="chapter_NewChina2\n5\nchapter1\n8\n",
-                            text=True, capture_output=True, check=True)
-    assert "--story chapter_NewChina2:5" in result.stderr and "--client" in result.stderr
-    selected = json.loads(result.stdout)["story"]
-    assert selected["mission"] == "chapter_NewChina2:5" and selected["reason"] == "caught"
+                            text=True, capture_output=True, check=True, env=env)
+    key = "chapter_NewChina2:5"
+    require(f"--story {key}" in result.stderr and "--client" in result.stderr, "wrong replay hint")
+    selected = validate({"mission": key, "run": json.loads(result.stdout)}, key)
+    require(selected["reason"] == "caught", "wrong selected result")
     bad = subprocess.run(play, input="chapter1\ninvalid\nchapter1\n8\n",
-                         text=True, capture_output=True)
-    assert bad.returncode and not bad.stdout and "invalid selection" in bad.stderr
+                         text=True, capture_output=True, env=env)
+    require(bad.returncode and not bad.stdout and "invalid selection" in bad.stderr,
+            "invalid selection was not rejected")
     print("Single mission and invalid selection verified", flush=True)
 
     for idle in (True, False):
@@ -136,17 +191,18 @@ def main():
 
     key = "chapter_NewMoonhill:1:0"
     run = json.loads(invoke(key, "--headless", "--story-drive", "--ticks", "37700"))
-    assert validate({"mission": key, "run": run}, key)["passed"] is True
+    require(validate({"mission": key, "run": run}, key)["passed"] is True, "pilot did not win")
     print(key, run["completed_laps"], run["story"]["finish_ms"])
     if args.all:
         entries = json.loads(invoke("audit"))["missions"]
         ids = [r["mission"] for r in entries if r["status"] != "requires_multiplayer"]
+        require(ids, "no driving missions")
         errors = []
-        for row in sweep(ids, 225):
+        for index, row in enumerate(sweep(ids, 225), 1):
             try:
                 validate(row, row["mission"])
-            except (RuntimeError, AssertionError) as exc:
-                errors.append(str(exc))
+            except StoryError as exc:
+                errors.append(f"mission {index}: {exc}")
         if errors:
             raise SystemExit("\n".join(errors))
         print(len(ids), "started")
