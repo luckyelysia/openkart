@@ -318,11 +318,13 @@ fn team_nitro_shares_real_kart_slots_and_restores_committed_gauge() -> Result<()
     Ok(())
 }
 
-#[test]
-fn receipts_are_unique_and_reject_conflicts() {
+fn receipt_results(roster: Roster, finishers: Vec<GateEvent>, dnf: Vec<ParticipantId>) -> Results {
+    let teams = teams::standings(&roster, &finishers, false).unwrap();
+    let mut rules = crate::match_rules::sample(POLICY).with_grid(&roster, POLICY);
+    rules.mode = RaceMode::grid(false, roster.teams().is_some());
     let manifest = Manifest {
-        roster: roster(2),
-        rules: crate::match_rules::sample(POLICY),
+        roster,
+        rules,
         track: "test".into(),
         dynamic: false,
         collision: [1; 32],
@@ -330,24 +332,107 @@ fn receipts_are_unique_and_reject_conflicts() {
         vehicle: [3; 32],
         limits: LIMITS,
     };
-    let results = Results {
-        teams: vec![],
+    Results {
+        teams,
         manifest,
         steps: 10,
-        finishers: vec![],
-        dnf: vec![ParticipantId(1), ParticipantId(2)],
-    };
+        finishers,
+        dnf,
+    }
+}
+
+#[test]
+fn receipts_are_unique_and_reject_conflicts() {
+    let results = receipt_results(roster(2), vec![], vec![ParticipantId(1), ParticipantId(2)]);
     let mut store = MemoryResults::default();
+    let mut invalid = results.clone();
+    invalid.dnf[1] = ParticipantId(1);
+    assert!(store.commit(Arc::new(invalid)).is_err());
+    assert!(store.0.is_empty());
     let first = store.commit(Arc::new(results.clone())).unwrap();
     let duplicate = store.commit(Arc::new(results.clone())).unwrap();
     assert!(Arc::ptr_eq(&first.0, &duplicate.0));
     assert!(store
         .commit(Arc::new(Results {
             steps: 11,
-            ..results
+            ..results.clone()
         }))
         .is_err());
+    let retry = store.commit(Arc::new(results)).unwrap();
+    assert!(Arc::ptr_eq(&first.0, &retry.0));
     assert_eq!(store.0.len(), 1);
+}
+
+fn receipt_finish(slot: u8, rank: u8) -> GateEvent {
+    GateEvent {
+        id: u64::from(rank - 1),
+        step: 0,
+        slot,
+        rank: Some(rank),
+        pass: openkart_simulation::race_driver::GatePass {
+            gate: 0,
+            lap: 1,
+            fraction: 0.5,
+            t0: 0.,
+            t1: 16.,
+            finish: true,
+        },
+    }
+}
+
+#[test]
+fn receipts_require_contiguous_finish_ranks_and_known_slots() {
+    let finishers = vec![receipt_finish(1, 1), receipt_finish(0, 2)];
+    let results = receipt_results(roster(2), finishers, vec![]);
+    let mut store = MemoryResults::default();
+    for rank in [None, Some(0), Some(1), Some(3)] {
+        let mut bad = results.clone();
+        bad.finishers[1].rank = rank;
+        assert!(store.commit(Arc::new(bad)).is_err(), "{rank:?}");
+    }
+    for slot in [1, 7] {
+        let mut bad = results.clone();
+        bad.finishers[1].slot = slot;
+        assert!(store.commit(Arc::new(bad)).is_err(), "{slot}");
+    }
+    let mut bad = results.clone();
+    bad.finishers[0].pass.finish = false;
+    assert!(store.commit(Arc::new(bad)).is_err());
+    assert!(store.0.is_empty());
+    store.commit(Arc::new(results)).unwrap();
+}
+
+#[test]
+fn receipts_cover_sparse_roster_once_in_individual_and_team_races() -> Result<(), String> {
+    let mut entries = roster(3).entries().to_vec();
+    for (entry, (slot, id)) in entries.iter_mut().zip([(2, 91), (4, 42), (7, 83)]) {
+        entry.slot = slot;
+        entry.participant = ParticipantId(id);
+    }
+    let sparse = Roster::new(RACE, entries)?;
+    for roster in [sparse.clone(), sparse.with_teams(vec![1, 1, 2])?] {
+        // Equal times retain the published ranks, even in reverse slot order.
+        let finishers = vec![receipt_finish(7, 1), receipt_finish(2, 2)];
+        let results = receipt_results(roster, finishers, vec![ParticipantId(42)]);
+        let mut store = MemoryResults::default();
+        for ids in [vec![], vec![4], vec![83], vec![42, 42]] {
+            let mut bad = results.clone();
+            bad.dnf = ids.iter().copied().map(ParticipantId).collect();
+            assert!(store.commit(Arc::new(bad)).is_err(), "{ids:?}");
+        }
+        if !results.teams.is_empty() {
+            let mut bad = results.clone();
+            bad.teams[0].points += 1;
+            assert_eq!(
+                store.commit(Arc::new(bad)).unwrap_err(),
+                "Invalid team settlement"
+            );
+        }
+        assert!(store.0.is_empty());
+        let receipt = store.commit(Arc::new(results.clone()))?;
+        assert_eq!(receipt.results(), &results);
+    }
+    Ok(())
 }
 
 #[test]

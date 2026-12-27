@@ -113,6 +113,25 @@ impl Results {
     pub fn winning_team(&self) -> Option<u8> {
         TeamScore::winner(&self.teams)
     }
+
+    fn valid_outcomes(&self) -> bool {
+        let entries = self.manifest.roster.entries();
+        if self.finishers.len() + self.dnf.len() != entries.len() {
+            return false;
+        }
+        // Ranks are published in finish order, independent of grid order.
+        for (i, event) in self.finishers.iter().enumerate() {
+            if !event.pass.finish || event.rank.map(usize::from) != Some(i + 1) {
+                return false;
+            }
+        }
+        // Equal counts and exclusive coverage leave no room for duplicates
+        // or unknown slots and participants.
+        entries.iter().all(|entry| {
+            self.dnf.contains(&entry.participant)
+                != self.finishers.iter().any(|event| event.slot == entry.slot)
+        })
+    }
 }
 
 /// Only the store issues a receipt. The same RaceId must resolve to the
@@ -136,13 +155,11 @@ impl MemoryResults {
                 &results.finishers,
                 results.manifest.rules.items.is_some(),
             )?
-            || (roster.teams().is_some()
-                && (results.dnf.len() + results.finishers.len() != roster.entries().len()
-                    || roster.entries().iter().any(|e| {
-                        results.dnf.contains(&e.participant)
-                            == results.finishers.iter().any(|f| f.slot == e.slot)
-                    })))
+            || !results.valid_outcomes()
         {
+            if roster.teams().is_none() && results.teams.is_empty() {
+                return Err("Invalid individual settlement".into());
+            }
             return Err("Invalid team settlement".into());
         }
         let key = results.manifest.roster.race();
