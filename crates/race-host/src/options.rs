@@ -448,12 +448,17 @@ impl RaceMode {
         matches!(self, Self::ItemSolo | Self::ItemTeam)
     }
 
+    /// Stock XUN rules and the gauge override share this two-way selection.
+    /// Plant effects use the original RaceMode to match their authored gameType.
     pub(crate) fn equipment_mode(self) -> openkart_resources::parameters::EquipmentRaceMode {
         use openkart_resources::parameters::EquipmentRaceMode;
-        if self == Self::InfiniteBoost {
-            EquipmentRaceMode::InfiniteBoost
-        } else {
-            EquipmentRaceMode::TimeAttack
+        match self {
+            Self::InfiniteBoost => EquipmentRaceMode::InfiniteBoost,
+            Self::TimeAttack
+            | Self::SpeedSolo
+            | Self::SpeedTeam
+            | Self::ItemSolo
+            | Self::ItemTeam => EquipmentRaceMode::TimeAttack,
         }
     }
     pub const ALL: [RaceMode; 6] = [
@@ -696,6 +701,21 @@ mod tests {
                 openkart_resources::static_tables::speed_baselines::resolve(row.channel, row.speed_type)
                     .unwrap();
             assert_eq!(resolved.display_name, row.display_name);
+        }
+    }
+
+    #[test]
+    fn only_infinite_boost_skips_the_xun_stock_override() {
+        for mode in RaceMode::ALL {
+            let stock = mode.equipment_mode();
+            assert_eq!(
+                stock.xun_type_four_override(Some(4.), "KeraunosXUN"),
+                mode != RaceMode::InfiniteBoost
+            );
+            assert_eq!(
+                stock.drift_max_gauge_override(),
+                (mode == RaceMode::InfiniteBoost).then_some(1.)
+            );
         }
     }
 

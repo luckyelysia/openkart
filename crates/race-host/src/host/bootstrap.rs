@@ -1761,23 +1761,18 @@ fn configure_race_kart(
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let stock = stock_era(era, resource_version, driving_identity)?;
     let p3563_launcher = client.is_p3563();
-    let resolved = parameters::apply_for_era(
-        "staticDriverParameters",
+    let mut spec = parameters::validated_driver_spec(
         &json!({
             "parameters": param_tree,
-            "presentation": presentation,
             "version": baseline_channel,
             "speedType": baseline_speed,
             "engineGrade": grade,
             "drivingGrade": driving_grade,
-            "inputProfile": driving_identity.input_profile,
-            "resourceVersion": resource_version,
             "sharedStartTime": era.resolve(driving_grade)? == Era::Classic,
             "p3563Launcher": p3563_launcher,
         }),
         era,
     )?;
-    let mut spec = resolved["spec"].clone();
     if let Some((item_id, _)) = kart_identity.filter(|_| p3563_launcher) {
         let [half_width, half_length] =
             openkart_resources::static_tables::p3563_footprint::extents(*item_id);
@@ -1818,12 +1813,11 @@ fn configure_race_kart(
         }
         _ => (parameters::RaceStockSource::Stock, None),
     };
+    let equipment_mode = mode.equipment_mode();
     let stock_catalog = if matches!(source, parameters::RaceStockSource::P3563XunBody)
         && equipment.is_none()
         && (stock_exceed == Some(5.)
-            || (stock_exceed == Some(4.)
-                && mode != RaceMode::InfiniteBoost
-                && kart_id.eq_ignore_ascii_case("keraunosXUN")))
+            || equipment_mode.xun_type_four_override(stock_exceed, kart_id))
     {
         kart_item_identity(client, kart_id)?
     } else {
@@ -1875,7 +1869,7 @@ fn configure_race_kart(
             body_attrs,
             build.as_ref(),
             source,
-            mode.equipment_mode(),
+            equipment_mode,
             stock_kart,
         )?;
     }
@@ -2003,107 +1997,44 @@ fn kart_configuration_words(
     a[260] = pos_damp;
     a[261] = neg_damp;
     a[263] = 1.0; // surfaceDrag
-    a[265] = if mapped["p872Transform"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[266] = f64::from(mapped["useTransformBooster"].as_bool().unwrap_or(false));
-    a[281] = f64::from(motorcycle);
+    let enabled = |key: &str| f64::from(mapped[key].as_bool() == Some(true));
+    let disabled = |key: &str| f64::from(mapped[key].as_bool() == Some(false));
+    a[265] = enabled("p872Transform");
+    a[266] = enabled("useTransformBooster");
     a[270] = 0.0; // GRIP_MODE: supported race modes use ordinary handling
-    a[293] = if team_mode { 1.0 } else { 0.0 }; // TEAM_BOOSTER
+    a[281] = f64::from(motorcycle);
+    a[293] = f64::from(team_mode); // TEAM_BOOSTER
     a[294] = 0.0; // SLIP_MODE_DRAG
     a[295] = 0.0; // SLIP_MODE
-    a[296] = if mapped["instantWallChargeGradual"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
+    a[296] = enabled("instantWallChargeGradual");
     // Reference single-player never enables `DRIFT_INFINITE_CHARGE` (`a[307]`):
     // `S4` and `Infinite` are authored via `driftMaxGauge = 1` (and
     // `normalBoosterTime = 2e6` for `Infinite`).
     a[307] = 0.0;
-    a[311] = if mapped["instantGaugeRechargeOnDepletion"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    a[325] = if mapped["dualBoosterEnabled"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
+    a[311] = enabled("instantGaugeRechargeOnDepletion");
+    a[325] = enabled("dualBoosterEnabled");
     a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
     a[333] = 0.0; // TEAM_BOOSTER_DIRECT (room grants come from the team pool)
-    a[335] = if !mapped["airborneDriftRequest"].as_bool().unwrap_or(true) {
-        1.0
-    } else {
-        0.0
-    };
-    a[340] = if mapped["p872Physics"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    }; // classic physics
-    let max_elapsed_ms = if mapped["p872Physics"].as_bool().unwrap_or(false) {
-        1000.0
-    } else {
-        500.0
-    };
-    a[341] = max_elapsed_ms;
-    a[342] = if matches!(mapped["inputProfile"].as_str(), Some("p1141" | "classic")) {
-        1.0
-    } else {
-        0.0
-    };
-    a[343] = if mapped["transformForceFollowsAnimation"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    a[344] = if mapped["speedGaugeUsesDraftTick"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    a[346] = if mapped["dualBoosterSpeedRecoveryRearm"]
-        .as_bool()
-        .unwrap_or(false)
-    {
-        1.0
-    } else {
-        0.0
-    };
-    a[347] = if !mapped["hwContactEnabled"].as_bool().unwrap_or(true) {
-        1.0
-    } else {
-        0.0
-    };
+    a[335] = disabled("airborneDriftRequest");
+    let classic = mapped["p872Physics"].as_bool().unwrap_or(false);
+    a[340] = f64::from(classic);
+    a[341] = if classic { 1000.0 } else { 500.0 };
+    a[342] = f64::from(matches!(
+        mapped["inputProfile"].as_str(),
+        Some("p1141" | "classic")
+    ));
+    a[343] = enabled("transformForceFollowsAnimation");
+    a[344] = enabled("speedGaugeUsesDraftTick");
+    a[346] = enabled("dualBoosterSpeedRecoveryRearm");
+    a[347] = disabled("hwContactEnabled");
     a[348] = json_f64(&mapped["drivingCameraProfile"], 0.0);
-    a[349] = if mapped["useDriftBooster"].as_bool() == Some(false) {
-        1.0
-    } else {
-        0.0
-    }; // DRIFT_BOOST_DISABLED
+    a[349] = disabled("useDriftBooster"); // DRIFT_BOOST_DISABLED
     a[350] = 0.0; // LEGACY_TEAM_SLOT_LOCK_MS (no classic team mode)
 
     let mut flags = [0.0; 36];
     flags[12] = 1.0; // RaceMotionLocked until countdown ends
     flags[15] = 1.0; // InteractionActive
-    flags[16] = if mapped["chargerEnabled"].as_bool().unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
+    flags[16] = enabled("chargerEnabled");
     flags[20] = 1.0; // ContactWorking
 
     (a, flags)
@@ -4611,9 +4542,75 @@ mod tests {
     }
 
     #[test]
+    fn inactive_body_fields_do_not_change_driver_words_or_flags() {
+        let fields = SpeedGrade::S1.baseline_json();
+        let body = |attrs: Value, fields: &Value| {
+            openkart_resources::body_spec::body_spec(&attrs, fields, false, false).unwrap()
+        };
+        let base = body(json!([]), &fields);
+        for key in [
+            "addDriftEscapeForce",
+            "addSteerConstraint",
+            "addTransAccelFactor",
+        ] {
+            let mut changed = fields.clone();
+            changed[key] = 99.into();
+            assert_eq!(body(json!([]), &changed), base, "{key}");
+        }
+        let project = |spec: &Value| {
+            let mapped = parameters::apply(
+                "kartMapping",
+                &json!({
+                    "parameters": spec, "engineGrade": 9,
+                }),
+            )
+            .unwrap();
+            let (words, flags) = kart_configuration_words(
+                spec,
+                Some(ItemMode::Ordinary),
+                &mapped,
+                false,
+                false,
+                2,
+                0.5,
+                1.,
+                0.,
+                0.,
+                0.,
+            );
+            (words.map(f64::to_bits), flags.map(f64::to_bits))
+        };
+        let expected = project(&base);
+        for (name, field) in [
+            ("SpecialSlotCapacity", Some("specialSlotCapacity")),
+            ("SuperBoosterTime", Some("superBoosterTime")),
+            ("BoosterAccelFactorItem", None),
+            ("StartForwardAccelFactor", None),
+        ] {
+            let spec = body(json!([{"name":name,"value":"7"}]), &fields);
+            if let Some(field) = field {
+                assert_eq!(spec[field], 7.);
+            } else {
+                assert_eq!(spec, base);
+            }
+            assert_eq!(project(&spec), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn equipment_mode_falls_back_to_channel_boost_for_missing_body_attribute() {
         for (attributes, speed, item) in [
             (json!([]), 1.494_f32, None),
+            (
+                json!([{"name": "BoostAccelFactorOnlyItem", "value": ""}]),
+                1.494,
+                None,
+            ),
+            (
+                json!([{"name": "BoostAccelFactorOnlyItem", "value": "0"}]),
+                1.494,
+                Some(0.),
+            ),
             (
                 json!([{"name": "BoostAccelFactor", "value": "1.75"}]),
                 1.744,
@@ -4678,6 +4675,8 @@ mod tests {
             assert_eq!(words[268], 1.9);
             words[269]
         };
+        assert_eq!(read(&spec, Some(ItemMode::Ordinary)), 1.75);
+        spec["boostAccelFactorOnlyItem"] = json!("1.2");
         assert_eq!(read(&spec, Some(ItemMode::Ordinary)), 1.75);
         for factor in [1.5, 1.8] {
             spec["boostAccelFactorOnlyItem"] = json!(factor);

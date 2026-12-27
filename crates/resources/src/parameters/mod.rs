@@ -112,6 +112,57 @@ pub fn driving_camera_profile(grade: f64) -> Result<f64> {
     Ok(Era::Peak.resolve(grade)?.camera())
 }
 
+fn static_driver_spec(input: &Value) -> Result<(Value, &str, f64)> {
+    let speed_type = numeric(input, "speedType")?;
+    if !bounded(speed_type, 0., 255.) {
+        return Err(format!("invalid speed type {speed_type}"));
+    }
+    let version = input["version"].as_str().unwrap_or("cn");
+    let baseline = static_tables::speed_baselines::resolve(version, speed_type as u8)?;
+    let parameters = &input["parameters"];
+    let spec = if input["spec"].is_object() {
+        input["spec"].clone()
+    } else {
+        let attributes = &parameters["body"]["attributes"];
+        let fields = baseline.fields_json();
+        let speed_only = input["speedOnly"].as_bool().unwrap_or(baseline.drift_only);
+        if input["p3563Launcher"].as_bool() == Some(true) {
+            crate::body_spec::launcher_body_spec(
+                attributes,
+                &fields,
+                speed_only,
+                parameters["body"]["name"].is_null(),
+            )?
+        } else {
+            crate::body_spec::body_spec(
+                attributes,
+                &fields,
+                speed_only,
+                input["sharedStartTime"].as_bool().unwrap_or(false),
+            )?
+        }
+    };
+    Ok((spec, version, speed_type))
+}
+
+fn mapping_fields(spec: &Value) -> Result<[f64; 3]> {
+    Ok([
+        numeric(spec, "mass")?,
+        numeric(spec, "useTransformBooster")?,
+        numeric(spec, "motorcycleType")?,
+    ])
+}
+
+/// Validate the unmodified channel spec before stock or equipment can mask an
+/// error. As in staticDriverParameters, inputProfile only applies at final mapping.
+pub fn validated_driver_spec(input: &Value, selection: Era) -> Result<Value> {
+    let (spec, ..) = static_driver_spec(input)?;
+    let grade = numeric(input, "engineGrade")?;
+    selection.resolve(input["drivingGrade"].as_f64().unwrap_or(grade))?;
+    mapping_fields(&spec)?;
+    Ok(spec)
+}
+
 pub fn apply(operation: &str, input: &Value) -> Result<Value> {
     apply_for_era(operation, input, Era::Peak)
 }
@@ -217,39 +268,11 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
             static_tables::speed_baselines::require_json(version, speed_type as u8)
         }
         "staticDriverParameters" => {
-            let speed_type = numeric(input, "speedType")?;
-            if !bounded(speed_type, 0., 255.) {
-                return Err(format!("invalid speed type {speed_type}"));
-            }
-            let version = input["version"].as_str().unwrap_or("cn");
-            let baseline = static_tables::speed_baselines::resolve(version, speed_type as u8)?;
-            let parameters = input["parameters"].clone();
-            let spec = if input["spec"].is_object() {
-                input["spec"].clone()
-            } else {
-                let attributes = &parameters["body"]["attributes"];
-                let fields = baseline.fields_json();
-                let speed_only = input["speedOnly"].as_bool().unwrap_or(baseline.drift_only);
-                if input["p3563Launcher"].as_bool() == Some(true) {
-                    crate::body_spec::launcher_body_spec(
-                        attributes,
-                        &fields,
-                        speed_only,
-                        parameters["body"]["name"].is_null(),
-                    )?
-                } else {
-                    crate::body_spec::body_spec(
-                        attributes,
-                        &fields,
-                        speed_only,
-                        input["sharedStartTime"].as_bool().unwrap_or(false),
-                    )?
-                }
-            };
+            let (spec, version, speed_type) = static_driver_spec(input)?;
             let presentation = if input["presentation"].is_object() {
                 input["presentation"].clone()
             } else {
-                vehicle::presentation(&parameters)?
+                vehicle::presentation(&input["parameters"])?
             };
             let grade = numeric(input, "engineGrade")?;
             let resource_version = input["resourceVersion"].as_str().unwrap_or("p3553");
@@ -432,7 +455,8 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
             out["dualBoosterSpeedRecoveryRearm"] = dual.into();
             out["instantGaugeRechargeOnDepletion"] = instant.into();
             out["instantWallChargeGradual"] = instant.into();
-            let spring = rounded(rounded(rounded(numeric(p, "mass")?) * 58.80000305175781) * 0.5);
+            let [mass, transform, motorcycle] = mapping_fields(p)?;
+            let spring = rounded(rounded(rounded(mass) * 58.80000305175781) * 0.5);
             out["suspensionSpring"] = spring.into();
             out["suspensionPositiveDamping"] = 0.into();
             out["suspensionNegativeDamping"] = rounded(spring * 0.20000000298023224).into();
@@ -461,8 +485,8 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
                 out["itemRecoveryProfile"] =
                     if extended { "p1616-extended" } else { "p1616" }.into();
             }
-            out["useTransformBooster"] = (numeric(p, "useTransformBooster")? != 0.).into();
-            out["motorcycleType"] = (numeric(p, "motorcycleType")? != 0.).into();
+            out["useTransformBooster"] = (transform != 0.).into();
+            out["motorcycleType"] = (motorcycle != 0.).into();
             for name in ["autoChargeLowSpeed", "driftGaugeReset", "wheelPosition"] {
                 out[name] = presentation[name].clone()
             }
@@ -711,6 +735,42 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
 #[cfg(test)]
 mod capability_gate_tests {
     use super::*;
+
+    #[test]
+    fn unmodified_spec_keeps_static_validation_order_and_defers_input_profile() {
+        let mut input = json!({
+            "speedType": 7, "engineGrade": 3, "drivingGrade": 10,
+            "spec": {"mass": null, "useTransformBooster": "", "motorcycleType": true},
+            "inputProfile": "unknown", "presentation": {}
+        });
+        for (field, error) in [
+            ("drivingGrade", "unsupported driving camera grade 10"),
+            ("mass", "invalid parameter mass"),
+            (
+                "useTransformBooster",
+                "invalid parameter useTransformBooster",
+            ),
+            ("motorcycleType", "invalid parameter motorcycleType"),
+        ] {
+            assert_eq!(validated_driver_spec(&input, Era::Peak).unwrap_err(), error);
+            assert_eq!(apply("staticDriverParameters", &input).unwrap_err(), error);
+            if field == "drivingGrade" {
+                input[field] = 5.into();
+            } else {
+                input["spec"][field] = 0.into();
+            }
+        }
+        let spec = validated_driver_spec(&input, Era::Peak).unwrap();
+        assert_eq!(
+            spec,
+            apply("staticDriverParameters", &input).unwrap()["spec"]
+        );
+        input["parameters"] = spec;
+        assert_eq!(
+            apply("kartMapping", &input).unwrap_err(),
+            "unsupported input profile \"unknown\""
+        );
+    }
 
     #[test]
     fn explicit_eras_select_controls_physics_and_lens_without_adding_hardware() {

@@ -427,6 +427,14 @@ pub enum EquipmentRaceMode {
     InfiniteBoost,
 }
 impl EquipmentRaceMode {
+    /// Candidate for the stock override. The host needs this before looking up
+    /// the catalog ID, which must also match before the override is applied.
+    pub fn xun_type_four_override(self, exceed: Option<f64>, model: &str) -> bool {
+        matches!(self, Self::TimeAttack)
+            && exceed == Some(4.)
+            && model.eq_ignore_ascii_case("keraunosXUN")
+    }
+
     pub fn drift_max_gauge_override(self) -> Option<f64> {
         match self {
             Self::InfiniteBoost => Some(1.),
@@ -565,11 +573,9 @@ pub fn prepare_speed_equipment_for_kart(
     }
     if matches!(source, RaceStockSource::P3563XunBody) {
         super::exceed_stock::complete(&mut spec, body_attributes, stock_kart)?;
-        if matches!(mode, EquipmentRaceMode::TimeAttack)
-            && spec["defaultExceedType"].as_f64() == Some(4.)
-            && stock_kart
-                .is_some_and(|(id, model)| id == 1605 && model.eq_ignore_ascii_case("keraunosXUN"))
-        {
+        if stock_kart.is_some_and(|(id, model)| {
+            id == 1605 && mode.xun_type_four_override(spec["defaultExceedType"].as_f64(), model)
+        }) {
             // The Launcher type-4 stock profile overrides this body's 160 km/h gate.
             set(&mut spec, "wallCollGaugeMinVelBound", 200.)?;
             set(&mut spec, "useExtendedAfterBoosterMore", 0.)?;
