@@ -82,89 +82,111 @@ const INFINITE_COVERED: &[&str] = &[
     "usable",
 ];
 
-fn infinite_covered_nodes(source: &Value, geometry: &[f64]) -> BTreeSet<u32> {
-    let Some(rows) = source["nodes"].as_array() else {
-        return BTreeSet::new();
+struct DashboardNode<'a> {
+    id: u32,
+    row: &'a Value,
+    children: Vec<usize>,
+}
+
+fn dashboard_nodes(rows: &[Value]) -> Result<Vec<DashboardNode<'_>>, String> {
+    let checked_id = |value: &Value| {
+        value
+            .as_u64()
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or("Invalid dashboard node id")
     };
-    let Some(overlay) = rows
+    let mut indices = BTreeMap::new();
+    let mut nodes = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id = checked_id(&row["id"])?;
+        if indices.insert(id, nodes.len()).is_some() {
+            return Err(format!("Duplicate dashboard node id {id}"));
+        }
+        nodes.push(DashboardNode {
+            id,
+            row,
+            children: Vec::new(),
+        });
+    }
+    for node in &mut nodes {
+        for child in node.row["children"].as_array().into_iter().flatten() {
+            let id = checked_id(child)?;
+            let index = indices
+                .get(&id)
+                .ok_or_else(|| format!("Missing dashboard child {id}"))?;
+            node.children.push(*index);
+        }
+    }
+    Ok(nodes)
+}
+
+fn infinite_covered_nodes(
+    nodes: &[DashboardNode<'_>],
+    geometry: &[f64],
+) -> Result<Vec<u32>, String> {
+    let Some(overlay) = nodes
         .iter()
-        .find(|row| row_attr(row, "name") == Some("infinite"))
+        .find(|node| row_attr(node.row, "name") == Some("infinite"))
     else {
-        return BTreeSet::new();
+        return Ok(Vec::new());
     };
-    let Some(overlay_id) = overlay["id"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
-        return BTreeSet::new();
-    };
-    let Some(overlay_rect) = openkart_native_ui::tree::decode_geometry_bounds(geometry, overlay_id)
-    else {
-        return BTreeSet::new();
-    };
-    let by_id: BTreeMap<u32, &Value> = rows
-        .iter()
-        .filter_map(|row| {
-            row["id"]
-                .as_u64()
-                .and_then(|id| u32::try_from(id).ok())
-                .map(|id| (id, row))
-        })
-        .collect();
-    let mut children = BTreeMap::<u32, Vec<u32>>::new();
-    let mut child_ids = BTreeSet::new();
-    for (&id, row) in &by_id {
-        for child in row["children"].as_array().into_iter().flatten() {
-            if let Some(child) = child.as_u64().and_then(|child| u32::try_from(child).ok()) {
-                children.entry(id).or_default().push(child);
-                child_ids.insert(child);
+    // Index the first valid bounds per ID instead of rescanning every geometry row per node.
+    let mut bounds = BTreeMap::new();
+    for row in geometry.chunks_exact(17) {
+        let id = row[0] as u32;
+        if f64::from(id) == row[0] {
+            if let Some(rect) = openkart_native_ui::tree::decode_geometry_bounds(row, id) {
+                bounds.entry(id).or_insert(rect);
             }
         }
     }
-    fn visit(
-        id: u32,
-        inherited: bool,
-        by_id: &BTreeMap<u32, &Value>,
-        children: &BTreeMap<u32, Vec<u32>>,
-        overlay: [f64; 4],
-        geometry: &[f64],
-        found: &mut BTreeSet<u32>,
-    ) {
-        let Some(row) = by_id.get(&id) else { return };
+    let Some(overlay) = bounds.get(&overlay.id) else {
+        return Ok(Vec::new());
+    };
+    let mut incoming = vec![0usize; nodes.len()];
+    for node in nodes {
+        for &child in &node.children {
+            incoming[child] += 1;
+        }
+    }
+    let mut ready: Vec<_> = (0..nodes.len()).filter(|&i| incoming[i] == 0).collect();
+    let mut inherited = vec![false; nodes.len()];
+    let mut found = BTreeSet::new();
+    while let Some(i) = ready.pop() {
+        let node = &nodes[i];
+        let row = node.row;
         let name = row_attr(row, "name");
         let hidden = if name.is_some_and(|name| INFINITE_EXCLUDED.contains(&name)) {
             false
         } else {
-            inherited || name.is_some_and(|name| INFINITE_COVERED.contains(&name))
+            inherited[i] || name.is_some_and(|name| INFINITE_COVERED.contains(&name))
         };
         let drawable = matches!(
             row["kind"].as_str(),
             Some("Panel" | "BlinkButton" | "Play1SPanel")
         );
-        let intersects = openkart_native_ui::tree::decode_geometry_bounds(geometry, id)
-            .is_some_and(|rect| {
-                rect[0] < overlay[0] + overlay[2]
-                    && rect[0] + rect[2] > overlay[0]
-                    && rect[1] < overlay[1] + overlay[3]
-                    && rect[1] + rect[3] > overlay[1]
-            });
+        let intersects = bounds.get(&node.id).is_some_and(|rect| {
+            rect[0] < overlay[0] + overlay[2]
+                && rect[0] + rect[2] > overlay[0]
+                && rect[1] < overlay[1] + overlay[3]
+                && rect[1] + rect[3] > overlay[1]
+        });
         if hidden && drawable && intersects {
-            found.insert(id);
+            found.insert(node.id);
         }
-        for child in children.get(&id).into_iter().flatten() {
-            visit(*child, hidden, by_id, children, overlay, geometry, found);
+        // A single hidden path suffices. Wait for all parents before applying a child's reset.
+        for &child in &node.children {
+            inherited[child] |= hidden;
+            incoming[child] -= 1;
+            if incoming[child] == 0 {
+                ready.push(child);
+            }
         }
     }
-    let mut found = BTreeSet::new();
-    for id in by_id.keys().filter(|id| !child_ids.contains(id)) {
-        visit(
-            *id,
-            false,
-            &by_id,
-            &children,
-            overlay_rect,
-            geometry,
-            &mut found,
-        );
+    if incoming.iter().any(|&count| count != 0) {
+        return Err("Cycle in infinite boost dashboard graph".into());
     }
-    found
+    Ok(found.into_iter().collect())
 }
 
 #[derive(Clone)]
@@ -179,7 +201,7 @@ struct ResettingButton {
 }
 
 impl ResettingButton {
-    fn from_row(row: &Value) -> Result<Option<Self>, String> {
+    fn from_row(row: &Value, node: u32) -> Result<Option<Self>, String> {
         if row["kind"] != "BlinkButton" || row_attr(row, "name") != Some("resetting") {
             return Ok(None);
         }
@@ -194,9 +216,7 @@ impl ResettingButton {
             .parse::<u32>()
             .map_err(|_| "Invalid resetting BlinkButton blinkGap")?;
         Ok(Some(Self {
-            node: row["id"]
-                .as_u64()
-                .ok_or("Missing resetting BlinkButton id")? as u32,
+            node,
             gap_ms,
             visible: boolean("visible", true)?,
             blinking: boolean("autoStart", false)?,
@@ -271,16 +291,18 @@ impl Dashboard {
     ) -> Result<Option<Self>, String> {
         let Some(path) = path else { return Ok(None) };
         let rows = source["nodes"].as_array().ok_or("Missing dashboard rows")?;
+        let nodes = dashboard_nodes(rows)?;
         let mut ids = BTreeMap::new();
         let mut visible = BTreeMap::new();
         let mut panels = vec![];
         let mut panel_paint = BTreeMap::new();
         let mut attrs = BTreeMap::new();
         let mut resetting_button = None;
-        for row in rows
+        for node in nodes
             .iter()
-            .filter(|r| row_attr(r, "hudSourceTemplate") == Some(path))
+            .filter(|node| row_attr(node.row, "hudSourceTemplate") == Some(path))
         {
+            let row = node.row;
             for pair in row["attrs"].as_array().into_iter().flatten() {
                 if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
                     attrs.insert(k, v);
@@ -289,8 +311,8 @@ impl Dashboard {
             let Some(name) = row_attr(row, "name") else {
                 continue;
             };
-            let id = row["id"].as_u64().ok_or("Missing dashboard id")? as u32;
-            if let Some(button) = ResettingButton::from_row(row)? {
+            let id = node.id;
+            if let Some(button) = ResettingButton::from_row(row, id)? {
                 resetting_button = Some(button);
             }
             ids.insert(name.to_owned(), id);
@@ -299,17 +321,13 @@ impl Dashboard {
                 panels.push(name.to_owned());
                 panel_paint.insert(id, PanelPaint::from_node(row));
             }
-            for child in row["children"].as_array().into_iter().flatten() {
-                if let Some(r) = rows.iter().find(|r| r["id"] == *child) {
-                    if let Some(k) = row_attr(r, "name") {
-                        if matches!(k, "on" | "BoostAlarmPanel1" | "BoostAlarmPanel2") {
-                            let key = format!("{name}/{k}");
-                            ids.insert(
-                                key.clone(),
-                                child.as_u64().ok_or("Invalid child id")? as u32,
-                            );
-                            visible.insert(key, row_attr(r, "visible") != Some("false"));
-                        }
+            for &index in &node.children {
+                let child = &nodes[index];
+                if let Some(k) = row_attr(child.row, "name") {
+                    if matches!(k, "on" | "BoostAlarmPanel1" | "BoostAlarmPanel2") {
+                        let key = format!("{name}/{k}");
+                        ids.insert(key.clone(), child.id);
+                        visible.insert(key, row_attr(child.row, "visible") != Some("false"));
                     }
                 }
             }
@@ -323,9 +341,7 @@ impl Dashboard {
             .iter()
             .map(|name| (name.clone(), ids[name]))
             .collect();
-        let infinite_nodes: Vec<u32> = infinite_covered_nodes(source, geometry)
-            .into_iter()
-            .collect();
+        let infinite_nodes = infinite_covered_nodes(&nodes, geometry)?;
         let infinite_painted = infinite_nodes.iter().map(|id| (*id, false)).collect();
         let owner = if ids.contains_key("hand") || ids.contains_key("boostHand") {
             Owner::Bike(Tacho1::default())
@@ -830,12 +846,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn infinite_boost_only_suppresses_overlapping_covered_descendants() {
-        let path = "gui_/tachometer/v1/tacho.bml";
+    const INFINITE_PATH: &str = "gui_/tachometer/v1/tacho.bml";
+
+    fn infinite_fixture() -> (Value, Vec<f64>) {
         let row = |id, kind, name, children| {
             json!({"id":id,"kind":kind,
-            "attrs":[["name",name],["hudSourceTemplate",path]],"children":children})
+            "attrs":[["name",name],["hudSourceTemplate",INFINITE_PATH]],"children":children})
         };
         let source = json!({"nodes":[
             row(1,"Container","root",json!([2,3,4,5,7])),
@@ -859,13 +875,86 @@ mod tests {
             let start = (id as usize - 1) * 17;
             geometry[start..start + 5].copy_from_slice(&[f64::from(id), x, y, width, height]);
         }
-        assert_eq!(
-            infinite_covered_nodes(&source, &geometry),
-            BTreeSet::from([3, 4, 6])
-        );
-        let mut dashboard = Dashboard::bind(&source, Some(path), &geometry)
-            .unwrap()
-            .unwrap();
+        (source, geometry)
+    }
+
+    fn bind_infinite(source: &Value, geometry: &[f64]) -> Result<Dashboard, String> {
+        Dashboard::bind(source, Some(INFINITE_PATH), geometry).map(Option::unwrap)
+    }
+
+    #[test]
+    fn infinite_boost_rejects_reachable_and_rootless_cycles_then_rebinds() {
+        let (mut source, geometry) = infinite_fixture();
+        for target in [6, 3, 1] {
+            source["nodes"][5]["children"] = json!([target]);
+            let error = bind_infinite(&source, &geometry).err().unwrap();
+            assert!(error.contains("Cycle"), "{error}");
+        }
+        let no_geometry = bind_infinite(&source, &[]).unwrap();
+        assert!(no_geometry.infinite_nodes.is_empty());
+        source["nodes"][5]["children"] = json!([]);
+        let rebound = bind_infinite(&source, &geometry).unwrap();
+        assert_eq!(rebound.infinite_nodes, [3, 4, 6]);
+        source["nodes"][1]["attrs"][0][1] = json!("other");
+        let no_overlay = bind_infinite(&source, &geometry).unwrap();
+        assert!(no_overlay.infinite_nodes.is_empty());
+    }
+
+    #[test]
+    fn dashboard_rejects_duplicate_and_out_of_range_ids_without_overlay_geometry() {
+        let (mut source, _) = infinite_fixture();
+        let overflow = u64::from(u32::MAX) + 7;
+        source["nodes"][0]["id"] = json!(overflow);
+        assert!(bind_infinite(&source, &[]).is_err());
+        source["nodes"][0]["id"] = json!(6);
+        assert!(bind_infinite(&source, &[]).is_err());
+        source["nodes"][0]["id"] = json!(1);
+        source["nodes"][2]["children"] = json!([overflow]);
+        assert!(bind_infinite(&source, &[]).is_err());
+        source["nodes"][2]["children"] = json!([8]);
+        assert!(bind_infinite(&source, &[]).is_err());
+    }
+
+    #[test]
+    fn infinite_boost_handles_deep_chains_and_repeated_joins() {
+        let (mut source, geometry) = infinite_fixture();
+        let rows = source["nodes"].as_array_mut().unwrap();
+        rows[2]["children"] = json!([8]);
+        for id in 8..20_008 {
+            let next = if id == 20_007 { 6 } else { id + 1 };
+            let children = if id < 60 {
+                vec![next, next + 1]
+            } else {
+                vec![next]
+            };
+            rows.push(json!({"id":id,"children":children}));
+        }
+        let dashboard = bind_infinite(&source, &geometry).unwrap();
+        assert_eq!(dashboard.infinite_nodes, [3, 4, 6]);
+    }
+
+    #[test]
+    fn infinite_boost_merges_hidden_paths_and_resets_at_exclusions() {
+        let (mut source, mut geometry) = infinite_fixture();
+        let rows = &mut source["nodes"];
+        rows[1]["children"] = json!([6]);
+        rows[2]["children"] = json!([5, 6]);
+        rows[4]["children"] = json!([7]);
+        rows[5]["children"] = json!([4]);
+        rows[3]["attrs"][0][1] = json!("leaf");
+        geometry[2 * 17 + 1] = 40.; // Touches the overlay edge without intersecting.
+        geometry[6 * 17 + 1..6 * 17 + 3].fill(15.);
+        for parents in [[2, 3], [3, 2]] {
+            source["nodes"][0]["children"] = json!(parents);
+            let dashboard = bind_infinite(&source, &geometry).unwrap();
+            assert_eq!(dashboard.infinite_nodes, [4, 6]);
+        }
+    }
+
+    #[test]
+    fn infinite_boost_only_suppresses_overlapping_covered_descendants() {
+        let (source, geometry) = infinite_fixture();
+        let mut dashboard = bind_infinite(&source, &geometry).unwrap();
         for (frame_tick_ms, unlimited) in [(1, true), (2, false)] {
             let (patches, _) = dashboard
                 .plan(
@@ -887,8 +976,8 @@ mod tests {
                     assert_eq!(p.value, unlimited.to_string());
                     p.node
                 })
-                .collect::<BTreeSet<_>>();
-            assert_eq!(suppressed, BTreeSet::from([3, 4, 6]));
+                .collect::<Vec<_>>();
+            assert_eq!(suppressed, [3, 4, 6]);
         }
     }
 
