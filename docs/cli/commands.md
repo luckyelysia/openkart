@@ -453,7 +453,7 @@ Print this build's agent guide as Markdown
 
 Install openkart/SKILL.md and references without replacing existing files.
 
-In a terminal, select one or more agents by number. With redirected streams or CI set, default to Codex (.agents/skills) only. Pass --harness or a directory to skip the menu and choose one destination.
+Pass --replace to update bundled files, including local edits. In a terminal, select one or more agents by number. With redirected streams or CI set, default to Codex (.agents/skills) only. Pass --harness or a directory to skip the menu and choose one destination.
 
 **Usage:** `openkart skills install [OPTIONS] [SKILLS_DIR]`
 
@@ -478,6 +478,9 @@ In a terminal, select one or more agents by number. With redirected streams or C
     WorkBuddy (~/.workbuddy/skills or .codebuddy/skills). Check activation in the app
 
 * `--project` — Install under the current directory. In Git, run at the repository root for DeepSeek
+* `--replace` — Overwrite differing bundled files, including local edits. Keep all other files.
+
+   Use a real directory path without symlinks. Each file is replaced atomically, with SKILL.md published last.
 * `-h`, `--help` — Print help (see a summary with '-h')
 
 ## `openkart replay play`
