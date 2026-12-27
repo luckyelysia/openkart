@@ -2,6 +2,7 @@
 //! phase deadlines and reset epochs stay in the shared App owner.
 use super::{error, uint};
 use crate::RuntimeError;
+type CommandOutput = (Vec<f64>, Vec<(usize, f64)>);
 #[derive(Clone)]
 pub(crate) struct Decoration {
     pub(crate) kind: u8,
@@ -24,7 +25,7 @@ impl Decoration {
             || v[0] < 0.
             || v[0] > 2.
             || v[0] != v[0].trunc()
-            || !matches!(v[3] as usize, 2 | 3 | 4)
+            || !matches!(v[3] as usize, 2..=4)
             || v[3] != (v[3] as usize) as f64
         {
             return Err(error("Decoration owner shape"));
@@ -59,11 +60,7 @@ impl Decoration {
         ]
     }
     /// [slot,time] reset actions; command 1 advances one exact source invocation.
-    pub(crate) fn command(
-        &mut self,
-        op: u32,
-        v: &[f64],
-    ) -> Result<(Vec<f64>, Vec<(usize, f64)>), RuntimeError> {
+    pub(crate) fn command(&mut self, op: u32, v: &[f64]) -> Result<CommandOutput, RuntimeError> {
         let time = v.first().copied().unwrap_or(0.);
         let now = uint(time);
         let mut reset = vec![];
@@ -164,7 +161,7 @@ impl Decoration {
                 }
             }
             3 => {
-                if self.kind != 2 && matches!(self.phase, 1 | 2 | 3) {
+                if self.kind != 2 && matches!(self.phase, 1..=3) {
                     self.offset = if self.kind == 1 { time } else { 0. };
                     self.phase = 4;
                 }

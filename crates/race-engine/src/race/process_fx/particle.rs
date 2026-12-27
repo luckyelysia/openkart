@@ -115,16 +115,17 @@ impl Particle {
         self.publication == Publication::Resident
     }
     pub fn new(v: &[f64]) -> Result<Self, RuntimeError> {
-        if v.is_empty() || (v.len() - 1) % 16 != 0 {
+        let Some((&present, matrices)) = v.split_first() else {
+            return Err(error("Particle root matrix packet"));
+        };
+        let (bases, remainder) = matrices.as_chunks::<16>();
+        if !remainder.is_empty() {
             return Err(error("Particle root matrix packet"));
         }
         Ok(Self {
             state: [0., 1., 0., 0., 1., 1., 1., 0., 0., 0.],
-            present: v[0] != 0.,
-            bases: v[1..]
-                .chunks_exact(16)
-                .map(|a| a.try_into().unwrap())
-                .collect(),
+            present: present != 0.,
+            bases: bases.to_vec(),
             sampled: None,
             published_visible: false,
             scratch_scale: [0.; 3],
@@ -317,8 +318,8 @@ fn decompose(m: [f64; 16]) -> ([f64; 3], [f64; 4], [f64; 3]) {
     let mut normalized = m;
     for (start, scale) in [(0, sx), (4, sy), (8, sz)] {
         let inv = 1. / scale;
-        for i in start..start + 3 {
-            normalized[i] *= inv;
+        for value in &mut normalized[start..start + 3] {
+            *value *= inv;
         }
     }
     (

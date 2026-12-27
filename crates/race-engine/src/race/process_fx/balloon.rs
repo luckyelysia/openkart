@@ -264,8 +264,8 @@ fn vertex(
             f(f(p[i] - half) + side)
         })
     };
-    for i in 0..3 {
-        put(&mut w.positions, at + i as f64, v[i]);
+    for (i, value) in v.into_iter().enumerate() {
+        put(&mut w.positions, at + i as f64, value);
     }
     let [d0, d1, d2] = std::array::from_fn(|i| f(v[i] - p[i]));
     let length = f(f(f(f(d1 * d1) + f(d0 * d0)) + f(d2 * d2)).sqrt());
@@ -274,8 +274,8 @@ fn vertex(
     } else {
         [f(d0 / length), f(d1 / length), f(d2 / length)]
     };
-    for i in 0..3 {
-        put(&mut w.normals, at + i as f64, n[i]);
+    for (i, value) in n.into_iter().enumerate() {
+        put(&mut w.normals, at + i as f64, value);
     }
 }
 impl Wire {
@@ -526,7 +526,7 @@ pub fn compute(op: u32, v: &[f64]) -> Result<Vec<f64>, RuntimeError> {
                 .and_then(|v| v.try_into().ok())
                 .ok_or_else(|| error("Balloon matrix packet truncated"))?;
             let row = n(0);
-            Ok(vec![if row >= 0. && row <= 2. && row.fract() == 0. {
+            Ok(vec![if (0. ..=2.).contains(&row) && row.fract() == 0. {
                 transform(&m, row as usize, vec3(13))
             } else {
                 f64::NAN

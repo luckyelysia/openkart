@@ -1,5 +1,6 @@
 use super::{angle_cos, angle_sin, angle_tan, error, f};
 use crate::RuntimeError;
+use std::cmp::Ordering::Greater;
 #[derive(Clone, Copy, Default)]
 pub struct Body {
     pub position: [f64; 3],
@@ -676,13 +677,13 @@ impl Lens {
     }
     pub(crate) fn positions(&mut self, x: f64, y: f64, width: f64, height: f64) {
         let aspect = f(f(width) / f(height));
-        for i in 0..10 {
+        for (i, shear_factor) in SHEAR.into_iter().enumerate() {
             let row = i * 7;
             let cx = f(x * f(LAYOUT[row]));
             let cy = f(y * f(LAYOUT[row]));
             let hw = f(f(LAYOUT[row + 1]) * f(0.4));
             let hh = f(hw * aspect);
-            let shear = f(x * f(SHEAR[i]));
+            let shear = f(x * f(shear_factor));
             let left = f(cx - hw);
             let right = f(cx + hw);
             let top = f(cy + hh);
@@ -734,7 +735,13 @@ impl Lens {
         let [x, y, z, w] = clip;
         let sx = f(x / w);
         let sy = f(y / w);
-        if !(w > f(0.00001)) || sx < -1. || sx > 1. || sy < -1. || sy > 1. || z < -w {
+        if w.partial_cmp(&f(0.00001)) != Some(Greater)
+            || sx < -1.
+            || sx > 1.
+            || sy < -1.
+            || sy > 1.
+            || z < -w
+        {
             self.visible = false;
             return self.draw();
         }
