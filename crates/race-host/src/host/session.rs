@@ -4,6 +4,7 @@
 pub mod inputs;
 use crate::host::engine::RaceEngine;
 use crate::host::AudioFrame;
+use openkart_race_engine::RuntimeError;
 
 pub(crate) use openkart_rules::race_items::ItemParameters;
 
@@ -321,6 +322,28 @@ struct Delivery {
     present: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cleanup {
+    Route(u32, u32),
+    Fleet(u32),
+    Simulation(u32),
+}
+
+impl Cleanup {
+    fn release(self, engine: &mut impl RaceEngine) -> Result<(), RuntimeError> {
+        match self {
+            Self::Route(pose, route) => engine.story_route_drop(pose, route),
+            Self::Fleet(id) => engine.story_fleet_drop(id),
+            Self::Simulation(id) => engine.simulation_end(id),
+        }
+    }
+}
+
+struct CleanupFailure {
+    first: String,
+    failed: usize,
+}
+
 pub struct NativeSession<E: RaceEngine> {
     pub engine: E,
     // A legacy speed-only spec may omit item data. Require it when binding items.
@@ -355,6 +378,7 @@ pub struct NativeSession<E: RaceEngine> {
     #[cfg(all(feature = "desktop", test))]
     pub(crate) fail_finish_delivery: bool,
     invalid_reply: bool,
+    cleanup_failure: Option<Box<CleanupFailure>>,
     pending_cancel: bool,
     packet: Vec<f64>,
     retain_audio_cues: bool,
@@ -410,6 +434,7 @@ impl<E: RaceEngine> NativeSession<E> {
             #[cfg(all(feature = "desktop", test))]
             fail_finish_delivery: false,
             invalid_reply: false,
+            cleanup_failure: None,
             pending_cancel: false,
             packet: Vec::new(),
             retain_audio_cues: false,
@@ -432,6 +457,7 @@ impl<E: RaceEngine> NativeSession<E> {
     }
 
     fn ready(&self) -> Result<(), String> {
+        self.check_cleanup()?;
         if self.invalid_reply {
             return Err("Invalid committed reply, reopen the session".into());
         }
@@ -824,6 +850,7 @@ impl<E: RaceEngine> NativeSession<E> {
     // Rollouts have no retry_delivery entry point. A committed but undelivered
     // restart must block every subsequent operation, including another reset.
     fn rollout_ready(&self) -> Result<(), String> {
+        self.check_cleanup()?;
         if self.pending_delivery.is_some() || self.invalid_reply {
             return Err("Incomplete restart, rebuild the rollout session".into());
         }
@@ -838,7 +865,7 @@ impl<E: RaceEngine> NativeSession<E> {
     }
 
     fn restart_frame(&mut self, now_ms: f64) -> Result<Delivery, String> {
-        self.clear_story()?;
+        self.clear_story(false, Cleanup::release)?;
         let control = [3.0, now_ms, 0.0, now_ms, 0.0];
         let reply = self
             .engine
@@ -937,16 +964,45 @@ impl<E: RaceEngine> NativeSession<E> {
         }
     }
 
-    fn clear_story(&mut self) -> Result<(), String> {
-        for (pose, route) in self.story_routes.drain(..) {
-            self.engine
-                .story_route_drop(pose, route)
-                .map_err(|e| e.to_string())?;
+    fn check_cleanup(&self) -> Result<(), String> {
+        if let Some(failure) = &self.cleanup_failure {
+            return Err(format!(
+                "{} (failed releases: {}). Do not reuse this engine",
+                failure.first, failure.failed
+            ));
         }
-        if let Some(id) = self.story_fleet.take() {
-            self.engine
-                .story_fleet_drop(id)
-                .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    // A failed release may already have consumed its handle. Attempt each
+    // exactly once and keep the first error even across a failed restart.
+    fn clear_story(
+        &mut self,
+        end_session: bool,
+        mut release: impl FnMut(Cleanup, &mut E) -> Result<(), RuntimeError>,
+    ) -> Result<(), String> {
+        let total = self.story_routes.len()
+            + usize::from(self.story_fleet.is_some())
+            + usize::from(end_session);
+        let resources = self
+            .story_routes
+            .drain(..)
+            .map(|(pose, route)| Cleanup::Route(pose, route))
+            .chain(self.story_fleet.take().map(Cleanup::Fleet))
+            .chain(end_session.then_some(Cleanup::Simulation(self.session)));
+        for (index, resource) in resources.enumerate() {
+            if let Err(error) = release(resource, &mut self.engine) {
+                let failure = self.cleanup_failure.get_or_insert_with(|| {
+                    Box::new(CleanupFailure {
+                        first: format!(
+                            "{resource:?}: {error} ({} remaining at first failure)",
+                            total - index - 1
+                        ),
+                        failed: 0,
+                    })
+                });
+                failure.failed += 1;
+            }
         }
         self.story_items_active = false;
         self.story_directions.clear();
@@ -954,15 +1010,15 @@ impl<E: RaceEngine> NativeSession<E> {
         self.story_held = 0;
         self.story_cancel = false;
         self.story_steering = None;
-        Ok(())
+        if end_session {
+            self.pending_delivery = None;
+        }
+        self.check_cleanup()
     }
+
+    /// Always attempt simulation shutdown. Only reuse the engine on success.
     pub fn try_end(&mut self) -> Result<(), String> {
-        self.clear_story()?;
-        self.engine
-            .simulation_end(self.session)
-            .map_err(|e| e.to_string())?;
-        self.pending_delivery = None;
-        Ok(())
+        self.clear_story(true, Cleanup::release)
     }
 }
 
@@ -1608,6 +1664,62 @@ impl RolloutSession {
 mod delivery_tests {
     use super::*;
     use crate::host::engine::DeliveryProbe;
+
+    #[test]
+    fn clear_story_drains_after_first_error_and_still_ends_simulation() {
+        let mut engine = openkart_race_engine::HeadlessRaceHost::new();
+        let id = engine.simulation_begin().unwrap();
+        let mut s = NativeSession::new(engine, id, 1, 1, [0.; 3], 0, 0, false, vec![]);
+        s.story_routes = vec![(1, 2), (3, 4), (5, 6)];
+        s.story_fleet = Some(7);
+        s.story_items_active = true;
+        s.story_directions.push(1);
+        s.story_held = 2;
+        let mut calls = Vec::new();
+        let error = s
+            .clear_story(true, |resource, engine| {
+                calls.push(resource);
+                match resource {
+                    Cleanup::Route(1, 2) => Err("first drop".into()),
+                    Cleanup::Route(5, 6) => Err("later drop".into()),
+                    _ => resource.release(engine),
+                }
+            })
+            .unwrap_err();
+        assert_eq!(
+            calls,
+            [
+                Cleanup::Route(1, 2),
+                Cleanup::Route(3, 4),
+                Cleanup::Route(5, 6),
+                Cleanup::Fleet(7),
+                Cleanup::Simulation(id),
+            ]
+        );
+        assert!(error.contains("first drop") && !error.contains("later drop"));
+        assert!(error.contains("4 remaining") && error.contains("failed releases: 2"));
+        assert!(error.contains("Do not reuse"));
+        assert!(s.story_routes.is_empty() && s.story_fleet.is_none());
+        assert!(!s.story_items_active && s.story_directions.is_empty() && s.story_held == 0);
+        assert_eq!(s.ready().unwrap_err(), error);
+        assert_eq!(s.rollout_ready().unwrap_err(), error);
+        assert!(s.engine.simulation_end(id).is_err());
+    }
+
+    #[test]
+    fn failed_story_restart_blocks_driving_but_allows_shutdown() {
+        let mut engine = openkart_race_engine::HeadlessRaceHost::new();
+        let id = engine.simulation_begin().unwrap();
+        let mut s = NativeSession::new(engine, id, 1, 1, [0.; 3], 0, 0, false, vec![]);
+        s.story_routes.push((1, 2));
+        let error = s
+            .clear_story(false, |_, _| Err("restart drop".into()))
+            .unwrap_err();
+        assert_eq!(s.restart(0.).unwrap_err(), error);
+        assert!(s.engine.simulation_begin().is_err());
+        assert_eq!(s.try_end().unwrap_err(), error);
+        assert!(s.engine.simulation_end(id).is_err());
+    }
 
     #[test]
     fn incomplete_rollout_restart_requires_rebuilding_without_replaying() {

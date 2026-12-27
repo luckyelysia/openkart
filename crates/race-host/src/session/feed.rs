@@ -15,6 +15,12 @@ pub struct FieldUpdate {
     pub status: FieldStatus,
 }
 
+/// Select a listener in grid order. None keeps the mounted listener,
+/// while usize::MAX represents a camera following no car.
+pub(crate) trait FocusSelection {
+    fn sample(self, update: &FieldUpdate) -> Option<usize>;
+}
+
 /// Attach identities while frames are still in the admitted starting order.
 pub(crate) fn bind_vehicle_ids(frames: &mut [RolloutFrame], roster: &crate::host::inputs::Roster) {
     debug_assert_eq!(frames.len(), roster.entries().len());
@@ -336,7 +342,7 @@ impl Subscription {
     pub fn poll(
         &mut self,
         input: &mut super::live::DrivingInput,
-        observer: Option<&mut crate::desktop::room::Spectator>,
+        observer: impl FocusSelection,
     ) -> Result<Option<FieldUpdate>, String> {
         self.submit_controls(input)?;
         let Some(mut update) = self.source.poll()? else {
@@ -360,7 +366,6 @@ impl Subscription {
                 .as_ref()
                 .map(|media| crate::items::layout_digest(media.cubes.iter().map(|cube| cube.pos)));
             self.grid.validate_display(manifest, layout)?;
-            self.admitted = Some(manifest.clone());
         }
         let team = manifest
             .roster
@@ -372,12 +377,12 @@ impl Subscription {
             || update.status.team != team
             || self.boxes.is_some() != manifest.rules.items.is_some()
             || update.status.item_view.is_some() != manifest.rules.items.is_some()
+            || (update.status.item.is_some() && manifest.rules.items.is_none())
         {
             return Err("Presentation disagrees with admitted teams or items".into());
         }
         if let Some(ranks) = &update.receipt {
             validate_receipt(ranks, &update.frames)?;
-            update.frames[focus].phase = 4;
         }
         // Keep status in grid order alongside the receipt as the camera moves
         // its driver to the front of the projected vehicle frames below.
@@ -392,19 +397,8 @@ impl Subscription {
         {
             return Err("Invalid field retirement status".into());
         }
-        bind_vehicle_ids(&mut update.frames, &manifest.roster);
-        // Resolve the camera before consuming this sample's one-shot sounds.
-        // Keep the same cursor across changes, even at the unfocused spot.
-        if let Some(observer) = observer {
-            observer.sample(&update.frames, update.receipt.as_deref(), update.status.dnf);
-            if let Some(bank) = &mut self.items {
-                bank.focus = observer.seat().unwrap_or(usize::MAX);
-            }
-        }
-        let first = self.last.is_none();
-        self.last = Some(update.step);
-        self.status = std::mem::take(&mut update.status);
-        if let (Some(bank), Some(view)) = (&mut self.items, self.status.item_view.take()) {
+        if let Some(view) = &update.status.item_view {
+            let bank = self.items.as_ref().ok_or("Missing field item media")?;
             // A phase can emit several sounds per request. Allow a full
             // 32-bit count per committed step, independent of how many
             // events the history retains. Never latch a poisoned serial.
@@ -421,6 +415,22 @@ impl Subscription {
             {
                 return Err("Invalid field item presentation".into());
             }
+        }
+
+        // Everything above borrows the sample. Only a complete, valid baseline
+        // can admit the manifest or advance the camera and sound cursors.
+        self.admitted.get_or_insert_with(|| manifest.clone());
+        if update.receipt.is_some() {
+            update.frames[focus].phase = 4;
+        }
+        bind_vehicle_ids(&mut update.frames, &manifest.roster);
+        if let (Some(seat), Some(bank)) = (observer.sample(&update), &mut self.items) {
+            bank.focus = seat;
+        }
+        let first = self.last.is_none();
+        self.last = Some(update.step);
+        self.status = std::mem::take(&mut update.status);
+        if let (Some(bank), Some(view)) = (&mut self.items, self.status.item_view.take()) {
             for (i, f) in update.frames.iter_mut().enumerate() {
                 bank.poses[i] = crate::item_media::kart_pose(f.position, f.right, f.forward, f.up);
                 bank.positions[i] = f.position;
@@ -533,20 +543,23 @@ impl FrameObservation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::{
+        authority::Manifest,
+        session::live::DrivingInput,
+        world_session::content::{mixed_fixture, mixed_grid},
+        PreparedRace,
+    };
 
     #[cfg(unix)]
-    #[test]
-    fn mixed_feed_preserves_vehicle_ids_and_rejects_older_steps() -> Result<(), String> {
-        use crate::world_session::content::{mixed_fixture, mixed_grid};
-        use crate::{authority::Manifest, session::live::DrivingInput, PreparedRace};
-
+    fn replay(manifest: Manifest, samples: Vec<FieldUpdate>) -> impl RaceFeed {
         struct Samples(Manifest, std::vec::IntoIter<FieldUpdate>);
         impl RaceFeed for Samples {
             fn item_teams(&self) -> bool {
                 true
             }
             fn item_boxes(&self) -> Option<&[[f64; 3]]> {
-                None
+                self.0.rules.items.as_ref().map(|_| &[][..])
             }
             fn manifest(&self) -> Option<&Manifest> {
                 Some(&self.0)
@@ -564,7 +577,130 @@ mod tests {
                 Ok(self.1.next())
             }
         }
+        Samples(manifest, samples.into_iter())
+    }
 
+    #[cfg(unix)]
+    #[test]
+    fn rejected_items_preserve_focus_and_sound_for_same_step_correction() -> Result<(), String> {
+        use openkart_rules::race_items::{ItemState, PhaseEvent};
+
+        #[derive(Default)]
+        struct Camera(Vec<usize>);
+        impl FocusSelection for &mut Camera {
+            fn sample(self, update: &FieldUpdate) -> Option<usize> {
+                let seat = update.status.item_view.as_ref().unwrap().cues[0].owner;
+                self.0.push(seat);
+                Some(seat)
+            }
+        }
+
+        let (_dir, path) = mixed_fixture();
+        let grid = mixed_grid(&path)?;
+        let mut manifest = grid.manifest().clone();
+        manifest.rules.items = Some(crate::match_rules::ItemRules {
+            revision: crate::match_rules::ITEM_REVISION,
+            seed: 42,
+            layout: crate::items::layout_digest(std::iter::empty()),
+            digest: [0; 32],
+        });
+        let sample = |step: u32, seat, serials: &[u64]| {
+            let mut view = ItemState::new(2, 0, 42).presentation();
+            view.now = (step - 1) * crate::TICK_MS;
+            view.cues = serials
+                .iter()
+                .map(|&serial| PhaseEvent {
+                    serial,
+                    time: view.now,
+                    owner: seat,
+                    target: seat,
+                    item: None,
+                    phase: "eaten".into(),
+                    cast: None,
+                    cloud_ms: None,
+                    anchor: None,
+                })
+                .collect();
+            let mut frames = grid.frames().to_vec();
+            frames[0].position[0] = step.into();
+            frames[0].drifting = step == 1;
+            FieldUpdate {
+                step,
+                frames,
+                receipt: None,
+                status: FieldStatus {
+                    team: Some(1),
+                    item_view: Some(view),
+                    perfect: Some(step == 1),
+                    ..Default::default()
+                },
+            }
+        };
+        let mut illegal = sample(2, 0, &[2]);
+        illegal.status.item_view.as_mut().unwrap().slots[0].0[0] = 256.;
+        let samples = vec![
+            sample(1, 1, &[0]),
+            sample(1, 1, &[1]),
+            sample(2, 0, &[2, 2]),
+            sample(2, 0, &[3, 2]),
+            sample(2, 0, &[u64::MAX]),
+            illegal,
+            sample(2, 0, &[2]),
+            sample(2, 0, &[2]),
+        ];
+        let driver = |kart| PreparedRace::load_static_driver(&path, "ring", kart, "pilot", true);
+        let mut race = driver("box")?.0;
+        race.loadout.kart_item_id = Some(1);
+        race.follow_field_with_peers(
+            2,
+            None,
+            replay(manifest, samples),
+            std::iter::once(driver("sprint")),
+        )?;
+        let sub = race.feed.as_mut().unwrap();
+        let mut bank = crate::item_media::ItemMedia::default();
+        bank.positions.resize(2, [0.; 3]);
+        bank.poses.resize(2, [0.; 16]);
+        sub.items = Some(bank);
+        sub.start()?;
+        let mut input = DrivingInput::new(Default::default());
+        let mut camera = Camera::default();
+        let invalid = "Invalid field item presentation";
+        assert_eq!(sub.poll(&mut input, &mut camera).err().unwrap(), invalid);
+        assert!(sub.waiting() && sub.admitted.is_none() && camera.0.is_empty());
+        assert_eq!(sub.status, FieldStatus::default());
+        assert_eq!(sub.items.as_ref().unwrap().focus, 0);
+
+        assert_eq!(sub.poll(&mut input, &mut camera)?.unwrap().step, 1);
+        let status = sub.status.clone();
+        let bank = sub.items.as_mut().unwrap();
+        assert_eq!(std::mem::take(&mut bank.cues), ["eaten"]);
+        let view = bank.view.clone();
+        for _ in 0..4 {
+            assert_eq!(sub.poll(&mut input, &mut camera).err().unwrap(), invalid);
+            assert_eq!(camera.0, [1]);
+            assert_eq!(sub.last, Some(1));
+            assert_eq!(sub.status, status);
+            assert!(sub.drifting);
+            let bank = sub.items.as_ref().unwrap();
+            assert_eq!(bank.focus, 1);
+            assert_eq!(bank.positions[0][0], 1.);
+            assert_eq!(bank.view, view);
+            assert!(bank.cues.is_empty());
+        }
+        for expected in [vec!["eaten"], vec![]] {
+            assert_eq!(sub.poll(&mut input, &mut camera)?.unwrap().step, 2);
+            let bank = sub.items.as_mut().unwrap();
+            assert_eq!(bank.focus, 0);
+            assert_eq!(std::mem::take(&mut bank.cues), expected);
+        }
+        assert_eq!(camera.0, [1, 0, 0]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mixed_feed_preserves_vehicle_ids_and_rejects_older_steps() -> Result<(), String> {
         let (_dir, path) = mixed_fixture();
         let grid = mixed_grid(&path)?;
         let driver = |kart| PreparedRace::load_static_driver(&path, "ring", kart, "pilot", true);
@@ -581,17 +717,25 @@ mod tests {
             };
             let mut stale = update.clone();
             stale.step -= 1;
-            let samples = vec![update.clone(), stale, update].into_iter();
+            let mut illegal = update.clone();
+            illegal.status.item = Some(crate::items::Item::Banana);
+            let samples = vec![illegal, update.clone(), stale, update];
             let mut race = driver(kart)?.0;
             race.follow_field_with_peers(
                 2,
                 seat,
-                Samples(grid.manifest().clone(), samples),
+                replay(grid.manifest().clone(), samples),
                 std::iter::once(driver(peer)),
             )?;
             let sub = race.feed.as_mut().unwrap();
             let mut input = DrivingInput::new(Default::default());
             sub.start()?;
+            assert_eq!(
+                sub.poll(&mut input, None).err().unwrap(),
+                "Presentation disagrees with admitted teams or items"
+            );
+            assert!(sub.waiting() && sub.admitted.is_none());
+            assert_eq!(sub.status, FieldStatus::default());
             for attempt in 0..3 {
                 let result = sub.poll(&mut input, None);
                 if attempt == 1 {

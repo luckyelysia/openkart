@@ -1,9 +1,18 @@
 //! Project the authoritative receipt into the camera's driver order and the result list.
 mod observer;
 use crate::host::hud::ParticipantProgress;
+use crate::session::feed::{FieldUpdate, FocusSelection};
 use crate::{RolloutFrame, TeamScore};
 pub(crate) use observer::Spectator;
 use openkart_race_hud::finish::FinishOutcome;
+
+impl FocusSelection for Option<&mut Spectator> {
+    fn sample(self, update: &FieldUpdate) -> Option<usize> {
+        let observer = self?;
+        observer.sample(&update.frames, update.receipt.as_deref(), update.status.dnf);
+        Some(observer.seat().unwrap_or(usize::MAX))
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Row {
