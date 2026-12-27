@@ -388,15 +388,15 @@ pub(crate) enum Command<'a> {
 }
 impl<'a> Command<'a> {
     pub(super) fn decode(value: &'a Value) -> Self {
-        let v = value;
-        match s(v, "op") {
-            "rhoFilesDrop" => Self::RhoFilesDrop { id: u(v, "id") },
-            "rhoFilesFind" => Self::RhoFilesFind {
-                id: u(v, "id"),
-                path: s(v, "path"),
-                mount: v.get("mount").map(|_| s(v, "mount")),
-                folded: v["folded"] == true,
-            },
+        let op = s(value, "op");
+        Self::decode_package(op, value)
+            .or_else(|| Self::decode_payload(op, value))
+            .or_else(|| Self::decode_query(op, value))
+            .unwrap_or(Self::Unknown)
+    }
+
+    fn decode_package(op: &str, v: &'a Value) -> Option<Self> {
+        Some(match op {
             "sourceLabel" => Self::SourceLabel {
                 name: s(v, "name"),
                 kind: s(v, "kind"),
@@ -405,27 +405,174 @@ impl<'a> Command<'a> {
                 current: n(v, "current"),
                 total: n(v, "total"),
             },
+            "sourceMounts" => Self::SourceMounts(
+                v["mounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(SourceMount::from_wire)
+                    .collect(),
+            ),
+            "schema" => Self::Schema(SchemaReply::from_wire(v)),
+            "resourceVersion" => Self::ResourceVersion {
+                value: v["value"].as_str(),
+                change: VersionRequest::read(s(v, "kind")),
+            },
+            "libraryPartition" => Self::LibraryPartition {
+                names: strings(&v["names"]),
+            },
+            "librarySchedule" => Self::LibrarySchedule {
+                files: strings(&v["files"]),
+                mounts: v["mounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(ScheduledMount::from_wire)
+                    .collect(),
+            },
+            "archiveSourcePlan" => Self::ArchiveSourcePlan {
+                mounts: v["mounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|pair| Some((pair.get(0)?.as_str()?, pair.get(1)?.as_str()?)))
+                    .collect(),
+                rho: v["rho"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(ArchiveSource::from_wire)
+                    .collect(),
+                rho5: v["rho5"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(ArchiveSource::from_wire)
+                    .collect(),
+            },
+
+            "packMountsAt" => Self::PackMountsAt {
+                folder: PackFolder::from_wire(&v["node"]),
+                parent: s(v, "parent"),
+                depth: n(v, "depth"),
+            },
+            "packMounts" => Self::PackMounts {
+                root: if s(&v["root"], "name") == "PackFolder" {
+                    Ok(PackFolder::from_wire(&v["root"]))
+                } else {
+                    Err(err("AAA_BAD_ROOT"))
+                },
+            },
+            "mountCreate" => Self::MountCreate {
+                paths: v["mounts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|mount| s(mount, "mountPath").into())
+                    .collect(),
+            },
+            "mountFor" => Self::MountFor {
+                id: u(v, "id"),
+                path: s(v, "path"),
+            },
+            "mountDrop" => Self::MountDrop { id: u(v, "id") },
+            "namespaceStart" => Self::NamespaceStart,
+            "namespaceAllocate" => Self::NamespaceAllocate {
+                id: u(v, "id"),
+                path: s(v, "path"),
+                source: s(v, "source"),
+            },
+            "namespaceMountEntries" => Self::NamespaceMountEntries {
+                id: u(v, "id"),
+                kind: SourceKind::read(s(v, "kind")),
+                root: s(v, "root"),
+                entries: NamespaceMount::read_all(&v["entries"]),
+            },
+            "namespaceDrop" => Self::NamespaceDrop { id: u(v, "id") },
+
+            "rhoSourceCheck" => Self::RhoSourceCheck {
+                matches: v["name"] == v["indexName"] && v["size"] == v["mediaSize"],
+            },
+            "rhoMountCheck" => Self::RhoMountCheck {
+                size: v["expectedSize"].is_null() || v["expectedSize"] == v["size"],
+                hash: v["expectedHash"].is_null() || v["expectedHash"] == v["hash"],
+            },
+            "rho5Region" => Self::Rho5Region {
+                matches: v["matches"].as_array().map(Vec::as_slice),
+            },
+            "rho5Groups" => Self::Rho5Groups {
+                names: strings(&v["names"]),
+            },
+            "rho5Missing" => Self::Rho5Missing {
+                ids: v["ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|id| id.as_u64().unwrap_or(0) as u32)
+                    .collect(),
+            },
+            "rho5Plan" => Self::Rho5Plan(
+                v["files"]
+                    .as_array()
+                    .ok_or_else(|| err("RHO5_PART_COUNT"))
+                    .map(|rows| rows.iter().map(PartSource::from_wire).collect()),
+            ),
+            "rho5Match" => Self::Rho5Match {
+                files: v["files"]
+                    .as_array()
+                    .map(|rows| rows.iter().map(NamedPart::from_wire).collect()),
+                parts: v["parts"]
+                    .as_array()
+                    .map(|rows| rows.iter().map(NamedPart::from_wire).collect()),
+            },
+            "rho5Merge" => Self::Rho5Merge {
+                parts: v["parts"]
+                    .as_array()
+                    .map(|rows| rows.iter().map(MergePart::from_wire).collect()),
+                name: &v["name"],
+                region: &v["region"],
+            },
+            _ => return None,
+        })
+    }
+
+    fn decode_payload(op: &str, v: &'a Value) -> Option<Self> {
+        Some(match op {
             "checksum" => Self::Checksum { seed: u(v, "seed") },
             "xor" => Self::Xor { key: u(v, "key") },
             "words" => Self::Words { key: u(v, "key") },
-            "inflate" => Self::Inflate {
-                limit: n(v, "limit"),
-            },
-            "rhoNameKey" => Self::RhoNameKey { name: s(v, "name") },
             "repeating" => Self::Repeating {
                 key: bytes(&v["key"]),
             },
-            "safePath" => Self::SafePath {
-                path: s(v, "path"),
-                rho5: v["rho5"] == true,
-                empty: v["empty"] == true,
-                filename: v["filename"] == true,
-                code: s(v, "code"),
+            "inflate" => Self::Inflate {
+                limit: n(v, "limit"),
             },
-            "rhoExtension" => Self::RhoExtension { word: u(v, "word") },
+            "deflate" => Self::Deflate {
+                level: v["level"].as_u64().unwrap_or(6) as u32,
+            },
+            "inflateStart" => Self::InflateStart {
+                limit: v["limit"].as_u64().unwrap_or(512 * 1024 * 1024) as usize,
+            },
+            "inflatePush" => Self::InflatePush {
+                id: u(v, "id"),
+                final_chunk: v["final"] == true,
+            },
+            "inflateDrop" => Self::InflateDrop { id: u(v, "id") },
             "textEncoding" => Self::TextEncoding {
                 loose: v["loose"] == true,
             },
+            "packPayload" => Self::PackPayload,
+
+            "shaStart" => Self::ShaStart,
+            "shaUpdate" => Self::ShaUpdate { id: u(v, "id") },
+            "shaDigest" => Self::ShaDigest { id: u(v, "id") },
+            "shaDrop" => Self::ShaDrop { id: u(v, "id") },
+            "verifyDownload" => Self::VerifyDownload {
+                size: v["size"] == v["actualSize"],
+                sha256: v["sha256"] == v["actualSha256"],
+            },
+
+            "rhoNameKey" => Self::RhoNameKey { name: s(v, "name") },
             "validateBlock" => Self::ValidateBlock {
                 block: RhoBlock::read(&v["block"]),
                 size: v["size"].as_u64().unwrap_or(0),
@@ -445,7 +592,32 @@ impl<'a> Command<'a> {
                 block: RhoBlock::read(&v["block"]),
                 key: u(v, "key"),
             },
+            "rhoBlocksCreate" => Self::RhoBlocksCreate {
+                rows: v["blocks"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(RhoBlock::read)
+                    .collect(),
+            },
             "rhoBlocksDrop" => Self::RhoBlocksDrop { id: u(v, "id") },
+            "rhoExtractPlan" => Self::RhoExtractPlan {
+                id: u(v, "id"),
+                entry: FileEntry::decode(&v["entry"]),
+                legacy: v["legacy"] == true,
+            },
+            "rhoExtractLegacy" => Self::RhoExtractLegacy {
+                entry: FileEntry::decode(&v["entry"]),
+                block: RhoBlock::read(&v["block"]),
+                continuation: (!v["continuation"].is_null())
+                    .then(|| RhoBlock::read(&v["continuation"])),
+            },
+            "rhoExtract" => Self::RhoExtract {
+                entry: FileEntry::decode(&v["entry"]),
+                block: RhoBlock::read(&v["block"]),
+                partial: v["partial"] == true,
+            },
+
             "rho5Offsets" => Self::Rho5Offsets {
                 name: s(v, "name"),
                 size: v["size"].as_u64(),
@@ -457,12 +629,6 @@ impl<'a> Command<'a> {
                 error: s(v, "error"),
                 count: n(v, "count"),
             },
-            "savedFind" => Self::SavedFind {
-                id: u(v, "id"),
-                kind: s(v, "kind"),
-                name: s(v, "name"),
-            },
-            "savedDrop" => Self::SavedDrop { id: u(v, "id") },
             "rho5HeaderKey" => Self::Rho5HeaderKey {
                 name: s(v, "name"),
                 seed: s(v, "seed"),
@@ -499,96 +665,53 @@ impl<'a> Command<'a> {
                 pipeline_flags: u(v, "pipelineFlags"),
                 decompressed_size: n(v, "decompressedSize"),
             },
-            "deflate" => Self::Deflate {
-                level: v["level"].as_u64().unwrap_or(6) as u32,
-            },
-            "inflateStart" => Self::InflateStart {
-                limit: v["limit"].as_u64().unwrap_or(512 * 1024 * 1024) as usize,
-            },
-            "inflatePush" => Self::InflatePush {
-                id: u(v, "id"),
-                final_chunk: v["final"] == true,
-            },
-            "inflateDrop" => Self::InflateDrop { id: u(v, "id") },
-            "stats" => Self::Stats,
-            "shaStart" => Self::ShaStart,
-            "shaUpdate" => Self::ShaUpdate { id: u(v, "id") },
-            "shaDigest" => Self::ShaDigest { id: u(v, "id") },
-            "shaDrop" => Self::ShaDrop { id: u(v, "id") },
-            "cacheDrop" => Self::CacheDrop { id: u(v, "id") },
-            "lookupDrop" => Self::LookupDrop { id: u(v, "id") },
+            _ => return None,
+        })
+    }
+
+    fn decode_query(op: &str, v: &'a Value) -> Option<Self> {
+        Some(match op {
             "normalize" => Self::Normalize { path: s(v, "path") },
             "join" => Self::Join {
                 parent: s(v, "parent"),
                 path: s(v, "path"),
             },
-            "mountDrop" => Self::MountDrop { id: u(v, "id") },
-            "mountFor" => Self::MountFor {
-                id: u(v, "id"),
+            "safePath" => Self::SafePath {
                 path: s(v, "path"),
+                rho5: v["rho5"] == true,
+                empty: v["empty"] == true,
+                filename: v["filename"] == true,
+                code: s(v, "code"),
             },
-            "namespaceStart" => Self::NamespaceStart,
-            "namespaceDrop" => Self::NamespaceDrop { id: u(v, "id") },
-            "namespaceAllocate" => Self::NamespaceAllocate {
-                id: u(v, "id"),
+            "rhoExtension" => Self::RhoExtension { word: u(v, "word") },
+            "path" => Self::Path {
                 path: s(v, "path"),
-                source: s(v, "source"),
+                request: PathRequest::from_wire(v),
             },
-            "packPayload" => Self::PackPayload,
-            "rhoBlocksCreate" => Self::RhoBlocksCreate {
-                rows: v["blocks"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(RhoBlock::read)
-                    .collect(),
-            },
-            "rhoExtractPlan" => Self::RhoExtractPlan {
-                id: u(v, "id"),
-                entry: FileEntry::decode(&v["entry"]),
-                legacy: v["legacy"] == true,
-            },
-            "rhoExtractLegacy" => Self::RhoExtractLegacy {
-                entry: FileEntry::decode(&v["entry"]),
-                block: RhoBlock::read(&v["block"]),
-                continuation: (!v["continuation"].is_null())
-                    .then(|| RhoBlock::read(&v["continuation"])),
-            },
-            "rhoExtract" => Self::RhoExtract {
-                entry: FileEntry::decode(&v["entry"]),
-                block: RhoBlock::read(&v["block"]),
-                partial: v["partial"] == true,
-            },
+
             "rhoFilesCreate" => Self::RhoFilesCreate {
                 paths: strings(&v["paths"]),
             },
-            "rho5Region" => Self::Rho5Region {
-                matches: v["matches"].as_array().map(Vec::as_slice),
+            "rhoFilesFind" => Self::RhoFilesFind {
+                id: u(v, "id"),
+                path: s(v, "path"),
+                mount: v.get("mount").map(|_| s(v, "mount")),
+                folded: v["folded"] == true,
             },
-            "rhoSourceCheck" => Self::RhoSourceCheck {
-                matches: v["name"] == v["indexName"] && v["size"] == v["mediaSize"],
-            },
-            "rhoMountCheck" => Self::RhoMountCheck {
-                size: v["expectedSize"].is_null() || v["expectedSize"] == v["size"],
-                hash: v["expectedHash"].is_null() || v["expectedHash"] == v["hash"],
-            },
-            "verifyDownload" => Self::VerifyDownload {
-                size: v["size"] == v["actualSize"],
-                sha256: v["sha256"] == v["actualSha256"],
-            },
-            "cacheSizeValid" => Self::CacheSizeValid {
-                valid: !v["actualSize"].is_null() && v["size"] == v["actualSize"],
-            },
-            "libraryPartition" => Self::LibraryPartition {
-                names: strings(&v["names"]),
-            },
+            "rhoFilesDrop" => Self::RhoFilesDrop { id: u(v, "id") },
             "savedCreate" => Self::SavedCreate {
                 rho: strings(&v["rho"]),
                 rho5: strings(&v["rho5"]),
             },
-            "resourceVersion" => Self::ResourceVersion {
-                value: v["value"].as_str(),
-                change: VersionRequest::read(s(v, "kind")),
+            "savedFind" => Self::SavedFind {
+                id: u(v, "id"),
+                kind: s(v, "kind"),
+                name: s(v, "name"),
+            },
+            "savedDrop" => Self::SavedDrop { id: u(v, "id") },
+
+            "cacheSizeValid" => Self::CacheSizeValid {
+                valid: !v["actualSize"].is_null() && v["size"] == v["actualSize"],
             },
             "cacheCreate" => Self::CacheCreate {
                 names: v["files"]
@@ -603,11 +726,13 @@ impl<'a> Command<'a> {
                 key: s(v, "name"),
                 operation: CacheRequest::read(v),
             },
+            "cacheDrop" => Self::CacheDrop { id: u(v, "id") },
             "quota" => Self::Quota {
                 quota: v["quota"].as_f64(),
                 usage: v["usage"].as_f64(),
                 size: v["size"].as_f64().unwrap_or(f64::INFINITY),
             },
+
             "lookupCreate" => Self::LookupCreate {
                 entries: v["entries"]
                     .as_array()
@@ -623,74 +748,11 @@ impl<'a> Command<'a> {
                     .map(str::to_owned)
                     .collect(),
             },
-            "packMountsAt" => Self::PackMountsAt {
-                folder: PackFolder::from_wire(&v["node"]),
-                parent: s(v, "parent"),
-                depth: n(v, "depth"),
-            },
-            "packMounts" => Self::PackMounts {
-                root: if s(&v["root"], "name") == "PackFolder" {
-                    Ok(PackFolder::from_wire(&v["root"]))
-                } else {
-                    Err(err("AAA_BAD_ROOT"))
-                },
-            },
-            "mountCreate" => Self::MountCreate {
-                paths: v["mounts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|mount| s(mount, "mountPath").into())
-                    .collect(),
-            },
-            "rho5Groups" => Self::Rho5Groups {
-                names: strings(&v["names"]),
-            },
-            "rho5Missing" => Self::Rho5Missing {
-                ids: v["ids"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|id| id.as_u64().unwrap_or(0) as u32)
-                    .collect(),
-            },
-            "sourceMounts" => Self::SourceMounts(
-                v["mounts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(SourceMount::from_wire)
-                    .collect(),
-            ),
-            "schema" => Self::Schema(SchemaReply::from_wire(v)),
             "lookup" => Self::Lookup {
                 id: u(v, "id"),
                 query: lookup::Query::from_wire(v),
             },
-            "path" => Self::Path {
-                path: s(v, "path"),
-                request: PathRequest::from_wire(v),
-            },
-            "archiveSourcePlan" => Self::ArchiveSourcePlan {
-                mounts: v["mounts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|pair| Some((pair.get(0)?.as_str()?, pair.get(1)?.as_str()?)))
-                    .collect(),
-                rho: v["rho"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(ArchiveSource::from_wire)
-                    .collect(),
-                rho5: v["rho5"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(ArchiveSource::from_wire)
-                    .collect(),
-            },
+            "lookupDrop" => Self::LookupDrop { id: u(v, "id") },
             "applicationLibraryRule" => {
                 Self::ApplicationLibraryRule(application_library::RuleRequest::from_wire(v))
             }
@@ -702,44 +764,9 @@ impl<'a> Command<'a> {
                 id: u(v, "id"),
                 path: s(v, "path"),
             },
-            "namespaceMountEntries" => Self::NamespaceMountEntries {
-                id: u(v, "id"),
-                kind: SourceKind::read(s(v, "kind")),
-                root: s(v, "root"),
-                entries: NamespaceMount::read_all(&v["entries"]),
-            },
-            "librarySchedule" => Self::LibrarySchedule {
-                files: strings(&v["files"]),
-                mounts: v["mounts"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(ScheduledMount::from_wire)
-                    .collect(),
-            },
-            "rho5Plan" => Self::Rho5Plan(
-                v["files"]
-                    .as_array()
-                    .ok_or_else(|| err("RHO5_PART_COUNT"))
-                    .map(|rows| rows.iter().map(PartSource::from_wire).collect()),
-            ),
-            "rho5Match" => Self::Rho5Match {
-                files: v["files"]
-                    .as_array()
-                    .map(|rows| rows.iter().map(NamedPart::from_wire).collect()),
-                parts: v["parts"]
-                    .as_array()
-                    .map(|rows| rows.iter().map(NamedPart::from_wire).collect()),
-            },
-            "rho5Merge" => Self::Rho5Merge {
-                parts: v["parts"]
-                    .as_array()
-                    .map(|rows| rows.iter().map(MergePart::from_wire).collect()),
-                name: &v["name"],
-                region: &v["region"],
-            },
-            _ => Self::Unknown,
-        }
+            "stats" => Self::Stats,
+            _ => return None,
+        })
     }
 }
 
