@@ -25,19 +25,22 @@ pub mod perf_timing;
 pub use gpu::publication::journal;
 #[cfg(all(target_arch = "wasm32", feature = "browser-host"))]
 mod browser;
-#[cfg(not(target_arch = "wasm32"))]
 mod desktop_api;
-#[cfg(feature = "desktop")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use desktop_api::{display_camera, GridOpponent, ReplayDriver};
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(all(feature = "desktop", feature = "test-fixtures"))]
 pub use desktop_api::{driver_assembly_snapshot, driver_vehicle_snapshot};
+#[cfg(not(target_arch = "wasm32"))]
 pub use desktop_api::{
     DriverActorOptions, DriverCoating, DriverDecoration, DriverDecorationScene,
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
-    KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame, SharedCourse, SharedRoad,
-    TeamNitroFrame,
+    RolloutCheckpoint, SharedCourse, SharedRoad,
 };
+// Browser builds compile driver_topology without exposing the native mount API.
+#[cfg(all(target_arch = "wasm32", feature = "desktop"))]
+use desktop_api::DriverActorOptions;
+pub use desktop_api::{KartMotion, RiderPose, RolloutFrame, TeamNitroFrame};
 #[cfg(not(target_arch = "wasm32"))]
 pub use race_lifecycle::orchestrator::grid::{
     ContactEvent, GateEvent, GridCheckpoint, GridVehicle, StaticGrid,

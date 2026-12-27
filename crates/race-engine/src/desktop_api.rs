@@ -1,9 +1,8 @@
-//! Minimal native-host entry points over the shared `BevyRenderer` and
-//! CPU `World` subsystems. No ad-hoc camera, HUD, or physics stubs live here.
+//! Shared actor and rollout data, plus native-only host entry points.
 use crate::*;
-#[cfg(feature = "desktop")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 mod studio;
-#[cfg(feature = "desktop")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use studio::{display_camera, ReplayDriver};
 
 #[derive(Clone, Copy)]
@@ -20,6 +19,7 @@ pub struct DriverPets<'a> {
     pub head: DriverPetModel<'a>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct DriverLinkedCharacter<'a> {
     pub model: &'a resources::ResourceAsset,
     pub clips: &'a [&'a resources::ResourceAsset],
@@ -112,22 +112,25 @@ impl Default for DriverActorOptions {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 include!("desktop_api/mount.rs");
 /// Pure CPU `World` host exposing the exact same shared simulation and race
 /// lifecycle orchestrator APIs as `BevyRenderer`, so headless execution and
 /// native desktop sessions share one identical engine pipeline.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct HeadlessRaceHost {
     solo: Option<Box<race_lifecycle::orchestrator::native_phase::SoloAccess>>,
     world: World,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for HeadlessRaceHost {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn sample_route<const N: usize>(
     world: &mut World,
     session: u32,
@@ -151,6 +154,7 @@ fn sample_route<const N: usize>(
     )?)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HeadlessRaceHost {
     pub fn ghost_owner_create(&mut self, words: &[f64]) -> Result<u32, RuntimeError> {
         replay_runtime::create(&mut self.world, 2, words, "")
@@ -347,6 +351,7 @@ impl HeadlessRaceHost {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HeadlessRaceHost {
     /// Read drift and the race crash counter without acknowledging audio.
     pub fn driving_events(&mut self, session: u32) -> Result<(bool, u32), RuntimeError> {
@@ -727,7 +732,7 @@ impl HeadlessRaceHost {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
 
     #[test]
@@ -792,6 +797,9 @@ mod tests {
 }
 
 mod rollout;
-pub use rollout::{KartMotion, RiderPose, RolloutCheckpoint, RolloutFrame, TeamNitroFrame};
+#[cfg(not(target_arch = "wasm32"))]
+pub use rollout::RolloutCheckpoint;
+pub use rollout::{KartMotion, RiderPose, RolloutFrame, TeamNitroFrame};
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use openkart_simulation::app_runtime::{SharedCourse, SharedRoad};

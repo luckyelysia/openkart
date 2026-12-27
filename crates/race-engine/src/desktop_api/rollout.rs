@@ -1,8 +1,12 @@
 //! Immutable driving and display samples for training, the native grid and
 //! remote observers. Capturing one does not consume presentation events.
+#[cfg(not(target_arch = "wasm32"))]
 use super::HeadlessRaceHost;
-use crate::{race_lifecycle as life, race_protocol::InputFrame, RuntimeError};
+use crate::race_lifecycle as life;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{race_protocol::InputFrame, RuntimeError};
 pub use life::orchestrator::RiderPose;
+#[cfg(not(target_arch = "wasm32"))]
 pub use life::practice::RolloutCheckpoint;
 use openkart_rules::slipstream::Output as DraftOutput;
 use openkart_simulation::app_runtime::{
@@ -138,6 +142,7 @@ pub struct RolloutFrame {
     pub slot_window_start_ms: f64,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl HeadlessRaceHost {
     pub fn prepare_rollout(&mut self, course: &mut super::SharedCourse, static_scene: Option<u32>) {
         course.share(&mut self.world);
