@@ -235,8 +235,8 @@ impl ItemMedia {
         }
     }
     #[cfg(feature = "desktop")]
-    pub(crate) fn take_released(&mut self, slot: usize) -> usize {
-        std::mem::take(&mut self.released[slot])
+    pub(crate) fn take_released(&mut self, slot: usize) -> impl Iterator<Item = u32> + '_ {
+        self.released[slot].drain(..)
     }
     #[cfg(feature = "desktop")]
     pub(crate) fn take_balloon(&mut self, slot: usize) -> Option<u32> {
@@ -328,7 +328,7 @@ impl ItemMedia {
         } else {
             audio::Listener::Driver(self.focus)
         };
-        for c in &view.cues {
+        for (index, c) in view.cues.iter().enumerate() {
             if self.last_sound.is_some_and(|last| last >= c.serial) {
                 continue;
             }
@@ -338,6 +338,23 @@ impl ItemMedia {
             }
             if c.phase == "use" {
                 self.release(c.owner);
+            } else if c.phase == "misfire" && c.item == Some(Item::Rocket) {
+                // A paired release emits misfire followed immediately by
+                // ontarget when just one reticle locks. Its use cue wins.
+                let partial = view.cues.get(index + 1).is_some_and(|next| {
+                    next.phase == "ontarget"
+                        && next.owner == c.owner
+                        && next.item == c.item
+                        && next.time == c.time
+                });
+                if !partial {
+                    // Story drivers throw even without a lock.
+                    if self.story {
+                        self.release(c.owner);
+                    } else {
+                        self.released[c.owner].push(17);
+                    }
+                }
             }
             if c.phase == "eaten" {
                 if c.owner == self.focus {
@@ -593,13 +610,14 @@ fn full_story_media_tracks_the_last_actor_across_reset() {
     let mut game = ItemState::new(STORY_SEATS, 0, 1);
     for _ in 0..2 {
         media.reset();
-        assert_eq!(media.released[8], 0);
+        assert!(media.released[8].is_empty());
         game.cars[8].pop_until = 1;
         media.accept_view(game.presentation(), 0);
         assert_eq!(media.balloon_state[8], Some(1));
         assert_eq!(media.balloon_state[0], Some(0));
         media.release(8);
-        assert_eq!((media.released[0], media.released[8]), (0, 1));
+        assert!(media.released[0].is_empty());
+        assert_eq!(media.released[8], [15]);
         #[cfg(feature = "desktop")]
         {
             media.set_water_teams(Some(&[2, 2, 2, 2, 2, 2, 2, 2, 1]));

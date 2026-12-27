@@ -961,6 +961,36 @@ mod tests {
     use super::finish_test_fixture::{transition_fixture, NoAward};
 
     #[test]
+    fn rocket_miss_uses_the_clip_face_and_can_be_interrupted_by_a_collision() {
+        for face in [3., 7.] {
+            let mut rider = transition_fixture(0);
+            let mut award = NoAward;
+            let mut input = [0.; 12];
+            rider.drive_with_award(1000, &input, &mut award).unwrap();
+            let clip = rider.motions[&17].clip;
+            assert_eq!(rider.clips[clip].faces, [50.]);
+            rider.clips[clip].faces[0] = face;
+            rider.command_with_award(7, 17, &mut award).unwrap();
+            input[3] = 3.;
+            rider.drive_with_award(1100, &input, &mut award).unwrap();
+            assert_eq!((rider.current, rider.face), (17, face));
+            rider.command_with_award(7, 17, &mut award).unwrap();
+            rider.drive_with_award(1449, &input, &mut award).unwrap();
+            assert_eq!((rider.face, rider.pose[0][3]), (face, 50.));
+            rider.drive_with_award(1450, &input, &mut award).unwrap();
+            assert_eq!(rider.face, 40.);
+            assert_eq!(rider.blend, 250);
+            rider.drive_with_award(1500, &input, &mut award).unwrap();
+            assert_eq!(rider.current, 14);
+            rider.command_with_award(7, 17, &mut award).unwrap();
+            input[8] = 40.;
+            input[10] = 1.;
+            rider.drive_with_award(1516, &input, &mut award).unwrap();
+            assert_eq!((rider.current, rider.face), (10, 47.));
+        }
+    }
+
+    #[test]
     fn missing_motion_requests_are_reported_once_and_do_not_block_later_requests() {
         for (family, missing) in [(0, 6), (1, 15)] {
             let mut rider = transition_fixture(family);

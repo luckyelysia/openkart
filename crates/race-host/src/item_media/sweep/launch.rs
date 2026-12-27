@@ -135,7 +135,7 @@ fn double_launch_and_optional_audio_are_deterministic() -> Result<(), String> {
     for _ in 0..2 {
         bank.media.accept_view(original.0.clone(), 160);
     }
-    assert_eq!(bank.media.released[1], 2);
+    assert_eq!(bank.media.released[1], [15, 15]);
     assert_eq!(bank.media.cues.iter().filter(|k| *k == "rocket").count(), 2);
     bank.media.sounds.clear();
     assert_eq!(rules_fingerprint(&bank.rules, &bank.motion)?, fingerprint);
@@ -175,7 +175,7 @@ fn fly_payloads_deduplicate_roles_per_timer_even_in_one_tick() -> Result<(), Str
     }
     media.accept_view(view.clone(), view.now + 250);
     assert_eq!(media.cues.len(), 2);
-    assert_eq!(media.released, [0; STORY_SEATS]);
+    assert!(media.released.iter().all(Vec::is_empty));
     media.cues.clear();
     media.accept_view(view.clone(), view.now + 250);
     assert!(media.cues.is_empty());
@@ -540,5 +540,143 @@ pub(super) fn p3563_rocket_pair_never_grants_resistance() -> Result<(), String> 
             game.events
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P{872,1141,1243,1616,2626,3563}_DATA"]
+fn rocket_motion_packs() -> Result<(), String> {
+    for version in [872, 1141, 1243, 1616, 2626, 3563] {
+        let data =
+            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
+        let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+        let mut bank = RaceItems::field_for_grid(
+            &mut client,
+            "village_R01",
+            vec![0, 0],
+            &[[1000.; 3]],
+            false,
+            Purpose::Grid,
+        )?;
+        for locked in [false, true] {
+            let mut cars = [racer(0, if locked { 20. } else { -20. }), racer(1, 0.)];
+            let mut game = ItemState::new(2, 1, 42);
+            game.cars[1].slot = Some(Item::Rocket);
+            bank.media.reset();
+            let mut hit = false;
+            for step in 0..=100 {
+                cars[1].pressed = step == 0;
+                cars[1].held = step < 2;
+                let now = step * 16;
+                game.tick_on_course(
+                    &bank.rules,
+                    &cars,
+                    now,
+                    step.into(),
+                    0,
+                    &mut game::test_fixtures::NoCourse,
+                )?;
+                hit |= game.events.iter().any(|e| e.outcome == Outcome::Hit);
+                let checksum = game.checksum(step + 1)?;
+                let view = game.presentation();
+                bank.media.accept_view(view.clone(), now);
+                bank.media.accept_view(view, now);
+                assert_eq!(game.checksum(step + 1)?, checksum);
+                if step == 2 {
+                    assert_eq!(game.casts.is_empty(), !locked);
+                    assert_eq!(bank.media.released[1], [if locked { 15 } else { 17 }]);
+                    bank.media.released[1].clear();
+                }
+                assert!(bank.media.released.iter().all(Vec::is_empty));
+            }
+            assert_eq!(hit, locked, "P{version}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rocket_motion_distinguishes_an_empty_release_from_a_partial_pair() -> Result<(), String> {
+    for (item, paired, locked, expected) in [
+        (Item::Rocket, false, false, &[17][..]),
+        (Item::Rocket, true, false, &[17]),
+        (Item::Rocket, true, true, &[15]),
+        (Item::Magnet, false, false, &[]),
+    ] {
+        let mut rules = test_rules(item);
+        if paired {
+            rules
+                .bonuses
+                .entry(0)
+                .or_default()
+                .chance
+                .insert("useTwoRocket".into(), 100);
+        }
+        let mut cars = [racer(0, if locked { 20. } else { -20. }), racer(1, 0.)];
+        cars[1].pressed = true;
+        let mut game = ItemState::new(2, 0, 42);
+        game.cars[0].shield_until = 200;
+        game.cars[1].slot = Some(item);
+        game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+        let view = game.presentation();
+        assert!(view.cues.iter().any(|c| c.phase == "misfire"));
+        for (focus, spectator) in [(1, false), (0, false), (0, true)] {
+            let mut media = ItemMedia {
+                focus,
+                spectator,
+                positions: vec![[0.; 3]; 2],
+                ..Default::default()
+            };
+            media.accept_view(view.clone(), 250);
+            media.accept_view(view.clone(), 250);
+            assert_eq!(media.released[1], expected);
+            assert!(media.released[0].is_empty());
+            media.reset();
+            media.accept_view(view.clone(), 251);
+            assert!(media.released.iter().all(Vec::is_empty));
+        }
+        if item == Item::Rocket && !paired {
+            let mut story = ItemMedia {
+                story: true,
+                ..Default::default()
+            };
+            story.accept_view(view.clone(), 0);
+            assert_eq!(story.released[1], [15]);
+        }
+        if locked {
+            cars[1].pressed = false;
+            game.tick(&rules, &cars, 1504, 94, 0, fixed_destination)?;
+            assert_eq!(game.events[0].outcome, Outcome::Blocked);
+            let mut media = ItemMedia::default();
+            media.accept_view(game.presentation(), 1504);
+            assert!(media.released.iter().all(Vec::is_empty));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn skipped_rocket_frames_preserve_release_order_and_ignore_cancellation() -> Result<(), String> {
+    let rules = test_rules(Item::Rocket);
+    let mut cars = [racer(0, -20.), racer(1, 0.)];
+    let mut game = ItemState::new(2, 0, 42);
+    for step in 0..=3 {
+        cars[1].pressed = step != 1;
+        cars[1].held = step == 0;
+        cars[1].cancel = step == 1;
+        if cars[1].pressed {
+            game.cars[1].slot = Some(Item::Rocket);
+        }
+        if step == 3 {
+            cars[0] = racer(0, 20.);
+        }
+        game.tick(&rules, &cars, step * 16, step.into(), 0, fixed_destination)?;
+        if step == 1 {
+            assert!(!game.history.events.iter().any(|c| c.phase == "misfire"));
+        }
+    }
+    let mut media = ItemMedia::default();
+    media.accept_view(game.presentation(), 48);
+    assert_eq!(media.released[1], [17, 15]);
     Ok(())
 }

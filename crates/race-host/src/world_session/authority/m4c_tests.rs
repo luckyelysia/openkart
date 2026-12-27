@@ -1911,11 +1911,11 @@ fn team_protection_on_fresh_and_late_display_snapshots() -> Result<(), String> {
                 }
                 media.cues.retain(|cue| cue != "eaten");
                 assert_eq!(media.cues, expected, "{kart} {age} {}", media.focus);
-                assert_eq!(media.take_released(2), usize::from(age <= 250));
+                assert_eq!(media.take_released(2).count(), usize::from(age <= 250));
                 media.cues.clear();
                 media.accept_view(view.clone(), view.now);
                 assert!(media.cues.is_empty());
-                assert_eq!(media.take_released(2), 0);
+                assert_eq!(media.take_released(2).count(), 0);
                 assert_ne!(media.poses[0], media.poses[2]);
                 for (i, &target) in targets.iter().enumerate() {
                     assert_eq!(
@@ -2067,7 +2067,7 @@ fn skipped_display_keeps_both_fly_payloads() -> Result<(), String> {
             let mut cues = std::mem::take(&mut media.cues);
             cues.retain(|c| c != "eaten");
             assert!(cues.iter().all(|c| c == "waterbombFly-countdown:target"));
-            assert_eq!(media.take_released(2), 0);
+            assert_eq!(media.take_released(2).count(), 0);
             media.accept_view(view.clone(), view.now);
             assert!(media.cues.is_empty());
             cues.len()

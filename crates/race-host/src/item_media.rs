@@ -79,8 +79,9 @@ pub(crate) struct ItemMedia {
     #[cfg(feature = "desktop")]
     pub water_textures: BTreeSet<String>,
     pub teams: bool,
+    story: bool,
     balloon_state: [Option<u32>; STORY_SEATS],
-    released: [usize; STORY_SEATS],
+    released: [Vec<u32>; STORY_SEATS],
     pub cubes: Vec<Cube>,
     pub targets: Vec<bool>,
     pub positions: Vec<Point>,
@@ -140,7 +141,7 @@ pub(crate) fn kart_pose(
 
 impl ItemMedia {
     pub(crate) fn release(&mut self, slot: usize) {
-        self.released[slot] += 1;
+        self.released[slot].push(15);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -149,7 +150,7 @@ impl ItemMedia {
         }
 
         self.balloon_state = [Some(0); STORY_SEATS];
-        self.released = [0; STORY_SEATS];
+        self.released.iter_mut().for_each(Vec::clear);
         self.positions[0] = [0.; 3];
         self.targets.fill(true);
         self.last_sound = None;
@@ -321,6 +322,7 @@ impl RaceItems {
                 #[cfg(feature = "desktop")]
                 opening_slot,
                 teams,
+                story: purpose == Purpose::Story,
                 models,
                 sounds,
                 cube_ms,

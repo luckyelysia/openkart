@@ -257,7 +257,7 @@ fn paired_bomb_blasts_survive_display_gaps() -> Result<(), String> {
                         media.accept_view(view.clone(), view.now);
                     }
                     assert!(media.cues.is_empty());
-                    assert_eq!(media.released, [0; STORY_SEATS]);
+                    assert!(media.released.iter().all(Vec::is_empty));
                 }
                 // Keep the 250 ms sound limit relative to each true event,
                 // even when the display observes it later in the step.
@@ -428,7 +428,7 @@ fn double_lockdown_timers_survive_display_gaps() -> Result<(), String> {
                     media.accept_view(view.clone(), view.now);
                 }
                 assert!(media.cues.is_empty());
-                assert_eq!(media.released, [0; STORY_SEATS]);
+                assert!(media.released.iter().all(Vec::is_empty));
             }
         }
     }
@@ -583,7 +583,7 @@ fn lockdown_crossfire_keeps_both_shield_contacts() -> Result<(), String> {
                         media.accept_view(view.clone(), view.now);
                     }
                     assert!(media.cues.is_empty());
-                    assert_eq!(media.released, [0; STORY_SEATS]);
+                    assert!(media.released.iter().all(Vec::is_empty));
                 }
             }
         }
