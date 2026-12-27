@@ -152,28 +152,10 @@ impl RaceFeed for Connection {
             return Ok(None);
         };
         let receipt = if let Some(result) = frame.receipt {
-            let mut ranks = vec![None; frame.frames.len()];
-            let mut seen = vec![false; ranks.len()];
-            for event in result.ranked {
-                let i = usize::from(event.slot);
-                if i >= ranks.len() || seen[i] {
-                    return Err("Invalid finisher slot".into());
-                }
-                seen[i] = true;
-                ranks[i] = Some(event.rank);
-            }
-            for seat in result.dnf {
-                let i = usize::try_from(seat)
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .ok_or("Invalid DNF seat")?;
-                if i >= ranks.len() || seen[i] {
-                    return Err("Invalid DNF slot".into());
-                }
-                seen[i] = true;
-            }
-            if seen.contains(&false) {
-                return Err("Incomplete race receipt".into());
+            let manifest = self.client.manifest().ok_or("Missing race manifest")?;
+            let ranks = result.validated_ranks(&manifest.roster)?;
+            if ranks.len() != frame.frames.len() {
+                return Err("Receipt does not match the field size".into());
             }
             Some(ranks)
         } else {

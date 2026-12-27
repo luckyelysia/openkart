@@ -193,6 +193,36 @@ struct Award {
 }
 
 impl Finish {
+    /// Require one rank or DNF per racer and return ranks in immutable grid order.
+    /// Finishers name slots, while DNFs name participants. Neither is a row index.
+    pub fn validated_ranks(&self, roster: &Roster) -> Result<Vec<Option<u8>>, String> {
+        let entries = roster.entries();
+        let mut ranks = vec![None; entries.len()];
+        let mut seen = vec![false; entries.len()];
+        for (index, event) in self.ranked.iter().enumerate() {
+            let row = entries
+                .iter()
+                .position(|e| e.slot == event.slot)
+                .ok_or("Unknown finisher slot")?;
+            if seen[row] || usize::from(event.rank) != index + 1 {
+                return Err("Invalid finish order".into());
+            }
+            seen[row] = true;
+            ranks[row] = Some(event.rank);
+        }
+        for &id in &self.dnf {
+            let row = roster.index(roster.race(), ParticipantId(id))?;
+            if seen[row] {
+                return Err("Duplicate result for DNF participant".into());
+            }
+            seen[row] = true;
+        }
+        if seen.contains(&false) {
+            return Err("Incomplete race receipt".into());
+        }
+        Ok(ranks)
+    }
+
     pub(crate) fn validate_details(&self, count: usize) -> Result<(), String> {
         if (!self.details_by_seat.is_empty() && self.details_by_seat.len() != count)
             || (self.perfect == Some(true) && self.winning_team.is_none())
@@ -1689,7 +1719,7 @@ fn run_client(connection: native::Connection, mode: ClientMode) -> Outcome<()> {
     invite.save(&file)?;
     l.send(Reliable::Saved);
     if watching || extended {
-        return follow(&rt, l, race, invite.seat, extended, display, lobby);
+        return follow(&rt, l, &m.roster, invite.seat, extended, display, lobby);
     }
     let mut pred = Prediction::new(&mut p, m, id)?;
     let mut clock = None;
@@ -1890,12 +1920,13 @@ impl FollowDriver {
 fn follow(
     rt: &tokio::runtime::Runtime,
     mut l: Link,
-    race: RaceId,
+    roster: &Roster,
     seat: u8,
     extended: bool,
     mut display: Option<Display>,
     lobby: Lobby,
 ) -> Outcome<()> {
+    let race = roster.race();
     let console = display.as_ref().is_none_or(|d| d.output.is_none());
     macro_rules! log {
         ($($arg:tt)*) => {if console {std::println!($($arg)*)}};
@@ -1998,6 +2029,7 @@ fn follow(
                             return Err("inconsistent final snapshot".into());
                         }
                     }
+                    r.validated_ranks(roster)?;
                     result = Some(r)
                 }
                 Reliable::Receipt(r) if result.as_ref() == Some(&r) => {

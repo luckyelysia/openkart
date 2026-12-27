@@ -83,6 +83,7 @@ impl Wal {
                     .map_err(|e| format!("Incompatible WAL record: {e}"))?;
                 p.manifest.check_rules()?;
                 let roster = p.manifest.roster(RaceId(p.race))?;
+                p.result.validated_ranks(&roster)?;
                 p.result.validate_details(roster.entries().len())?;
                 let teams = TeamScore::from_ranked_slots(
                     &roster,
@@ -130,10 +131,11 @@ impl Wal {
         if self.poisoned {
             return Err("reopen WAL after failed write".into());
         }
+        result.validated_ranks(&r.manifest.roster)?;
+        result.validate_details(r.manifest.roster.entries().len())?;
         // Check team standings before writing either part of the record.
         let receipt = MemoryResults::default().commit(r.clone())?;
         let mut p = Pending::from(r.as_ref());
-        result.validate_details(r.manifest.roster.entries().len())?;
         p.result.details_by_seat.clone_from(&result.details_by_seat);
         p.result.perfect = result.perfect;
         if &p.result != result {
@@ -159,15 +161,13 @@ impl Wal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn team_journal_rechecks_winner_before_completing_a_pending_write() -> Outcome<()> {
+
+    fn team_manifest(ids: Vec<u8>) -> Outcome<Manifest> {
         let mut manifest = crate::agreement_tests::manifest();
-        let ids = vec![1, 2, 2, 1];
         manifest.rules.teams.as_mut().unwrap().ids.clone_from(&ids);
-        let race = manifest.roster.race();
         manifest.roster = Roster::new(
-            race,
-            (0..4)
+            manifest.roster.race(),
+            (0..ids.len() as u8)
                 .map(|slot| Entry {
                     slot,
                     participant: ParticipantId(u64::from(slot) + 1),
@@ -176,56 +176,193 @@ mod tests {
                 .collect(),
         )?
         .with_teams(ids)?;
-        let mut pending = Pending {
-            race: race.0,
-            manifest: Agreement::from(&manifest),
+        Ok(manifest)
+    }
+
+    fn individual_manifest() -> Outcome<Manifest> {
+        let mut m = crate::agreement_tests::manifest();
+        m.rules.teams = None;
+        m.roster = Roster::new(m.roster.race(), m.roster.entries().to_vec())?;
+        Ok(m)
+    }
+
+    fn pending(m: &Manifest, finished: usize) -> Outcome<Pending> {
+        let (ranked, dnf) = m.roster.entries().split_at(finished);
+        let ranked: Vec<_> = ranked
+            .iter()
+            .enumerate()
+            .map(|(i, e)| Event {
+                id: i as u64,
+                step: i as u32,
+                slot: e.slot,
+                gate: 1,
+                lap: 1,
+                time_ms: i as f64,
+                rank: i as u8 + 1,
+            })
+            .collect();
+        let teams = TeamScore::from_ranked_slots(
+            &m.roster,
+            m.rules.items.is_some(),
+            ranked.iter().map(|e| (e.slot, e.rank)),
+        )?;
+        Ok(Pending {
+            race: m.roster.race().0,
+            manifest: Agreement::from(m),
             result: Finish {
-                steps: 4,
-                ranked: (0..3)
-                    .map(|slot| Event {
-                        id: slot.into(),
-                        step: slot.into(),
-                        slot,
-                        gate: 1,
-                        lap: 1,
-                        time_ms: f64::from(slot),
-                        rank: slot + 1,
-                    })
-                    .collect(),
-                dnf: vec![4],
-                teams: vec![
-                    TeamScore {
-                        team_id: 1,
-                        points: 10,
-                        best_rank: Some(1),
-                    },
-                    TeamScore {
-                        team_id: 2,
-                        points: 14,
-                        best_rank: Some(2),
-                    },
-                ],
+                steps: m.roster.entries().len() as u32,
+                ranked,
+                dnf: dnf.iter().map(|e| e.participant.0).collect(),
+                winning_team: TeamScore::winner(&teams),
+                teams,
                 perfect: None,
                 details_by_seat: vec![],
-                winning_team: Some(1),
             },
-            passes: vec![([0; 3], true); 3],
-        };
-        let recover = |p: &Pending, rejection: Option<&str>| -> Outcome<()> {
-            let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
-            Wal::open(&path)?.stage(p)?;
-            let len = std::fs::metadata(&path)?.len();
-            if let Some(reason) = rejection {
-                let err = Wal::open(&path).err().unwrap().to_string();
-                assert!(err.contains(reason), "{err}");
-                assert_eq!(std::fs::metadata(&path)?.len(), len);
-            } else {
+            passes: (0..finished)
+                .map(|i| ([0, (i as f64).to_bits(), (i as f64).to_bits()], true))
+                .collect(),
+        })
+    }
+
+    fn recover(p: &Pending, rejection: Option<&str>) -> Outcome<()> {
+        let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+        let hash = Wal::open(&path)?.stage(p)?;
+        let mut expected = std::fs::read(&path)?;
+        if let Some(reason) = rejection {
+            let err = Wal::open(&path).err().unwrap().to_string();
+            assert!(err.contains(reason), "{err}");
+            assert_eq!(std::fs::read(&path)?, expected);
+        } else {
+            writeln!(expected, "commit {hash}")?;
+            for _ in 0..2 {
                 let wal = Wal::open(&path)?;
-                assert_eq!(wal.receipts().next(), Some((race, &p.result)));
+                assert_eq!(
+                    wal.receipts().collect::<Vec<_>>(),
+                    [(RaceId(p.race), &p.result)]
+                );
+                assert_eq!(std::fs::read(&path)?, expected);
             }
-            std::fs::remove_file(path)?;
-            Ok(())
+        }
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn ranked_participant_cannot_also_dnf_in_a_checksummed_pending_record() -> Outcome<()> {
+        let m = crate::agreement_tests::manifest();
+        let mut p = pending(&m, 1)?;
+        assert_eq!(p.result.validated_ranks(&m.roster)?, [Some(1), None]);
+        recover(&p, None)?;
+        // Slot 0 is participant 1. Staging recomputes the checksum, and the
+        // team standings still agree with the sole finisher.
+        p.result.dnf = vec![1];
+        recover(&p, Some("Duplicate result"))
+    }
+
+    #[test]
+    fn individual_recovery_requires_exactly_one_result_per_racer() -> Outcome<()> {
+        let m = individual_manifest()?;
+        let mut p = pending(&m, 2)?;
+        p.result.ranked[1].slot = 2;
+        recover(&p, Some("Unknown finisher slot"))?;
+        p.result.ranked[1].slot = 0;
+        recover(&p, Some("Invalid finish order"))?;
+        p.result.ranked[1].slot = 1;
+        for rank in [0, 1, 3] {
+            p.result.ranked[1].rank = rank;
+            recover(&p, Some("Invalid finish order"))?;
+        }
+        let mut p = pending(&m, 0)?;
+        recover(&p, None)?;
+        p.result.dnf = vec![1, 1];
+        recover(&p, Some("Duplicate result"))?;
+        p.result.dnf = vec![1, 3];
+        recover(&p, Some("Unknown participant"))?;
+        p.result.dnf = vec![1];
+        recover(&p, Some("Incomplete race receipt"))
+    }
+
+    #[test]
+    fn receipt_uses_roster_order_for_sparse_slots_and_participant_ids() -> Outcome<()> {
+        let mut m = individual_manifest()?;
+        let mut entries = m.roster.entries().to_vec();
+        entries[0].participant = ParticipantId(91);
+        entries[1].participant = ParticipantId(42);
+        entries[1].slot = 7;
+        m.roster = Roster::new(m.roster.race(), entries)?;
+        let mut p = pending(&m, 1)?;
+        p.result.ranked[0].slot = 7;
+        p.result.dnf = vec![91];
+        assert_eq!(p.result.validated_ranks(&m.roster)?, [None, Some(1)]);
+        recover(&p, None)?;
+        p.result.dnf = vec![42];
+        recover(&p, Some("Duplicate result"))
+    }
+
+    #[test]
+    fn individual_commit_rejects_duplicate_dnfs_before_writing() -> Outcome<()> {
+        let path = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+        let mut wal = Wal::open(&path)?;
+        let mut results = Results {
+            manifest: individual_manifest()?,
+            steps: 2,
+            finishers: vec![],
+            dnf: vec![ParticipantId(1), ParticipantId(1)],
+            teams: vec![],
         };
+        assert!(wal.commit(Arc::new(results.clone())).is_err());
+        assert!(std::fs::read(&path)?.is_empty());
+        results.dnf[1] = ParticipantId(2);
+        let results = Arc::new(results);
+        let receipt = wal.commit(results.clone())?;
+        drop(wal);
+        let bytes = std::fs::read(&path)?;
+        assert_eq!(Wal::open(&path)?.commit(results)?, receipt);
+        assert_eq!(std::fs::read(&path)?, bytes);
+        std::fs::remove_file(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn team_recovery_preserves_two_and_eight_seat_scoring() -> Outcome<()> {
+        for (ids, points) in [
+            (vec![1, 2], [10, 8]),
+            (vec![1, 2, 2, 2, 2, 1, 1, 1], [16, 23]),
+        ] {
+            let m = team_manifest(ids)?;
+            let p = pending(&m, m.roster.entries().len())?;
+            assert_eq!(
+                p.result.teams.iter().map(|s| s.points).collect::<Vec<_>>(),
+                points
+            );
+            assert_eq!(p.result.winning_team, Some(1));
+            recover(&p, None)?;
+            let p = pending(&m, 0)?;
+            assert_eq!(p.result.winning_team, None);
+            recover(&p, None)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn team_journal_rechecks_winner_before_completing_a_pending_write() -> Outcome<()> {
+        let mut manifest = team_manifest(vec![1, 2, 2, 1])?;
+        let mut pending = pending(&manifest, 3)?;
+        assert_eq!(
+            pending.result.teams,
+            [
+                TeamScore {
+                    team_id: 1,
+                    points: 10,
+                    best_rank: Some(1),
+                },
+                TeamScore {
+                    team_id: 2,
+                    points: 14,
+                    best_rank: Some(2),
+                },
+            ]
+        );
         recover(&pending, None)?;
         for revision in 0..openkart_race_host::match_rules::ITEM_REVISION {
             pending.manifest.rules.items.as_mut().unwrap().revision = revision;
