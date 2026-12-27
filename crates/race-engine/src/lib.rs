@@ -35,9 +35,6 @@ pub use desktop_api::{
     DriverDecorationSlot, DriverLinkedCharacter, DriverPetModel, DriverPets, HeadlessRaceHost,
     RolloutCheckpoint, SharedCourse, SharedRoad,
 };
-// Browser builds compile driver_topology without exposing the native mount API.
-#[cfg(all(target_arch = "wasm32", feature = "desktop"))]
-use desktop_api::DriverActorOptions;
 pub use desktop_api::{KartMotion, RiderPose, RolloutFrame, TeamNitroFrame};
 #[cfg(not(target_arch = "wasm32"))]
 pub use race_lifecycle::orchestrator::grid::{

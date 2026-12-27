@@ -1,10 +1,12 @@
 //! Shared actor and rollout data, plus native-only host entry points.
+#[cfg(not(target_arch = "wasm32"))]
 use crate::*;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 mod studio;
 #[cfg(all(not(target_arch = "wasm32"), feature = "desktop"))]
 pub use studio::{display_camera, ReplayDriver};
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub struct DriverPetModel<'a> {
     pub model: &'a resources::ResourceAsset,
@@ -13,6 +15,7 @@ pub struct DriverPetModel<'a> {
     pub faces: &'a [[u32; 2]],
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub struct DriverPets<'a> {
     pub ground: DriverPetModel<'a>,
@@ -30,6 +33,7 @@ pub struct DriverLinkedCharacter<'a> {
     pub always: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriverDecorationSlot {
     Goggle,
@@ -43,11 +47,13 @@ pub enum DriverDecorationSlot {
     FlyingPetAlive,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct DriverDecorationScene {
     pub asset: resources::ResourceAsset,
     pub textures: Vec<f64>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub struct DriverDecoration {
     pub slot: DriverDecorationSlot,
     pub scenes: Vec<DriverDecorationScene>,
@@ -56,6 +62,7 @@ pub struct DriverDecoration {
 }
 
 /// View-owned environment texture and authored extra coating mounts.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(
     not(any(test, feature = "desktop")),
     expect(
@@ -73,6 +80,7 @@ pub struct DriverCoating {
 }
 
 /// Authored wheel/animation options for compiling a driver actor topology.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct DriverActorOptions {
     pub normal_uv_scale: f64,
@@ -95,6 +103,7 @@ pub struct DriverActorOptions {
     pub coating: Option<DriverCoating>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for DriverActorOptions {
     fn default() -> Self {
         Self {

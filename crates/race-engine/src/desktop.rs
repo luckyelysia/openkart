@@ -9,6 +9,7 @@ struct DrawState {
     view: Option<wgpu::TextureView>,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     preview: Option<preview::Target>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     direct: bool,
     surface_size: [u32; 2],
     frames: AtomicU32,
