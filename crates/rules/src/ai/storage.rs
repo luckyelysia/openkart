@@ -91,6 +91,11 @@ pub struct Actors<T: Send + Sync + 'static> {
     retirements: Option<core::EntityRetirements>,
     marker: PhantomData<fn() -> T>,
 }
+impl<T: Send + Sync + 'static> Default for Actors<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl<T: Send + Sync + 'static> Actors<T> {
     pub fn new() -> Self {
         Self {
@@ -110,6 +115,9 @@ impl<T: Send + Sync + 'static> Actors<T> {
     }
     pub fn len(&self) -> usize {
         self.handles.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
     }
     pub fn push_in(&mut self, world: &mut World, state: T) {
         if let Some(id) = self.world {
@@ -250,6 +258,23 @@ impl<T: Send + Sync + 'static> Drop for Phase<T> {
 mod tests {
     use super::*;
     use std::panic::{catch_unwind, AssertUnwindSafe};
+    #[test]
+    fn default_actors_preserve_push_order_and_despawn_on_clear() {
+        struct Actor(u8);
+        let mut world = World::new();
+        let mut actors = Actors::<Actor>::default();
+        assert!(actors.is_empty());
+        actors.push_in(&mut world, Actor(2));
+        actors.push_in(&mut world, Actor(1));
+        assert!(!actors.is_empty());
+        assert_eq!(actors.len(), 2);
+        assert!(actors.iter(&world).map(|a| a.0).eq([2, 1]));
+        let entities = [actors.handles[0], actors.handles[1]];
+        actors.clear_in(&mut world).unwrap();
+        assert!(actors.is_empty());
+        assert_eq!(actors.len(), 0);
+        assert!(entities.iter().all(|&id| world.get_entity(id).is_err()));
+    }
     #[test]
     fn scheduled_query_keeps_payload_resident_and_authored_order_on_failure() {
         use bevy_ecs::system::SystemState;

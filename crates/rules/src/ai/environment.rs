@@ -2,6 +2,9 @@
 use super::{axis, f, Driver, Result, V};
 use openkart_simulation::app_runtime as core;
 
+type RoadNormals = Vec<V>;
+type ObstacleContacts = Vec<(V, V)>;
+
 pub(crate) struct Environment<'a, K: core::Kernel> {
     pub kernel: K,
     pub moving: &'a [u32],
@@ -174,7 +177,7 @@ impl<'a, K: core::Kernel> Environment<'a, K> {
         driver: &Driver,
         position: V,
         matrix: &[f64; 9],
-    ) -> Result<(Vec<V>, Vec<(V, V)>)> {
+    ) -> Result<(RoadNormals, ObstacleContacts)> {
         let query = Self::box_values(driver, position, matrix);
         let mut roads = vec![];
         for id in self.moving {

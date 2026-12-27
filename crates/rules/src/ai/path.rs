@@ -253,7 +253,7 @@ pub fn resolve(s: &State, velocity: V, forward: V, roads: &[V], obstacles: &[(V,
         lateral_decay: s.lateral_decay,
     };
     let speed = velocity.length();
-    if !(speed >= 0. && speed <= 100.) {
+    if !(0.0..=100.0).contains(&speed) {
         return out;
     }
     for normal in roads {
@@ -366,6 +366,17 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_updates_decay_only_for_speeds_in_the_closed_range() {
+        let mut state = Driver::new(1, 0, V::default(), [0.; 9], 1., 1.).state;
+        state.lateral_decay = 1.;
+        let decay = |speed| resolve(&state, V::new(speed, 0., 0.), UP, &[], &[]).lateral_decay;
+        assert_eq!(decay(0.), f(0.05));
+        assert_eq!(decay(100.), f(0.05));
+        assert_eq!(decay(101.), state.lateral_decay);
+        assert_eq!(decay(f64::NAN), state.lateral_decay);
+    }
 
     #[test]
     fn only_an_incoming_wall_or_obstacle_ends_a_vehicle_push() {

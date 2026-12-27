@@ -38,7 +38,7 @@ impl Actor {
         let mut scaled = basis.unwrap_or_else(|| {
             openkart_resources::affine_math::wide(openkart_resources::affine_math::ID)
         });
-        for column in scaled[..12].chunks_exact_mut(4) {
+        for column in scaled[..12].as_chunks_mut::<4>().0 {
             for axis in &mut column[..3] {
                 *axis *= 0.5;
             }
@@ -161,8 +161,8 @@ impl Actor {
             self.affect_seen = true;
             if !effect.banana {
                 let mut position = [0.; 3];
-                for r in 0..3 {
-                    position[r] = effect.anchor[r] * sample[12]
+                for (r, coordinate) in position.iter_mut().enumerate() {
+                    *coordinate = effect.anchor[r] * sample[12]
                         + effect.anchor[4 + r] * sample[13]
                         + effect.anchor[8 + r] * sample[14]
                         + effect.anchor[12 + r];
