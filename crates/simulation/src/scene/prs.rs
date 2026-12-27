@@ -216,25 +216,6 @@ fn multiply(left: [f64; 4], right: [f64; 4]) -> [f64; 4] {
         f(f(f(f(w * d) + f(x * c)) - f(y * b)) + f(z * a)),
     ]
 }
-fn basis([w, x, y, z]: [f64; 4]) -> [[f64; 3]; 3] {
-    [
-        [
-            f(1. - f(2. * f(f(y * y) + f(z * z)))),
-            f(2. * f(f(x * y) - f(w * z))),
-            f(2. * f(f(x * z) + f(w * y))),
-        ],
-        [
-            f(2. * f(f(x * y) + f(w * z))),
-            f(1. - f(2. * f(f(x * x) + f(z * z)))),
-            f(2. * f(f(y * z) - f(w * x))),
-        ],
-        [
-            f(2. * f(f(x * z) - f(w * y))),
-            f(2. * f(f(y * z) + f(w * x))),
-            f(1. - f(2. * f(f(x * x) + f(y * y)))),
-        ],
-    ]
-}
 pub fn evaluate(
     prs: &[f64],
     keys: &Keys,
@@ -293,7 +274,7 @@ fn evaluate_with_clock(
             let z = scalar(keys, &prs[24..27], t);
             multiply(multiply(axis(z, 2), axis(y, 1)), axis(x, 0))
         };
-        basis(q)
+        crate::kart_basis::basis(q)
     } else {
         std::array::from_fn(|row| std::array::from_fn(|col| fallback[3 + row * 3 + col]))
     };
@@ -321,4 +302,42 @@ fn evaluate_with_clock(
         position[2],
         1.,
     ])
+}
+
+#[test]
+fn single_rotation_key_preserves_basis_bits_and_column_scaling() {
+    let mut prs = [0.; 32];
+    prs[3] = -1.;
+    prs[8] = 2.;
+    prs[10] = 1.;
+    prs[13] = -1.;
+    let mut fallback = [0.; 15];
+    fallback[..3].copy_from_slice(&[-0., 1.25, -3.5]);
+    fallback[12..].copy_from_slice(&[0.1, -2., 3.]);
+
+    // Row-major basis values before scaling, including the wide key's f32 rounding sites.
+    let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let non_unit = [[-49., 4., 22.], [20., -39., 20.], [10., 28., -25.]];
+    let arbitrary = [
+        [0.5f32, -0.04, 0.22],
+        [-0.19999999, 0.6, -0.19999999],
+        [0.099999994, -0.28, 0.74],
+    ];
+    for ([w, x, y, z], basis) in [
+        ([0.; 4], identity),
+        ([1., 0., 0., 0.], identity),
+        ([1., 2., 3., 4.], non_unit),
+        ([0.1, -0.2, 0.3, -0.4], arbitrary),
+    ] {
+        let keys = Keys::Wide(vec![0., w, x, y, z, 0.]);
+        let actual = evaluate_with_clock(&prs, &keys, &fallback, |_, _| Ok(0.)).unwrap();
+        let mut expected = super::math::IDENTITY;
+        expected[12..15].copy_from_slice(&fallback[..3]);
+        for col in 0..3 {
+            for row in 0..3 {
+                expected[col * 4 + row] = f64::from(basis[row][col]) * fallback[12 + col];
+            }
+        }
+        assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+    }
 }

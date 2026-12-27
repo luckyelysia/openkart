@@ -1,5 +1,13 @@
 use super::*;
 
+fn effect_matrix_rows(basis: &[f64; 16]) -> [[f64; 6]; 4] {
+    let (columns, _) = basis.as_chunks::<4>();
+    std::array::from_fn(|column| {
+        let [x, y, z, _] = columns[column];
+        [9., 0., column as f64, x, y, z]
+    })
+}
+
 impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
     pub fn has_used_speed_booster(&mut self) -> Result<bool> {
         Ok(self.values(RuntimeField::ResultBoosterCount.word(), 1)?[0] > 0.)
@@ -525,20 +533,16 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             Ok(rail || warning == 2)
         })
     }
-    pub fn observe(&mut self) -> Result<DriverObservation> {
-        if let Some(basis) = self.driver.affect_basis {
-            for column in 0..4 {
-                let at = column * 4;
-                self.driver.events.extend([
-                    9.,
-                    0.,
-                    column as f64,
-                    basis[at],
-                    basis[at + 1],
-                    basis[at + 2],
-                ]);
-            }
+    // Observations retain the rows even if a later read or validation fails.
+    fn append_effect_matrix(&mut self) {
+        if let Some(basis) = &self.driver.affect_basis {
+            self.driver
+                .events
+                .extend_from_slice(effect_matrix_rows(basis).as_flattened());
         }
+    }
+    pub fn observe(&mut self) -> Result<DriverObservation> {
+        self.append_effect_matrix();
         let (columns, io) = self.kernel.physics(|phase| {
             Ok((
                 ObservationColumns::capture(phase.values(), phase.flags()),
@@ -592,35 +596,13 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 .chunks_exact(6)
                 .map(|row| <[f64; 6]>::try_from(row).unwrap()),
         );
-        if let Some(basis) = self.driver.affect_basis {
-            for column in 0..4 {
-                let at = column * 4;
-                frame.effects.push([
-                    9.,
-                    0.,
-                    column as f64,
-                    basis[at],
-                    basis[at + 1],
-                    basis[at + 2],
-                ]);
-            }
+        if let Some(basis) = &self.driver.affect_basis {
+            frame.effects.extend(effect_matrix_rows(basis));
         }
         Ok(frame)
     }
     pub fn observe_frame(&mut self) -> Result<DriverFrame> {
-        if let Some(basis) = self.driver.affect_basis {
-            for column in 0..4 {
-                let at = column * 4;
-                self.driver.events.extend([
-                    9.,
-                    0.,
-                    column as f64,
-                    basis[at],
-                    basis[at + 1],
-                    basis[at + 2],
-                ]);
-            }
-        }
+        self.append_effect_matrix();
         // Validate/read physics before route/event publication, as the raw ABI
         // does. Only the IO slice crosses this phase on the production path.
         let mut frame = self.read_frame()?;

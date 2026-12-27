@@ -92,25 +92,7 @@ fn rotation(g: &AssetGraph, c: SceneKeys<'_>, fallback: [[f64; 3]; 3]) -> Option
     if q.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let [w, x, y, z] = q;
-    let f = |v: f64| v as f32 as f64;
-    Some([
-        [
-            f(1. - f(2. * f(f(y * y) + f(z * z)))),
-            f(2. * f(f(x * y) - f(w * z))),
-            f(2. * f(f(x * z) + f(w * y))),
-        ],
-        [
-            f(2. * f(f(x * y) + f(w * z))),
-            f(1. - f(2. * f(f(x * x) + f(z * z)))),
-            f(2. * f(f(y * z) - f(w * x))),
-        ],
-        [
-            f(2. * f(f(x * z) - f(w * y))),
-            f(2. * f(f(y * z) + f(w * x))),
-            f(1. - f(2. * f(f(x * x) + f(y * y)))),
-        ],
-    ])
+    Some(openkart_simulation::kart_basis::basis(q))
 }
 fn compute(g: &AssetGraph, id: u16) -> Option<Value> {
     let compiled = compile(g, &[]).ok()?;
