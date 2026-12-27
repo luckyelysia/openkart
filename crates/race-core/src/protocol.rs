@@ -2,7 +2,7 @@
 //! Edge validation stays at its original phase for multiplayer partial errors.
 use openkart_simulation::race_driver::{DriverFrame, DriverObservation};
 
-pub use openkart_rules::input_edge::InputEdge;
+pub use openkart_simulation::InputEdge;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RaceId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

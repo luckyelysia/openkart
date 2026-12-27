@@ -3501,7 +3501,6 @@ dependencies = [
  "bevy_ecs",
  "js-sys",
  "openkart-resources",
- "openkart-rules",
  "openkart-simulation",
  "serde",
  "serde_json",

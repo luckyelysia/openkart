@@ -17,7 +17,6 @@ js-sys = { version = "0.3.107", optional = true }
 openkart-resources = { path = "../resources" }
 serde_json.workspace = true
 bevy_ecs.workspace = true
-openkart-rules = { path = "../rules" }
 openkart-simulation = { path = "../simulation", features = ["app-world"] }
 serde.workspace = true
 smallvec = "1"

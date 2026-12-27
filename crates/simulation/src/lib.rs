@@ -40,6 +40,8 @@ mod dynamic;
 pub fn hypot3(value: [f64; 3]) -> f64 {
     dynamic::hypot(value)
 }
+mod input_edge;
+pub use input_edge::InputEdge;
 mod kart;
 pub use kart::substep::outer_frame::{event_scale, flatten_restore, ModeFrame};
 #[cfg(feature = "test-fixtures")]
