@@ -715,8 +715,14 @@ impl Port {
                         capture_content,
                         r[9] == 1,
                         match r[8] {
-                            1 => Some((image_depth_format(&self.images[&target]), crate::ui_quads::QuadDepth::Dashboard)),
-                            2 => Some((image_depth_format(&self.images[&target]), crate::ui_quads::QuadDepth::DashboardMask)),
+                            1 => Some((
+                                image_depth_format(&self.images[&target]),
+                                crate::ui_quads::QuadDepth::Dashboard,
+                            )),
+                            2 => Some((
+                                image_depth_format(&self.images[&target]),
+                                crate::ui_quads::QuadDepth::DashboardMask,
+                            )),
                             _ => None,
                         },
                     ),

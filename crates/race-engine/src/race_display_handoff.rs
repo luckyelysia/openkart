@@ -185,11 +185,15 @@ impl RaceDisplayPlan {
     /// Failed submissions can repeat that observation without priming again.
     pub fn fixed_draw(self, phase: u32) -> Option<FixedRaceDraw> {
         match self.action {
-            RaceDisplayAction::Draw { advance_clock: true } => Some(FixedRaceDraw::Advance),
-            RaceDisplayAction::Draw { advance_clock: false } if phase == 0 => {
-                Some(FixedRaceDraw::Prime)
-            }
-            RaceDisplayAction::Draw { advance_clock: false } => Some(FixedRaceDraw::Repeat),
+            RaceDisplayAction::Draw {
+                advance_clock: true,
+            } => Some(FixedRaceDraw::Advance),
+            RaceDisplayAction::Draw {
+                advance_clock: false,
+            } if phase == 0 => Some(FixedRaceDraw::Prime),
+            RaceDisplayAction::Draw {
+                advance_clock: false,
+            } => Some(FixedRaceDraw::Repeat),
             _ => None,
         }
     }
@@ -487,7 +491,9 @@ impl NormalRaceDisplay {
         let can_draw = matches!(previous.action, RaceDisplayAction::Draw { .. });
         let event = match (event.clone(), previous.prompt) {
             (
-                PromptInput { intent: RaceDisplayPromptIntent::Accept },
+                PromptInput {
+                    intent: RaceDisplayPromptIntent::Accept,
+                },
                 Some(RaceDisplayPrompt::RetryOrLeave),
             ) if previous.input_active => RetryResources,
             (PromptInput { .. }, Some(_)) if previous.input_active => Exit,
@@ -592,10 +598,10 @@ impl NormalRaceDisplay {
                 cue_complete,
                 settlement_complete,
             } if can_draw
-                && self.finish.can_dismiss(
-                    lifecycle_complete,
-                    cue_complete && settlement_complete,
-                ) => {
+                && self
+                    .finish
+                    .can_dismiss(lifecycle_complete, cue_complete && settlement_complete) =>
+            {
                 self.entry = Entry::Exited(None);
                 release_candidate = true;
             }
@@ -647,7 +653,8 @@ impl NormalRaceDisplay {
             release_previous_simulation,
             release_previous,
             release_candidate,
-            suspend_input: previous.input_active && !plan.input_active
+            suspend_input: previous.input_active
+                && !plan.input_active
                 && matches!(self.entry, Entry::Entering | Entry::Active),
         }
     }
@@ -706,15 +713,34 @@ mod tests {
         display.event(ResourcesReady { attempt: 1 });
         display.event(FramePresented);
         assert!(display.event(FocusChanged { focused: false }).suspend_input);
-        assert!(!display.event(VisibilityChanged { visible: false }).suspend_input);
-        assert!(!display.event(FocusChanged { focused: true }).plan.input_active);
-        assert!(!display.event(SurfaceAvailable { available: false }).suspend_input);
+        assert!(
+            !display
+                .event(VisibilityChanged { visible: false })
+                .suspend_input
+        );
+        assert!(
+            !display
+                .event(FocusChanged { focused: true })
+                .plan
+                .input_active
+        );
+        assert!(
+            !display
+                .event(SurfaceAvailable { available: false })
+                .suspend_input
+        );
         assert!(!display.event(DeviceLost).suspend_input);
         let visible = display.event(VisibilityChanged { visible: true });
         assert!(visible.plan.input_active);
         assert!(!visible.suspend_input);
         assert_eq!(visible.plan.action, Wait);
-        assert_eq!(display.event(SurfaceAvailable { available: true }).plan.action, RestoreDevice);
+        assert_eq!(
+            display
+                .event(SurfaceAvailable { available: true })
+                .plan
+                .action,
+            RestoreDevice
+        );
         assert!(!display.event(DeviceRestored).suspend_input);
         assert!(display.event(FocusChanged { focused: false }).suspend_input);
     }
@@ -1273,7 +1299,9 @@ mod tests {
                 })
                 .plan
                 .action,
-            Draw { advance_clock: true }
+            Draw {
+                advance_clock: true
+            }
         );
         assert_eq!(
             dismiss
@@ -1284,7 +1312,9 @@ mod tests {
                 })
                 .plan
                 .action,
-            Draw { advance_clock: true }
+            Draw {
+                advance_clock: true
+            }
         );
         assert_eq!(
             dismiss

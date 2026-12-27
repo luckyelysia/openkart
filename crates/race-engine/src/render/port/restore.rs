@@ -242,7 +242,10 @@ mod tests {
         recipe.remove(2, 3).unwrap(); // repeated leave must not remove the alias
         assert_eq!(weak.strong_count(), 1);
         assert_eq!(recipe.images.keys().copied().collect::<Vec<_>>(), [7]);
-        assert_eq!(recipe.images[&7].alias_sampler, Some([1000, 1000, 1003, 1003]));
+        assert_eq!(
+            recipe.images[&7].alias_sampler,
+            Some([1000, 1000, 1003, 1003])
+        );
         assert_eq!(recipe.next, 9); // no old numeric identity can be allocated again
         recipe.remove(2, 7).unwrap();
         assert!(weak.upgrade().is_none());

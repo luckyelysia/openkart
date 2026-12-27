@@ -1,11 +1,11 @@
 //! Shared-device, ordered render targets and existing-shader consumers for M4.
 use crate::shader_compile;
+#[cfg(not(target_arch = "wasm32"))]
+mod desktop_readback;
 mod execute;
 pub(crate) mod frame_input_ranges;
 mod prepare;
 mod prepare_draws;
-#[cfg(not(target_arch = "wasm32"))]
-mod desktop_readback;
 mod present;
 mod render_plan;
 mod restore;
