@@ -1,17 +1,21 @@
+mod candidates;
+mod kart_tables;
+
 pub(crate) use crate::AssetKind;
-use crate::{
-    discovery::{item_table_base_candidates, item_table_overlay_candidates},
-    Region,
+use crate::Region;
+use candidates::{
+    asset_candidates, asset_file_name_matches, asset_files, join_virtual, kart_table_candidates,
+    mount_relative, mount_relevant, normalized_path, parameter_candidates, path_parts,
+    ui_override_candidates, ui_path_candidates,
 };
+pub(crate) use kart_tables::*;
 use openkart_archive::{
     decode_pack_index, pack_mounts, pack_region, rho5_part_name, PackMount, Rho5Archive,
     RhoArchive, KART_PARAMETER_FILES as PARAMETER_FILES,
 };
 use openkart_resources::parameters::legacy_stock;
 use openkart_resources::track_config::P2626_ADVERTISEMENT_COMMON;
-use openkart_resources::{
-    binary_xml, parse_decimal_number, text_archive_xml, text_xml_root, Reader,
-};
+use openkart_resources::{binary_xml, text_archive_xml, text_xml_root, Reader};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -25,22 +29,6 @@ use std::{
 
 pub(crate) fn p2626_crazy_course(base: &str) -> bool {
     matches!(base, "factory_I04" | "world_I03" | "gold_I03" | "ice_I03")
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct KartLinkedCharacter {
-    pub name: String,
-    pub animation_type: u8,
-    pub always: bool,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct KartPresentationMetadata {
-    pub animation_type: u8,
-    pub grade: Option<f64>,
-    pub hide_character: bool,
-    pub fixed_plate_id: Option<u16>,
-    pub linked_character: Option<KartLinkedCharacter>,
 }
 
 impl AssetKind {
@@ -743,9 +731,7 @@ impl<'a> Client<'a> {
         &mut self,
         kart: &str,
     ) -> Result<KartPresentationMetadata, String> {
-        let locales = localized_order(&self.pack_region);
-        let mut candidates = item_table_base_candidates();
-        candidates.extend(item_table_overlay_candidates(&locales[..1]));
+        let candidates = kart_table_candidates(&self.pack_region);
         kart_presentation_from_tables(
             kart,
             candidates.into_iter().map(|path| {
@@ -944,21 +930,9 @@ impl<'a> Client<'a> {
             return Ok(None);
         }
         for path in candidates {
-            if let Some(localized) = ui_locale_path(path, self.region()) {
-                if let Some(bytes) = self.find(&localized)? {
-                    return Ok(Some((localized, bytes)));
-                }
-            }
-            if let Some(bytes) = self.find(path)? {
-                return Ok(Some((path.clone(), bytes)));
-            }
-            if let Some((base, extension)) = path
-                .rsplit_once('.')
-                .and_then(|(stem, ext)| Some((stem.strip_suffix("@zz")?, ext)))
-            {
-                let plain = format!("{base}.{extension}");
-                if let Some(bytes) = self.find(&plain)? {
-                    return Ok(Some((plain, bytes)));
+            for candidate in ui_path_candidates(path, self.region()) {
+                if let Some(bytes) = self.find(&candidate)? {
+                    return Ok(Some((candidate.into_owned(), bytes)));
                 }
             }
         }
@@ -1941,160 +1915,6 @@ pub(crate) fn table_attr<'a>(node: &'a serde_json::Value, key: &str) -> Option<&
         .and_then(|attribute| attribute["value"].as_str())
 }
 
-pub(crate) fn kart_presentation_from_tables<T: std::borrow::Borrow<serde_json::Value>>(
-    kart: &str,
-    tables: impl IntoIterator<Item = Result<Option<T>, String>>,
-) -> Result<KartPresentationMetadata, String> {
-    let mut animation = None;
-    let mut grade = None;
-    let mut hide_character = false;
-    let mut fixed_plate_id = None;
-    let mut linked_character = None;
-    for table in tables {
-        let Some(root) = table? else { continue };
-        let root = root.borrow();
-        grade = grade.or_else(|| kart_grade_in_table(root, kart));
-        let kart_row = kart_in_table(root, kart);
-        if let Some(value) = kart_row
-            .and_then(|node| table_attr(node, "characterAniType"))
-            .filter(|_| animation.is_none())
-        {
-            animation.get_or_insert(
-                value
-                    .parse::<u8>()
-                    .map_err(|_| format!("Invalid characterAniType {value}"))?,
-            );
-        }
-        if let Some(kart_row) = kart_row {
-            fixed_plate_id = fixed_plate_id.or_else(|| {
-                table_attr(kart_row, "fixedPlateId")
-                    .and_then(|value| value.trim().parse::<u16>().ok())
-            });
-            hide_character |= matches!(table_attr(kart_row, "hideChar"), Some("true" | "1"));
-            if linked_character.is_none() {
-                linked_character = linked_character_in_table(root, kart_row)?;
-            }
-        }
-    }
-    Ok(KartPresentationMetadata {
-        animation_type: animation.unwrap_or(0),
-        grade,
-        hide_character,
-        fixed_plate_id,
-        linked_character,
-    })
-}
-
-/// A catalog namespace selects the model file. Item tables use the bare name.
-pub(crate) fn kart_model_id(kart: &str) -> &str {
-    kart.strip_prefix("kart/")
-        .or_else(|| kart.strip_prefix("kart_/"))
-        .unwrap_or(kart)
-}
-
-/// Keep the numeric identity and generation from one registration. An
-/// overlay can bind the same name to another id or reuse a base id.
-pub(crate) fn registered_kart<'a>(
-    tables: impl IntoIterator<Item = &'a serde_json::Value>,
-    kart: &str,
-) -> Option<(u16, &'a str, u16)> {
-    tables.into_iter().find_map(|table| {
-        let row = kart_in_table(table, kart)?;
-        let number = |key| {
-            let value = table_attr(row, key)?;
-            value
-                .trim()
-                .parse::<u16>()
-                .inspect_err(|_| {
-                    eprintln!("kart {kart}: ignoring registration with invalid {key} {value:?}");
-                })
-                .ok()
-        };
-        let grade = number("engineGrade")?;
-        let id = number("id")?;
-        Some((id, table_attr(row, "name")?.trim(), grade))
-    })
-}
-
-pub(crate) fn kart_in_table<'a>(
-    root: &'a serde_json::Value,
-    kart: &str,
-) -> Option<&'a serde_json::Value> {
-    root["children"]
-        .as_array()?
-        .iter()
-        .filter(|node| node["name"].as_str() == Some("kart"))
-        .find(|node| {
-            table_attr(node, "name").is_some_and(|name| name.trim().eq_ignore_ascii_case(kart))
-        })
-}
-fn kart_grade_in_table(root: &serde_json::Value, kart: &str) -> Option<f64> {
-    let raw = table_attr(kart_in_table(root, kart)?, "engineGrade")?;
-    let grade = parse_decimal_number(raw)
-        .filter(|grade| grade.is_finite() && grade.fract() == 0. && (0. ..=9.).contains(grade));
-    if grade.is_none() {
-        eprintln!("kart {kart}: ignoring invalid presentation engineGrade {raw:?}");
-    }
-    grade
-}
-
-fn linked_character_in_table(
-    root: &serde_json::Value,
-    kart_row: &serde_json::Value,
-) -> Result<Option<KartLinkedCharacter>, String> {
-    let Some(value) = table_attr(kart_row, "linkCharacterId")
-        .filter(|value| !value.trim().is_empty() && *value != "0")
-    else {
-        return Ok(None);
-    };
-    let id = value
-        .parse::<u16>()
-        .map_err(|_| "Invalid linkCharacterId in item table")?;
-    let character = root["children"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|row| {
-            row["name"] == "character"
-                && table_attr(row, "id").and_then(|value| value.parse::<u16>().ok()) == Some(id)
-        })
-        .ok_or("linked character item is missing from item table")?;
-    let name = table_attr(character, "name")
-        .map(str::trim)
-        .filter(|name| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
-        })
-        .ok_or("linked character item has no model name")?
-        .to_owned();
-    let animation_type = table_attr(character, "characterAniType")
-        .map(str::parse::<u8>)
-        .transpose()
-        .map_err(|_| "Invalid linked character animation type")?
-        .unwrap_or(0);
-    Ok(Some(KartLinkedCharacter {
-        name,
-        animation_type,
-        always: matches!(
-            table_attr(kart_row, "alwaysLinkCharacter"),
-            Some("true" | "1")
-        ),
-    }))
-}
-
-fn asset_candidates(kind: AssetKind, id: &str, region: &str) -> Vec<String> {
-    let files = asset_files(kind, region);
-    let mut out = Vec::new();
-    for root in kind.roots() {
-        for file in &files {
-            out.push(format!("{root}/{id}/{file}"));
-        }
-    }
-    out
-}
-
 fn parse_single_byte_kart(path: &str, bytes: &[u8]) -> Result<Value, String> {
     // Bind the exception to the original members, including their declaration.
     // Even a printable edit may change a driving parameter or redirect a model.
@@ -2122,132 +1942,6 @@ fn parse_single_byte_kart(path: &str, bytes: &[u8]) -> Result<Value, String> {
         return Err("invalid single-byte kart parameters".into());
     }
     text_archive_xml(bytes)
-}
-
-fn parameter_candidates(root: &str) -> Vec<String> {
-    PARAMETER_FILES
-        .iter()
-        .map(|name| format!("{root}/{name}"))
-        .collect()
-}
-
-fn ui_locale_path(path: &str, region: &str) -> Option<String> {
-    if region.len() != 2 || region == "zz" {
-        return None;
-    }
-    let (stem, extension) = path.rsplit_once('.')?;
-    let base = stem.strip_suffix("@zz")?;
-    Some(format!("{base}@{region}.{extension}"))
-}
-
-fn ui_override_candidates(paths: &[String], region: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut candidates = Vec::new();
-    for suffix in [format!("@{region}"), "@zz".into(), String::new()] {
-        for path in paths {
-            let candidate = match path.rsplit_once('.') {
-                Some((stem, extension)) => {
-                    let base = stem
-                        .rsplit_once('@')
-                        .filter(|(_, locale)| ["cn", "kr", "tw", "en", "zz"].contains(locale))
-                        .map_or(stem, |(base, _)| base);
-                    format!("{base}{suffix}.{extension}")
-                }
-                None => path.clone(),
-            };
-            if seen.insert(candidate.clone()) {
-                candidates.push(candidate);
-            }
-        }
-    }
-    candidates
-}
-
-fn localized_order(region: &str) -> Vec<String> {
-    let mut regions = Vec::new();
-    let region = region.to_ascii_lowercase();
-    if !region.is_empty() && region != "unknown" {
-        regions.push(region);
-    }
-    for name in ["cn", "kr", "tw", "jp", "ru", "th", "vn"] {
-        if !regions.iter().any(|existing| existing == name) {
-            regions.push(name.to_owned());
-        }
-    }
-    regions
-}
-
-fn asset_files(kind: AssetKind, region: &str) -> Vec<String> {
-    let stem = match kind {
-        AssetKind::Track => "track",
-        AssetKind::Kart | AssetKind::Character => "model",
-    };
-    let mut out = vec![format!("{stem}.1s")];
-    for suffix in localized_order(region) {
-        out.push(format!("{stem}_{suffix}.1s"));
-    }
-    out
-}
-
-fn asset_file_name_matches(kind: AssetKind, name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.len() < 8 || !bytes[bytes.len() - 3..].eq_ignore_ascii_case(b".1s") {
-        return false;
-    }
-    match kind {
-        AssetKind::Track => {
-            bytes[..5].eq_ignore_ascii_case(b"track")
-                && !bytes
-                    .windows(3)
-                    .any(|part| part.eq_ignore_ascii_case(b"rvs"))
-        }
-        AssetKind::Kart | AssetKind::Character => {
-            bytes[..5].eq_ignore_ascii_case(b"model") && bytes[5] != b'2'
-        }
-    }
-}
-
-fn normalized_path(path: &str) -> Cow<'_, str> {
-    if path.contains('\\') {
-        Cow::Owned(path.replace('\\', "/"))
-    } else {
-        Cow::Borrowed(path)
-    }
-}
-
-fn path_parts(path: &str) -> impl DoubleEndedIterator<Item = &str> {
-    path.split(['/', '\\']).filter(|part| !part.is_empty())
-}
-
-fn join_virtual(mount_path: &str, entry: &str) -> String {
-    let mount = mount_path.trim_matches('/').replace('\\', "/");
-    let entry = entry.trim_start_matches('/').replace('\\', "/");
-    if mount.is_empty() {
-        entry
-    } else if entry.is_empty() {
-        mount
-    } else {
-        format!("{mount}/{entry}")
-    }
-}
-
-fn mount_relative<'a>(prefix: &str, path: &'a str) -> Option<&'a str> {
-    if prefix.is_empty() {
-        return Some(path);
-    }
-    (path
-        .get(..prefix.len())
-        .is_some_and(|value| value.eq_ignore_ascii_case(prefix))
-        && path.as_bytes().get(prefix.len()) == Some(&b'/'))
-    .then(|| &path[prefix.len() + 1..])
-}
-
-fn mount_relevant(mount_path: &str, dir: &str) -> bool {
-    let mount = mount_path.trim_matches('/');
-    let dir = dir.trim_matches('/');
-    mount.eq_ignore_ascii_case(dir)
-        || mount_relative(mount, dir).is_some()
-        || (!dir.is_empty() && mount_relative(dir, mount).is_some())
 }
 
 fn rank_ids(requested: &str, available: &[String]) -> Vec<String> {
