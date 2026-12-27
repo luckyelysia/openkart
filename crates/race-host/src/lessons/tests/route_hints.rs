@@ -38,7 +38,7 @@ fn backing_over_the_first_turn_replays_its_prompt() -> Result<(), String> {
         for cue in frame.cues {
             if let LessonAction::ShowAction { name, at_ms } = cue {
                 assert_eq!(at_ms, d.time_ms as u32);
-                shown.push((previous, d.section, name));
+                shown.push((previous, d.section, name, at_ms));
             }
         }
         reverse |= d.section == 2;
@@ -47,7 +47,7 @@ fn backing_over_the_first_turn_replays_its_prompt() -> Result<(), String> {
         }
         previous = d.section;
     }
-    assert_eq!(shown, [(1, 2, "좌회전"), (2, 1, "좌회전")]);
+    assert_eq!(shown, [(1, 2, "좌회전", 17_424), (2, 1, "좌회전", 19_504)]);
     Ok(())
 }
 

@@ -796,6 +796,7 @@ fn ordinary_draws_exclude_display_only_items_and_indirect_rewards() -> Result<()
         let tables = ItemTables::load(&mut client, "village_R01", mode, Some(&opening))?;
         let needed = reachable(&pool, tables.bonuses.values());
         assert!(needed.contains("timeBomb"));
+        assert!(!pool.iter().any(|key| key == "animalBooster"), "{mode}");
         assert!(needed.contains("animalBooster"));
         assert!(tables
             .bonuses
