@@ -21,8 +21,12 @@ pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize
     use openkart_rules::race_items::Item::*;
     row.target == focus
         && match row.item {
-            WaterBomb | PrisonBomb | WaterMine | SnowBomb | GoldRocket | CandyRocket
-            | DinoEggRocket | FoxTailRocket => row.phase == "hit",
+            // An explosion's area and a lingering slot lock can both outlive
+            // the receiver's reaction. Neither should keep the follower hidden.
+            WaterBomb | PrisonBomb | WaterMine | SnowBomb | InfectedBomb | PumpkinBomb
+            | TimeBomb | TimeCokeBomb | TimeInfectedBomb | GoldRocket | CandyRocket
+            | DinoEggRocket | FoxTailRocket | TigerRocket | DinoClawRocket | DeliveryRocket
+            | LionMaskRocket | PantherRocket => row.phase == "hit",
             item if item.placed_mine() => row.phase == "hit",
             item if item.lockdown() || matches!(item, Rocket | GuideRocket | RandomRocket) => {
                 matches!(row.phase.as_str(), "hit" | "small")
@@ -421,6 +425,16 @@ fn flying_hit_only_switches_the_affected_rider() {
         DinoEggRocket,
         FoxTailRocket,
         SnowBomb,
+        InfectedBomb,
+        PumpkinBomb,
+        TimeBomb,
+        TimeCokeBomb,
+        TimeInfectedBomb,
+        TigerRocket,
+        DinoClawRocket,
+        DeliveryRocket,
+        LionMaskRocket,
+        PantherRocket,
     ] {
         row.item = item;
         for phase in [
@@ -434,6 +448,7 @@ fn flying_hit_only_switches_the_affected_rider() {
     }
     for (item, phase, want) in [
         (Snowman, "hit", false),
+        (CokeBomb, "hit", false),
         (TimeSnowBomb, "hit", false),
         (SnowWaterFly, "hit", false),
         (Rocket, "use", false),
@@ -477,7 +492,7 @@ fn flying_hit_only_switches_the_affected_rider() {
 }
 
 #[test]
-fn gold_rockets_and_snow_bombs_release_only_the_receivers_flying_pet() -> Result<(), String> {
+fn projectile_hits_release_only_the_receivers_flying_pet() -> Result<(), String> {
     use openkart_rules::race_items::{
         test_fixtures::{field, fixed_destination, racer, test_rules},
         Item::*,
@@ -489,19 +504,46 @@ fn gold_rockets_and_snow_bombs_release_only_the_receivers_flying_pet() -> Result
         DinoEggRocket,
         FoxTailRocket,
         SnowBomb,
+        InfectedBomb,
+        PumpkinBomb,
+        TimeBomb,
+        TimeCokeBomb,
+        TimeInfectedBomb,
+        TigerRocket,
+        DinoClawRocket,
+        DeliveryRocket,
+        LionMaskRocket,
+        PantherRocket,
     ] {
-        let rules = test_rules(item);
+        let mut rules = test_rules(item);
+        let locks_slots = matches!(item, InfectedBomb | PumpkinBomb | TimeInfectedBomb);
+        if locks_slots {
+            rules
+                .defs
+                .get_mut(item.name())
+                .unwrap()
+                .duration
+                .insert("post", 5000);
+        }
         let mut state = ItemState::new(3, 0, 42);
         let mut cars = field();
         cars[2] = racer(2, 100.);
-        state.cars[1].slot = Some(item);
+        // Timed bombs detonate around the owner, thrown bombs at the fixed site.
+        let owner = if item.timer() { 0 } else { 1 };
+        state.cars[owner].slot = Some(item);
         for (now, hit) in [(0, false), (1504, true), (2992, true), (3008, false)] {
-            cars[1].pressed = now == 0;
+            cars[owner].pressed = now == 0;
             state.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
             let view = state.presentation();
             // The area remains active after the individual snow hit ends.
             if item == SnowBomb && now >= 1504 {
                 assert!(view.active.iter().any(|row| row.phase == "set"));
+            }
+            if locks_slots && now == 3008 {
+                assert!(view
+                    .active
+                    .iter()
+                    .any(|row| row.target == 0 && row.phase == "post"));
             }
             let switched = [0, 1, 2].map(|slot| view.active.iter().any(|r| flying_hit(r, slot)));
             assert_eq!(switched, [hit, false, false], "{item:?} at {now}");
