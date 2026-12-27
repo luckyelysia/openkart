@@ -367,8 +367,10 @@ mod tests {
         assert_eq!(track_event_state(&mut track, 2, 0), 1);
         track.io.write_input_prefix(&[500., 251.]);
         assert_eq!(track_event_state(&mut track, 3, 0), 1);
-        let state = &track.events.get(0).unwrap().state;
-        assert_eq!(state.effect_times(2), &[400., 400.]);
+        {
+            let state = &track.events.get(0).unwrap().state;
+            assert_eq!(state.effect_times(2), &[400., 400.]);
+        }
 
         track.io.write_input_prefix(&[101., 2.]);
         assert_eq!(track_map_state(&mut track, 4, 0), 0);
