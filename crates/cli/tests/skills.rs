@@ -331,6 +331,52 @@ fn deepseek_installs_the_same_topics_as_the_cli_and_repairs_missing_pages() {
     assert!(invoke(root, &install, 0).starts_with("Unchanged "));
 }
 
+#[test]
+fn replace_updates_only_bundled_files_and_is_repeatable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let args = ["skills", "install", "--replace", "new/skills"];
+    assert!(invoke(root, &args, 0).starts_with("Installed "));
+    let dir = root.join("new/skills/openkart");
+    let stub = dir.join("SKILL.md");
+    let page = dir.join("references/race.md");
+    let index = dir.join("references/index.md");
+    let notes = dir.join("notes.md");
+    let old = dir.join("references/retired.md");
+    for path in [&stub, &page, &index, &notes, &old] {
+        fs::write(path, "mine").unwrap();
+    }
+    assert!(invoke(root, &args, 0).starts_with("Installed "));
+    assert_eq!(
+        fs::read(stub).unwrap(),
+        include_bytes!("../skills/openkart/SKILL.md")
+    );
+    for (path, topic) in [(page, "race"), (index, "index")] {
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            invoke(root, &["skills", "get", "--topic", topic], 0)
+        );
+    }
+    assert_eq!(fs::read_to_string(notes).unwrap(), "mine");
+    assert_eq!(fs::read_to_string(old).unwrap(), "mine");
+    assert!(invoke(root, &args, 0).starts_with("Unchanged "));
+}
+
+#[test]
+fn replace_checks_the_entry_before_changing_references() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let dir = root.join("openkart");
+    fs::create_dir_all(dir.join("SKILL.md")).unwrap();
+    fs::create_dir(dir.join("references")).unwrap();
+    let page = dir.join("references/race.md");
+    fs::write(&page, "mine").unwrap();
+    let error = invoke(root, &["skills", "install", ".", "--replace"], 1);
+    assert!(error.contains("expected a regular file"));
+    assert_eq!(fs::read_to_string(page).unwrap(), "mine");
+    assert!(!dir.join("references/index.md").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn install_does_not_follow_skill_links() {
@@ -339,28 +385,41 @@ fn install_does_not_follow_skill_links() {
     let root = root.path();
     let dir = root.join("openkart");
     let target = root.join("other");
-    let args = ["skills", "install", "."];
+    let reject = || {
+        invoke(root, &["skills", "install", "."], 1);
+        invoke(root, &["skills", "install", ".", "--replace"], 1);
+    };
     fs::create_dir(&target).unwrap();
     symlink(&target, root.join(".agents")).unwrap();
     invoke(root, &["skills", "install", "--project"], 1);
+    invoke(root, &["skills", "install", "--project", "--replace"], 1);
+    invoke(
+        root,
+        &["skills", "install", ".agents/skills", "--replace"],
+        1,
+    );
     assert!(!target.join("skills").exists());
     symlink(&target, &dir).unwrap();
-    invoke(root, &args, 1);
+    reject();
     assert!(!target.join("SKILL.md").exists());
     fs::remove_file(&dir).unwrap();
     fs::create_dir(&dir).unwrap();
     let refs = dir.join("references");
     symlink(&target, &refs).unwrap();
-    invoke(root, &args, 1);
+    reject();
     assert!(!target.join("race.md").exists());
     fs::remove_file(&refs).unwrap();
     fs::create_dir(&refs).unwrap();
-    symlink(target.join("missing"), refs.join("race.md")).unwrap();
-    invoke(root, &args, 1);
+    let external = target.join("external.md");
+    fs::write(&external, "mine").unwrap();
+    symlink(&external, refs.join("race.md")).unwrap();
+    reject();
+    assert!(refs.join("race.md").is_symlink());
+    assert_eq!(fs::read_to_string(external).unwrap(), "mine");
     assert!(!dir.join("SKILL.md").exists());
     fs::remove_file(refs.join("race.md")).unwrap();
     symlink(target.join("missing"), dir.join("SKILL.md")).unwrap();
-    invoke(root, &args, 1);
+    reject();
     assert!(dir.join("SKILL.md").is_symlink());
     assert!(!target.join("missing").exists());
 }

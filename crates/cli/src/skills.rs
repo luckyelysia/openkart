@@ -73,6 +73,7 @@ pub enum Action {
     },
     /// Install openkart/SKILL.md and references without replacing existing files.
     ///
+    /// Pass --replace to update bundled files, including local edits.
     /// In a terminal, select one or more agents by number. With redirected
     /// streams or CI set, default to Codex (.agents/skills) only. Pass
     /// --harness or a directory to skip the menu and choose one destination.
@@ -86,6 +87,12 @@ pub enum Action {
         /// Install under the current directory. In Git, run at the repository root for DeepSeek.
         #[arg(long)]
         project: bool,
+        /// Overwrite differing bundled files, including local edits. Keep all other files.
+        ///
+        /// Use a real directory path without symlinks. Each file is replaced
+        /// atomically, with SKILL.md published last.
+        #[arg(long)]
+        replace: bool,
     },
 }
 
@@ -223,9 +230,10 @@ fn install_selected(
     skills_dir: Option<PathBuf>,
     harness: Option<Harness>,
     project: bool,
+    replace: bool,
 ) -> Result<(), String> {
     if let Some(path) = skills_dir {
-        return install_one(path, "");
+        return install_one(path, "", replace);
     }
     let interactive = env::var_os("CI").is_none()
         && io::stdin().is_terminal()
@@ -252,7 +260,7 @@ fn install_selected(
         };
         if let Err(e) = agent
             .skills_dir(project)
-            .and_then(|dir| install_one(dir, note))
+            .and_then(|dir| install_one(dir, note, replace))
         {
             failures.push(e);
         }
@@ -264,10 +272,10 @@ fn install_selected(
     }
 }
 
-fn install_one(skills_dir: PathBuf, note: &str) -> Result<(), String> {
+fn install_one(skills_dir: PathBuf, note: &str, replace: bool) -> Result<(), String> {
     let dir = skills_dir.join("openkart");
     let path = dir.join("SKILL.md");
-    let status = install(&dir).map_err(|e| format!("{}: {e}", path.display()))?;
+    let status = install(&dir, replace).map_err(|e| format!("{}: {e}", path.display()))?;
     writeln!(io::stdout(), "{status} {}{note}", path.display())
         .map_err(|e| format!("cannot write stdout: {e}"))
 }
@@ -306,29 +314,54 @@ pub(super) fn execute(action: Action) -> Result<(), String> {
             skills_dir,
             harness,
             project,
-        } => return install_selected(skills_dir, harness, project),
+            replace,
+        } => return install_selected(skills_dir, harness, project, replace),
     }
     .map_err(|e| format!("cannot write stdout: {e}"))
 }
 
-fn install(dir: &Path) -> io::Result<&'static str> {
-    let refs = dir.join("references");
-    // Check both directories before inspecting any children through them.
-    for path in [dir, refs.as_path()] {
-        match path.symlink_metadata() {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => {
-                return Err(io::Error::other(format!(
-                    "{}: expected a real directory",
-                    path.display()
-                )))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true; // Includes junctions and other reparse points.
         }
     }
+    meta.is_symlink()
+}
 
-    // Check every conflict before adding missing files. Publish the entry last.
+fn check_directory(path: &Path, replace: bool) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_dir() && (!replace || !is_link(&meta)) => Ok(()),
+        Ok(_) => Err(io::Error::other(format!(
+            "{}: expected a real directory",
+            path.display()
+        ))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn install(dir: &Path, replace: bool) -> io::Result<&'static str> {
+    let refs = dir.join("references");
+    // Explicit paths and agent home overrides can also redirect writes.
+    if replace {
+        let absolute = std::path::absolute(dir)?;
+        let parents: Vec<_> = absolute.ancestors().skip(1).collect();
+        for parent in parents.into_iter().rev() {
+            // Match the fixed system aliases accepted by machine::files.
+            #[cfg(target_os = "macos")]
+            if matches!(parent.to_str(), Some("/tmp" | "/var" | "/etc")) {
+                continue;
+            }
+            check_directory(parent, true)?;
+        }
+    }
+    check_directory(dir, replace)?;
+    check_directory(&refs, replace)?;
+
+    // Check every conflict before changing any files. Publish the entry last.
     let index = command_index()?;
     let files = REFERENCES
         .iter()
@@ -346,26 +379,32 @@ fn install(dir: &Path) -> io::Result<&'static str> {
             STUB,
             "--stub".to_owned(),
         )));
-    let mut missing = Vec::new();
+    let mut changes = Vec::new();
     for (path, content, option) in files {
         match path.symlink_metadata() {
+            Ok(meta) if replace && (!meta.is_file() || is_link(&meta)) => {
+                return Err(io::Error::other(format!(
+                    "{}: expected a regular file", path.display()
+                )));
+            }
             Ok(meta) if meta.is_file() && meta.len() == content.len() as u64
                 && fs::read(&path)? == content.as_bytes() => {}
+            Ok(meta) if replace => changes.push((path, content, Some(meta.permissions()))),
             Ok(_) => return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 format!("{} already exists. Compare with `openkart skills get {option}` and merge manually", path.display()),
             )),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => missing.push((path, content)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => changes.push((path, content, None)),
             Err(e) => return Err(e),
         }
     }
-    if missing.is_empty() {
+    if changes.is_empty() {
         return Ok("Unchanged");
     }
     fs::create_dir_all(&refs)?;
-    for (path, content) in missing {
+    for (path, content, permissions) in changes {
         // None selects persist_noclobber, including when installers race.
-        crate::machine::persist(&path, content.as_bytes(), None)?;
+        crate::machine::persist(&path, content.as_bytes(), permissions)?;
     }
     Ok("Installed")
 }

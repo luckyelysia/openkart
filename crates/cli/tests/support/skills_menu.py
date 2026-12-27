@@ -61,6 +61,11 @@ assert claude.read_bytes() == stub
 claude.write_bytes(b"mine")
 assert b"skills get --stub" in run("2,3,4", status=1)
 assert claude.read_bytes() == b"mine"
+pi = home / ".pi/agent/skills/openkart/SKILL.md"
+pi.write_bytes(b"older")
+assert run("2,3", "--replace").count(b"Installed ") == 2
+assert claude.read_bytes() == pi.read_bytes() == stub
+assert run("2,3", "--replace").count(b"Unchanged ") == 2
 assert not (home / ".agents").exists()
 assert b"Shared directory only" in run(None, ci=True)
 for parent in [".agents", ".pi/agent", ".dsh", ".workbuddy"]:
