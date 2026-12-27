@@ -1,5 +1,7 @@
+#[cfg(any(test, feature = "desktop"))]
 use super::codec::KinematicMotion;
 use super::control::IncomingState;
+#[cfg(any(test, feature = "desktop"))]
 use super::display::ActorDisplay;
 use super::{error, ghost, input, newer, number, remote, timeline, Answer};
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,7 @@ fn fleet_frame_wire<T: Serialize>(sequence: u32, time: f64, payload: &T) -> Box<
     .expect("serializable fleet observation frame")
 }
 
+#[cfg(any(test, feature = "desktop"))]
 fn finite_coordinates<const N: usize>(values: [f64; N]) -> Option<[f64; N]> {
     values
         .iter()
@@ -71,6 +74,7 @@ pub(super) struct Frame {
     quaternion: Option<[f64; 4]>,
     velocity: Option<[f64; 3]>,
     reset: ResetEpoch,
+    #[cfg(any(test, feature = "desktop"))]
     view: [f64; 3],
     physics_state: u32,
     accelerating: bool,
@@ -226,6 +230,7 @@ impl ObservedTelemetry {
     }
 }
 impl Frame {
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn from_packet(sequence: u32, time: f64, packet: &KinematicMotion) -> Option<Self> {
         let presentation = packet.presentation.as_ref()?;
         let animation = presentation.animation?;
@@ -306,6 +311,7 @@ impl Frame {
             quaternion: remote::array(&payload["quaternion"]).ok(),
             velocity: remote::array(&payload["linearVelocity"]).ok(),
             reset: ResetEpoch::from_wire(&payload["resetStartedAt"]),
+            #[cfg(any(test, feature = "desktop"))]
             view: [
                 presentation["forwardSpeed"].as_f64().unwrap_or(0.),
                 presentation["rawSteer"].as_f64().unwrap_or(0.),
@@ -570,14 +576,17 @@ impl Observation {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn actor_display(&self) -> Option<ActorDisplay> {
         Some(self.current.as_ref()?.frame.presentation.display)
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn view_details(&self) -> Option<[f64; 3]> {
         Some(self.current.as_ref()?.frame.view)
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn camera(&self, time: f64) -> Option<([f64; 3], [[f64; 3]; 3], [f64; 3])> {
         if self.sample_time != Some(time) {
             return None;
@@ -599,6 +608,7 @@ impl Observation {
         ))
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn pose(&self) -> Option<([f64; 3], [[f64; 3]; 3])> {
         let (position, basis, _) = self.camera(self.sample_time?)?;
         Some((position, basis))

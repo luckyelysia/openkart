@@ -215,6 +215,7 @@ impl Remote {
             last_contact: None,
         })
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(in crate::replay) fn camera(&self) -> Option<([f64; 3], [[f64; 3]; 3], [f64; 3])> {
         let (p, b) = self.pose()?;
         Some((
@@ -237,6 +238,7 @@ impl Remote {
             },
         ))
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(in crate::replay) fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
     }

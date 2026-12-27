@@ -373,6 +373,7 @@ impl ReplayVisibility {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(super) fn utility(config: &Value, op: u32, a: &[f64], text: &str) -> Answer {
     rank_utility(&RaceRankConfig::read(config), op, a, text)
 }
@@ -468,6 +469,7 @@ impl RankProgress {
         truth(wire).then(|| Self::read(wire))
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn from_route(distance: f64, lap: f64, elapsed: Option<u32>) -> Self {
         let number = |value: f64| if value.is_finite() { value } else { 0. };
         Self {
@@ -478,6 +480,7 @@ impl RankProgress {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn from_packet(value: &super::codec::MotionProgress) -> Self {
         let mut progress =
             Self::from_route(value.distance, value.lap.into(), value.finish_elapsed_ms);
@@ -510,7 +513,16 @@ pub(crate) enum RankCapture {
     #[default]
     Missing,
     Suppressed,
-    Current(RankProgress),
+    Current(
+        #[cfg_attr(
+            not(any(test, feature = "desktop")),
+            expect(
+                dead_code,
+                reason = "Magnet ranking reads the captured progress when the wire sample is current"
+            )
+        )]
+        RankProgress,
+    ),
 }
 
 impl RankCapture {
@@ -524,6 +536,7 @@ impl RankCapture {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn progress(self) -> Option<RankProgress> {
         match self {
             Self::Current(progress) => Some(progress),
@@ -532,17 +545,20 @@ impl RankCapture {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) struct MagnetRankRow {
     pub(crate) id: String,
     pub(crate) position: Option<[f64; 3]>,
     pub(crate) capture: RankCapture,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) struct RankSample<'a> {
     pub(crate) id: &'a str,
     pub(crate) progress: Option<RankProgress>,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 struct RankFinish {
     player_id: String,
     completion: RankCompletion,
@@ -561,14 +577,17 @@ impl RankCompletion {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) struct RankFinishes(Option<Vec<RankFinish>>);
 
+#[cfg(any(test, feature = "desktop"))]
 impl Default for RankFinishes {
     fn default() -> Self {
         Self(Some(Vec::new()))
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 impl RankFinishes {
     pub(crate) fn from_wire(value: Option<&Value>) -> Self {
         let Some(value) = value else {
@@ -775,10 +794,19 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"playerId":"stale","elapsedMs":200}));
+        let ranked = utility(&Value::Null, 1, &[], &wire.to_string()).unwrap();
         assert_eq!(
-            live_samples(&wire).unwrap(),
+            ranked,
             json!({"missing":[],"order":["stale","late-first","late-second","local"]}),
         );
+        let samples = native_samples(&wire);
+        let finishes = RankFinishes::from_wire(wire.get("finished"));
+        for (index, id) in ranked["order"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(
+                finishes.local_rank(&samples, id.as_str().unwrap()),
+                Ok(Some((index + 1) as f64))
+            );
+        }
         assert_eq!(local_rank(&wire), Ok(Some(4.)));
         wire["finished"] = Value::Null;
         assert_eq!(live_samples(&wire).unwrap_err(), "Invalid rank finishes");

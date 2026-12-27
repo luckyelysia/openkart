@@ -1,8 +1,11 @@
 use super::cadence::CadenceMotion;
-use super::codec::{MotionPacket, MotionPayload, MotionScale};
+use super::codec::MotionScale;
+#[cfg(any(test, feature = "desktop"))]
+use super::codec::{MotionPacket, MotionPayload};
 use super::control::{CameraReply, IncomingState, OriginalPresentation, PublishedPresentation};
 use super::event_wire::{EffectPayload, Progress};
 use super::observation::{Frame as ObservationFrame, Sample};
+#[cfg(any(test, feature = "desktop"))]
 use super::rank::MagnetRankRow;
 use super::remote::{RelayPose, Remote, Snapshot};
 use super::scale::{self, ScaleEffect};
@@ -137,6 +140,7 @@ impl<'a> MotionHeader<'a> {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     fn from_packet(packet: &'a MotionPacket) -> Self {
         Self {
             room: Some(&packet.header.room_id),
@@ -182,6 +186,7 @@ impl<'a> MotionUpdate<'a> {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     fn from_packet(payload: &'a MotionPayload, sequence: u32, tick: f64, observed: bool) -> Self {
         let snapshot = Snapshot::from_packet(payload);
         let MotionPayload::Kinematic(payload) = payload else {
@@ -472,6 +477,7 @@ pub(super) struct FreshRow<'a> {
     speed_kmh: Option<f64>,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 impl FreshRow<'_> {
     pub(super) fn into_magnet(self) -> MagnetRankRow {
         MagnetRankRow {
@@ -773,6 +779,7 @@ impl Events {
         }
         true
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn receive_packet<'a>(
         &'a mut self,
         access: &mut impl Access,

@@ -93,6 +93,13 @@ impl Latency {
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub(super) enum OriginalPresentation {
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Camera and publication share the typed packet and legacy wire representations"
+        )
+    )]
     Packet(MotionPresentation),
     Wire(LegacyPresentation),
 }
@@ -256,6 +263,7 @@ pub(super) struct IncomingState {
 }
 
 impl IncomingState {
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn from_packet(packet: &MotionPresentation) -> Self {
         Self {
             original: OriginalPresentation::Packet(*packet),
@@ -502,6 +510,7 @@ impl Control {
             _ => return Err(error("Invalid network control owner")),
         })
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn incoming(&self) -> Option<ActorDisplay> {
         match self {
             Self::Incoming(v) => v.state.as_ref().map(|state| state.display),

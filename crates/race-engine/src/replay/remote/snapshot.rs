@@ -1,4 +1,5 @@
 use super::{error, f};
+#[cfg(any(test, feature = "desktop"))]
 use crate::replay::codec::{self, MotionPayload};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value};
@@ -86,6 +87,7 @@ impl Snapshot {
         snapshot.checked()
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(in crate::replay) fn from_packet(packet: &MotionPayload) -> Result<Self, String> {
         let snapshot = match packet {
             MotionPayload::Legacy(p) => {
@@ -300,6 +302,7 @@ pub(in crate::replay) struct Presentation {
 }
 
 impl Presentation {
+    #[cfg(any(test, feature = "desktop"))]
     pub(in crate::replay) fn display(&self) -> super::super::display::ActorDisplay {
         use super::super::display::{finite, ActorDisplay, AnimationDisplay, MotionDisplay};
         ActorDisplay {
@@ -332,6 +335,7 @@ impl Presentation {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(in crate::replay) fn from_packet(value: &codec::MotionPresentation) -> Self {
         Self {
             forward_speed: Some(value.forward_speed),

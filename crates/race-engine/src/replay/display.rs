@@ -1,30 +1,79 @@
+#[cfg(any(test, feature = "desktop"))]
 use super::codec::MotionPresentation;
 use serde_json::Value;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ActorDisplay {
     pub(super) motion: MotionDisplay,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Actors use the decoded animation")
+    )]
     pub(super) animation: AnimationDisplay,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Actors use the decoded front lamp")
+    )]
     pub(crate) front_lamp: bool,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Actors use the decoded rear lamp")
+    )]
     pub(crate) rear_lamp: bool,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct MotionDisplay {
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) forward_speed: Option<f64>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) raw_steer: Option<f64>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) tire_transient: Option<f64>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) booster_state: Option<f64>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) instant_acceleration: Option<bool>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) visual_scale_mode: Option<f64>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) motorcycle: bool,
     pub(super) landing: bool,
     pub(super) collision: bool,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(dead_code, reason = "Packet and wire samples share actor motion")
+    )]
     pub(super) collision_strength: Option<f64>,
     pub(super) item_aiming: Option<bool>,
 }
 
 #[derive(Clone, Copy, Default)]
+#[cfg_attr(
+    not(any(test, feature = "desktop")),
+    expect(dead_code, reason = "Packet and wire samples share actor animation")
+)]
 pub(super) struct AnimationDisplay {
     pub(super) physics_state: Option<f64>,
     pub(super) dual_mode: Option<f64>,
@@ -34,6 +83,7 @@ pub(super) struct AnimationDisplay {
     pub(super) charger_duration: Option<f64>,
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(super) fn finite(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
@@ -74,6 +124,7 @@ impl ActorDisplay {
         }
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn from_packet(value: &MotionPresentation) -> Self {
         Self {
             motion: MotionDisplay {
@@ -103,6 +154,7 @@ impl ActorDisplay {
         }
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn charger(&self) -> (bool, Option<f64>) {
         (
             self.animation.charger_active,
@@ -110,6 +162,7 @@ impl ActorDisplay {
         )
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn physics_state(&self) -> Option<f64> {
         self.animation.physics_state
     }

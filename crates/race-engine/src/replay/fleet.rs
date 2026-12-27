@@ -144,6 +144,7 @@ impl FleetParams<'_, '_> {
         }
         Ok(Value::Null)
     }
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn receive(
         &mut self,
         id: u32,
@@ -167,6 +168,7 @@ impl FleetParams<'_, '_> {
             .map_err(|error| RuntimeError::message(&error))
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn magnet_rows(
         &mut self,
         id: u32,
@@ -647,6 +649,79 @@ mod tests {
         assert_eq!(stats(&world), vec![0.; 21]);
         assert_eq!(world.entities().len(), 0);
     }
+
+    #[test]
+    fn packet_and_wire_preserve_the_same_observation_and_motion_events() {
+        let payload = json!({
+            "kind":"kinematic", "tick":100, "position":[1,2,3], "quaternion":[1,0,0,0],
+            "linearVelocity":[4,5,6], "angularVelocity":[0,0,0],
+            "vector5C":[0,0,0], "vector68":[0,0,0],
+            "raceProgress":{"distance":12.5,"lap":1,"sectionSequence":2,"sectionDistance":3.5},
+            "collision":{"active":true,"scaleX":1,"scaleY":1},
+            "presentation":{
+                "forwardSpeed":4,"rawSteer":0.5,"tireTransient":0.25,"collisionStrength":2,
+                "boosterState":5,"visualScaleMode":1,"frontLamp":true,"rearLamp":false,
+                "motorcycle":false,"instantAccelerationActive":true,"itemAiming":true,
+                "landingSequence":1,"collisionSequence":2,
+                "animation":{"physicsState":2,"dualMode":1,"dualBoosterState":3,
+                    "dualTeam":true,"chargerActive":true,"displaySpeedKmh":45,"dualReadyRemainingMs":0}
+            }
+        });
+        let bytes = codec::Codec::new("")
+            .unwrap()
+            .command(0, &[1., 0.], &payload.to_string())
+            .unwrap();
+        let bytes: Vec<u8> = serde_json::from_value(bytes).unwrap();
+        let mut packet = codec::decode_packet(&bytes).unwrap();
+        packet.header.room_id = "room".into();
+        packet.header.race_id = "race".into();
+        packet.header.player_id = "remote".into();
+        let wire = json!(packet).to_string();
+
+        let project = |typed: bool| {
+            let mut world = World::new();
+            let observation = create(&mut world, 3, &[], "").unwrap();
+            let (id, dependencies) = fixture_with_observation(&mut world, Some(observation));
+            let scales = BTreeMap::new();
+            with_params(&mut world, |params| {
+                params.command(id, 0, &[0.], "", &scales)?;
+                let receipt = if typed {
+                    params.receive(id, 100., &packet)?
+                } else {
+                    params.command(id, 1, &[100.], &wire, &scales)?
+                };
+                assert_eq!(receipt["accepted"], true);
+                assert!(params.magnet_rows(id, 100.)?[0]
+                    .capture
+                    .progress()
+                    .is_some());
+                let frame = params.frame(id)?;
+                let sample =
+                    dependency_command(frame.entries, observation, 1, &[250.], "").unwrap();
+                let Owner::Observation(owner) = &frame.entries[&observation] else {
+                    unreachable!()
+                };
+                assert_eq!(owner.pose().unwrap().0, [1., 2., 3.]);
+                assert_eq!(owner.view_details(), Some([4., 0.5, 45.]));
+                let display = owner.actor_display().unwrap();
+                assert!(display.front_lamp && !display.rear_lamp);
+                assert!(display.animation.charger_active);
+                assert_eq!(display.animation.charger_duration, None);
+                let control = dependencies[2];
+                let camera = dependency_command(frame.entries, control, 2, &[], "").unwrap();
+                let first = dependency_command(frame.entries, control, 1, &[], "").unwrap();
+                let next = dependency_command(frame.entries, control, 1, &[], "").unwrap();
+                for field in ["landingTrigger", "collisionHit"] {
+                    assert_eq!(first["motion"][field], true);
+                    assert_eq!(next["motion"][field], false);
+                }
+                Ok((receipt, sample, camera, first, next))
+            })
+            .unwrap()
+        };
+        assert_eq!(project(true), project(false));
+    }
+
     #[test]
     fn fleet_wire_motion_keeps_screening_and_partial_update_order() {
         let mut world = World::new();

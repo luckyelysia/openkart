@@ -1,6 +1,8 @@
 //! Typed reliable effect and progress snapshots. Unknown wire fields remain
 //! opaque for diagnostic/notification round trips and never enter simulation.
-use super::rank::{RankCapture, RankProgress};
+use super::rank::RankCapture;
+#[cfg(any(test, feature = "desktop"))]
+use super::rank::RankProgress;
 use serde::ser::{Error, SerializeMap};
 use serde::{Serialize, Serializer};
 use serde_json::{value::RawValue, Number, Value};
@@ -287,10 +289,18 @@ pub(super) struct Progress {
     #[serde(skip)]
     finished: bool,
     #[serde(skip)]
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Progress retains the wire rank capture for magnet projection"
+        )
+    )]
     pub(super) rank: RankCapture,
 }
 
 impl Progress {
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn from_packet(value: &super::codec::MotionProgress) -> Self {
         Self {
             wire: ProgressWire::Known(RaceProgress {
