@@ -704,6 +704,7 @@ pub struct WorldScene {
     #[cfg(test)]
     pub(crate) offscreen: bool,
     item_rivals: Vec<ItemRival>,
+    item_aims: [bool; openkart_rules::race_items::STORY_SEATS],
     outlines: super::item_outline::Outlines,
     pending_balloons: Vec<(u32, u32)>,
     story_models: Vec<ItemScenes>,
@@ -1363,7 +1364,13 @@ impl WorldScene {
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
-        self.update_items(renderer, &mut items.bank.media, now, obs)?;
+        self.present_items(
+            renderer,
+            &mut items.bank.media,
+            now,
+            obs,
+            mission.report.passed.is_none(),
+        )?;
         if mission.report.passed.is_some() {
             self.item_screens.reset();
             self.outlines
@@ -1379,6 +1386,17 @@ impl WorldScene {
         items: &mut crate::item_media::ItemMedia,
         now: u32,
         obs: &FrameObservation,
+    ) -> Result<(), String> {
+        self.present_items(renderer, items, now, obs, self.receipt.is_none())
+    }
+
+    fn present_items(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        items: &mut crate::item_media::ItemMedia,
+        now: u32,
+        obs: &FrameObservation,
+        racing: bool,
     ) -> Result<(), String> {
         self.insets.begin(renderer, obs, self.primary_slot);
         let clock = obs.time_ms as u32;
@@ -1472,11 +1490,40 @@ impl WorldScene {
                     .map_actor_control(self.view, actor, 0, 7, motion)
                     .map_err(msg)?;
             }
+            // A skipped frame can contain an old release and a new hold.
+            // Apply the current grid slot's pose last, regardless of camera or lock.
+            let aiming = racing
+                && (slot != self.primary_slot || !obs.finished)
+                && items.view.aim(slot).is_some();
+            if aiming || self.item_aims[slot] {
+                renderer
+                    .map_actor_control(self.view, actor, 0, 6, u32::from(aiming))
+                    .map_err(msg)?;
+                self.item_aims[slot] = aiming;
+            }
         }
         renderer
             .map_story_placements(self.view, &placements)
             .map_err(msg)
     }
+    #[cfg(test)]
+    pub(crate) fn item_driver_motion(
+        &self,
+        renderer: &mut BevyRenderer,
+        slot: usize,
+    ) -> Result<u32, String> {
+        let actor = if slot == self.primary_slot {
+            self.driver_actor
+        } else {
+            self.item_rivals
+                .iter()
+                .find(|r| r.slot == slot)
+                .ok_or("Missing item driver")?
+                .actor
+        };
+        Ok(renderer.map_actor_state(self.view, actor, 5).map_err(msg)?[0] as u32)
+    }
+
     #[cfg(test)]
     pub(crate) fn pet_nodes(
         &self,
@@ -1587,6 +1634,7 @@ impl WorldScene {
         self.story_drivers.fill(Default::default());
         self.hud.story_failure_age_ms = None;
         self.reticle.reset();
+        self.item_aims.fill(false);
         self.item_screens.reset();
         self.projection = None;
         self.projected_dnf = [false; 8];
@@ -2904,6 +2952,7 @@ impl WorldScene {
             view,
             story_models,
             item_rivals,
+            item_aims: Default::default(),
             outlines: Default::default(),
             pending_balloons: Vec::new(),
             driver_actor,

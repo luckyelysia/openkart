@@ -331,7 +331,8 @@ fn check_pets(
             })
             .collect::<Vec<_>>();
         grid.advance(race_id, tick, &inputs)?;
-        if tick % 3 != 0 {
+        // Include the held frame immediately before the rocket is released.
+        if tick % 3 != 0 && tick != 284 {
             continue;
         }
         let view = grid.items().unwrap().presentation();
@@ -459,6 +460,16 @@ fn check_pets(
                     (false, None),
                 )
                 .map_err(|e| e.to_string())?;
+            if matches!(step, 284 | 285 | 375) {
+                // Seat 0 can be the local rider, a peer, or the observed rider.
+                let state = scene.legacy()?.item_driver_motion(g, 0)?;
+                let expected = match step {
+                    284 => 16,
+                    285 => 15,
+                    _ => 3,
+                };
+                assert_eq!(state, expected, "seat={seat:?} step={step}");
+            }
             let cues = scene.legacy()?.take_pet_cues().map_err(|e| e.to_string())?;
             let count = cues.chunks_exact(3).filter(|cue| cue[2] == 1).count();
             if count > 0 {

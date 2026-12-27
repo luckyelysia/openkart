@@ -336,7 +336,8 @@ impl ItemMedia {
             if now.saturating_sub(c.time) > 250 {
                 continue;
             }
-            if c.phase == "use" {
+            // Boosters already animate through the driving controller.
+            if c.phase == "use" && c.item.is_some_and(|item| !item.booster()) {
                 self.release(c.owner);
             } else if c.phase == "misfire" && c.item == Some(Item::Rocket) {
                 // A paired release emits misfire followed immediately by

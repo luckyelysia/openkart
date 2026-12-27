@@ -577,11 +577,16 @@ fn rocket_motion_packs() -> Result<(), String> {
                     &mut game::test_fixtures::NoCourse,
                 )?;
                 hit |= game.events.iter().any(|e| e.outcome == Outcome::Hit);
-                let checksum = game.checksum(step + 1)?;
+                let before = (game.rng, game.checksum(step + 1)?);
                 let view = game.presentation();
+                if step < 2 {
+                    assert_eq!(view.aim(1), Some(locked.then_some(0)));
+                } else {
+                    assert_eq!(view.aim(1), None);
+                }
                 bank.media.accept_view(view.clone(), now);
                 bank.media.accept_view(view, now);
-                assert_eq!(game.checksum(step + 1)?, checksum);
+                assert_eq!((game.rng, game.checksum(step + 1)?), before);
                 if step == 2 {
                     assert_eq!(game.casts.is_empty(), !locked);
                     assert_eq!(bank.media.released[1], [if locked { 15 } else { 17 }]);
@@ -678,5 +683,49 @@ fn skipped_rocket_frames_preserve_release_order_and_ignore_cancellation() -> Res
     let mut media = ItemMedia::default();
     media.accept_view(game.presentation(), 48);
     assert_eq!(media.released[1], [17, 15]);
+    Ok(())
+}
+
+#[test]
+fn driver_actions_keep_booster_audio_without_a_throw() -> Result<(), String> {
+    for item in [Item::Booster, Item::AnimalBooster, Item::Banana] {
+        let mut cars = field();
+        cars[1].pressed = true;
+        let mut state = ItemState::new(3, 0, 42);
+        state.cars[1].slot = Some(item);
+        let actions = state.tick(&test_rules(item), &cars, 0, 0, 0, fixed_destination)?;
+        match item {
+            Item::Booster => assert!(matches!(actions.as_slice(), [Action::Boost(1, _)])),
+            Item::AnimalBooster => {
+                assert!(matches!(actions.as_slice(), [Action::AnimalBoost(1, _)]))
+            }
+            _ => {}
+        }
+        let before = (state.rng, state.checksum(1)?);
+        let view = state.presentation();
+        let mut media = ItemMedia {
+            focus: 1,
+            positions: vec![[0.; 3]; 3],
+            ..Default::default()
+        };
+        media.sounds.insert(item.name().into(), "launch.ogg".into());
+        media.accept_view(view.clone(), 250);
+        assert_eq!(media.cues, [item.name()]);
+        let mut expected: [Vec<u32>; STORY_SEATS] = Default::default();
+        if item == Item::Banana {
+            expected[1].push(15);
+        }
+        assert_eq!(media.released, expected, "{item:?}");
+        media.spectator = true;
+        media.focus = 2;
+        media.accept_view(view.clone(), 250);
+        assert_eq!(media.released, expected);
+        media.reset();
+        media.accept_view(view.clone(), 251);
+        assert!(media.released.iter().all(Vec::is_empty));
+        media.accept_view(view, 0);
+        assert!(media.released.iter().all(Vec::is_empty));
+        assert_eq!((state.rng, state.checksum(1)?), before);
+    }
     Ok(())
 }

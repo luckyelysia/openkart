@@ -144,6 +144,13 @@ pub(super) fn pack_inventory_consumes_one_press_and_binds_the_selected_variant(
                     }
                     _ => assert!(state.casts.iter().any(|c| c.item == item), "{name}"),
                 }
+                if matches!(item, Booster | AnimalBooster) {
+                    let before = (state.rng, state.checksum(2)?);
+                    bank.media.reset();
+                    bank.media.accept_view(state.presentation(), 16);
+                    assert!(bank.media.released.iter().all(Vec::is_empty), "{name}");
+                    assert_eq!((state.rng, state.checksum(2)?), before);
+                }
                 cars[1].pressed = false;
                 tick(&mut state, &cars, 2)?;
                 assert!(

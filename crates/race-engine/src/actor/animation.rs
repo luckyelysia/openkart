@@ -567,7 +567,7 @@ impl Transition {
                 self.aim_item(false)?;
                 self.aim_active = false;
                 self.aim_suppressed = true;
-                if self.motions.contains_key(&state) {
+                if self.has_motion(state) {
                     self.submit_animation_state(state)?;
                 }
                 Ok(())
@@ -576,13 +576,13 @@ impl Transition {
         }
     }
     fn aim_item(&mut self, active: bool) -> Result<(), &'static str> {
-        if !matches!(self.control_kind, 0 | 2) {
+        if self.award_active || !matches!(self.control_kind, 0 | 2 | 3) {
             return Ok(());
         }
         self.aim_active = active;
         self.aim_suppressed = !active;
         if active {
-            if self.motions.contains_key(&16) {
+            if self.has_motion(16) {
                 self.submit_animation_state(16)?;
             }
         } else if self.controller_state == 16 {
@@ -603,6 +603,10 @@ impl Transition {
             self.aim_active = active;
         }
     }
+    fn has_motion(&self, state: u32) -> bool {
+        self.map_animation_state(state)
+            .is_some_and(|mapped| self.motions.contains_key(&mapped))
+    }
     fn map_animation_state(&self, state: u32) -> Option<u32> {
         Some(if self.control_kind == 3 {
             match state {
@@ -616,6 +620,8 @@ impl Transition {
                 12 => 34,
                 13 => 35,
                 14 => 36,
+                15 => 37,
+                16 => 38,
                 19 => 19,
                 _ => return None,
             }
@@ -734,7 +740,7 @@ impl Transition {
                 if input[8] > 15. {
                     state = 11;
                 }
-            } else if self.aim_active && self.motions.contains_key(&16) {
+            } else if self.aim_active && self.has_motion(16) {
                 state = 16;
             } else {
                 let booster = input[3] as u32;
@@ -830,18 +836,34 @@ pub mod finish_test_fixture {
     }
 
     pub(super) fn transition_fixture(animation_type: u8) -> Transition {
-        let (faces, bindings, _, _) = openkart_race_hud::character_motion::bind_character(
-            "fixture/rider",
-            animation_type,
-            |path| {
-                Ok(Some(
-                    path.rsplit('/').next().unwrap()[1..3]
-                        .parse::<u32>()
-                        .unwrap(),
-                ))
-            },
-        )
-        .unwrap();
+        let load = |path: &str| -> Result<Option<u32>, String> {
+            Ok(Some(
+                path.rsplit('/').next().unwrap()[1..3]
+                    .parse::<u32>()
+                    .unwrap(),
+            ))
+        };
+        let (faces, bindings, control) = if animation_type == 2 {
+            let (faces, rows, _) =
+                openkart_race_hud::character_motion::bind_linked("fixture/rider", load).unwrap();
+            (faces, rows, "linked")
+        } else {
+            let (faces, rows, _, _) = openkart_race_hud::character_motion::bind_character(
+                "fixture/rider",
+                animation_type,
+                load,
+            )
+            .unwrap();
+            (
+                faces,
+                rows,
+                if animation_type == 0 {
+                    "driving"
+                } else {
+                    "alternate"
+                },
+            )
+        };
         let mut wire = vec![faces.len() as f64];
         for face in faces {
             wire.push(100.);
@@ -851,26 +873,13 @@ pub mod finish_test_fixture {
             }
             wire.extend([0., 1., 0., 1., 0., 0., 1., f64::from(face)]);
         }
-        wire.extend([
-            0.,
-            if animation_type == 0 { 3. } else { 25. },
-            bindings.len() as f64,
-        ]);
+        wire.extend([0., f64::from(bindings[0][0]), bindings.len() as f64]);
         for row in bindings {
             wire.extend(row.map(f64::from));
         }
         wire.extend([0., 0.]);
         let mut transition = Transition::read(&mut Reader { data: &wire, at: 0 }).unwrap();
-        transition
-            .control(
-                if animation_type == 0 {
-                    "driving"
-                } else {
-                    "alternate"
-                },
-                false,
-            )
-            .unwrap();
+        transition.control(control, false).unwrap();
         transition
     }
 
@@ -991,10 +1000,79 @@ mod tests {
     }
 
     #[test]
+    fn driver_actions_hold_aim_and_return_from_the_bound_release() {
+        for (family, idle, aim, face, release, motion, blend) in [
+            (0, 3, 16, 53., 15, 15, 50),
+            (0, 3, 16, 53., 17, 17, 250),
+            (1, 25, 38, 10., 15, 37, 50),
+            (2, 0, 16, 53., 15, 15, 50),
+        ] {
+            let mut rider = transition_fixture(family);
+            let drive = [0.; 12];
+            rider.command_with_award(6, 1, &mut NoAward).unwrap();
+            rider.drive_with_award(1000, &drive, &mut NoAward).unwrap();
+            assert_eq!((rider.current, rider.face), (aim, face));
+            rider.command_with_award(6, 1, &mut NoAward).unwrap();
+            rider.drive_with_award(1300, &drive, &mut NoAward).unwrap();
+            assert_eq!(rider.elapsed, 301);
+            rider.command_with_award(7, release, &mut NoAward).unwrap();
+            // The host clears the previous hold after draining the release queue.
+            rider.command_with_award(6, 0, &mut NoAward).unwrap();
+            rider.drive_with_award(1310, &drive, &mut NoAward).unwrap();
+            let clip = if release == 17 { 50. } else { 52. };
+            assert_eq!(
+                (rider.current, rider.face, rider.blend),
+                (motion, clip, blend)
+            );
+            let end = 1310 + blend + 100;
+            rider.command_with_award(7, release, &mut NoAward).unwrap();
+            rider
+                .drive_with_award(end - 1, &drive, &mut NoAward)
+                .unwrap();
+            assert!(rider.resource_pending());
+            rider.drive_with_award(end, &drive, &mut NoAward).unwrap();
+            assert!(!rider.resource_pending());
+            assert_eq!(rider.blend, blend);
+            rider
+                .drive_with_award(end + 1, &drive, &mut NoAward)
+                .unwrap();
+            assert_eq!(rider.current, idle);
+            rider.command_with_award(6, 1, &mut NoAward).unwrap();
+            rider.command_with_award(6, 0, &mut NoAward).unwrap();
+            assert_eq!(rider.current, idle);
+        }
+    }
+
+    #[test]
+    fn driver_actions_resume_after_collision_and_clear_on_reset() {
+        let mut rider = transition_fixture(0);
+        rider.command_with_award(6, 1, &mut NoAward).unwrap();
+        let mut input = [0.; 12];
+        input[7] = 1.;
+        rider.drive_with_award(1000, &input, &mut NoAward).unwrap();
+        input[7] = 0.;
+        rider.command_with_award(6, 1, &mut NoAward).unwrap();
+        assert_eq!(rider.current, 11);
+        rider.drive_with_award(1150, &input, &mut NoAward).unwrap();
+        rider.drive_with_award(1151, &input, &mut NoAward).unwrap();
+        assert_eq!(rider.current, 16);
+        rider.reset_with_award(&mut NoAward).unwrap();
+        rider.drive_with_award(1200, &input, &mut NoAward).unwrap();
+        assert_eq!(rider.current, 3);
+
+        rider.motions.remove(&16);
+        rider.motions.remove(&15);
+        rider.command_with_award(6, 1, &mut NoAward).unwrap();
+        rider.command_with_award(7, 15, &mut NoAward).unwrap();
+        assert_eq!(rider.current, 3);
+    }
+
+    #[test]
     fn missing_motion_requests_are_reported_once_and_do_not_block_later_requests() {
         for (family, missing) in [(0, 6), (1, 15)] {
             let mut rider = transition_fixture(family);
             rider.motions.remove(&19);
+            rider.motions.remove(&37);
             let mut reports = Vec::new();
             for request in [0, missing, missing, 19, 12] {
                 rider
@@ -1003,7 +1081,10 @@ mod tests {
                     })
                     .unwrap();
             }
-            assert_eq!(reports, [(missing, (family == 0).then_some(missing))]);
+            assert_eq!(
+                reports,
+                [(missing, Some(if family == 0 { missing } else { 37 }))]
+            );
             assert_eq!(rider.controller_state, 12);
         }
     }
@@ -1012,6 +1093,7 @@ mod tests {
     fn ksv_motion_request_uses_bound_motion_for_each_character_family() {
         for (family, unbound, bound) in [(0, 6., 12), (1, 15., 34)] {
             let mut rider = transition_fixture(family);
+            rider.motions.remove(&37);
             let mut input = [0.; 12];
             input[9] = unbound;
             rider.drive_with_award(1000, &input, &mut NoAward).unwrap();

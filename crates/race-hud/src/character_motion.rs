@@ -172,7 +172,7 @@ pub fn bind_character_layers<T>(
     let names: &[&str] = match animation_type {
         0 => &DRIVING_MOTION_NAMES,
         1 => &[
-            "f00", "f10", "f22", "f23", "f54", "f40", "f41", "f42", "f49", "f50",
+            "f00", "f10", "f22", "f23", "f54", "f40", "f41", "f42", "f49", "f50", "f52",
         ],
         _ => {
             return Err(format!(
@@ -185,13 +185,16 @@ pub fn bind_character_layers<T>(
     if animation_type == 0 {
         driving = driving_rows(&slots, false);
     } else {
-        for state in [25, 26, 27, 30, 31, 32, 33, 36] {
+        for state in [25, 26, 27, 30, 31, 32, 33, 36, 38] {
             driving.push([state, slots["f10"], 250, -1, -1]);
         }
         driving.extend([
             [34, slots["f22"], 300, 300, 6000],
             [35, slots["f23"], 300, 300, 6000],
         ]);
+        if let Some(index) = slots.get("f52") {
+            driving.push([37, *index, 50, 50, -1]);
+        }
         if let Some(index) = slots.get("f54") {
             driving.push([19, *index, 100, -1, -1]);
         }
@@ -404,6 +407,8 @@ mod tests {
                     (33, "f10", 250, -1, -1),
                     (34, "f22", 300, 300, 6000),
                     (36, "f10", 250, -1, -1),
+                    (37, "f52", 50, 50, -1),
+                    (38, "f10", 250, -1, -1),
                 ][..],
             ),
         ] {
