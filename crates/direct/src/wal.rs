@@ -159,6 +159,25 @@ impl Wal {
 }
 
 #[cfg(test)]
+pub(super) fn load_and_advance_to_pending(
+    a: &mut Authority,
+    m: &Manifest,
+) -> Outcome<Arc<Results>> {
+    let race = m.roster.race();
+    a.begin_loading(0)?;
+    for e in m.roster.entries() {
+        a.loaded(0, race, e.participant, m)?;
+    }
+    for t in 1..=500 {
+        a.advance(race, t, &[])?;
+        if let Some(results) = a.pending() {
+            return Ok(results);
+        }
+    }
+    Err("no pending results after 500 steps".into())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -395,17 +414,7 @@ mod tests {
         }
         let m = a.manifest().clone();
         let race = m.roster.race();
-        a.begin_loading(0)?;
-        for e in m.roster.entries() {
-            a.loaded(0, race, e.participant, &m)?;
-        }
-        for t in 1..=500 {
-            a.advance(race, t, &[])?;
-            if a.pending().is_some() {
-                break;
-            }
-        }
-        let r = a.pending().unwrap();
+        let r = load_and_advance_to_pending(&mut a, &m)?;
         let path = std::env::temp_dir().join(format!(
             "m5-{}.wal",
             transport::fingerprint(&transport::random()?)

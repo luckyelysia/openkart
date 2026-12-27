@@ -108,17 +108,7 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
             .check(configured(&mut p, 2, race, &rules)?.manifest())
             .is_err());
     }
-    a.begin_loading(0)?;
-    for e in m.roster.entries() {
-        a.loaded(0, race, e.participant, &m)?;
-    }
-    for t in 1..=500 {
-        a.advance(race, t, &[])?;
-        if a.pending().is_some() {
-            break;
-        }
-    }
-    let r = a.pending().unwrap();
+    let r = wal::load_and_advance_to_pending(&mut a, &m)?;
     assert!(r.finishers.is_empty());
     assert_eq!(r.winning_team(), None);
     assert_eq!(Finish::from(r.as_ref()).winning_team, None);
