@@ -232,7 +232,7 @@ impl PaintState {
         }
         .map_err(|_| "Invalid UI character geometry")?;
         let Some(roll) = &n.presentation.digit_roll else {
-            for q in quads.chunks_exact(9) {
+            for q in quads.as_chunks::<9>().0 {
                 self.image(
                     key,
                     Rect {
@@ -296,9 +296,10 @@ impl PaintState {
         }
         let fw = g.glyph_width;
         let fh = g.glyph_height;
-        for (i, q) in current.chunks_exact(9).enumerate() {
-            let old = &previous[i * 9..i * 9 + 9];
-            let offset = roll[i].offset;
+        let previous = previous.as_chunks::<9>().0;
+        let current = current.as_chunks::<9>().0;
+        for ((q, old), digit) in current.iter().zip(previous).zip(roll) {
+            let offset = digit.offset;
             let top = offset.trunc();
             let bottom = f(fh - offset).trunc();
             if top > 0. && top <= fh {

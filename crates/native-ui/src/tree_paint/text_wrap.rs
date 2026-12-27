@@ -395,19 +395,16 @@ impl PaintState {
                 let alpha = ctx.alpha as f32;
                 for block in blocks.iter() {
                     let mut bytes = block.bytes.clone();
-                    for row in bytes.chunks_exact_mut(crate::quads::STRIDE) {
-                        let matrix = std::array::from_fn(|i| {
-                            f64::from_le_bytes(row[32 + i * 8..40 + i * 8].try_into().unwrap())
-                        });
-                        for (slot, v) in row[32..80]
-                            .chunks_exact_mut(8)
-                            .zip(compose(projection, matrix))
-                        {
+                    for row in bytes.as_chunks_mut::<{ crate::quads::STRIDE }>().0 {
+                        let slots = row[32..80].as_chunks_mut::<8>().0;
+                        let matrix = std::array::from_fn(|i| f64::from_le_bytes(slots[i]));
+                        for (slot, v) in slots.iter_mut().zip(compose(projection, matrix)) {
                             slot.copy_from_slice(&v.to_le_bytes());
                         }
                         let a = f32::from_le_bytes(row[108..112].try_into().unwrap()) * alpha;
                         row[108..112].copy_from_slice(&a.to_le_bytes());
-                        for (slot, v) in row[112..128].chunks_exact_mut(4).zip(clip) {
+                        let clip_slots = row[112..128].as_chunks_mut::<4>().0;
+                        for (slot, v) in clip_slots.iter_mut().zip(clip) {
                             slot.copy_from_slice(&v.to_le_bytes());
                         }
                     }

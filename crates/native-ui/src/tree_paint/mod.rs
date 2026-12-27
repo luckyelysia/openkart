@@ -152,9 +152,10 @@ pub fn advance(
     input: &[u32],
     events: &[f64],
 ) -> Result<Vec<f64>> {
-    if events.len() % 3 != 0
-        || events.len() > 4096 * 3
-        || events.chunks_exact(3).any(|e| {
+    let (event_rows, remainder) = events.as_chunks::<3>();
+    if !remainder.is_empty()
+        || event_rows.len() > 4096
+        || event_rows.iter().any(|e| {
             e[0] < 1.
                 || e[0] > u32::MAX as f64
                 || e[0].fract() != 0.
@@ -372,7 +373,8 @@ pub fn resolve(
     rows: &[u32],
     bytes: &[u8],
 ) -> Result<()> {
-    if source.len() > 2 * 1024 * 1024 || rows.len() % 5 != 0 || bytes.len() > 8 * 1024 * 1024 {
+    let (rows, remainder) = rows.as_chunks::<5>();
+    if source.len() > 2 * 1024 * 1024 || !remainder.is_empty() || bytes.len() > 8 * 1024 * 1024 {
         return Err("UI asset response budget".into());
     }
     let values: Value = serde_json::from_str(source).map_err(|_| "Invalid UI asset response")?;
@@ -466,14 +468,14 @@ pub fn resolve(
     let keys = values.as_array().unwrap();
     let mut grouped: BTreeMap<String, Vec<Batch>> = BTreeMap::new();
     let mut decoded = 0usize;
-    for r in rows.chunks_exact(5) {
+    for r in rows {
         let key = keys
             .get(r[0] as usize)
             .map(|v| text(&v["key"]))
             .ok_or("Invalid UI raster request index")?;
         if !paint.requests.contains_key(key)
             || !keys[r[0] as usize]["image"].is_null()
-            || r[4] as usize % 128 != 0
+            || !(r[4] as usize).is_multiple_of(crate::quads::STRIDE)
             || r[3] as usize > bytes.len()
             || r[4] as usize > bytes.len() - r[3] as usize
             || r[1] == 0

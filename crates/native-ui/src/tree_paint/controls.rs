@@ -255,7 +255,7 @@ impl PaintState {
     ) -> Result<()> {
         if let Some(values) = t.slots.0.get(&n.id) {
             let origin = crate::slots::origin(n);
-            for slot in values.chunks_exact(15) {
+            for slot in values.as_chunks::<15>().0 {
                 let dest = crate::slots::panel_rect(
                     t,
                     r,

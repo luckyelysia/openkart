@@ -129,10 +129,9 @@ fn push_quad(out: &mut Vec<Batch>, source: &Source, ctx: Context, r: Rect, uv: [
         return;
     }
     let mut bytes = [0; crate::quads::STRIDE];
-    for (slot, v) in bytes[..80]
-        .chunks_exact_mut(8)
-        .zip([r.x, r.y, r.w, r.h].into_iter().chain(ctx.matrix))
-    {
+    let geometry = bytes[..80].as_chunks_mut::<8>().0;
+    let values = r.array().into_iter().chain(ctx.matrix);
+    for (slot, v) in geometry.iter_mut().zip(values) {
         slot.copy_from_slice(&v.to_le_bytes());
     }
     let u0 = (source.x + uv[0] * source.w) / source.iw;
@@ -143,7 +142,8 @@ fn push_quad(out: &mut Vec<Batch>, source: &Source, ctx: Context, r: Rect, uv: [
         v0 = 1. - v0;
         v1 = 1. - v1;
     }
-    for (slot, v) in bytes[80..].chunks_exact_mut(4).zip([
+    let attributes = bytes[80..].as_chunks_mut::<4>().0;
+    for (slot, v) in attributes.iter_mut().zip([
         u0,
         v0,
         u1,
@@ -160,6 +160,11 @@ fn push_quad(out: &mut Vec<Batch>, source: &Source, ctx: Context, r: Rect, uv: [
         slot.copy_from_slice(&(v as f32).to_le_bytes());
     }
     add_batch(out, source.image, source.premultiplied, ctx.depth, &bytes);
+}
+
+struct StripMargins {
+    left: f64,
+    right: f64,
 }
 
 impl PaintState {
@@ -499,11 +504,11 @@ impl PaintState {
         key: &str,
         src: Rect,
         r: Rect,
-        left: f64,
-        right: f64,
+        margins: StripMargins,
         ctx: Context,
         out: &mut Vec<Batch>,
     ) {
+        let StripMargins { left, right } = margins;
         self.region(
             key,
             Rect {
@@ -564,8 +569,10 @@ impl PaintState {
                 h: frame.caption.h,
                 ..r
             },
-            frame.caption_left_margin,
-            frame.caption_right_margin,
+            StripMargins {
+                left: frame.caption_left_margin,
+                right: frame.caption_right_margin,
+            },
             ctx,
             out,
         );
@@ -602,13 +609,56 @@ impl PaintState {
                 w: r.w,
                 h: frame.bottom.h,
             },
-            frame.bottom_left_margin,
-            frame.bottom_right_margin,
+            StripMargins {
+                left: frame.bottom_left_margin,
+                right: frame.bottom_right_margin,
+            },
             ctx,
             out,
         );
         if frame.paints_client() {
             self.region(key, frame.client, c, ctx, out);
         }
+    }
+}
+
+#[test]
+fn frame_strips_keep_asymmetric_margins_and_draw_center_first() {
+    use super::{advance, resolve, snapshot, World};
+
+    let mut world = World::new();
+    let source = json!({"root": 1, "defaults": {}, "nodes": [{
+        "id": 1, "kind": "Panel", "attrs": [["windowRect", "0 0 800 600"]], "children": [],
+        "meta": {"images": {"skin": "skin"}, "frame": {
+            "texture": "skin", "clientType": "none",
+            "caption": {"x": 0, "y": 0, "width": 5, "height": 2},
+            "captionLeftMargin": 2, "captionRightMargin": 3,
+            "bottom": {"x": 8, "y": 2, "width": 8, "height": 2},
+            "bottomLeftMargin": 4, "bottomRightMargin": 2
+        }}
+    }]});
+    let id = crate::tree::create(&mut world, &source.to_string()).unwrap();
+    let frame = [800., 600., 800., 600., 1., 0., 0., 0., 0.];
+    advance(&mut world, id, 0., &frame, &[0; 3], &[]).unwrap();
+    let tile = crate::quads::encode_source_response("skin", 1, [16, 4], [1.; 4]);
+    resolve(&mut world, id, &json!([tile]).to_string(), &[], &[]).unwrap();
+    let status = advance(&mut world, id, 0., &frame, &[0; 3], &[]).unwrap();
+    let segment = snapshot(&world, id, status[1] as u32, 0).unwrap();
+    assert_eq!(segment.batches().len(), 1);
+    let bytes = &segment.batches()[0].bytes;
+    let rows = bytes.as_chunks::<{ crate::quads::STRIDE }>().0;
+    // The caption margins span its entire source, leaving a one-pixel center sample.
+    let caption = [(2., 795., 2., 3.), (0., 2., 0., 2.), (797., 3., 2., 5.)];
+    let bottom = [
+        (4., 794., 12., 14.),
+        (0., 4., 8., 12.),
+        (798., 2., 14., 16.),
+    ];
+    assert_eq!(rows.len(), 6);
+    for (row, (x, width, left, right)) in rows.iter().zip(caption.into_iter().chain(bottom)) {
+        let dest = [0, 16].map(|i| f64::from_le_bytes(row[i..i + 8].try_into().unwrap()));
+        let src = [80, 88].map(|i| f32::from_le_bytes(row[i..i + 4].try_into().unwrap()) * 16.);
+        assert_eq!(dest, [x, width]);
+        assert_eq!(src, [left, right]);
     }
 }
