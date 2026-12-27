@@ -192,6 +192,13 @@ impl<K: crate::app_runtime::Kernel> DriverReadKernel<'_, K> {
     pub fn consume_team_charge(&mut self) -> Result<f64> {
         self.kernel.physics(|phase| Ok(phase.consume_team_charge()))
     }
+    pub(super) fn consume_team_charge_if(
+        &mut self,
+        validate: impl FnOnce(f64) -> Option<f64>,
+    ) -> Result<Option<f64>> {
+        self.kernel
+            .physics(|phase| Ok(phase.consume_team_charge_if(validate)))
+    }
     pub(super) fn cancel_boost(&mut self) -> Result<()> {
         self.kernel.physics(|p| {
             p.cancel_boost();

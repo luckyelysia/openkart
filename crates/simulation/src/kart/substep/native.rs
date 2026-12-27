@@ -203,12 +203,19 @@ impl PhysicsPhase<'_> {
         self.kart.values[kart_word::EXTERNAL_TEAM_GAUGE] != 0.
     }
     pub(crate) fn consume_team_charge(&mut self) -> f64 {
+        self.consume_team_charge_if(Some)
+            .expect("unconditional charge consumption always succeeds")
+    }
+    pub(crate) fn consume_team_charge_if(
+        &mut self,
+        validate: impl FnOnce(f64) -> Option<f64>,
+    ) -> Option<f64> {
         if !self.team_gauge_external() {
-            return 0.;
+            return validate(0.);
         }
-        let charge = self.kart.n(RuntimeField::TeamGaugeCharge);
+        let amount = validate(self.kart.n(RuntimeField::TeamGaugeCharge))?;
         self.kart.set(RuntimeField::TeamGaugeCharge, 0.);
-        charge
+        Some(amount)
     }
 
     #[cfg(feature = "test-fixtures")]
@@ -729,6 +736,39 @@ mod tests {
         );
         phase.add_gauge(1.);
         assert_eq!(phase.kart.n(RuntimeField::CommittedGauge), 1000.);
+    }
+
+    #[test]
+    fn conditional_team_charge_preserves_rejected_and_disabled_words() {
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let mut phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        let charge = RuntimeField::TeamGaugeCharge.word();
+        phase.values_mut()[kart_word::EXTERNAL_TEAM_GAUGE] = 1.;
+        for value in [-1., f64::from_bits(0x7ff8_0000_0000_0012), f64::MAX, 3.] {
+            phase.values_mut()[charge] = value;
+            let rejected = phase.consume_team_charge_if(|pending| {
+                exact(&[pending], &[value]);
+                None
+            });
+            assert_eq!(rejected, None);
+            exact(&[phase.values()[charge]], &[value]);
+        }
+        assert_eq!(phase.consume_team_charge_if(|v| Some(v + 1.)), Some(4.));
+        exact(&[phase.values()[charge]], &[0.]);
+        phase.values_mut()[kart_word::EXTERNAL_TEAM_GAUGE] = -0.;
+        phase.values_mut()[charge] = -0.;
+        for result in [None, Some(7.)] {
+            let amount = phase.consume_team_charge_if(|pending| {
+                exact(&[pending], &[0.]);
+                result
+            });
+            assert_eq!(amount, result);
+            exact(&[phase.values()[charge]], &[-0.]);
+        }
     }
 
     #[test]

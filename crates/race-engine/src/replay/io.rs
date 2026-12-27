@@ -14,7 +14,12 @@ pub(super) trait Access {
         compatibility_wire: impl FnOnce() -> String,
     ) -> Result<u32, String>;
     fn enqueue_team_target(&mut self, session: u32, race: u32, target: f64) -> Result<(), String>;
-    fn consume_team_charge(&mut self, session: u32, race: u32) -> Result<f64, String>;
+    fn consume_team_charge_if(
+        &mut self,
+        session: u32,
+        race: u32,
+        validate: impl FnOnce(f64) -> Option<f64>,
+    ) -> Result<Option<f64>, String>;
     fn sender_observation(&mut self, session: u32, race: u32) -> Result<(f64, [f64; 3]), String>;
     fn motion_tick(&self, id: u32, now: f64) -> Result<u32, String>;
     fn source(
@@ -67,10 +72,15 @@ impl<K: Kernel> Access for Dependencies<'_, '_, '_, '_, '_, K> {
             })
             .map_err(diagnostic_text)
     }
-    fn consume_team_charge(&mut self, session: u32, race: u32) -> Result<f64, String> {
+    fn consume_team_charge_if(
+        &mut self,
+        session: u32,
+        race: u32,
+        validate: impl FnOnce(f64) -> Option<f64>,
+    ) -> Result<Option<f64>, String> {
         self.drivers
             .with_driver(session, race, self.kernel, |driver| {
-                driver.consume_team_charge()
+                driver.consume_team_charge_if(validate)
             })
             .map_err(diagnostic_text)
     }
@@ -333,6 +343,43 @@ mod tests {
         .unwrap();
         (world, race, clock, policy, sender)
     }
+    #[test]
+    fn bound_team_charge_validates_before_clearing_the_physics_word() {
+        // RuntimeField::TeamGaugeCharge in the kart compatibility buffer.
+        const CHARGE: usize = 32 + 6;
+        let (mut world, race, clock, policy, sender) = fixture();
+        let team = create(&mut world, 17, &[], r#"{"mode":"team"}"#).unwrap();
+        with_params(&mut world, |replay, drivers, kernel| {
+            drivers.with_driver(7, race, kernel, |driver| driver.enable_team_nitro())?;
+            replay.network_command(team, 0, &[7., race as f64], "", drivers, kernel)?;
+            kernel.buffer(1, 0, 0, CHARGE, 1, Some(&[1.])).unwrap();
+            let held = replay.network_command(team, 9, &[0., 1.], "", drivers, kernel)?;
+            assert_eq!(held, Value::Null);
+            assert_eq!(kernel.buffer(1, 0, 0, CHARGE, 1, None).unwrap(), [0.]);
+
+            kernel.buffer(1, 0, 0, CHARGE, 1, Some(&[-0.5])).unwrap();
+            let err = replay
+                .network_command(team, 9, &[1., 2.], "", drivers, kernel)
+                .unwrap_err();
+            assert_eq!(diagnostic_text(err), "Invalid team charge");
+            assert_eq!(kernel.buffer(1, 0, 0, CHARGE, 1, None).unwrap(), [-0.5]);
+
+            let epsilon = f64::from(f32::EPSILON);
+            let above_half = epsilon / 2. + f64::EPSILON;
+            kernel
+                .buffer(1, 0, 0, CHARGE, 1, Some(&[above_half]))
+                .unwrap();
+            let sent = replay.network_command(team, 9, &[1., 2.], "", drivers, kernel)?;
+            assert_eq!(sent, json!({"amount":1. + epsilon,"sequence":1.}));
+            assert_eq!(kernel.buffer(1, 0, 0, CHARGE, 1, None).unwrap(), [0.]);
+            Ok(())
+        })
+        .unwrap();
+        for id in [team, sender, policy, clock] {
+            assert!(remove(&mut world, id));
+        }
+    }
+
     #[test]
     fn item_flush_reads_current_driver_inside_bucket_without_consuming_observation() {
         let (mut world, _race, clock, policy, sender) = fixture();

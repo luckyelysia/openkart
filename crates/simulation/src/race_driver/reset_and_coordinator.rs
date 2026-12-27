@@ -743,6 +743,17 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         .consume_team_charge()
     }
+    /// Clear the external charge only when the caller accepts the combined amount.
+    pub fn consume_team_charge_if(
+        &mut self,
+        validate: impl FnOnce(f64) -> Option<f64>,
+    ) -> Result<Option<f64>> {
+        DriverReadKernel {
+            driver: &*self.driver,
+            kernel: &mut *self.kernel,
+        }
+        .consume_team_charge_if(validate)
+    }
     pub(super) fn cancel_boost(&mut self) -> Result<()> {
         DriverReadKernel {
             driver: &*self.driver,

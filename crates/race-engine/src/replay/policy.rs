@@ -227,6 +227,11 @@ impl Policy {
         })
     }
 
+    fn merged_team_charge(&self, charge: f64) -> Option<f64> {
+        let amount = crate::actor_math::f(self.team_charge + charge);
+        (charge >= 0. && (charge as f32).is_finite() && amount.is_finite()).then_some(amount)
+    }
+
     fn claim_finish(&mut self, input: FinishInput) -> Option<FinishFence> {
         if !input.natural || self.finish_reported {
             return None;
@@ -324,15 +329,14 @@ impl Policy {
                 {
                     return Err(error("Invalid team charge clock or phase"));
                 }
-                let charge = if let Some(binding) = self.driver {
-                    access.consume_team_charge(binding.session, binding.race)?
+                let amount = if let Some(binding) = self.driver {
+                    access.consume_team_charge_if(binding.session, binding.race, |charge| {
+                        self.merged_team_charge(charge)
+                    })?
                 } else {
-                    a.get(2).copied().unwrap_or(0.)
-                };
-                let amount = crate::actor_math::f(self.team_charge + charge);
-                if charge < 0. || !(charge as f32).is_finite() || !amount.is_finite() {
-                    return Err(error("Invalid team charge"));
+                    self.merged_team_charge(a.get(2).copied().unwrap_or(0.))
                 }
+                .ok_or_else(|| error("Invalid team charge"))?;
                 if phase != 2. || amount <= 0. || time - self.team_sent_at < 100. {
                     self.team_charge = amount;
                     return Ok(Value::Null);
@@ -384,9 +388,18 @@ mod tests {
             }
             Ok(())
         }
-        fn consume_team_charge(&mut self, _: u32, _: u32) -> Result<f64, String> {
+        fn consume_team_charge_if(
+            &mut self,
+            _: u32,
+            _: u32,
+            validate: impl FnOnce(f64) -> Option<f64>,
+        ) -> Result<Option<f64>, String> {
             self.reads += 1;
-            Ok(std::mem::take(&mut self.charge))
+            let amount = validate(self.charge);
+            if amount.is_some() {
+                self.charge = 0.;
+            }
+            Ok(amount)
         }
         fn is_motion_clock(&self, _: u32) -> bool {
             unreachable!()
@@ -474,6 +487,8 @@ mod tests {
         assert_eq!(first, json!({"amount":3.,"sequence":1.}));
         driver.charge = 1.;
         assert!(policy.command(&mut driver, 9, &[99., 2.], "")?.is_null());
+        assert_eq!(driver.charge.to_bits(), 0);
+        assert_eq!(policy.team_charge, 1.);
         driver.charge = 2.;
         let second = policy.command(&mut driver, 9, &[100., 2.], "")?;
         assert_eq!(second, json!({"amount":3.,"sequence":2.}));
@@ -483,6 +498,53 @@ mod tests {
         assert_eq!(state["teamSentAt"], 100.);
         assert_eq!(state["teamSentSequence"], 2.);
         assert_eq!(state["teamCharge"], 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_bound_team_charge_preserves_pending_bits_and_window() -> Result<(), String> {
+        let mut policy = team();
+        let mut driver = Driver::default();
+        policy.command(&mut driver, 0, &[1., 1.], "")?;
+        driver.charge = 1.;
+        policy.command(&mut driver, 9, &[10., 2.], "")?;
+        let nan = f64::from_bits(0x7ff8_0000_0000_0012);
+        for charge in [-1., nan, f64::INFINITY, f64::MAX] {
+            driver.charge = charge;
+            let err = policy.command(&mut driver, 9, &[110., 2.], "").unwrap_err();
+            assert_eq!(err, "Invalid team charge");
+            assert_eq!(driver.charge.to_bits(), charge.to_bits());
+            assert_eq!(policy.team_charge, 0.);
+            assert_eq!(policy.team_sent_at, 10.);
+            assert_eq!(policy.team_sent_sequence, 1.);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bound_team_charge_overflow_retries_after_policy_clear() -> Result<(), String> {
+        let mut policy = team();
+        let mut driver = Driver::default();
+        policy.command(&mut driver, 0, &[1., 1.], "")?;
+        let max = f64::from(f32::MAX);
+        driver.charge = max;
+        assert!(policy.command(&mut driver, 9, &[0., 1.], "")?.is_null());
+        assert_eq!(driver.charge.to_bits(), 0);
+        assert_eq!(policy.team_charge, max);
+        driver.charge = max;
+        for _ in 0..2 {
+            let err = policy.command(&mut driver, 9, &[1., 2.], "").unwrap_err();
+            assert_eq!(err, "Invalid team charge");
+            assert_eq!(driver.charge.to_bits(), max.to_bits());
+            assert_eq!(policy.team_charge, max);
+            assert_eq!(policy.team_sent_at, f64::NEG_INFINITY);
+            assert_eq!(policy.team_sent_sequence, 0.);
+        }
+        policy.command(&mut driver, 11, &[], "")?;
+        let sent = policy.command(&mut driver, 9, &[1., 2.], "")?;
+        assert_eq!(sent, json!({"amount":max,"sequence":1.}));
+        assert_eq!(driver.charge.to_bits(), 0);
+        assert!(policy.command(&mut driver, 9, &[101., 2.], "")?.is_null());
         Ok(())
     }
 
