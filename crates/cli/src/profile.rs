@@ -29,10 +29,22 @@ pub struct Profile {
     pub stock_exceed: bool,
 }
 
+pub(super) fn legacy_json_error(e: serde_json::Error) -> String {
+    use serde_json::error::Category;
+    // Serde can quote private field names and values in its diagnostic.
+    let reason = match e.classify() {
+        Category::Io => "cannot read JSON",
+        Category::Syntax => "invalid JSON syntax",
+        Category::Eof => "incomplete JSON",
+        Category::Data => "invalid JSON data",
+    };
+    format!("{reason} at line {} column {}", e.line(), e.column())
+}
+
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     fs::read(path)
         .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        .and_then(|b| serde_json::from_slice(&b).map_err(legacy_json_error))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -335,6 +347,30 @@ mod tests {
         }
         fs::write(&path, r#"{"format":"openkart.profile/1"}"#).unwrap();
         assert_eq!(Profile::load(&path).unwrap(), Profile::default());
+    }
+
+    #[test]
+    fn profile_json_errors_keep_only_the_path_category_and_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        let file = path.display();
+        let io = fs::read(&path).unwrap_err();
+        assert_eq!(Profile::load(&path).unwrap_err(), format!("{file}: {io}"));
+        let head = r#"{"format":"openkart.profile/1","nickname":"TEST_NAME","#;
+        for (tail, reason, column) in [
+            (r#""TEST_FIELD\n\u001b":1}"#, "invalid JSON data", 20),
+            (r#""stockExceed":"TEST_VALUE"}"#, "invalid JSON data", 26),
+            (r#""kart":?}"#, "invalid JSON syntax", 8),
+            (r#""kart":"#, "incomplete JSON", 7),
+        ] {
+            let input = format!("{head}\n{tail}");
+            fs::write(&path, &input).unwrap();
+            assert_eq!(
+                Profile::load(&path).unwrap_err(),
+                format!("{file}: {reason} at line 2 column {column}")
+            );
+            assert_eq!(fs::read(&path).unwrap(), input.as_bytes());
+        }
     }
 
     #[test]

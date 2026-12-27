@@ -133,7 +133,9 @@ pub(crate) fn read_equipment(
     } else {
         // Legacy files can contain positional structs. Keep that decoder
         // separate from stdin and the explicitly isolated race protocol.
-        serde_json::from_slice(&bytes).map_err(|err| format!("{}: {err}", path.display()))
+        serde_json::from_slice(&bytes)
+            .map_err(crate::profile::legacy_json_error)
+            .map_err(|reason| format!("{}: {reason}", path.display()))
     }
 }
 
@@ -735,6 +737,28 @@ mod tests {
         );
         assert_eq!(err.message, "Unable to capture the race frame");
         assert_eq!(execution_failure(None, true).code, "execution_failed");
+    }
+
+    #[test]
+    fn equipment_file_errors_redact_fields_and_values_in_both_modes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("equipment.json");
+        let file = path.display();
+        for (input, column) in [
+            (r#"{"TEST_KEY\t":1}"#, 13),
+            (r#"{"kartItemId":"TEST_ITEM"}"#, 25),
+        ] {
+            std::fs::write(&path, input).unwrap();
+            assert_eq!(
+                read_equipment(&path, false).unwrap_err(),
+                format!("{file}: invalid JSON data at line 1 column {column}")
+            );
+            assert_eq!(
+                read_equipment(&path, true).unwrap_err(),
+                "--race-equipment: expected a bare equipment object with named fields (schema --protocol openkart.race-equipment/1)"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), input.as_bytes());
+        }
     }
 
     #[test]

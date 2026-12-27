@@ -3,6 +3,53 @@ use serde_json::Value;
 use std::{fs, process::Command};
 
 #[test]
+fn profile_json_failures_keep_private_contents_off_both_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let profile = root.join("player.json");
+    let equipment = root.join("eq.json");
+    let before = r#"{"format":"openkart.profile/1","nickname":"TEST_DRIVER",
+"TEST_PRIVATE\n":true}"#;
+    let items = r#"{"kartItemId":"TEST_EQUIPMENT\u001b"}"#;
+    fs::write(&profile, before).unwrap();
+    fs::write(&equipment, items).unwrap();
+    fs::write(root.join("config.yaml"), "client: missing-pack\n").unwrap();
+    let check = |args: &[&str], expected: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .env("OPENKART_CONFIG", root.join("config.yaml"))
+            .env("OPENKART_GHOST_DIR", root.join("ghosts"))
+            .current_dir(root)
+            .stdin(fs::File::open(&equipment).unwrap())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(result.stderr).unwrap(),
+            format!("openkart: {expected}\n")
+        );
+        assert_eq!(fs::read(&profile).unwrap(), before.as_bytes());
+        assert_eq!(fs::read(&equipment).unwrap(), items.as_bytes());
+    };
+    check(
+        &["profile", "show", "player.json"],
+        "player.json: invalid JSON data at line 2 column 16",
+    );
+    let error = "eq.json: invalid JSON data at line 1 column 36";
+    check(
+        &["profile", "init", "new.json", "--race-equipment", "eq.json"],
+        error,
+    );
+    assert!(!root.join("new.json").exists());
+    check(&["run", "--dry-run", "--race-equipment", "eq.json"], error);
+    check(
+        &["run", "--dry-run", "--race-equipment", "-"],
+        "--race-equipment: expected a bare equipment object with named fields (schema --protocol openkart.race-equipment/1)",
+    );
+}
+
+#[test]
 fn partial_profile_blocks_before_pack_discovery_and_edits_are_atomic() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -100,7 +147,13 @@ fn misplaced_and_empty_edits_fail_before_config_or_pack_access() {
     };
     for args in [
         &["--client", "missing", "list", "karts"][..],
-        &["--profile", "other", "profile", "edit", "--reset-performance"],
+        &[
+            "--profile",
+            "other",
+            "profile",
+            "edit",
+            "--reset-performance",
+        ],
         &["--track=run", "run"],
         &["--config", "a", "profile", "use", "--config=b", "--clear"],
         &["--track", "run", "run", "--track", "other"],
