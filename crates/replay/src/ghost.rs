@@ -124,6 +124,16 @@ struct RenderSample {
 }
 
 impl Sample {
+    fn shifted(mut self, lead: f64) -> Result<Self, String> {
+        if lead != 0. {
+            self.stamp[0] += lead;
+        }
+        if !self.stamp[0].is_finite() {
+            return Err(error("Invalid replay stamp time"));
+        }
+        Ok(self)
+    }
+
     fn wire(&self) -> Value {
         match self.render {
             None => pose(self.stamp),
@@ -139,11 +149,14 @@ impl Sample {
         }
     }
 }
+#[derive(Clone, Copy, Default)]
+struct SmoothHistory {
+    last: Option<(f64, V)>,
+    velocity: V,
+}
 pub struct Ghost {
     stamps: Vec<Stamp>,
-    last: Option<f64>,
-    head: Option<V>,
-    velocity: V,
+    smooth: SmoothHistory,
     current: Option<Stamp>,
     current_time: Option<f64>,
     camera_velocity: V,
@@ -158,27 +171,37 @@ impl Ghost {
         if a.is_empty() || a.len() % 9 != 0 {
             return Err(error("KSV playback record has no frames."));
         }
-        let stamps = a
-            .chunks_exact(9)
-            .map(|a| {
-                [
-                    a[0] * 100.,
-                    f(a[1] / 10.),
-                    f(a[2] / 10.),
-                    f(f(a[3] / 50.) + 590.),
-                    f(a[4] / 10000.),
-                    f(a[5] / 10000.),
-                    f(a[6] / 10000.),
-                    f(a[7] / 10000.),
-                    a[8],
-                ]
-            })
-            .collect();
+        let mut stamps: Vec<Stamp> = Vec::with_capacity(a.len() / 9);
+        let mut previous = None;
+        for a in a.chunks_exact(9) {
+            if !a.iter().all(|v| v.is_finite()) || previous.is_some_and(|tick| tick > a[0]) {
+                return Err(error("Invalid KSV playback frame"));
+            }
+            let stamp = [
+                a[0] * 100.,
+                f(a[1] / 10.),
+                f(a[2] / 10.),
+                f(f(a[3] / 50.) + 590.),
+                f(a[4] / 10000.),
+                f(a[5] / 10000.),
+                f(a[6] / 10000.),
+                f(a[7] / 10000.),
+                a[8],
+            ];
+            // Spline derivatives can span more than one pair of adjacent ticks.
+            if !stamp.into_iter().all(f64::is_finite)
+                || stamps
+                    .first()
+                    .is_some_and(|first| !(stamp[0] - first[0]).is_finite())
+            {
+                return Err(error("Invalid converted KSV playback frame"));
+            }
+            previous = Some(a[0]);
+            stamps.push(stamp);
+        }
         Ok(Self {
             stamps,
-            last: None,
-            head: None,
-            velocity: [0.; 3],
+            smooth: SmoothHistory::default(),
             current: None,
             current_time: None,
             camera_velocity: [0.; 3],
@@ -201,28 +224,24 @@ impl Ghost {
     }
     pub fn source_sample(&mut self, time: f64, lead: f64, mode: &str, cached: bool) -> Answer {
         let local = time - lead;
-        let mut sample = if cached {
+        if !local.is_finite() {
+            return Err(error("Invalid replay sample time"));
+        }
+        let sample = if cached {
             self.last_sample
                 .ok_or_else(|| error("Missing resident replay sample"))?
+                .shifted(lead)?
         } else {
-            self.sample(local.max(0.), mode)
+            let sample = self.sample(local.max(0.), mode, lead)?;
+            self.current_time = Some(time);
+            sample
         };
-        if !sample.stamp[0].is_finite() {
-            return Err(error("Missing replay stamp time"));
-        }
-        sample.stamp[0] += lead;
         let mut out = pose(sample.stamp);
         if local >= self.stamps.last().unwrap()[0] {
             out["ended"] = json!(true);
         }
         if sample.render.is_some() {
             out["renderSample"] = sample.wire();
-        }
-        if !cached {
-            if let Some(stamp) = self.current.as_mut() {
-                stamp[0] += lead;
-            }
-            self.current_time = Some(time);
         }
         Ok(out)
     }
@@ -480,42 +499,51 @@ impl Ghost {
             a[8],
         ]
     }
-    fn sample(&mut self, time: f64, mode: &str) -> Sample {
+    // A presentation pair shares a tentative history until both samples are valid.
+    fn preview(&self, time: f64, mode: &str, smooth: &mut SmoothHistory) -> Result<Sample, String> {
+        if !time.is_finite() {
+            return Err(error("Invalid ghost sample time"));
+        }
         let s = match mode {
             "c1" => self.spline(time, false),
             "c2" => self.spline(time, true),
             _ => self.native(time),
         };
-        self.current = Some(s);
-        self.recorded = false;
-        self.current_time = Some(time);
-        self.camera_velocity = [0.; 3];
-        self.render_basis = None;
-        self.render_velocity = None;
+        if !s.into_iter().all(f64::is_finite) {
+            return Err(error("Invalid ghost sample"));
+        }
         if mode != "native-smooth" {
-            let sample = Sample {
+            return Ok(Sample {
                 stamp: s,
                 render: None,
-            };
-            self.last_sample = Some(sample);
-            return sample;
+            });
         }
         let head = position(s);
-        let elapsed = self.last.map(|t| time - t).unwrap_or(0.);
-        self.last = Some(time);
-        if elapsed > 0. {
-            if let Some(tail) = self.head {
-                let blend = f(f(elapsed) * 0.01).min(1.);
+        if let Some((last, tail)) = smooth.last {
+            let elapsed = time - last;
+            if !elapsed.is_finite() {
+                return Err(error("Invalid ghost sample interval"));
+            }
+            if elapsed > 0. {
+                let elapsed = f(elapsed);
+                if !elapsed.is_finite() || elapsed == 0. {
+                    return Err(error("Invalid ghost sample interval"));
+                }
+                let blend = f(elapsed * 0.01).min(1.);
                 let remainder = f(1. - blend);
                 for i in 0..3 {
-                    let v = f(f(f(head[i] - tail[i]) / f(elapsed)) * 1000.);
-                    self.velocity[i] = f(f(v * blend) + f(self.velocity[i] * remainder));
+                    let v = f(f(f(head[i] - tail[i]) / elapsed) * 1000.);
+                    smooth.velocity[i] = f(f(v * blend) + f(smooth.velocity[i] * remainder));
                 }
             }
         }
-        self.head = Some(head);
-        let v = self.velocity;
+        smooth.last = Some((time, head));
+        let v = smooth.velocity;
         let speed = hypot3(v);
+        let speed_kmh = f(speed * 3.6);
+        if !v.into_iter().all(f64::is_finite) || !speed_kmh.is_finite() {
+            return Err(error("Invalid ghost velocity"));
+        }
         let [w, x, y, z] = q(s);
         let basis = if speed == 0. {
             [
@@ -549,38 +577,41 @@ impl Ghost {
             ];
             std::array::from_fn(|i| [right[i], direction[i], up[i]])
         };
-        self.camera_velocity = self.velocity;
-        self.render_basis = Some(basis);
-        self.render_velocity = Some((self.velocity, f(speed * 3.6)));
-        let sample = Sample {
+        Ok(Sample {
             stamp: s,
             render: Some(RenderSample {
                 velocity: v,
-                speed_kmh: f(speed * 3.6),
+                speed_kmh,
                 basis,
             }),
-        };
-        self.last_sample = Some(sample);
-        sample
+        })
+    }
+    fn sample(&mut self, time: f64, mode: &str, lead: f64) -> Result<Sample, String> {
+        let mut smooth = self.smooth;
+        let local = self.preview(time, mode, &mut smooth)?;
+        let sample = local.shifted(lead)?;
+        self.smooth = smooth;
+        self.current = Some(sample.stamp);
+        self.recorded = false;
+        self.current_time = Some(time);
+        self.camera_velocity = sample.render.map_or([0.; 3], |r| r.velocity);
+        self.render_basis = sample.render.map(|r| r.basis);
+        self.render_velocity = sample.render.map(|r| (r.velocity, r.speed_kmh));
+        self.last_sample = Some(local);
+        Ok(sample)
     }
     pub fn sample_position(&mut self, time: f64) -> Result<V, String> {
-        let point = position(self.sample(time, "native").stamp);
-        if !point.into_iter().all(f64::is_finite) {
-            return Err(error("Invalid numeric field"));
-        }
-        Ok(point)
+        Ok(position(self.sample(time, "native", 0.)?.stamp))
     }
     pub fn command(&mut self, op: u32, a: &[f64], mode: &str) -> Answer {
         match op {
             0 => {
                 let time = a.first().copied().ok_or_else(|| error("Missing ghost sample time"))?;
-                Ok(self.sample(time, mode).wire())
+                Ok(self.sample(time, mode, 0.)?.wire())
             }
             1 => {
                 self.view = ViewMotion::default();
-                self.last = None;
-                self.head = None;
-                self.velocity = [0.; 3];
+                self.smooth = SmoothHistory::default();
                 self.last_sample=None;
                 Ok(Value::Null)
             }
@@ -591,22 +622,27 @@ impl Ghost {
                 Ok(json!(self.stamps.iter().filter(|s|s[0]>a[0]&&s[0]<=a[1]).map(|s|json!({"timeMs":s[0],"x":s[1],"y":s[2],"z":s[3],"w":s[4],"qx":s[5],"qy":s[6],"qz":s[7],"status":s[8]})).collect::<Vec<_>>()))
             }
             3 => {
-                if a.len() != 5 {
+                if a.len() != 5 || !a.iter().all(|v| v.is_finite()) {
                     return Err(error("Invalid ghost presentation packet"));
                 }
-                let first = self.sample(a[0], mode);
-                let stamp = self.current.unwrap();
-
-                let before = self.sample(a[1], mode);
-                let previous = self.current.unwrap();
+                let mut smooth = self.smooth;
+                let first = self.preview(a[0], mode, &mut smooth)?;
+                let stamp = first.stamp;
+                let current = first.shifted(a[4])?;
+                let before = self.preview(a[1], mode, &mut smooth)?;
+                let previous = before.stamp;
                 let seconds = a[2];
                 let velocity = if seconds > 0. {
                     std::array::from_fn(|i| (stamp[i + 1] - previous[i + 1]) / seconds)
                 } else {
                     [0.,-0.,0.]
                 };
-                self.current = Some(stamp);
-                self.current.as_mut().unwrap()[0] += a[4];
+                let speed = hypot3([velocity[0], velocity[2], -velocity[1]]) * 3.6;
+                if !velocity.into_iter().all(f64::is_finite) || !speed.is_finite() {
+                    return Err(error("Invalid ghost presentation velocity"));
+                }
+                self.smooth = smooth;
+                self.current = Some(current.stamp);
                 self.current_time = Some(a[3]);
                 self.camera_velocity = velocity;
                 self.render_basis = None;
@@ -617,7 +653,7 @@ impl Ghost {
                 let row = |v: V| json!({"x":v[0],"y":v[1],"z":v[2]});
                 let body = json!({"position":{"x":stamp[1],"y":stamp[3],"z":f(-stamp[2])},"right":row([b[0][0],b[2][0],f(-b[1][0])]),"forward":row([f(-b[0][1]),f(-b[2][1]),b[1][1]]),"up":row([b[0][2],b[2][2],f(-b[1][2])]),"linearVelocity":row([velocity[0],velocity[2],-velocity[1]])});
                 Ok(
-                    json!({"sample":first.wire(),"before":before.wire(),"body":body,"speedKmh":hypot3([velocity[0],velocity[2],-velocity[1]])*3.6}),
+                    json!({"sample":first.wire(),"before":before.wire(),"body":body,"speedKmh":speed}),
                 )
             }
             6=>{let s=self.current.ok_or_else(||error("Ghost pose is not sampled"))?;let b=openkart_simulation::kart_basis::basis(q(s));Ok(json!({"position":{"x":s[1],"y":s[3],"z":f(-s[2])},"right":{"x":b[0][0],"y":b[2][0],"z":f(-b[1][0])},"forward":{"x":f(-b[0][1]),"y":f(-b[2][1]),"z":b[1][1]},"up":{"x":b[0][2],"y":b[2][2],"z":f(-b[1][2])}}))},
@@ -724,6 +760,137 @@ pub fn inferred_presentation_steer(previous: f64, heading: f64, seconds: f64) ->
         turn.signum()
     } else {
         0.
+    }
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::*;
+
+    const FRAMES: [Stamp; 4] = [
+        [0., 0., 0., 0., 10000., 0., 0., 0., 0.],
+        [1., 100., 0., 0., 10000., 0., 0., 0., 1.],
+        [1., 200., 0., 0., 10000., 0., 0., 0., 2.],
+        [2., 300., 0., 0., -10000., 0., 0., 0., 3.],
+    ];
+
+    #[test]
+    fn rejects_bad_final_frame_before_and_after_conversion() {
+        for column in 0..9 {
+            for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
+                let mut frames = FRAMES;
+                frames[3][column] = bad;
+                // Status is neither scaled nor narrowed.
+                assert_eq!(
+                    Ghost::new(frames.as_flattened()).is_ok(),
+                    column == 8 && bad.is_finite()
+                );
+            }
+        }
+        let mut frames = FRAMES;
+        frames[3][0] = 0.;
+        assert!(Ghost::new(frames.as_flattened()).is_err());
+        frames[0][0] = -f64::MAX / 128.;
+        frames[3][0] = f64::MAX / 128.;
+        assert!(Ghost::new(frames.as_flattened()).is_err());
+    }
+
+    #[test]
+    fn duplicate_ticks_keep_order_across_backward_seeks() {
+        let mut ghost = Ghost::new(FRAMES.as_flattened()).unwrap();
+        let pair = ghost.route_stamps(0., 100.);
+        assert_eq!((pair[0][8], pair[1][8]), (1., 2.));
+        for mode in ["native", "native-smooth", "c1", "c2"] {
+            for (time, x, status) in [
+                (175., 30., 3.),
+                (75., 20., 2.),
+                (75., 20., 2.),
+                (-25., 0., 0.),
+            ] {
+                let sample = ghost.source_sample(time, -25., mode, false).unwrap();
+                assert_eq!(sample["timeMs"], time);
+                assert_eq!(sample["x"], x);
+                assert_eq!(sample["status"], status);
+                assert_eq!(ghost.source_sample(time, -25., mode, true).unwrap(), sample);
+            }
+        }
+    }
+
+    #[test]
+    fn rejected_queries_leave_cached_pose_and_smoothing_unchanged() {
+        let mode = "native-smooth";
+        let mut ghost = Ghost::new(FRAMES.as_flattened()).unwrap();
+        let mut control = Ghost::new(FRAMES.as_flattened()).unwrap();
+        for g in [&mut ghost, &mut control] {
+            g.command(3, &[100., 50., 0.05, 75., -25.], mode).unwrap();
+        }
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(ghost.command(0, &[bad], mode).is_err());
+            assert!(ghost.sample_position(bad).is_err());
+            for i in 0..5 {
+                let mut args = [150., 100., 0.05, 125., -25.];
+                args[i] = bad;
+                assert!(ghost.command(3, &args, mode).is_err());
+            }
+            for cached in [false, true] {
+                assert!(ghost.source_sample(bad, 0., mode, cached).is_err());
+                assert!(ghost.source_sample(0., bad, mode, cached).is_err());
+            }
+        }
+        for cached in [false, true] {
+            assert!(ghost
+                .source_sample(-f64::MAX, f64::MAX, mode, cached)
+                .is_err());
+        }
+        for args in [
+            [150., f64::MAX, 0.05, 125., -25.],
+            [150., 0., f64::MIN_POSITIVE, 125., -25.],
+        ] {
+            assert!(ghost.command(3, &args, mode).is_err());
+        }
+        assert!(ghost.is_recorded());
+        assert_eq!(ghost.actor(), control.actor());
+        assert_eq!(ghost.camera(75.), control.camera(75.));
+        for cached in [true, false] {
+            assert_eq!(
+                ghost.source_sample(105., -25., mode, cached).unwrap(),
+                control.source_sample(105., -25., mode, cached).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn native_preserves_quaternion_sign_and_teleport_boundary() {
+        let mut frames = FRAMES;
+        frames[3][1] = 1199.;
+        let mut ghost = Ghost::new(frames.as_flattened()).unwrap();
+        let sample = ghost.command(0, &[150.], "native").unwrap();
+        assert_eq!(sample["timeMs"], 150.);
+        assert!(sample["quaternion"]["w"].as_f64().unwrap() < 0.);
+        frames[3][1] = 1200.;
+        let mut ghost = Ghost::new(frames.as_flattened()).unwrap();
+        let sample = ghost.command(0, &[150.], "native").unwrap();
+        assert_eq!(sample["timeMs"], 200.);
+        assert_eq!(sample["x"], 120.);
+    }
+
+    #[test]
+    fn overflowing_rebase_checks_the_selected_stamp_before_commit() {
+        let mut frame = FRAMES[0];
+        frame[0] = f64::MAX / 128.;
+        let mut ghost = Ghost::new(&frame).unwrap();
+        let original = ghost.source_sample(0., 0., "native", false).unwrap();
+        for cached in [false, true] {
+            assert!(ghost.source_sample(1., f64::MAX, "native", cached).is_err());
+        }
+        assert!(ghost
+            .command(3, &[1., 0., 1., 1., f64::MAX], "native")
+            .is_err());
+        assert!(ghost.camera(0.).is_some());
+        assert_eq!(
+            ghost.source_sample(0., 0., "native", true).unwrap(),
+            original
+        );
     }
 }
 
