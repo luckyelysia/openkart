@@ -52,7 +52,7 @@ pub(super) fn event_triangle_normal(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Op
     let v = [f(c[0] - a[0]), f(c[1] - a[1]), f(c[2] - a[2])];
     let n = cross_f32(u, v);
     let norm = f(f(f(n[0] * n[0]) + f(n[1] * n[1])) + f(n[2] * n[2]));
-    if !(norm > 0.0) {
+    if norm.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     let len = f(norm.sqrt());
@@ -78,4 +78,16 @@ pub(super) fn obstacle_radius_from_bounds(bounds: &[f64]) -> f64 {
         3 => f64::INFINITY,
         _ => 0.0,
     }
+}
+
+#[test]
+fn event_normal_rejects_collinear_and_nan_vertices() {
+    let a = [0.; 3];
+    let b = [1., 0., 0.];
+    assert_eq!(event_triangle_normal(a, b, [2., 0., 0.]), None);
+    assert_eq!(event_triangle_normal(a, b, [0., f64::NAN, 0.]), None);
+    assert_eq!(
+        event_triangle_normal(a, b, [0., 1., 0.]),
+        Some([0., 0., 1.])
+    );
 }

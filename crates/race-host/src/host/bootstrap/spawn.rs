@@ -87,7 +87,7 @@ impl<'a> Grid<'a> {
         // Grid slots alternate to either side of slot zero at two-metre intervals.
         if start_slot != 0 {
             let column = f64::from(start_slot / 2);
-            let offset = if start_slot % 2 == 0 {
+            let offset = if start_slot.is_multiple_of(2) {
                 column
             } else {
                 -column - 1.

@@ -68,10 +68,12 @@ pub(super) fn project_section_distance(position: [f64; 3], section: &Value) -> f
     let frame_forward = |frame: &Value| vec3(&frame["forward"]);
     let mut end = 0usize;
     while end < frames.len()
-        && !(route_dot(
+        && route_dot(
             route_sub(position, frame_position(&frames[end])),
             frame_forward(&frames[end]),
-        ) < 0.0)
+        )
+        .partial_cmp(&0.0)
+            != Some(std::cmp::Ordering::Less)
     {
         end += 1;
     }
@@ -163,6 +165,18 @@ mod tests {
         for data in [empty, section] {
             assert_eq!(project_section_distance([1., 0., 0.], &data).to_bits(), 0);
         }
+    }
+
+    #[test]
+    fn signed_zero_and_nan_dot_products_advance_past_the_frame() {
+        let section = json!({"frames": [
+            {"position": [0, 0, 0], "forward": [1, 0, 0]},
+            {"position": [0, 1, 0], "forward": [1, 0, 0]}
+        ], "length": 10});
+        for zero in [0., -0.] {
+            assert_eq!(project_section_distance([zero; 3], &section), 1.);
+        }
+        assert!(project_section_distance([f64::NAN, 0., 0.], &section).is_nan());
     }
 
     #[test]

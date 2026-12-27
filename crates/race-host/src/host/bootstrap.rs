@@ -691,7 +691,7 @@ pub(crate) fn vec3(value: &Value) -> [f64; 3] {
 /// onto the road surface without an artificial upward offset.
 fn raycast_down_road(road_verts: &[f64], ox: f64, oy: f64, oz: f64) -> Option<f64> {
     let mut best_y: Option<f64> = None;
-    for tri in road_verts.chunks_exact(12) {
+    for tri in road_verts.as_chunks::<12>().0 {
         let (ax, ay, az) = (tri[0], tri[1], tri[2]);
         let (bx, by, bz) = (tri[3], tri[4], tri[5]);
         let (cx, cy, cz) = (tri[6], tri[7], tri[8]);
@@ -1488,21 +1488,20 @@ fn validate_deferred_road_bindings(collision: &Value) -> Result<(), String> {
     Ok(())
 }
 
+type RaceKartIdentity = (
+    crate::assets::KartPresentationMetadata,
+    Option<(u16, String)>,
+    f64,
+    KartDrivingIdentity,
+);
+
 fn race_kart_identity(
     client: &mut Client<'_>,
     kart_id: &str,
     resource_version: &str,
     selected: Option<&(u16, String)>,
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
-) -> Result<
-    (
-        crate::assets::KartPresentationMetadata,
-        Option<(u16, String)>,
-        f64,
-        KartDrivingIdentity,
-    ),
-    String,
-> {
+) -> Result<RaceKartIdentity, String> {
     let kart_presentation = client.kart_animation_and_grade(kart_id)?;
     let grade = kart_presentation.grade;
     let engine_grade = equipment
@@ -2188,7 +2187,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     let route = &summary["route"];
     let collision = &summary["collision"];
     let collision_summary = &collision["summary"];
-    validate_deferred_road_bindings(&collision)?;
+    validate_deferred_road_bindings(collision)?;
     let declarations = collision["declarations"]
         .as_array()
         .map(Vec::as_slice)
