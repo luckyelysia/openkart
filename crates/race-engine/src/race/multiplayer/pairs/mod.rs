@@ -7,6 +7,7 @@ use crate::{
     replay::FleetAdvance,
     scenario_ai::{overlap, p3563_pair_response, PairBody},
 };
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) mod grid;
 pub(crate) mod relay_contact;
 use openkart_simulation::{app_runtime as core, peer_driving, race_driver::DriverKernel};

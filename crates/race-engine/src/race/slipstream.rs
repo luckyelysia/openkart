@@ -1,7 +1,7 @@
 //! Read committed outputs from the same field that owns the timers and trails.
 #[cfg(not(target_arch = "wasm32"))]
-use crate::race_lifecycle::closed::grid::RaceField;
-use crate::race_lifecycle::{self, RaceIdentity, Sessions};
+use crate::race_lifecycle::{self, closed::grid::RaceField};
+use crate::race_lifecycle::{RaceIdentity, Sessions};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use openkart_rules::slipstream::Output;
 
@@ -34,14 +34,19 @@ impl DraftRead<'_, '_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn audio_draft(world: &World, session: u32, race: u32) -> (bool, bool) {
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(field) = race_lifecycle::race_entity(world, session, race)
         .and_then(|entity| world.get::<RaceField>(entity))
     {
         let draft = field.frames()[0].draft;
         return (draft.charging, draft.hud_active);
     }
+    (false, false)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn audio_draft(_world: &World, _session: u32, _race: u32) -> (bool, bool) {
     (false, false)
 }
 
