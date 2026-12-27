@@ -1547,6 +1547,24 @@ pub struct RolloutSnapshot {
     last: openkart_race_engine::RolloutFrame,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum RolloutSnapshotError {
+    /// Only this case permits replaying a prefix instead of caching it.
+    DynamicScene,
+    Failed(String),
+}
+
+impl std::fmt::Display for RolloutSnapshotError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::DynamicScene => "Dynamic scenes cannot be checkpointed",
+            Self::Failed(message) => message,
+        })
+    }
+}
+
+impl std::error::Error for RolloutSnapshotError {}
+
 impl RolloutSession {
     pub(crate) fn new(
         mut inner: crate::HeadlessSession,
@@ -1605,15 +1623,18 @@ impl RolloutSession {
             .map_err(|e| e.to_string())
     }
     pub fn snapshot(&self) -> Result<RolloutSnapshot, String> {
+        self.try_snapshot().map_err(|e| e.to_string())
+    }
+    pub fn try_snapshot(&self) -> Result<RolloutSnapshot, RolloutSnapshotError> {
         let s = &self.inner;
-        s.rollout_ready()?;
+        s.rollout_ready().map_err(RolloutSnapshotError::Failed)?;
         if s.step_track_scene {
-            return Err("Dynamic scenes cannot be checkpointed".into());
+            return Err(RolloutSnapshotError::DynamicScene);
         }
         let state = s
             .engine
             .capture_rollout(s.session, s.race)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| RolloutSnapshotError::Failed(e.to_string()))?;
         Ok(RolloutSnapshot {
             state,
             last: self.last,
@@ -1634,6 +1655,29 @@ impl RolloutSession {
 mod delivery_tests {
     use super::*;
     use crate::host::engine::DeliveryProbe;
+
+    #[test]
+    fn dynamic_scene_does_not_mask_an_incomplete_restart() {
+        use RolloutSnapshotError::{DynamicScene, Failed};
+        let engine = openkart_race_engine::HeadlessRaceHost::new();
+        let mut rollout = RolloutSession {
+            inner: NativeSession::new(engine, 1, 1, 1, [0.; 3], 0, 0, true, vec![]),
+            last: Default::default(),
+        };
+        assert_eq!(rollout.try_snapshot().err(), Some(DynamicScene));
+        assert_eq!(
+            rollout.snapshot().err().as_deref(),
+            Some("Dynamic scenes cannot be checkpointed")
+        );
+        rollout.inner.invalid_reply = true;
+        let failure = rollout.inner.rollout_ready().unwrap_err();
+        assert_eq!(rollout.try_snapshot().err(), Some(Failed(failure)));
+
+        // No race was registered, so a static scene must report a capture error.
+        rollout.inner.invalid_reply = false;
+        rollout.inner.step_track_scene = false;
+        assert!(matches!(rollout.try_snapshot(), Err(Failed(_))));
+    }
 
     #[test]
     fn clear_story_drains_after_first_error_and_still_ends_simulation() {

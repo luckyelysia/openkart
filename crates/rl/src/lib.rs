@@ -1,10 +1,10 @@
 //! Resident headless training sessions. See the crate README for the row layout.
 mod batch;
 pub use batch::{Batch, VecEnv};
+use openkart_race_host::{host::RolloutSnapshotError, InputEdge, RolloutSession, RolloutSnapshot};
 pub use openkart_race_host::{
     Era, GhostMode, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
 };
-use openkart_race_host::{InputEdge, RolloutSession, RolloutSnapshot};
 
 // Preserve the public RL API and its packed row layout.
 pub use openkart_race_host::session::{Action, Observation, Status, Step, DISTANCES, WIDTH};
@@ -17,13 +17,13 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn for_preroll(result: Result<Self, String>) -> Result<Option<Box<Self>>, String> {
-        // RolloutSession::snapshot exposes only String errors. Replay only
-        // for the host's explicit unsupported-scene case.
+    fn for_preroll(
+        result: Result<Self, RolloutSnapshotError>,
+    ) -> Result<Option<Box<Self>>, String> {
         match result {
             Ok(snapshot) => Ok(Some(Box::new(snapshot))),
-            Err(e) if e == "Dynamic scenes cannot be checkpointed" => Ok(None),
-            Err(e) => Err(e),
+            Err(RolloutSnapshotError::DynamicScene) => Ok(None),
+            Err(RolloutSnapshotError::Failed(e)) => Err(e),
         }
     }
 
@@ -78,8 +78,12 @@ impl Env {
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {
+        self.try_snapshot().map_err(|e| e.to_string())
+    }
+
+    fn try_snapshot(&self) -> Result<Snapshot, RolloutSnapshotError> {
         Ok(Snapshot {
-            session: self.session.snapshot()?,
+            session: self.session.try_snapshot()?,
             held: self.held,
             last: self.last,
         })
@@ -117,7 +121,7 @@ impl Env {
         }
         self.reset()?;
         let step = self.step_repeat(Action::default(), ticks)?;
-        self.preroll = Snapshot::for_preroll(self.snapshot())?;
+        self.preroll = Snapshot::for_preroll(self.try_snapshot())?;
         Ok(step)
     }
 
@@ -160,14 +164,12 @@ mod tests {
 
     #[test]
     fn only_dynamic_scenes_can_skip_preroll_capture() {
-        let unsupported = "Dynamic scenes cannot be checkpointed";
-        assert!(Snapshot::for_preroll(Err(unsupported.into()))
-            .unwrap()
-            .is_none());
-        let failure = "capture failed";
+        use RolloutSnapshotError::{DynamicScene, Failed};
+        assert!(Snapshot::for_preroll(Err(DynamicScene)).unwrap().is_none());
+        let failure = DynamicScene.to_string();
         assert_eq!(
-            Snapshot::for_preroll(Err(failure.into())).err().unwrap(),
-            failure
+            Snapshot::for_preroll(Err(Failed(failure.clone()))).err(),
+            Some(failure)
         );
     }
 
@@ -208,14 +210,22 @@ fn reset_only_selected_rows_and_resume_neutral_preroll() -> Result<(), String> {
     let (_tmp, src) = training_fixture();
     let load = || PreparedRace::load_content(&src, "ring", "box", "pilot", Some(2));
     let mut env = Env::new(load()?, 500)?;
+    let initial = env.last();
     let neutral = env.step_repeat(Action::default(), 120)?;
     let drive = Action {
         forward: true,
         ..Default::default()
     };
     let first = env.step_repeat(drive, 200)?;
+    let held = env.snapshot()?;
+    assert_eq!(env.reset_with_preroll(0)?, initial);
+    assert!(env.preroll.is_none());
+    assert_eq!(env.restore(&held)?, first);
+    assert_eq!(env.held, drive);
     for _ in 0..2 {
         assert_eq!(env.reset_with_preroll(120)?, neutral);
+        assert!(env.preroll.is_some());
+        assert_eq!(env.held, Action::default());
         assert_eq!(env.step_repeat(drive, 200)?, first);
     }
     assert!(env.reset_with_preroll(500).is_err());

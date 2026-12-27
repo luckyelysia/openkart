@@ -36,7 +36,8 @@ pub use audio::{
 pub use bootstrap::BootstrappedRace;
 pub use engine::RaceEngine;
 pub use session::{
-    action, inputs, FrameObservation, FrameRevision, InputEdge, NativeSession, TimedInputEdge,
+    action, inputs, FrameObservation, FrameRevision, InputEdge, NativeSession,
+    RolloutSnapshotError, TimedInputEdge,
 };
 #[cfg(feature = "desktop")]
 pub use world::{VideoSettings, WorldScene};
