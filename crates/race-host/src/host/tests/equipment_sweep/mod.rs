@@ -1290,7 +1290,11 @@ fn original_pack_equipment_sweep() -> Result<(), String> {
                 close_resources(&item, &reads, &mut result);
                 let stock = (category == "character" && item.name.eq_ignore_ascii_case("bazzi"))
                     || (category == "kart"
-                        && rigs.get("any").is_some_and(|rig| rig.id.to_string() == id))
+                        && rigs.get("any").is_some_and(|rig| {
+                            // Stock-only builds resolve by model. Two catalog IDs
+                            // can select the same stock rig and assembly.
+                            rig.id.to_string() == id || (client.is_p2626() && rig.name == item.name)
+                        }))
                     || (category == "color" && id == "1")
                     || (part_slot(&category).is_some() && category.ends_with("12") && id == "1");
                 if !result.changed && !stock && result.issues.is_empty() {

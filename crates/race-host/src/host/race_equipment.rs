@@ -778,6 +778,40 @@ mod tests {
     use openkart_resources::parameters::ClassicProgression;
     use serde_json::json;
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P1243_DATA, P1616 or P2626"]
+    fn legacy_flying_pet_assets_are_checked_without_a_vehicle_build() -> Result<(), String> {
+        use crate::host::{cosmetics::equipment_catalog, race_pet::FlyingPetAssets};
+        let mut checked = 0;
+        for (pack, count) in [("P1243", 29), ("P1616", 29), ("P2626", 65)] {
+            let Some(data) = std::env::var_os(format!("OPENKART_TEST_{pack}_DATA")) else {
+                continue;
+            };
+            let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+            let catalog = equipment_catalog(&mut client)?;
+            let rows = catalog.items(EquipmentSlot::FlyingPet)?;
+            assert_eq!(rows.len(), count, "{pack}");
+            for item in rows {
+                let id = item.id;
+                let root = format!("flyingPet_/{}", item.row.attr("name").unwrap());
+                let pet = pet_model(&mut client, item.row, "flyingPet", id);
+                if pack == "P1243" || (pack == "P1616" && (19..=24).contains(&id)) {
+                    assert!(client.entries_with_prefix(&root)?.is_empty(), "{root}");
+                    assert!(pet.unwrap_err().contains(&format!("{root}/param.bml")));
+                } else {
+                    // Stock-only admission and localized stats are independent of
+                    // whether both rigs and their motion clips can be prepared.
+                    FlyingPetAssets::prepare(&mut client, &pet?, &mut |_, _| Ok(1))
+                        .map_err(|error| format!("{pack} flying pet {id}: {error}"))?;
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "no legacy flying pets scanned");
+        Ok(())
+    }
+
     #[test]
     fn plant_effects_match_only_the_authored_race_modes() {
         let definitions = parse_pack_table_root(
