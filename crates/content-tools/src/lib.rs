@@ -16,25 +16,28 @@ use std::{
     path::Path,
 };
 
-fn error(code: &'static str, message: &str) -> Error {
+fn error(code: &'static str, message: impl Into<String>) -> Error {
     Error {
         code,
         field: String::new(),
         message: message.into(),
     }
 }
-fn io(e: io::Error) -> Error {
+fn io(stage: &'static str, e: io::Error) -> Error {
     if e.kind() == io::ErrorKind::AlreadyExists {
         error("already_exists", "Destination already exists")
     } else {
-        error("io_error", "Content staging I/O failed")
+        error(
+            "io_error",
+            format!("Content staging I/O failed while {stage}"),
+        )
     }
 }
 fn save(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = File::create_new(path).map_err(io)?;
+    let mut file = File::create_new(path).map_err(|e| io("creating staged file", e))?;
     file.write_all(bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(io)
+        .map_err(|e| io("writing staged file", e))?;
+    file.sync_all().map_err(|e| io("syncing staged file", e))
 }
 pub fn inspect(root: impl AsRef<Path>) -> Result<Collection> {
     PackedSource::open(root)?.discover()
@@ -54,12 +57,15 @@ fn capture(source: &Collection, validated: &Validation, spool: &Path) -> Result<
         for data in bytes.chunks(CHUNK) {
             let hash = hex(&sha256(data));
             let dest = spool.join(&hash);
-            if dest.try_exists().map_err(io)? {
-                if fs::read(dest).map_err(io)? != data {
+            if dest
+                .try_exists()
+                .map_err(|e| io("checking spool chunk", e))?
+            {
+                if fs::read(dest).map_err(|e| io("comparing spool chunk", e))? != data {
                     return Err(error("digest_mismatch", "Chunk hash collision"));
                 }
             } else {
-                fs::write(dest, data).map_err(io)?
+                fs::write(dest, data).map_err(|e| io("writing spool chunk", e))?
             }
             parts.push(hash);
         }
@@ -167,7 +173,8 @@ impl Builder<'_> {
 #[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
 fn publish(stage: &Path, out: &Path) -> Result<()> {
     use rustix::fs::{renameat_with, RenameFlags, CWD};
-    renameat_with(CWD, stage, CWD, out, RenameFlags::NOREPLACE).map_err(|e| io(e.into()))
+    renameat_with(CWD, stage, CWD, out, RenameFlags::NOREPLACE)
+        .map_err(|e| io("publishing staged directory", e.into()))
 }
 #[cfg(not(any(target_vendor = "apple", target_os = "linux", target_os = "android")))]
 fn publish(_: &Path, _: &Path) -> Result<()> {
@@ -185,16 +192,18 @@ pub fn pack(root: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Validation>
         parent
     }
     .canonicalize()
-    .map_err(io)?;
+    .map_err(|e| io("resolving output parent", e))?;
     let target = parent.join(out.file_name().ok_or_else(unsafe_target)?);
-    let input = root.canonicalize().map_err(io)?;
+    let input = root
+        .canonicalize()
+        .map_err(|e| io("resolving source root", e))?;
     if target.starts_with(&input) || input.starts_with(&target) {
         return Err(unsafe_target());
     }
     match target.symlink_metadata() {
         Ok(_) => return Err(error("already_exists", "Destination already exists")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(io(e)),
+        Err(e) => return Err(io("inspecting destination", e)),
     }
     let source = LooseSource::open(root)?.discover()?;
     let validated = source.validate()?;
@@ -204,20 +213,24 @@ pub fn pack(root: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Validation>
         use std::os::unix::fs::PermissionsExt;
         private.permissions(fs::Permissions::from_mode(0o700));
     }
-    let spool = private.tempdir_in(&parent).map_err(io)?;
+    let spool = private
+        .tempdir_in(&parent)
+        .map_err(|e| io("creating spool directory", e))?;
     let index = capture(&source, &validated, spool.path())?;
     let bytes = index.encode()?;
     if spool
         .path()
         .join(hex(&sha256(&bytes)))
         .try_exists()
-        .map_err(io)?
+        .map_err(|e| io("checking index hash in spool", e))?
     {
         return Err(error("digest_mismatch", "Index hash collision"));
     }
-    let stage = private.tempdir_in(&parent).map_err(io)?;
+    let stage = private
+        .tempdir_in(&parent)
+        .map_err(|e| io("creating staging directory", e))?;
     let dir = stage.path().join("packlets");
-    fs::create_dir(&dir).map_err(io)?;
+    fs::create_dir(&dir).map_err(|e| io("creating packlet directory", e))?;
     let mut builder = Builder {
         root: stage.path(),
         packs: vec![],
@@ -237,7 +250,8 @@ pub fn pack(root: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Validation>
         let mut raw = vec![];
         let mut inputs = vec![];
         for m in batch.members {
-            let data = fs::read(spool.path().join(&m.hash)).map_err(io)?;
+            let data =
+                fs::read(spool.path().join(&m.hash)).map_err(|e| io("reading spool chunk", e))?;
             if data.len() != m.len || hex(&sha256(&data)) != m.hash {
                 return Err(error("stale_revision", "Spool changed"));
             }
@@ -249,17 +263,21 @@ pub fn pack(root: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Validation>
         }
         builder.append(batch.stage, batch.domain, &inputs, &raw)?;
     }
-    File::open(dir).and_then(|d| d.sync_all()).map_err(io)?;
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| io("syncing packlet directory", e))?;
     builder.finish()?;
     File::open(stage.path())
         .and_then(|d| d.sync_all())
-        .map_err(io)?;
+        .map_err(|e| io("syncing staging directory", e))?;
     let mut result = verify(stage.path())?;
     result.verify(&validated.report.package_sha256)?;
     if result.files != validated.files {
         return Err(error("digest_mismatch", "Inventory differs after packing"));
     }
-    spool.close().map_err(io)?;
+    spool
+        .close()
+        .map_err(|e| io("removing spool directory", e))?;
     source.unchanged()?;
     publish(stage.path(), &target)?;
     let _ = stage.keep();
@@ -270,6 +288,20 @@ pub fn pack(root: impl AsRef<Path>, out: impl AsRef<Path>) -> Result<Validation>
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_output_parent_reports_stage_without_paths() {
+        let source = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let err = pack(source.path(), out.path().join("missing/output")).unwrap_err();
+        assert_eq!(err.code, "io_error");
+        assert_eq!(err.exit_code(), 6);
+        assert!(err.field.is_empty());
+        assert_eq!(
+            err.message,
+            "Content staging I/O failed while resolving output parent"
+        );
+    }
 
     #[test]
     fn missing_packed_dependency() {

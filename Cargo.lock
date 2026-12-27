@@ -3519,7 +3519,6 @@ dependencies = [
  "blake3",
  "bytemuck",
  "cc",
- "flate2",
  "getrandom 0.3.4",
  "js-sys",
  "libc",
