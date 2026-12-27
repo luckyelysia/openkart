@@ -233,6 +233,63 @@ fn native_character_uses_original_f32_local_rounding_and_keeps_translation_negat
 }
 
 #[test]
+fn native_character_rejects_rounded_local_overflow_and_retries_at_f32_max() {
+    fn transform(source: &mut Arc<AssetGraph>) -> &mut Value {
+        &mut Arc::get_mut(source).unwrap().object_mut(54).unwrap()["transform"]
+    }
+
+    let mut source = graph();
+    transform(&mut source)["basis"][2][2] = json!(f32::MAX);
+    transform(&mut source)["basis"][0][2] = json!(-0.0);
+    for scale in [2., 1.0_f32.next_up()] {
+        transform(&mut source)["scale"][2] = json!(scale);
+        assert_eq!(
+            character(source.clone(), &descriptor()).err().unwrap(),
+            "Invalid native actor transform"
+        );
+        assert_eq!(Arc::strong_count(&source), 1);
+    }
+
+    transform(&mut source)["scale"][2] = json!(1);
+    let plan = character(source.clone(), &descriptor()).unwrap();
+    let start = 4 + plan.topology.objects[&54] as usize * 19;
+    let local = &plan.skeleton[start..start + 16];
+    assert_eq!(local[10], f64::from(f32::MAX));
+    assert_eq!(local[8].to_bits(), (-0f64).to_bits());
+    assert_eq!(Arc::strong_count(&source), 2);
+    drop(plan);
+    assert_eq!(Arc::strong_count(&source), 1);
+}
+
+#[test]
+fn native_character_node_rejects_nonfinite_locals_before_any_skeleton_write() {
+    let source = graph();
+    let mut builder = Builder {
+        graph: &source,
+        skeleton: vec![0.],
+        objects: BTreeMap::new(),
+        bindings: vec![],
+        face_nodes: vec![],
+    };
+    let identity = actor_math::wide(actor_math::ID);
+    assert_eq!(builder.node(-1, true, false, identity).unwrap(), 0);
+    let before = builder.skeleton.clone();
+    for index in 0..16 {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut local = identity;
+            local[index] = value;
+            assert!(
+                builder.node(0, false, true, local).is_err(),
+                "{index}: {value}"
+            );
+            assert_eq!(builder.skeleton, before);
+        }
+    }
+    assert_eq!(builder.node(0, false, true, identity).unwrap(), 1);
+    assert_eq!(builder.skeleton[0], 2.);
+}
+
+#[test]
 fn native_character_node_scope_rejects_foreign_actor_view_object_and_stale_session() {
     let source = graph();
     let mut world = world();

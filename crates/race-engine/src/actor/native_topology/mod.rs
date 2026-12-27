@@ -299,6 +299,10 @@ impl<'a> Builder<'a> {
         if index >= MAX_NODES {
             return Err("Native character node budget".into());
         }
+        // Finite basis and scale can still overflow when their product rounds to f32.
+        if !local.iter().all(|value| value.is_finite()) {
+            return Err("Invalid native actor transform".into());
+        }
         self.skeleton.extend([
             parent as f64,
             u8::from(visible) as f64,
