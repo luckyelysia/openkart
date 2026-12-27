@@ -185,16 +185,26 @@ enum GridMode {
     DynamicItems,
 }
 
-fn initial_scene(session: &crate::HeadlessSession) -> Option<(u32, [f64; 36])> {
-    if !session.step_track_scene || session.track_scene_nodes == 0 {
-        return None;
+impl GridMode {
+    fn initial_scene(&self, session: &crate::HeadlessSession) -> Option<(u32, [f64; 36])> {
+        if !matches!(self, Self::DynamicItems)
+            || !session.step_track_scene
+            || session.track_scene_nodes == 0
+        {
+            return None;
+        }
+        let packet = crate::host::session::track_scene_packet(
+            session.track_scene_nodes,
+            0.,
+            session.last.position,
+        );
+        Some((session.track_scene, packet))
     }
-    let packet = crate::host::session::track_scene_packet(
-        session.track_scene_nodes,
-        0.,
-        session.last.position,
-    );
-    Some((session.track_scene, packet))
+}
+
+// Both single-driver grids need one committed countdown pose for retry.
+fn initial_input(roster: &Roster) -> Result<StepInput, &'static str> {
+    StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])
 }
 
 fn prime_grid(
@@ -203,28 +213,60 @@ fn prime_grid(
     roster: &Roster,
     motion: &mut MotionBank,
 ) -> Result<(StaticGrid, GridCheckpoint), String> {
-    let mut grid = match mode {
-        GridMode::StaticItems | GridMode::StaticSpeed => {
-            session
-                .engine
-                .into_static_grid(session.session, session.race, &[])
-        }
-        GridMode::DynamicItems => {
-            let scene = initial_scene(&session);
-            session
-                .engine
-                .into_course_grid(session.session, session.race, &[], &[0], scene)
-        }
-    }
-    .map_err(|e| e.to_string())?;
+    let scene = mode.initial_scene(&session);
+    let mut grid = session
+        .engine
+        .into_course_grid(session.session, session.race, &[], &[0], scene)
+        .map_err(|e| e.to_string())?;
     if !matches!(mode, GridMode::StaticSpeed) {
         grid.configure_item_start(session.item_start)?;
     }
     motion.install(&mut grid)?;
-    let neutral = StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])?;
+    let neutral = initial_input(roster)?;
     grid.advance(std::iter::once(neutral.frame()))?;
     let initial = grid.checkpoint()?;
     Ok((grid, initial))
+}
+
+impl Simulation {
+    fn solo(race: &mut PreparedRace, opponent: Option<outrun::OutRun>) -> Result<Self, String> {
+        let mut world = race.world_session(
+            driver_roster()?,
+            Policy {
+                ahead: 0,
+                hold_steps: 1,
+            },
+            None,
+        )?;
+        world.advance(&[initial_input(world.roster())?])?;
+        let initial = world.checkpoint()?;
+        Ok(Self::Solo {
+            world: Box::new(world),
+            initial: Box::new(initial),
+            opponent: opponent.map(|run| run.start().map(Box::new)).transpose()?,
+        })
+    }
+
+    fn retry(&mut self) -> Result<(), String> {
+        match self {
+            Self::Solo {
+                world,
+                initial,
+                opponent,
+            } => {
+                world.restore(initial)?;
+                if let Some(run) = opponent {
+                    run.retry()?;
+                }
+                Ok(())
+            }
+            Self::Items(field) => field.retry(),
+            Self::SchoolItems(field) => field.retry(),
+            Self::Swap(field) => field.retry(),
+            Self::Targets(field) => field.retry(),
+            Self::Ranked(field) => field.retry(),
+        }
+    }
 }
 
 fn driver_racer(f: &crate::RolloutFrame, parameters: ItemParameters) -> Racer {
@@ -434,33 +476,7 @@ impl Session {
             Kind::Targets => {
                 Simulation::Targets(Box::new(targets::Field::load(&mut race, &course)?))
             }
-            _ => {
-                let roster = driver_roster()?;
-                let mut world = race.world_session(
-                    roster,
-                    Policy {
-                        ahead: 0,
-                        hold_steps: 1,
-                    },
-                    None,
-                )?;
-                // The grid can only snapshot committed poses. Establish a neutral
-                // countdown frame before accepting the first lesson input.
-                world.advance(&[StepInput::from_edges(
-                    world.roster().race(),
-                    DRIVER,
-                    0,
-                    0,
-                    Action::default(),
-                    &[],
-                )?])?;
-                let initial = world.checkpoint()?;
-                Simulation::Solo {
-                    world: Box::new(world),
-                    initial: Box::new(initial),
-                    opponent: opponent.map(|run| run.start().map(Box::new)).transpose()?,
-                }
-            }
+            _ => Simulation::solo(&mut race, opponent)?,
         };
         let hints = if !(course.p2626 && course.kind == Kind::ChangeItem)
             && matches!(
@@ -521,23 +537,8 @@ impl Session {
     }
 
     pub fn retry(&mut self) -> Result<(), String> {
-        match &mut self.simulation {
-            Simulation::Solo {
-                world,
-                initial,
-                opponent,
-            } => {
-                world.restore(initial)?;
-                if let Some(run) = opponent {
-                    run.retry()?;
-                }
-            }
-            Simulation::Items(field) => field.retry()?,
-            Simulation::SchoolItems(field) => field.retry()?,
-            Simulation::Swap(field) => field.retry()?,
-            Simulation::Targets(field) => field.retry()?,
-            Simulation::Ranked(field) => field.retry()?,
-        }
+        // Clear inputs, hints and the verdict only after the entire simulation rewinds.
+        self.simulation.retry()?;
         self.attempt = Attempt::new(&self.course);
         Ok(())
     }
@@ -740,3 +741,64 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn only_dynamic_grids_seed_an_active_scene_at_spawn() {
+    let spawn = [4., 5., 6.];
+    let mut session = crate::HeadlessSession::new(
+        crate::HeadlessRaceHost::new(),
+        1,
+        2,
+        1,
+        spawn,
+        3,
+        7,
+        true,
+        Vec::new(),
+    );
+    assert_eq!(GridMode::StaticItems.initial_scene(&session), None);
+    assert_eq!(GridMode::StaticSpeed.initial_scene(&session), None);
+    assert_eq!(
+        GridMode::DynamicItems.initial_scene(&session),
+        Some((3, crate::host::session::track_scene_packet(7, 0., spawn)))
+    );
+    session.step_track_scene = false;
+    assert_eq!(GridMode::DynamicItems.initial_scene(&session), None);
+    session.step_track_scene = true;
+    session.track_scene_nodes = 0;
+    assert_eq!(GridMode::DynamicItems.initial_scene(&session), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn single_driver_retry_replays_the_first_input_after_one_countdown_frame() -> Result<(), String> {
+    let (_dir, path) = crate::world_session::content::fixture();
+    let mut race = PreparedRace::load_content(&path, "ring", "box", "pilot", None)?;
+    let roster = driver_roster()?;
+    let (mut grid, initial) = prime_grid(
+        race.session_for_grid(0, &mut [])?,
+        GridMode::StaticSpeed,
+        &roster,
+        &mut MotionBank::default(),
+    )?;
+    let mut solo = Simulation::solo(&mut race, None)?;
+    let forward = Action {
+        forward: true,
+        ..Default::default()
+    };
+    let edges = &mut [InputEdge::default(); 8];
+    let press = forward.edges(Action::default(), edges);
+    let input = StepInput::from_edges(roster.race(), DRIVER, 1, 1, forward, press)?;
+    for _ in 0..2 {
+        let Simulation::Solo { world, .. } = &mut solo else {
+            unreachable!()
+        };
+        assert_eq!(world.steps(), 1);
+        assert_eq!(grid.revision().simulation, 1);
+        grid.advance(std::iter::once(input.frame()))?;
+        assert_eq!(world.advance(std::slice::from_ref(&input))?, grid.frames());
+        grid.restore(&initial)?;
+        solo.retry()?;
+    }
+    Ok(())
+}
