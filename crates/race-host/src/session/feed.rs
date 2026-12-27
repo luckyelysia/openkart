@@ -415,15 +415,22 @@ impl Subscription {
             {
                 return Err("Invalid field item presentation".into());
             }
+            for (i, frame) in update.frames.iter_mut().enumerate() {
+                frame.slot_count = u32::from(view.capacity[i].max(1));
+                (frame.slots, frame.slot_disabled) = view.slots[i];
+            }
         }
-
-        // Everything above borrows the sample. Only a complete, valid baseline
-        // can admit the manifest or advance the camera and sound cursors.
-        self.admitted.get_or_insert_with(|| manifest.clone());
         if update.receipt.is_some() {
             update.frames[focus].phase = 4;
         }
         bind_vehicle_ids(&mut update.frames, &manifest.roster);
+        // Validate the entire field after applying display overrides, before
+        // admitting the manifest or advancing the camera and sound cursors.
+        if !update.frames.iter().all(RolloutFrame::valid_projection) {
+            return Err("Invalid projected driver frame".into());
+        }
+
+        self.admitted.get_or_insert_with(|| manifest.clone());
         if let (Some(seat), Some(bank)) = (observer.sample(&update), &mut self.items) {
             bank.focus = seat;
         }
@@ -431,11 +438,9 @@ impl Subscription {
         self.last = Some(update.step);
         self.status = std::mem::take(&mut update.status);
         if let (Some(bank), Some(view)) = (&mut self.items, self.status.item_view.take()) {
-            for (i, f) in update.frames.iter_mut().enumerate() {
+            for (i, f) in update.frames.iter().enumerate() {
                 bank.poses[i] = crate::item_media::kart_pose(f.position, f.right, f.forward, f.up);
                 bank.positions[i] = f.position;
-                f.slot_count = u32::from(view.capacity[i].max(1));
-                (f.slots, f.slot_disabled) = view.slots[i];
             }
             // A rebuilt media bank can outlive the first admitted baseline.
             bank.set_water_teams(manifest.roster.teams());
@@ -581,8 +586,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn rejected_items_preserve_focus_and_sound_for_same_step_correction() -> Result<(), String> {
+    fn check_rejected_updates(slot: Option<usize>) -> Result<(), String> {
         use openkart_rules::race_items::{ItemState, PhaseEvent};
 
         #[derive(Default)]
@@ -595,6 +599,7 @@ mod tests {
             }
         }
 
+        let focus = slot.unwrap_or(0);
         let (_dir, path) = mixed_fixture();
         let grid = mixed_grid(&path)?;
         let mut manifest = grid.manifest().clone();
@@ -623,13 +628,13 @@ mod tests {
                 .collect();
             let mut frames = grid.frames().to_vec();
             frames[0].position[0] = step.into();
-            frames[0].drifting = step == 1;
+            frames[focus].drifting = step == 1;
             FieldUpdate {
                 step,
                 frames,
                 receipt: None,
                 status: FieldStatus {
-                    team: Some(1),
+                    team: Some(focus as u8 + 1),
                     item_view: Some(view),
                     perfect: Some(step == 1),
                     ..Default::default()
@@ -638,24 +643,47 @@ mod tests {
         };
         let mut illegal = sample(2, 0, &[2]);
         illegal.status.item_view.as_mut().unwrap().slots[0].0[0] = 256.;
+        let mut opening = sample(1, 1, &[1]);
+        opening.frames[1].right = [0.; 3];
+        let mut phase = sample(3, 0, &[3]);
+        phase.frames[1].phase = 6;
+        let mut finish = sample(3, 0, &[3]);
+        finish.frames[1].finish_ms = Some(-1.);
+        // The receipt overrides only the primary phase. The room view
+        // supplies the final item slots for every driver.
+        let mut corrected = sample(3, 0, &[3]);
+        corrected.receipt = Some(vec![None, None]);
+        corrected.frames[focus].phase = 6;
+        corrected.frames[1].slot_count = 4;
+        corrected.frames[1].slots[0] = f64::NAN;
+        let mut peer = corrected.clone();
+        peer.frames[1 - focus].phase = 6;
         let samples = vec![
+            opening,
             sample(1, 1, &[0]),
             sample(1, 1, &[1]),
             sample(2, 0, &[2, 2]),
             sample(2, 0, &[3, 2]),
             sample(2, 0, &[u64::MAX]),
             illegal,
+            phase,
+            finish,
+            peer,
+            sample(1, 1, &[1]),
             sample(2, 0, &[2]),
             sample(2, 0, &[2]),
+            corrected.clone(),
+            corrected,
         ];
+        let karts = ["box", "sprint"];
         let driver = |kart| PreparedRace::load_static_driver(&path, "ring", kart, "pilot", true);
-        let mut race = driver("box")?.0;
+        let mut race = driver(karts[focus])?.0;
         race.loadout.kart_item_id = Some(1);
         race.follow_field_with_peers(
             2,
-            None,
+            slot,
             replay(manifest, samples),
-            std::iter::once(driver("sprint")),
+            std::iter::once(driver(karts[1 - focus])),
         )?;
         let sub = race.feed.as_mut().unwrap();
         let mut bank = crate::item_media::ItemMedia::default();
@@ -665,20 +693,28 @@ mod tests {
         sub.start()?;
         let mut input = DrivingInput::new(Default::default());
         let mut camera = Camera::default();
-        let invalid = "Invalid field item presentation";
-        assert_eq!(sub.poll(&mut input, &mut camera).err().unwrap(), invalid);
-        assert!(sub.waiting() && sub.admitted.is_none() && camera.0.is_empty());
-        assert_eq!(sub.status, FieldStatus::default());
-        assert_eq!(sub.items.as_ref().unwrap().focus, 0);
+        let item = "Invalid field item presentation";
+        let frame = "Invalid projected driver frame";
+        for invalid in [frame, item] {
+            assert_eq!(sub.poll(&mut input, &mut camera).err().unwrap(), invalid);
+            assert!(sub.waiting() && sub.admitted.is_none() && camera.0.is_empty());
+            assert_eq!(sub.status, FieldStatus::default());
+            assert!(!sub.drifting);
+            let bank = sub.items.as_ref().unwrap();
+            assert_eq!(bank.focus, 0);
+            assert!(bank.cues.is_empty() && bank.view.cues.is_empty());
+        }
 
         assert_eq!(sub.poll(&mut input, &mut camera)?.unwrap().step, 1);
+        let admitted = sub.admitted.clone().unwrap();
         let status = sub.status.clone();
         let bank = sub.items.as_mut().unwrap();
         assert_eq!(std::mem::take(&mut bank.cues), ["eaten"]);
         let view = bank.view.clone();
-        for _ in 0..4 {
+        for invalid in [item, item, item, item, frame, frame, frame] {
             assert_eq!(sub.poll(&mut input, &mut camera).err().unwrap(), invalid);
             assert_eq!(camera.0, [1]);
+            assert_eq!(sub.admitted.as_ref(), Some(&admitted));
             assert_eq!(sub.last, Some(1));
             assert_eq!(sub.status, status);
             assert!(sub.drifting);
@@ -688,14 +724,34 @@ mod tests {
             assert_eq!(bank.view, view);
             assert!(bank.cues.is_empty());
         }
-        for expected in [vec!["eaten"], vec![]] {
-            assert_eq!(sub.poll(&mut input, &mut camera)?.unwrap().step, 2);
+        // Neither rewind the sound cursor nor skip step 2 after rejecting 3.
+        for (step, audible) in [(1, false), (2, true), (2, false), (3, true), (3, false)] {
+            let update = sub.poll(&mut input, &mut camera)?.unwrap();
+            assert_eq!(update.step, step);
+            if step == 3 {
+                assert_eq!(update.frames[0].phase, 4);
+                assert!(update.frames.iter().all(RolloutFrame::valid_projection));
+            }
             let bank = sub.items.as_mut().unwrap();
-            assert_eq!(bank.focus, 0);
+            assert_eq!(bank.focus, usize::from(step == 1));
+            assert_eq!(bank.view.cues[0].serial, u64::from(step));
+            let expected = if audible { vec!["eaten"] } else { vec![] };
             assert_eq!(std::mem::take(&mut bank.cues), expected);
         }
-        assert_eq!(camera.0, [1, 0, 0]);
+        assert_eq!(camera.0, [1, 1, 0, 0, 0, 0]);
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_items_preserve_focus_and_sound_for_same_step_correction() -> Result<(), String> {
+        check_rejected_updates(None)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_driver_frames_preserve_subscription_and_sound() -> Result<(), String> {
+        check_rejected_updates(Some(1))
     }
 
     #[cfg(unix)]
@@ -719,7 +775,10 @@ mod tests {
             stale.step -= 1;
             let mut illegal = update.clone();
             illegal.status.item = Some(crate::items::Item::Banana);
-            let samples = vec![illegal, update.clone(), stale, update];
+            // Without an item view the original slot values reach projection.
+            let mut bad_slots = update.clone();
+            bad_slots.frames[1].slots[0] = f64::NAN;
+            let samples = vec![illegal, bad_slots, update.clone(), stale, update];
             let mut race = driver(kart)?.0;
             race.follow_field_with_peers(
                 2,
@@ -730,12 +789,14 @@ mod tests {
             let sub = race.feed.as_mut().unwrap();
             let mut input = DrivingInput::new(Default::default());
             sub.start()?;
-            assert_eq!(
-                sub.poll(&mut input, None).err().unwrap(),
-                "Presentation disagrees with admitted teams or items"
-            );
-            assert!(sub.waiting() && sub.admitted.is_none());
-            assert_eq!(sub.status, FieldStatus::default());
+            for invalid in [
+                "Presentation disagrees with admitted teams or items",
+                "Invalid projected driver frame",
+            ] {
+                assert_eq!(sub.poll(&mut input, None).err().unwrap(), invalid);
+                assert!(sub.waiting() && sub.admitted.is_none());
+                assert_eq!(sub.status, FieldStatus::default());
+            }
             for attempt in 0..3 {
                 let result = sub.poll(&mut input, None);
                 if attempt == 1 {

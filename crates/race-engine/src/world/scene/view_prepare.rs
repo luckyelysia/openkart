@@ -1351,32 +1351,7 @@ fn live_actor(v: &[f64], flags: &[f64], packet: &[f64]) -> Result<[f64; 64], Run
 }
 
 pub(super) fn validate_driver(f: &crate::RolloutFrame) -> Result<(), RuntimeError> {
-    let valid_axis = |axis: [f64; 3]| {
-        let length_squared = axis.iter().map(|x| x * x).sum::<f64>();
-        length_squared.is_finite() && length_squared > 0.
-    };
-    if f.phase > 5
-        || !f.valid_presentation()
-        || f.camera_mode > 2
-        || [f.position, f.velocity, f.slots, f.average_wheel_hit_normal]
-            .iter()
-            .flatten()
-            .any(|x| !x.is_finite())
-        || ![f.right, f.forward, f.up].into_iter().all(valid_axis)
-        || ![
-            f.speed_kmh,
-            f.gauge_ratio,
-            f.continuous_distance,
-            f.time_ms,
-            f.elapsed_ms,
-        ]
-        .iter()
-        .all(|x| x.is_finite())
-        || [f.finish_ms, f.countdown_start_ms]
-            .into_iter()
-            .flatten()
-            .any(|x| !x.is_finite() || x < 0.)
-    {
+    if !f.valid_projection() {
         return Err(error("Invalid projected driver frame"));
     }
     Ok(())

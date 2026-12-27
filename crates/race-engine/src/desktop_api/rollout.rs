@@ -284,6 +284,43 @@ impl RolloutFrame {
                 .is_none_or(|m| m.values.into_iter().all(f64::is_finite))
     }
 
+    /// Check the final driver sample used by the desktop actors and camera.
+    #[cfg(feature = "desktop")]
+    pub fn valid_projection(&self) -> bool {
+        let valid_axis = |axis: [f64; 3]| {
+            let length_squared = axis.iter().map(|x| x * x).sum::<f64>();
+            length_squared.is_finite() && length_squared > 0.
+        };
+        self.phase <= 5
+            && self.valid_presentation()
+            && self.camera_mode <= 2
+            && [
+                self.position,
+                self.velocity,
+                self.slots,
+                self.average_wheel_hit_normal,
+            ]
+            .into_iter()
+            .flatten()
+            .all(f64::is_finite)
+            && [self.right, self.forward, self.up]
+                .into_iter()
+                .all(valid_axis)
+            && [
+                self.speed_kmh,
+                self.gauge_ratio,
+                self.continuous_distance,
+                self.time_ms,
+                self.elapsed_ms,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+            && [self.finish_ms, self.countdown_start_ms]
+                .into_iter()
+                .flatten()
+                .all(|x| x.is_finite() && x >= 0.)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn project(
         frame: &crate::race_protocol::FrameResult,
