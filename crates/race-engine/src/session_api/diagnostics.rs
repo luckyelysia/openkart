@@ -9,35 +9,61 @@ impl BevyRenderer {
     /// Counts attributable to the local vehicle in the actual prepared Render
     /// World after port_frame, alongside the visible authored booster mounts.
     pub fn race_vehicle_evidence(&self, view: u32) -> Result<String, RuntimeError> {
-        let app = self.app.as_ref().ok_or_else(|| RuntimeError::message("Renderer disposed"))?.app()?;
+        let app = self
+            .app
+            .as_ref()
+            .ok_or_else(|| RuntimeError::message("Renderer disposed"))?
+            .app()?;
         let world = app.world();
         let model = world_scene::get_model(world, view)
             .ok_or_else(|| RuntimeError::message("Stale race vehicle view"))?;
         let render = app.sub_app(RenderApp).world();
-        let gpu = render.try_query::<&world_gpu::GpuWorld>()
-            .and_then(|mut query| query.iter(render).find(|gpu| gpu.view == view && gpu.revision == model.view.revision))
+        let gpu = render
+            .try_query::<&world_gpu::GpuWorld>()
+            .and_then(|mut query| {
+                query
+                    .iter(render)
+                    .find(|gpu| gpu.view == view && gpu.revision == model.view.revision)
+            })
             .ok_or_else(|| RuntimeError::message("Missing submitted race vehicle view"))?;
-        let shadow = model.instance.race_shadow.map_or(0, |shadow| gpu.submitted_indices(shadow.draw));
+        let shadow = model
+            .instance
+            .race_shadow
+            .map_or(0, |shadow| gpu.submitted_indices(shadow.draw));
         let mut drift = [0; 6];
         let mut booster_sources = Vec::new();
         let actor = world_scene::actor(world, view, 0)?;
         if let Some(fx) = &model.instance.race_fx {
-            drift = fx.surface_draws().map(|(_, draw)| gpu.submitted_indices(draw));
+            drift = fx
+                .surface_draws()
+                .map(|(_, draw)| gpu.submitted_indices(draw));
             for (source, node, kind, head) in fx.booster_bindings() {
                 let resident = &model.instance.sources[source];
-                let (draws, indices) = model.instance.draws.iter().enumerate()
+                let (draws, indices) = model
+                    .instance
+                    .draws
+                    .iter()
+                    .enumerate()
                     .filter(|(_, draw)| draw.source.scene() == Some(source))
                     .map(|(draw, _)| gpu.submitted_indices(draw))
                     .filter(|&count| count > 0)
-                    .fold((0, 0), |(draws, indices), count| (draws + 1, indices + count));
+                    .fold((0, 0), |(draws, indices), count| {
+                        (draws + 1, indices + count)
+                    });
                 booster_sources.push(serde_json::json!({
                     "kind": kind, "z7Head": head, "node": node, "anchorVisible": actor.visible[node],
                     "visible": resident.visible, "draws": draws, "indices": indices,
                 }));
             }
         }
-        let wind = world_scene::local_wind_draw(model.instance).map(|draw| gpu.submitted_indices(draw));
-        let blur = gpu.blur.as_ref().map(|blur| blur.plan.iter().map(|&(_, opacity)| opacity).collect::<Vec<_>>());
+        let wind =
+            world_scene::local_wind_draw(model.instance).map(|draw| gpu.submitted_indices(draw));
+        let blur = gpu.blur.as_ref().map(|blur| {
+            blur.plan
+                .iter()
+                .map(|&(_, opacity)| opacity)
+                .collect::<Vec<_>>()
+        });
         Ok(serde_json::json!({
             "shadowIndices": shadow, "driftIndices": drift, "boosters": booster_sources,
             "zetAirIndices": wind, "boostBlurOpacity": blur,
@@ -51,21 +77,46 @@ impl BevyRenderer {
         }).to_string())
     }
 
-    pub fn view_owned_race_resources(&self, view: u32) -> Result<(Vec<u32>, Vec<u32>), RuntimeError> {
-        let app = self.app.as_ref().ok_or_else(|| RuntimeError::message("Renderer disposed"))?.app()?;
+    pub fn view_owned_race_resources(
+        &self,
+        view: u32,
+    ) -> Result<(Vec<u32>, Vec<u32>), RuntimeError> {
+        let app = self
+            .app
+            .as_ref()
+            .ok_or_else(|| RuntimeError::message("Renderer disposed"))?
+            .app()?;
         let model = world_scene::get_model(app.world(), view)
             .ok_or_else(|| RuntimeError::message("Stale scene view"))?;
-        Ok((model.instance.owned_scenes.clone(), model.instance.owned_effects.clone()))
+        Ok((
+            model.instance.owned_scenes.clone(),
+            model.instance.owned_effects.clone(),
+        ))
     }
 
-    pub fn view_release_verified(&self, view: u32, scenes: &[u32], effects: &[u32]) -> Result<bool, RuntimeError> {
-        let app = self.app.as_ref().ok_or_else(|| RuntimeError::message("Renderer disposed"))?.app()?;
+    pub fn view_release_verified(
+        &self,
+        view: u32,
+        scenes: &[u32],
+        effects: &[u32],
+    ) -> Result<bool, RuntimeError> {
+        let app = self
+            .app
+            .as_ref()
+            .ok_or_else(|| RuntimeError::message("Renderer disposed"))?
+            .app()?;
         let render = app.sub_app(RenderApp).world();
-        let gpu_remaining = render.try_query::<&world_gpu::GpuWorld>()
+        let gpu_remaining = render
+            .try_query::<&world_gpu::GpuWorld>()
             .is_some_and(|mut query| query.iter(render).any(|gpu| gpu.view == view));
-        Ok(!gpu_remaining && world_scene::get_model(app.world(), view).is_none()
-            && effects.iter().all(|&id| !crate::process_fx::contains_owner(app.world(), id))
-            && scenes.iter().all(|&id| openkart_simulation::app_runtime::scenes::matrix(app.world(), id, 0).is_none()))
+        Ok(!gpu_remaining
+            && world_scene::get_model(app.world(), view).is_none()
+            && effects
+                .iter()
+                .all(|&id| !crate::process_fx::contains_owner(app.world(), id))
+            && scenes.iter().all(|&id| {
+                openkart_simulation::app_runtime::scenes::matrix(app.world(), id, 0).is_none()
+            }))
     }
 
     pub fn port_images_released(&mut self, images: &[u32]) -> Result<bool, RuntimeError> {

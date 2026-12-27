@@ -207,7 +207,11 @@ impl BevyRenderer {
         plan: &str,
     ) -> Result<String, RuntimeError> {
         asset_core_scene::track_projection_json(
-            &*self.main_world()?, session, authority, visual, plan,
+            &*self.main_world()?,
+            session,
+            authority,
+            visual,
+            plan,
         )
     }
 

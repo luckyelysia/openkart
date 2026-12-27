@@ -157,7 +157,8 @@ pub struct Camera {
 impl Camera {
     pub(crate) fn viewport_far(&self, far: f64) -> Result<f64, &'static str> {
         if far == 0. {
-            self.default_far.ok_or("Native course camera far clip not bound")
+            self.default_far
+                .ok_or("Native course camera far clip not bound")
         } else {
             Ok(far)
         }

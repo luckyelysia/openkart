@@ -7,7 +7,6 @@ pub(crate) mod classes {
     pub(crate) use openkart_native_ui::classes::*;
 }
 
-
 pub(crate) mod choices {
     use crate::{RuntimeError, RuntimeErrorExt};
     use bevy::prelude::World;

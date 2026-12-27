@@ -7,8 +7,9 @@ pub(crate) struct Frame {
 }
 impl Frame {
     pub(crate) fn evidence(&self) -> Option<(u32, [f64; 3])> {
-        self.value.as_ref().map(|(key, projection, _)|
-            (key[2] as u32, projection[44..47].try_into().unwrap()))
+        self.value
+            .as_ref()
+            .map(|(key, projection, _)| (key[2] as u32, projection[44..47].try_into().unwrap()))
     }
     pub(crate) fn clear(&mut self) {
         self.value = None;

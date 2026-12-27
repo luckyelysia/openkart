@@ -3,7 +3,11 @@ use crate::*;
 impl BevyRenderer {
     /// Compile the selected dashboard's retained paint metadata in one call.
     /// The host registers returned aliases against the existing image handles.
-    pub fn hud_dashboard_paint_json(&self, template: &str, source: &str) -> Result<String, RuntimeError> {
+    pub fn hud_dashboard_paint_json(
+        &self,
+        template: &str,
+        source: &str,
+    ) -> Result<String, RuntimeError> {
         let mut source = serde_json::from_str(source)
             .map_err(|error| RuntimeError::message(&error.to_string()))?;
         let aliases = openkart_race_hud::document::dashboard_paint_metadata(&mut source, template)
@@ -21,10 +25,14 @@ impl BevyRenderer {
         let world = self.hud_world()?;
         let barriers = openkart_native_ui::tree_paint::paint_barriers(&world, tree, version)
             .map_err(|error| RuntimeError::message(&error))?;
-        Ok(barriers.iter().enumerate().filter_map(|(segment, barrier)| {
-            let paint = hud.dashboard_panel_paint(barrier.node)?;
-            Some((segment as u32, dashboard_panel_draw(barrier, paint, true)))
-        }).collect())
+        Ok(barriers
+            .iter()
+            .enumerate()
+            .filter_map(|(segment, barrier)| {
+                let paint = hud.dashboard_panel_paint(barrier.node)?;
+                Some((segment as u32, dashboard_panel_draw(barrier, paint, true)))
+            })
+            .collect())
     }
 
     pub fn ui_tree_slot_frame(
