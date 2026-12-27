@@ -313,17 +313,60 @@ mod tests {
 
     #[test]
     fn profile_is_versioned_strict_and_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        let file = path.to_str().unwrap();
+        assert!(Profile::load(&path).unwrap_err().contains(file));
         for bad in [
+            "",
+            r#"{"format":"openkart.profile/1","nickname":"#,
             r#"{}"#,
             r#"{"format":"unknown"}"#,
+            r#"{"format":"openkart.profile/2"}"#,
+            r#"{"format":"openkart.profile/1","format":"openkart.profile/1"}"#,
+            r#"{"format":"openkart.profile/1","nickname":42}"#,
+            r#"{"format":"openkart.profile/1","nickname":"A","nickname":"B"}"#,
             r#"{"format":"openkart.profile/1","vehicle":"test"}"#,
             r#"{"format":"openkart.profile/1","kart":"a","kart":"b"}"#,
             r#"{"format":"openkart.profile/1","equipment":{"unknown":1}}"#,
         ] {
-            assert!(serde_json::from_str::<Profile>(bad).is_err(), "{bad}");
+            fs::write(&path, bad).unwrap();
+            assert!(Profile::load(&path).unwrap_err().contains(file), "{bad}");
         }
-        let profile: Profile = serde_json::from_str(r#"{"format":"openkart.profile/1"}"#).unwrap();
-        assert_eq!(profile, Profile::default());
+        fs::write(&path, r#"{"format":"openkart.profile/1"}"#).unwrap();
+        assert_eq!(Profile::load(&path).unwrap(), Profile::default());
+    }
+
+    #[test]
+    fn profile_nicknames_trim_before_checking_utf8_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("player.json");
+        let load = |name: Option<&str>| {
+            let doc = serde_json::json!({"format":"openkart.profile/1","nickname":name});
+            fs::write(&path, doc.to_string()).unwrap();
+            Profile::load(&path)
+        };
+        // Mirror the seat profile cases, with blank names omitted from local saves.
+        let limit = "🏁".repeat(32);
+        for (raw, expected) in [
+            (None, None),
+            (Some(""), None),
+            (Some(" \t\u{3000}\n"), None),
+            (Some("\u{3000}雪  Racer\t"), Some("雪  Racer")),
+            (Some(format!(" {limit} ").as_str()), Some(limit.as_str())),
+        ] {
+            let profile = load(raw).unwrap();
+            assert_eq!(profile.nickname.as_deref(), expected);
+            let saved: serde_json::Value = serde_json::from_slice(&profile.bytes()).unwrap();
+            assert_eq!(
+                saved.get("nickname"),
+                expected.map(serde_json::Value::from).as_ref()
+            );
+        }
+        for bad in ["A\nB", "A\tB", "A\0B", &format!("{limit}a")] {
+            let error = load(Some(bad)).unwrap_err();
+            assert!(error.contains("Invalid nickname") && error.contains("128 UTF-8 bytes"));
+        }
     }
 
     #[test]

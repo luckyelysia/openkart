@@ -904,6 +904,22 @@ mod tests {
     }
 
     #[test]
+    fn missing_mappings_start_empty_but_corrupt_choices_are_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session("1\ny\n", "missing");
+        s.path = dir.path().join("config.params.json");
+        assert!(mappings(&s.path).unwrap().is_empty());
+        s.resolve("track", "森", &rows(), None).unwrap();
+        for corrupt in [r#"{"unfinished":"#, r#"{"test --track 森":42}"#] {
+            fs::write(&s.path, corrupt).unwrap();
+            let error = s.resolve("track", "森", &rows(), None).unwrap_err();
+            assert!(error.contains(s.path.to_str().unwrap()));
+            assert!(s.finish(true).is_err());
+            assert_eq!(fs::read_to_string(&s.path).unwrap(), corrupt);
+        }
+    }
+
+    #[test]
     fn declining_save_or_launch_leaves_no_mapping() {
         for input in ["1\n\ny\n", "2\ny\nn\n"] {
             let mut s = session(input, "cancel");
