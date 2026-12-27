@@ -12,6 +12,7 @@ mod cadence;
 mod codec;
 mod control;
 mod display;
+#[cfg(any(test, feature = "desktop"))]
 use display::{ActorDisplay, MotionDisplay};
 mod event_wire;
 mod events;
@@ -24,6 +25,7 @@ use observation::Observation;
 mod peer;
 mod policy;
 mod rank;
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) use rank::{MagnetRankRow, RankCapture, RankFinishes, RankProgress, RankSample};
 mod remote;
 mod routes;
@@ -58,8 +60,29 @@ pub(in crate::replay) struct SourceLink {
 }
 #[derive(Clone, Copy)]
 pub(in crate::replay) struct NativeLink {
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Fleet registration stores the scale owner for rendered actors"
+        )
+    )]
     pub(super) scale: u32,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Fleet registration stores the giant override for rendered actors"
+        )
+    )]
     pub(super) giant: Option<u32>,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Fleet registration stores the presentation owner for rendered actors"
+        )
+    )]
     pub(super) presentation: u32,
 }
 pub(in crate::replay) enum Owner {
@@ -100,6 +123,13 @@ pub(in crate::replay) struct RouteHandle {
     pub(super) entity: Entity,
     pub(super) world: WorldId,
     pub(super) actor: u32,
+    #[cfg_attr(
+        not(any(test, feature = "desktop")),
+        expect(
+            dead_code,
+            reason = "Observed weather checks the session recorded at route registration"
+        )
+    )]
     pub(super) session: u32,
 }
 #[derive(Component)]
@@ -642,6 +672,7 @@ pub(crate) fn ksv_command(op: u32, words: &[f64], text: &str) -> Answer {
         ksv::command(op, words, text)
     }
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn rank_utility(op: u32, config: &str, text: &str) -> Answer {
     match op {
         0 => rank::utility(&input(config)?, 0, &[], text),
@@ -649,9 +680,11 @@ pub(crate) fn rank_utility(op: u32, config: &str, text: &str) -> Answer {
         _ => Err(error("Invalid stateless ranking operation")),
     }
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn motion_identities(bytes: &[u8]) -> Answer {
     codec::identities(bytes)
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn motion_decode(bytes: &[u8], header_only: bool) -> Value {
     let Some(packet) = codec::decode_packet(bytes) else {
         return Value::Null;
@@ -662,6 +695,7 @@ pub(crate) fn motion_decode(bytes: &[u8], header_only: bool) -> Value {
         json!(packet)
     }
 }
+#[cfg(feature = "desktop")]
 pub(crate) fn fleet_receive_bytes(
     world: &mut World,
     id: u32,
@@ -776,6 +810,7 @@ pub fn remove(world: &mut World, id: u32) -> bool {
 // live ordering, seek/reset/release and CPU/full-frame GPU A/B before changing ABI.
 
 /// Client coordinates; basis columns are right, back, up, matching actor_camera.
+#[cfg(feature = "desktop")]
 pub fn pose(world: &World, id: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
     let owners = world.get_resource::<Owners>()?;
     match owners.entries.get(&id)? {
@@ -786,6 +821,7 @@ pub fn pose(world: &World, id: u32) -> Option<([f64; 3], [[f64; 3]; 3])> {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub fn stats(world: &World) -> Vec<f64> {
     let Some(owners) = world.get_resource::<Owners>() else {
         return vec![0.; 21];
@@ -829,16 +865,20 @@ pub fn camera_sample(
     let owners = world.get_resource::<Owners>()?;
     camera_sample_entries(owners, id, time)
 }
+#[cfg(any(test, feature = "desktop"))]
 #[derive(SystemParam)]
 pub(crate) struct ReplayReadParams<'w> {
     owners: Option<Res<'w, Owners>>,
 }
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) type CameraParams<'w> = ReplayReadParams<'w>;
+#[cfg(any(test, feature = "desktop"))]
 #[derive(SystemParam)]
 pub(crate) struct ReplayRouteReadParams<'w, 's> {
     owners: Option<Res<'w, Owners>>,
     routes: Query<'w, 's, &'static RouteState>,
 }
+#[cfg(any(test, feature = "desktop"))]
 impl ReplayRouteReadParams<'_, '_> {
     pub(crate) fn environment(
         &self,
@@ -857,6 +897,7 @@ impl ReplayRouteReadParams<'_, '_> {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn validate_environment_route(
     world: &World,
     session: u32,
@@ -875,7 +916,9 @@ pub(crate) fn validate_environment_route(
         ))
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 impl ReplayReadParams<'_> {
+    #[cfg(feature = "desktop")]
     pub(crate) fn actor_pose(
         &self,
         id: u32,
@@ -890,6 +933,7 @@ impl ReplayReadParams<'_> {
         camera_sample_entries(self.owners.as_deref()?, id, time)
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 fn camera_sample_entries(
     owners: &Owners,
     id: u32,
@@ -902,10 +946,12 @@ fn camera_sample_entries(
         _ => None,
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 #[derive(SystemParam)]
 pub(crate) struct MutableReplayPresentationParams<'w> {
     owners: Option<ResMut<'w, Owners>>,
 }
+#[cfg(any(test, feature = "desktop"))]
 impl MutableReplayPresentationParams<'_> {
     pub(crate) fn actor_pose(
         &self,
@@ -931,6 +977,7 @@ impl MutableReplayPresentationParams<'_> {
     }
 }
 
+#[cfg(any(test, feature = "desktop"))]
 pub struct ActorPose {
     pub position: [f64; 3],
     pub basis: [[f64; 3]; 3],
@@ -946,6 +993,7 @@ pub fn actor_pose(world: &World, id: u32) -> Option<ActorPose> {
         crate::race_modes::giant_scale(world, giant)
     })
 }
+#[cfg(any(test, feature = "desktop"))]
 fn actor_pose_entries(
     owners: &Owners,
     id: u32,
@@ -1050,6 +1098,7 @@ fn actor_pose_entries(
         _ => None,
     }
 }
+#[cfg(any(test, feature = "desktop"))]
 pub struct ViewMotion {
     pub forward_speed: f64,
     pub raw_steer: f64,
@@ -1070,6 +1119,7 @@ pub struct FleetCollision {
     pub half_length: f64,
     pub giant: Option<u32>,
 }
+#[cfg(any(test, feature = "desktop"))]
 pub(crate) fn fleet_magnet_rows(
     world: &mut World,
     id: u32,
@@ -1077,6 +1127,7 @@ pub(crate) fn fleet_magnet_rows(
 ) -> Result<Vec<MagnetRankRow>, RuntimeError> {
     fleet::with_params(world, |params| params.magnet_rows(id, time))
 }
+#[cfg(any(test, feature = "desktop"))]
 fn view_motion_entries(owners: &mut Owners, id: u32) -> Option<ViewMotion> {
     match owners.entries.get_mut(&id)? {
         Owner::Ghost(v) => {
@@ -1159,6 +1210,7 @@ pub fn actor_input_mode(
     let mut owners = world.get_resource_mut::<Owners>()?;
     actor_input_entries(&mut owners, id, recorded, |_| giant)
 }
+#[cfg(any(test, feature = "desktop"))]
 fn actor_input_entries(
     owners: &mut Owners,
     id: u32,
@@ -1258,6 +1310,7 @@ fn actor_input_entries(
         .map_or(0., |aiming| if aiming { 2. } else { 1. });
     Some(out)
 }
+#[cfg(any(test, feature = "desktop"))]
 fn presentation_matrix(pose: &ActorPose, affect: crate::actor_math::M) -> [f64; 16] {
     let f = crate::actor_math::f;
     let mut m = crate::actor_math::ID;

@@ -1,7 +1,9 @@
 //! Network semantic extraction from the existing same-App Driver; no DTO writeback.
 use super::codec::MotionCollision;
 use crate::actor_math::f;
+#[cfg(feature = "desktop")]
 use crate::{RuntimeError, RuntimeErrorExt};
+#[cfg(feature = "desktop")]
 use bevy::prelude::*;
 use openkart_simulation::{app_runtime::Result, kart_basis, race_driver::Driver};
 use serde::Serialize;
@@ -156,6 +158,7 @@ pub(super) fn sender_observation_with_kernel<K: openkart_simulation::app_runtime
     })
 }
 
+#[cfg(feature = "desktop")]
 pub fn read(
     world: &mut World,
     session: u32,

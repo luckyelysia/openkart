@@ -197,6 +197,7 @@ impl Routes {
         Ok(&self.records[left.saturating_sub(1)])
     }
 
+    #[cfg(any(test, feature = "desktop"))]
     pub(super) fn environment_at(&self, time: f64) -> Option<RoutePresentation> {
         let surface = if !self.records.is_empty() {
             self.sample_record(time).ok()?.surface
@@ -361,8 +362,7 @@ impl Routes {
 mod tests {
     use super::*;
 
-    #[test]
-    fn route_records_preserve_duplicate_order_and_surface_wire_shape() {
+    fn recorded_routes() -> Routes {
         let mut surface = Surface {
             rain: true,
             snow: false,
@@ -370,8 +370,8 @@ mod tests {
             flash: 0,
         };
         let mut routes = Routes {
-            actor: 0,
-            session: 0,
+            actor: 8,
+            session: 7,
             surfaces: vec![],
             surface,
             initial_rain: true,
@@ -396,6 +396,46 @@ mod tests {
                 surface,
             });
         }
+        routes
+    }
+
+    #[test]
+    fn observed_weather_requires_the_registered_route_session() {
+        use crate::replay::{self, Owner, Owners, ReplayRouteReadParams, RouteHandle, RouteState};
+        use bevy::ecs::system::SystemState;
+
+        let mut world = World::new();
+        let route = recorded_routes();
+        let (session, actor) = route.binding();
+        let id = 1;
+        let state = RouteState {
+            id,
+            world: world.id(),
+            route,
+        };
+        let handle = RouteHandle {
+            world: world.id(),
+            entity: world.spawn(state).id(),
+            actor,
+            session,
+        };
+        let mut owners = Owners::default();
+        owners.entries.insert(id, Owner::Routes(handle));
+        world.insert_resource(owners);
+        let mut access = SystemState::<ReplayRouteReadParams>::new(&mut world);
+        let routes = access.get(&world);
+        replay::validate_environment_route(&world, session, id).unwrap();
+        assert_eq!(
+            routes.environment(session, id, 10).unwrap().rain,
+            Some(false)
+        );
+        assert!(replay::validate_environment_route(&world, session + 1, id).is_err());
+        assert!(routes.environment(session + 1, id, 10).is_none());
+    }
+
+    #[test]
+    fn route_records_preserve_duplicate_order_and_surface_wire_shape() {
+        let mut routes = recorded_routes();
         assert_eq!(routes.sample_record(0.).unwrap().distance, 20.);
         assert_eq!(
             json!(routes.sample_record(10.).unwrap()),
