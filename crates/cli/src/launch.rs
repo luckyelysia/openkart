@@ -303,7 +303,7 @@ pub(super) fn launch_race(
             if id == "resume" {
                 chosen = saved.last.ok_or(crate::player_text("no_story"))?;
             } else {
-                let Some(selection) = story_menu::choose(&saved, |ch| {
+                let Some(selection) = story_menu::Browser::default().choose(&saved, |ch| {
                     openkart_runtime::story::list(data, request.region, ch)
                 })?
                 else {

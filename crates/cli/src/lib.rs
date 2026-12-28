@@ -18,6 +18,7 @@ mod selection;
 mod session;
 mod skills;
 mod tune;
+mod update;
 
 use launch::{launch_race, race_share, run_race, Preflight};
 use profile::{Profile, Share};
@@ -61,6 +62,8 @@ pub struct Cli {
 pub enum Command {
     #[command(flatten)]
     Machine(machine::Machine),
+    /// Update OpenKart and installed skills from the latest stable GitHub release.
+    Update(update::Args),
     /// Read or install the bundled OpenKart agent skill offline.
     Skills {
         #[arg(long = "config", global = true, hide = true)]
@@ -654,7 +657,10 @@ impl Cli {
         }
         if self.config_path.is_some()
             && (matches!(&self.command, Some(Command::Machine(cmd)) if !cmd.accepts_config())
-                || matches!(&self.command, Some(Command::Skills { .. })))
+                || matches!(
+                    &self.command,
+                    Some(Command::Skills { .. } | Command::Update(_))
+                ))
         {
             return Err("--config requires api config or a player command");
         }
@@ -690,6 +696,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
     match command {
         Some(Command::Machine(command)) => return machine::execute(command),
         Some(Command::Skills { command, .. }) => skills::execute(command),
+        Some(Command::Update(args)) => update::run(args),
         Some(Command::Replay {
             command:
                 Player::Play {
@@ -908,21 +915,18 @@ fn run_list(
     let rows = if let ListKind::Equipment { category, .. } = kind {
         list_equipment(&client, region, *category).map_err(pack_error)?
     } else {
-        let catalog = Catalog::load_with_region(&client, region).map_err(pack_error)?;
-        catalog
-            .entries(kind.asset_kind().expect("asset list kind"))
-            .to_vec()
+        let (mut pack, catalog) =
+            RacePack::discover(&client, region, &mut |_| {}).map_err(pack_error)?;
+        pack.display_order()
+            .map_err(pack_error)?
+            .entries(&catalog, kind.asset_kind().expect("asset list kind"))
     };
     print_entries(kind, rows)
 }
-fn print_entries(kind: &ListKind, mut rows: Vec<AssetEntry>) -> Result<(), String> {
+fn print_entries(kind: &ListKind, rows: Vec<AssetEntry>) -> Result<(), String> {
     let args = kind.args();
     let query = args.search.as_deref();
-    let entries = match kind {
-        // The original equipment list includes rows omitted by the machine catalog.
-        ListKind::Equipment { .. } => filter_entries(&rows, query),
-        _ => machine::player_entries(&mut rows, query),
-    };
+    let entries = filter_entries(&rows, query);
     if args.json {
         println!(
             "{}",

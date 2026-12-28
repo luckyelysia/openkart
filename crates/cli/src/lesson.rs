@@ -129,6 +129,7 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
     let rider = profile.map(Profile::load).transpose()?;
     let kart = args
         .kart
+        .or_else(|| course.school_kart.clone())
         .or_else(|| rider.as_ref()?.kart.clone())
         .or_else(|| request.kart.clone());
     let character = args

@@ -43,6 +43,11 @@ pub struct Course {
     pub laps: u32,
     pub kind: Kind,
     pub grade: Option<u8>,
+    pub(crate) wrong_way_off: bool,
+    pub school_kart: Option<String>,
+    pub(crate) school_item_slots: Option<u32>,
+    pub(crate) hide_minimap: bool,
+    pub(crate) hide_timer: bool,
     pub start_hint: Option<String>,
     pub pass_message: Option<String>,
 }
@@ -248,7 +253,8 @@ fn parse(
                 Kind::Timed
             }
             (19, 9)
-                if attr(row, "itemSlotCnt") == Some("1")
+                if attr(row, "targetName") == Some("iron")
+                    && attr(row, "itemSlotCnt") == Some("1")
                     && attr(row, "itemslot0") == Some("timeBomb")
                     && attr(row, "itemslot1") == Some("magnet")
                     && attr(row, "oneTime") == Some("TRUE") =>
@@ -294,6 +300,11 @@ fn parse(
             (_, _, title) => title.ok_or("Missing lesson title")?,
         }
         .into(),
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: attr(row, "wrongWayOff").is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        hide_minimap: attr(row, "hideMiniMap").is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        hide_timer: attr(row, "showTimeUI").is_some_and(|v| v.eq_ignore_ascii_case("false")),
         start_hint: attr(row, "startTutoScene").map(str::to_owned),
         pass_message: attr(locale, "passMsg").map(str::to_owned),
     })
@@ -356,6 +367,11 @@ fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> 
         kind,
         grade: None,
         title: attr(locale, "name").ok_or("Missing lesson title")?.into(),
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: attr(row, "wrongWayOff").is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        hide_minimap: attr(row, "hideMiniMap").is_some_and(|v| v.eq_ignore_ascii_case("true")),
+        hide_timer: attr(row, "showTimeUI").is_some_and(|v| v.eq_ignore_ascii_case("false")),
         start_hint: attr(row, "startTutoScene").map(str::to_owned),
         pass_message: attr(locale, "passMsg").map(str::to_owned),
     })
@@ -404,6 +420,23 @@ pub(super) fn load_client(
     } else {
         return Err("Unsupported lesson catalog".into());
     };
+    // The CN school selects its own two vehicles, independently of the
+    // ordinary practice kart and the rider's time-attack preferences.
+    let config = client
+        .is_p3563()
+        .then(|| document(&mut client, "zeta_/cn/content/config.xml"))
+        .transpose()?;
+    let school_karts = config
+        .as_ref()
+        .map(|doc| {
+            rows(doc, "content")
+                .find(|node| {
+                    attr(node, "name") == Some("reformedRiderSchool")
+                        && attr(node, "enable") == Some("true")
+                })
+                .ok_or("Missing P3563 school vehicle settings")
+        })
+        .transpose()?;
     let rules = document(&mut client, rules)?;
     let locale = document(&mut client, locale)?;
     let (tag, field) = if legacy_pack.is_some() {
@@ -467,6 +500,21 @@ pub(super) fn load_client(
             continue;
         }
         let mut course = parse(key, rule, item, legacy_pack)?;
+        if let Some(settings) = school_karts {
+            course.school_item_slots = attr(rule, "itemSlotCnt")
+                .map(|_| number(rule, "itemSlotCnt"))
+                .transpose()?;
+            let field = match course.kind {
+                Kind::Timed | Kind::SpeedBoosterUse | Kind::OutRun => "speedKartName",
+                _ => "itemKartName",
+            };
+            course.school_kart = Some(
+                crate::assets::token(
+                    attr(settings, field).ok_or_else(|| format!("Missing school {field}"))?,
+                )?
+                .to_owned(),
+            );
+        }
         if course.kind == Kind::OutRun {
             if selected.is_some_and(|id| id != key) {
                 continue;

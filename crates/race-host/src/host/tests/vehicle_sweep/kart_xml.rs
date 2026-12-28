@@ -249,6 +249,7 @@ fn p2626_single_byte_kart_frames() -> Result<(), String> {
         &[],
         None,
         None,
+        None,
         &dirs,
     )?;
     world.offscreen = true;

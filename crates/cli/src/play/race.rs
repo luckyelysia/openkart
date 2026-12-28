@@ -129,21 +129,18 @@ impl Menu<'_> {
                 }
                 "b" | "q" => return Ok(()),
                 "c" => choice.preview(self).map(|_| show_selection = false),
-                "" => match choice.preview(self) {
-                    Ok(actual) => {
-                        let result: serde_json::Value =
-                            call::json(choice.command(self)?.arg("--remember"))?;
-                        eprintln!(
-                            "{}  {} · {} ms",
-                            text("result"),
-                            result["outcome"].as_str().unwrap_or("-"),
-                            result["elapsed_ms"]
-                        );
-                        self.last = actual;
-                        return Ok(());
-                    }
-                    Err(e) => Err(e),
-                },
+                "" => choice.preview(self).and_then(|actual| {
+                    let result: serde_json::Value =
+                        call::json(choice.command(self)?.arg("--remember"))?;
+                    eprintln!(
+                        "{}  {} · {} ms",
+                        text("result"),
+                        result["outcome"].as_str().unwrap_or("-"),
+                        result["elapsed_ms"]
+                    );
+                    self.last = actual;
+                    Ok(())
+                }),
                 _ => Err(text("invalid").into()),
             };
             if let Err(e) = result {

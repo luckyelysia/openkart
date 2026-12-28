@@ -64,6 +64,7 @@ pub struct VehicleHudArt {
     item_mode: bool,
     race_roster: bool,
     story_actions: bool,
+    finish_action: Option<&'static str>,
     room_stage: Option<RoomHudStage>,
     slot_frame: Option<&'static str>,
     solo_boost_template: Option<&'static str>,
@@ -101,6 +102,13 @@ impl VehicleHudArt {
         self
     }
 
+    /// Use an authored action in the normal finish window and on its clock.
+    pub fn with_school_actions(mut self, duel: bool) -> Self {
+        self.story_actions = true;
+        self.finish_action = Some(if duel { "winner@zz" } else { "clear@zz" });
+        self
+    }
+
     pub fn with_race_roster(mut self, enabled: bool) -> Self {
         self.race_roster = enabled;
         self
@@ -121,6 +129,7 @@ impl VehicleHudArt {
             item_mode: false,
             race_roster: false,
             story_actions: false,
+            finish_action: None,
             room_stage: None,
             slot_frame: None,
             solo_boost_template: Some(if matches!(folder, Some("nine" | "nine_lodi")) {
@@ -163,6 +172,7 @@ impl VehicleHudArt {
             item_mode: false,
             race_roster: false,
             story_actions: false,
+            finish_action: None,
             room_stage: None,
             slot_frame: Some(slot_frame),
             solo_boost_template,

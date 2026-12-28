@@ -1,6 +1,8 @@
 //! One school driver and authored stationary item recipients. Only the driver
 //! runs physics and crosses gates. The shared item clock owns aim and impact.
 use super::*;
+#[cfg(feature = "desktop")]
+use crate::item_media::ItemMedia;
 use crate::{
     assets::{table_attr as attr, Client},
     item_media::{Purpose, RaceItems},
@@ -158,15 +160,14 @@ impl Target {
         struct Pose {
             position: [f64; 3],
             basis: [[f64; 3]; 3],
+            scale: [f64; 3],
         }
         let pose = Pose::deserialize(&row["transform"]).map_err(|e| e.to_string())?;
         let [x, y, z] = pose.position;
-        let mut anchor = [0.; 16];
-        for (axis, values) in pose.basis.iter().enumerate() {
-            anchor[axis * 4..axis * 4 + 3].copy_from_slice(values);
-        }
-        anchor[12..15].copy_from_slice(&pose.position);
-        anchor[15] = 1.;
+        // ToDummy serializes matrix rows. The item and scene anchors both
+        // consume columns, so copying each row into a column turns the target away.
+        let anchor =
+            openkart_resources::affine_math::authored_local(pose.basis, pose.position, pose.scale);
         if !anchor.iter().all(|v| v.is_finite()) {
             return Err("Invalid target pose".into());
         }
@@ -263,6 +264,8 @@ pub(super) struct Field {
     grid: StaticGrid,
     initial: GridCheckpoint,
     layout: Layout,
+    #[cfg(feature = "desktop")]
+    models: Vec<String>,
     cubes: Option<school_cubes::Cubes>,
     drill: Drill,
     bank: RaceItems,
@@ -345,9 +348,13 @@ impl Field {
             Drill::Series | Drill::ExamSeries | Drill::P2626Series => &[model, "iron"],
             _ => &[model],
         };
-        for name in models {
+        let models: Vec<_> = models
+            .iter()
+            .map(|name| format!("stage_/{stage}/{name}.1s"))
+            .collect();
+        for path in &models {
             let file = client
-                .find_exact(&format!("stage_/{stage}/{name}.1s"))?
+                .find_exact(path)?
                 .ok_or("Missing school target model")?;
             let scene = parse_track(&file.bytes)?;
             if scene
@@ -471,6 +478,8 @@ impl Field {
             grid,
             initial,
             layout,
+            #[cfg(feature = "desktop")]
+            models,
             cubes,
             drill,
             items: inventory(drill, &bank),
@@ -492,7 +501,7 @@ impl Field {
         Ok(())
     }
 
-    fn driver(&self) -> crate::RolloutFrame {
+    pub(super) fn driver(&self) -> crate::RolloutFrame {
         item_driver(
             self.grid.frames()[0],
             self.parameters.capacity,
@@ -642,6 +651,55 @@ impl Field {
             cues,
             verdict,
         })
+    }
+}
+
+/// The slot exercises share the magnet drill's stationary post and layout.
+#[cfg(feature = "desktop")]
+pub(super) fn mount_magnet(
+    client: &mut Client<'_>,
+    track: &str,
+    media: &mut ItemMedia,
+) -> Result<(), String> {
+    let graph = parse_track(&client.read_track(track)?.bytes)?;
+    let layout = Layout::read(&graph, Drill::Magnet)?;
+    let target = &layout.targets[0];
+    media
+        .models
+        .insert("target".into(), "stage_/riderSchoolItem/iron.1s".into());
+    media.targets = vec![true];
+    media.positions = vec![[0.; 3], target.pos];
+    media.poses = vec![crate::item_media::matrix([0.; 3]), target.anchor];
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+impl Field {
+    pub(super) fn media(&self, client: &mut Client<'_>, track: &str) -> Result<ItemMedia, String> {
+        let mut media = self.bank.lesson_media(client, track)?;
+        media.models.insert("target".into(), self.models[0].clone());
+        let series = self.drill == Drill::Series;
+        if series {
+            media
+                .models
+                .insert("school-iron".into(), self.models[1].clone());
+        }
+        // These are fixed recipients in resolver order, never extra drivers.
+        // Reuse the exact transforms that control aim, pull and impact.
+        let targets = &self.layout.targets;
+        media.targets = vec![true; targets.len() - usize::from(series)];
+        for (i, target) in targets.iter().enumerate() {
+            media.positions[i + 1] = target.pos;
+            media.poses[i + 1] = target.anchor;
+        }
+        Ok(media)
+    }
+
+    pub(super) fn item_view(&self, media: &mut ItemMedia) -> game::ItemView {
+        for (i, visible) in media.targets.iter_mut().enumerate() {
+            *visible = !self.script.removed(i);
+        }
+        self.items.presentation()
     }
 }
 

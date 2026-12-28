@@ -96,6 +96,19 @@ impl OutRun {
         // Like scenario replays these include stamps after the finish.
         // Anchor GO at the end of the countdown, not at last stamp - best.
         playback.story_offset(0);
+        let id = |key| {
+            attr(&doc, key)
+                .and_then(|v| v.parse::<u16>().ok())
+                .ok_or_else(|| format!("{path}: invalid {key}"))
+        };
+        playback.apply_story_opponent_preset(
+            Some(id("kartId")?),
+            Some(id("characterId")?),
+            Some(id("colorId")?),
+            Some(id("dyeId")?),
+            0,
+            None,
+        );
         let laps = crate::discovery::load_track_laps(client)
             .get(&track.to_ascii_lowercase())
             .copied()

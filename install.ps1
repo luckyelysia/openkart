@@ -2,6 +2,8 @@ param(
     [string]$Version = $env:OPENKART_VERSION,
     [string]$InstallDir = $env:OPENKART_INSTALL_DIR,
     [string]$BaseUrl = '',
+    [switch]$PrintLatest,
+    [switch]$NoPath,
     [switch]$FromSource
 )
 
@@ -23,7 +25,7 @@ if ($architecture -ne 'AMD64') {
     Stop-Installer "unsupported CPU architecture: $architecture (supported: Windows x64)."
 }
 
-if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+if (-not $PrintLatest -and [string]::IsNullOrWhiteSpace($InstallDir)) {
     if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
         Stop-Installer 'LOCALAPPDATA is not set; pass -InstallDir.'
     }
@@ -151,6 +153,12 @@ function Get-ReleaseBinary {
     }
 }
 
+if ($PrintLatest) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Get-LatestReleaseTag
+    return
+}
+
 $extractDir = Join-Path ([IO.Path]::GetTempPath()) ("openkart-extract-" + [guid]::NewGuid().ToString('N'))
 $stagedPath = $null
 
@@ -204,6 +212,7 @@ try {
         Stop-Installer "installed file could not report its version: $targetPath"
     }
 
+    if ($NoPath) { return }
     $fullInstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\', '/')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $pathEntries = @()

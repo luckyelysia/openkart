@@ -1056,12 +1056,15 @@ impl Desktop {
                 }
             }
             if let Some(lesson) = &mut self.lesson {
-                if boot.minimap.is_some() && !lesson::has_minimap(client, &visuals.track.path)? {
+                if lesson.course().hide_minimap
+                    || (boot.minimap.is_some()
+                        && !lesson::has_minimap(client, &visuals.track.path)?)
+                {
                     boot.minimap = None;
                 }
                 lesson.load_items(client, race)?;
             }
-            WorldScene::load(
+            let mut scene = WorldScene::load(
                 renderer,
                 client,
                 &visuals,
@@ -1077,12 +1080,17 @@ impl Desktop {
                 ),
                 race.feed.as_ref().map_or(&[], |f| f.peers.as_slice()),
                 race.story.as_ref(),
+                self.lesson.as_ref().map(|run| run.session.as_ref()),
                 race.feed
                     .as_ref()
                     .and_then(|f| f.items.as_ref())
                     .or_else(|| self.lesson.as_ref()?.items.as_ref()),
                 &track_textures,
-            )
+            )?;
+            if let Some(run) = &mut self.lesson {
+                scene.update_school_fleet(renderer, &mut run.session)?;
+            }
+            Ok::<_, String>(scene)
         })?;
 
         if self.race.as_ref().expect("race is loaded").refresh_best {
@@ -1502,6 +1510,11 @@ impl Desktop {
         session.restart(self.clock.sim_ms())?;
         if let Some(world) = &mut self.world {
             world.reset_race_presentation(&mut session.engine)?;
+            if let Some(run) = &mut self.lesson {
+                world
+                    .legacy()?
+                    .update_school_fleet(&mut session.engine, &mut run.session)?;
+            }
         }
         self.reset_episode_state();
         Ok(())
@@ -1929,21 +1942,27 @@ impl Desktop {
             // Keep an early story verdict on its final driving observation.
             // Entry and recovery submit the current lifecycle observation.
         } else if let Some(lesson) = &mut self.lesson {
-            if !lesson.finished() && self.display.plan().input_active {
-                self.clock.accumulate(elapsed_ms);
-                if let Some(frame) =
-                    lesson.drive(&mut self.input, self.clock.sim_ms(), &mut self.ticks)?
-                {
-                    world.project_drivers(
-                        &mut session.engine,
-                        &[frame],
-                        self.ticks,
-                        0,
-                        None,
-                        [false; 8],
-                    )?;
-                    session.last.project(&frame, self.ticks, false);
-                }
+            if let Some(frame) = lesson.present(
+                &mut self.display,
+                &mut self.clock,
+                &mut self.input,
+                &mut self.ticks,
+                elapsed_ms,
+            )? {
+                world.project_drivers(
+                    &mut session.engine,
+                    &[frame],
+                    self.ticks,
+                    0,
+                    None,
+                    [false; 8],
+                )?;
+                session.last.project(&frame, self.ticks, false);
+                let scene = world.legacy()?;
+                scene.update_school_fleet(&mut session.engine, &mut lesson.session)?;
+                let hud = &mut scene.hud;
+                hud.set_lesson_hint(lesson.hint);
+                hud.story_result_age_ms = lesson.project_result(&mut session.last);
             }
         } else if let Some(feed) = &mut race.feed {
             if self.settlement_complete {
@@ -2039,12 +2058,19 @@ impl Desktop {
         }
 
         let (finished, passed) = crate::story::post_step(race.story.as_mut(), session)?;
-        let story_failed = passed == Some(false);
+        use openkart_race_hud::finish::FinishOutcome;
+        // A mission can end before a lap crossing. Advance the usual finish
+        // presentation without changing the physical race clock or its records.
+        let story_result = match passed {
+            Some(false) => Some(FinishOutcome::MissedTarget),
+            Some(true) if !session.last.finished => Some(FinishOutcome::BeatTarget),
+            _ => None,
+        };
         if passed.is_some() && self.story_result_at.is_none() {
-            if story_failed {
+            if let Some(outcome) = story_result {
                 session
                     .engine
-                    .begin_story_failure(session.session, session.race)
+                    .begin_story_result(session.session, session.race, outcome)
                     .map_err(|e| e.to_string())?;
             }
             self.story_result_at = Some(Instant::now());
@@ -2096,8 +2122,10 @@ impl Desktop {
             Ok(())
         })?;
         let mut finished_obs = session.last.clone();
-        if story_failed {
+        if let Some(outcome) = story_result {
             finished_obs.finished = true;
+            finished_obs.finish_outcome = Some(outcome);
+            finished_obs.wrong_way_since = None;
         }
         // Record the driver's own result at the original finish event.
         // Only the producer of the field can close the whole race.
@@ -2256,7 +2284,11 @@ impl Desktop {
             } else {
                 session.audio_frame(race.laps, obs.phase == 5, reset)
             };
-            if story_failed {
+            if let Some(outcome) = story_result {
+                frame.story_result(outcome);
+            } else if self.lesson.is_some()
+                && obs.finish_outcome == Some(FinishOutcome::MissedTarget)
+            {
                 frame.retire();
             }
             if let Some(audio) = self.audio.as_mut() {
@@ -2264,6 +2296,7 @@ impl Desktop {
                     .feed
                     .as_ref()
                     .and_then(|f| f.items.as_ref())
+                    .or_else(|| self.lesson.as_ref()?.items.as_ref())
                     .or_else(|| Some(&race.story.as_ref()?.items.as_ref()?.bank.media))
                 {
                     let focus = if frame.spectating {
@@ -2317,7 +2350,7 @@ impl Desktop {
             return Ok(None);
         }
         #[cfg(feature = "capture")]
-        if capture && story_failed {
+        if capture && story_result == Some(FinishOutcome::MissedTarget) {
             let age = self.story_result_at.unwrap().elapsed().as_millis();
             let (motion, face) = world.legacy()?.rider_motion(&mut session.engine)?;
             eprintln!("capture retirement age={age} motion={motion} face={face}");

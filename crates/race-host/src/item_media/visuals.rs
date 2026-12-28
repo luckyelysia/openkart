@@ -135,6 +135,36 @@ fn overlay_probe_distinguishes_unreadable_corrupt_and_camera_less_candidates() {
     );
 }
 
+#[cfg(feature = "desktop")]
+impl RaceItems {
+    /// The lesson grid already selected its exact item set and cube layout.
+    /// Mount the same set without drawing prizes or creating a second game.
+    pub(crate) fn lesson_media(
+        &self,
+        client: &mut Client<'_>,
+        track: &str,
+    ) -> Result<ItemMedia, String> {
+        let mode = if self.media.teams {
+            "ItemTeam"
+        } else {
+            "ItemIndi"
+        };
+        let tables = ItemTables::load(client, track, mode, None)?;
+        let (mut display, _) = Self::from_tables(
+            client,
+            track,
+            self.rules.karts.clone(),
+            self.media.teams,
+            Purpose::Display,
+            tables,
+            (self.pool.clone(), Draws::list(&[])),
+        )?;
+        display.load_items(client, self.rules.defs.keys().cloned().collect())?;
+        display.place(self.rules.cubes.clone());
+        Ok(display.media)
+    }
+}
+
 impl ItemMedia {
     // The common coin scene also serves other items with different amounts.
     // P3563 accepts an amount at runtime. Use 10 for local presentation
@@ -355,6 +385,7 @@ impl ItemMedia {
     pub(crate) fn instances(&self, key: &str) -> usize {
         match key {
             "target" => self.targets.len(),
+            "school-iron" => 1,
             "cube" | "eaten" => self.cubes.len(),
             _ if self
                 .visuals
@@ -376,8 +407,10 @@ impl ItemMedia {
         match key {
             "target" => {
                 return self.targets[index]
-                    .then(|| (place_world_matrix(matrix(self.positions[index + 1])), None))
+                    .then(|| (place_world_matrix(self.poses[index + 1]), None))
             }
+            // The series has a reusable magnetic post after the destructible targets.
+            "school-iron" => return Some((place_world_matrix(*self.poses.last()?), None)),
             "cube" => {
                 let cube = &self.cubes[index];
                 return (now >= cube.ready).then(|| (anchor(cube.pos, now), None));

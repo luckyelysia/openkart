@@ -2,6 +2,20 @@ use crate::*;
 use bevy::render::RenderApp;
 
 impl BevyRenderer {
+    /// A projected grid owns its fleet in the simulation world. Only the
+    /// sampled poses cross into this renderer, never that world's handles.
+    pub fn map_projected_fleet(
+        &mut self,
+        view: u32,
+        actors: Vec<[f64; 64]>,
+    ) -> Result<(), RuntimeError> {
+        let mut world = self.main_world()?;
+        let participants = world_scene::get_model_mut(&mut world, view)
+            .and_then(|m| m.instance.participants.as_mut())
+            .ok_or_else(|| RuntimeError::message("Missing projected fleet"))?;
+        participants.projected_fleet = actors;
+        Ok(())
+    }
     pub fn map_story_fleet(&mut self, view: u32, id: u32, time: u32) -> Result<(), RuntimeError> {
         self.map_story_fleet_result(view, id, time, Vec::new())
     }

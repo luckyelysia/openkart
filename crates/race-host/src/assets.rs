@@ -507,6 +507,15 @@ impl<'a> Client<'a> {
         self.training_kart = Some(kart.to_owned());
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn include_opponent_karts(&mut self) {
+        // Training grids retain just the player's kart. A school duel also
+        // needs the opponent's model, color and animation from the full table.
+        if self.training_kart.take().is_some() {
+            self.clear_tables();
+        }
+    }
+
     fn clear_tables(&mut self) {
         self.item_tables.clear();
         self.paints = None;
@@ -1135,14 +1144,22 @@ impl<'a> Client<'a> {
         kind: AssetKind,
         id: &str,
     ) -> Result<AssetRead, String> {
+        match self.find_asset_with_provenance(kind, id)? {
+            Some(found) => Ok(found),
+            None => Err(self.missing_asset_error(kind, id)?),
+        }
+    }
+
+    pub(crate) fn find_asset_with_provenance(
+        &mut self,
+        kind: AssetKind,
+        id: &str,
+    ) -> Result<Option<AssetRead>, String> {
         let candidates = asset_candidates(kind, id, &self.pack_region);
         if let Some(found) = self.find_first_with_provenance(&candidates)? {
-            return Ok(found);
+            return Ok(Some(found));
         }
-        if let Some(found) = self.scan_asset_file(kind, id)? {
-            return Ok(found);
-        }
-        Err(self.missing_asset_error(kind, id)?)
+        self.scan_asset_file(kind, id)
     }
 
     pub(crate) fn find_first(

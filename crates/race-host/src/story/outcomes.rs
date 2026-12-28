@@ -847,6 +847,45 @@ fn original_story_recording(
     GhostPlayback::from_ksv_bytes(&source_ksv.bytes)
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_p3563_recording_keeps_motion_but_uses_the_scenario_rider() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, _) = RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
+    for (chapter, step, kind, kart, character, paint, dye, uniform) in [
+        ("chapter_tomb", "3", "Tracing", 1528, 5, 5, 7, 0),
+        ("chapter_tomb", "9", "Shadow", 1630, 501, 14, 7, 0),
+        ("chapter_tomb", "13", "Escape", 1630, 501, 9, 84, 0),
+        ("chapter_NewMoonhill", "15", "Shadow", 903, 2, 8, 8, 46),
+        ("chapter_brodi", "1", "Shadow", 15, 7, 3, 3, 0),
+    ] {
+        let original = original_story_recording(&mut pack, chapter, step)?;
+        let mission = pack.story_mission(&format!("{chapter}:{step}:0"))?;
+        assert_eq!(mission.report.kind, kind);
+        let playback = mission.opponent.unwrap();
+        assert_eq!(playback.drivers().len(), 1);
+        let (words, player) = playback.drivers().next().unwrap();
+        let (stamps, recorded) = original.drivers().next().unwrap();
+        assert_eq!(words, stamps);
+        assert_eq!(playback.best_time_ms(), original.best_time_ms());
+        let equipment = &player["equipment"];
+        assert_eq!(equipment["startSlot"], recorded["equipment"]["startSlot"]);
+        assert_eq!(equipment["kart"], kart);
+        assert_eq!(equipment["character"], character);
+        assert_eq!(equipment["kartPaint"], paint);
+        assert_eq!(equipment["characterColor"], dye);
+        assert_eq!(playback.story_opponent_uniform(), Some(uniform));
+        if chapter == "chapter_tomb" && step == "9" {
+            assert_eq!(player["playerName"], "卡米拉");
+        }
+    }
+    let knockout = pack.story_mission("chapter_tomb:1:0")?.opponent.unwrap();
+    assert_eq!(knockout.drivers().len(), 3);
+    assert_eq!(knockout.story_opponent_uniform(), None);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires the P872 CN client pack"]
 fn story_p872_pursuit_uses_only_record_zero_on_the_grid() -> Result<(), String> {

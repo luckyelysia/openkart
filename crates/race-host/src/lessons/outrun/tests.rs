@@ -156,6 +156,12 @@ fn session_rewinds_both_clocks_and_rejects_unfinished_drivers() -> Result<(), St
         let mut s = Session::enter(&data(), dir.path(), Id::School(step), "monster10", "dao")?;
         assert_eq!(s.course().kind, Kind::OutRun);
         assert_eq!(s.course().track, track);
+        assert_eq!(
+            s.roster().entries()[0].slot,
+            OutRun::load(&data(), step, SpeedGrade::Standard)?
+                .playback()
+                .vacant_start_slot()
+        );
         assert_eq!(s.course().speed, Some(SpeedGrade::Standard));
         assert_eq!(s.course().limit_ms, Some(limit));
         assert_eq!(s.course().laps, if step == 21 { 1 } else { 2 });
@@ -251,7 +257,18 @@ fn nine_level_seven_replays() -> Result<(), String> {
         let course = OutRun::load(&data(), step, SpeedGrade::Standard)?;
         assert_eq!(course.limit_ms, ms);
         assert_eq!(course.laps, if step == 21 { 1 } else { 2 });
-        assert_eq!(course.playback().info(), header.info());
+        assert_eq!(course.playback().flat_words(), header.flat_words());
+        assert_eq!(
+            course.playback().vacant_start_slot(),
+            header.vacant_start_slot()
+        );
+        if step == 21 {
+            let player = &course.playback().info()["players"][0];
+            assert_eq!(player["equipment"]["kart"], 1430);
+            assert_eq!(player["equipment"]["character"], 190);
+            assert_eq!(player["equipment"]["kartPaint"], 61);
+            assert_eq!(player["equipment"]["characterColor"], 59);
+        }
         let mut raw = GhostSampler::new(header.flat_words(), 0.)?;
         let mut run = course.start()?;
         let start = run.advance(&sample(0, None), false)?;

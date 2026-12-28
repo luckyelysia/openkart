@@ -163,7 +163,7 @@ pub(super) struct Field {
     task: Task,
     opening: Option<Item>,
     iron: Option<MagnetPeer>,
-    bank: RaceItems,
+    pub(super) bank: RaceItems,
     parameters: ItemParameters,
     limit: u32,
     exam: bool,
@@ -311,7 +311,7 @@ impl Field {
     }
 
     #[cfg(feature = "desktop")]
-    pub(super) fn devil_view(&self) -> game::ItemView {
+    pub(super) fn item_view(&self) -> game::ItemView {
         self.state.items.presentation()
     }
 

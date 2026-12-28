@@ -29,18 +29,20 @@ fn npc_face_only_uniform_keeps_stock_tga_with_or_without_another_balloon() {
     ];
     for balloon in [false, true] {
         let mission = story_pair(balloon);
-        let (models, batched) = prepare_story_drivers(Some(&mission), |i, _, npc| {
-            resolve_npc_uniform(i, npc, |id| {
-                let details = rider_body_details(root, id.map(|_| &costume), layers.inherits(root));
-                let path = details
-                    .iter()
-                    .find(|p| *p == "character_/rider/body.tga")
-                    .ok_or_else(|| UniformError::Resource("missing stock body".into()))?;
-                let (_, rgba) = decode_image(path, &tga)?;
-                Ok((id, rgba))
+        let (models, batched) =
+            prepare_story_drivers(&mission.actors, &mission.npc_appearances, |i, _, npc| {
+                resolve_npc_uniform(i, npc, |id| {
+                    let details =
+                        rider_body_details(root, id.map(|_| &costume), layers.inherits(root));
+                    let path = details
+                        .iter()
+                        .find(|p| *p == "character_/rider/body.tga")
+                        .ok_or_else(|| UniformError::Resource("missing stock body".into()))?;
+                    let (_, rgba) = decode_image(path, &tga)?;
+                    Ok((id, rgba))
+                })
             })
-        })
-        .unwrap();
+            .unwrap();
         assert_eq!(batched, balloon);
         assert_eq!(
             models,
@@ -54,16 +56,17 @@ fn npc_damaged_uniform_uses_stock_with_or_without_another_balloon() {
     for balloon in [false, true] {
         let mission = story_pair(balloon);
         let mut attempts = Vec::new();
-        let (models, batched) = prepare_story_drivers(Some(&mission), |i, _, npc| {
-            resolve_npc_uniform(i, npc, |id| {
-                attempts.push((i, id));
-                if id.is_some() {
-                    rider_model("costume/model/winter.1s", &[0xff], "model", true)?;
-                }
-                Ok((id, npc.mini))
+        let (models, batched) =
+            prepare_story_drivers(&mission.actors, &mission.npc_appearances, |i, _, npc| {
+                resolve_npc_uniform(i, npc, |id| {
+                    attempts.push((i, id));
+                    if id.is_some() {
+                        rider_model("costume/model/winter.1s", &[0xff], "model", true)?;
+                    }
+                    Ok((id, npc.mini))
+                })
             })
-        })
-        .unwrap();
+            .unwrap();
         assert_eq!(batched, balloon);
         assert_eq!(models, [(None, true), (None, false)]);
         assert_eq!(attempts, [(0, Some(7)), (0, None), (1, None)]);
@@ -95,30 +98,47 @@ fn npc_install_error_is_never_retried_as_a_missing_uniform() {
     for balloon in [false, true] {
         let mission = story_pair(balloon);
         let mut attempts = Vec::new();
-        let result = prepare_story_drivers::<()>(Some(&mission), |i, _, npc| {
-            let uniform = resolve_npc_uniform(i, npc, |id| {
-                attempts.push(id);
-                Ok(id)
-            })?;
-            assert_eq!(uniform, Some(7));
-            let mut resident = HashMap::new();
-            let sampler = TextureSampler::repeat_linear();
-            let texture = PreparedTexture::Pixels {
-                path: "costume/texture/winter.png".into(),
-                sampler,
-                layout: pack_rgba_texture([1, 1], &[255; 4], sampler),
-                rgba: vec![255; 4],
-            };
-            let result =
-                texture.install(
-                    &mut resident,
-                    |_, _| Err("renderer rejected texture".into()),
-                );
-            assert!(resident.is_empty());
-            result.map(|_| ())
-        });
+        let result =
+            prepare_story_drivers::<()>(&mission.actors, &mission.npc_appearances, |i, _, npc| {
+                let uniform = resolve_npc_uniform(i, npc, |id| {
+                    attempts.push(id);
+                    Ok(id)
+                })?;
+                assert_eq!(uniform, Some(7));
+                let mut resident = HashMap::new();
+                let sampler = TextureSampler::repeat_linear();
+                let texture = PreparedTexture::Pixels {
+                    path: "costume/texture/winter.png".into(),
+                    sampler,
+                    layout: pack_rgba_texture([1, 1], &[255; 4], sampler),
+                    rgba: vec![255; 4],
+                };
+                let result =
+                    texture.install(
+                        &mut resident,
+                        |_, _| Err("renderer rejected texture".into()),
+                    );
+                assert!(resident.is_empty());
+                result.map(|_| ())
+            });
         assert_eq!(result.unwrap_err(), "renderer rejected texture");
         assert_eq!(attempts, [Some(7)]);
+    }
+}
+
+#[test]
+fn replay_material_follows_race_role_even_after_the_mission_transfers_its_ksv() {
+    assert_eq!(DriverStyle::for_replay(None, false), DriverStyle::Ghost);
+    assert_eq!(DriverStyle::for_replay(None, true), DriverStyle::Racer);
+    let mut mission = crate::story::Mission::default();
+    for kind in ["KnockOut", "Tracing", "Escape", "Shadow"] {
+        mission.report.kind = kind.into();
+        // Race::attach_story has moved the playback into the shared race.
+        assert!(mission.opponent.is_none());
+        assert_eq!(
+            DriverStyle::for_replay(Some(&mission), false),
+            DriverStyle::Racer
+        );
     }
 }
 

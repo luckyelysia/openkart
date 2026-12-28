@@ -199,23 +199,6 @@ fn section(pack: &mut RacePack, t: &Tuning, key: &str) -> Result<Value> {
     })
 }
 
-// Sort before ranking. The stable search sort keeps this byte order for
-// equal scores, including localized aliases. Do not reorder the host catalog:
-// its first entries also supply the player's default race selections.
-fn order(entries: &mut [AssetEntry]) {
-    entries.sort_by(|a, b| (&a.id, &a.name).cmp(&(&b.id, &b.name)));
-}
-
-// The player CLI can detect the locale and browse without equipment tables.
-// Share the machine query, projecting just id/name for its existing JSON array.
-pub(crate) fn player_entries<'a>(
-    entries: &'a mut [AssetEntry],
-    query: Option<&str>,
-) -> Vec<&'a AssetEntry> {
-    order(entries);
-    search::filter_entries(entries, query)
-}
-
 #[derive(Default, Serialize)]
 struct Rows {
     tracks: Vec<AssetEntry>,
@@ -228,10 +211,11 @@ struct Rows {
 
 impl Rows {
     fn collect(pack: &mut RacePack, catalog: &Catalog) -> Result<Self> {
+        let order = pack.display_order().map_err(invalid_pack)?;
         let mut rows = Self {
-            tracks: catalog.entries(AssetKind::Track).to_vec(),
-            karts: catalog.entries(AssetKind::Kart).to_vec(),
-            characters: catalog.entries(AssetKind::Character).to_vec(),
+            tracks: order.entries(catalog, AssetKind::Track),
+            karts: order.entries(catalog, AssetKind::Kart),
+            characters: order.entries(catalog, AssetKind::Character),
             ..Default::default()
         };
         let equipment = pack.equipment_catalog().map_err(invalid_pack)?;
@@ -239,7 +223,8 @@ impl Rows {
             for &(tag, _, _) in slot.categories() {
                 rows.equipment.entry(tag).or_default();
             }
-            let (items, duplicates) = equipment.unique_items(slot);
+            let (mut items, duplicates) = equipment.unique_items(slot);
+            order.equipment(slot, &mut items);
             for (tag, _) in duplicates {
                 *rows.ambiguous.entry(tag).or_default() += 1;
             }
@@ -262,11 +247,9 @@ impl Rows {
                     });
             }
         }
-        for group in [&mut rows.tracks, &mut rows.karts, &mut rows.characters]
-            .into_iter()
-            .chain(rows.equipment.values_mut())
-        {
-            order(group);
+        // Model disambiguation keeps its numeric registration order.
+        for ids in rows.kart_rows.values_mut() {
+            ids.sort_unstable();
         }
         Ok(rows)
     }
@@ -691,21 +674,19 @@ mod tests {
         }
         let mut pack = snapshot(0, Region::Cn);
         pack.rows.characters = rows.clone();
-        order(&mut pack.rows.characters);
         for query in [None, Some("testRacer"), Some("rider"), Some("absent")] {
             let filter = Filter {
                 search: query.map(str::to_owned),
                 ..plain()
             };
-            let mut input = rows.clone();
-            let legacy = player_entries(&mut input, query);
+            let legacy = search::filter_entries(&rows, query);
             let ids = legacy.iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
             if query == Some("rider") {
                 assert_eq!(ids, ["rider_F4", "rider_baby"]);
             } else if query == Some("absent") {
                 assert!(ids.is_empty());
             } else {
-                assert_eq!(ids, ["a", "rider_F4", "rider_baby", "z"]);
+                assert_eq!(ids, ["z", "rider_baby", "rider_F4", "a"]);
             }
             let mut offset = 0;
             loop {

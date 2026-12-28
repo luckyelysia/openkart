@@ -37,7 +37,7 @@ python3 examples/catalog_race.py --binary target/debug/openkart --client "/path/
 
 脚本依次调用 `api catalog list`、`api race plan` 和 `api race simulate`。每次执行前都向 stderr 打印可重放的命令，包括通过管道输入的 JSON。stdout 只有一份 JSON，`resolved` 是实际选择，`result` 是 300 步模拟的结果。`tickLimit` 表示到达步数上限。模拟不会写比赛纪录。
 
-- **按 ID 对接。** 相同资源包和区服下，菜单、`list`、`api catalog list` 的赛道、赛车、角色按 ID 字节顺序排列，搜索时优先显示匹配度高的项。旧菜单编号可能变化。筛选后菜单保留原编号，API 的 `offset` 从匹配结果的第 0 项算起。脚本应保存完整 `id`。同一车型有多个装备行时可用 `--kart-item-id` 指定 `kartItemIds` 中的一项。
+- **按 ID 对接。** 相同资源包和区服下，菜单、`list`、`api catalog list` 的赛道、赛车、角色使用相同的[客户端展示顺序](../cli/reference.md#openkart-list)，搜索时优先显示匹配度高的项。旧菜单编号可能变化。筛选后菜单保留原编号，API 的 `offset` 从匹配结果的第 0 项算起。脚本应保存完整 `id`。同一车型有多个装备行时可用 `--kart-item-id` 指定 `kartItemIds` 中的一项。
 - **按页读取。** 机器接口要求明确的 `--region`。按 `nextOffset` 继续读取，直到找到指定 ID 或值为 `null`。跨页、跨类别或生成计划时如果 `catalogRevision` 变化，重新查询。
 - **先看退出码。** `api` 命令失败时，从 stderr 解析 `openkart.error/1` 的 `code`、`field` 和 `message`。例如赛道 ID 不存在时，`api race plan` 返回 3 和 `not_found`。玩家命令 `run --dry-run` 查不到赛道时返回 1 和文本提示。`list --json` 成功时输出数组，`api catalog list` 把列表放在 `items` 中。
 

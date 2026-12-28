@@ -3,6 +3,9 @@
 //! Nothing in this module contains asset IDs or localized names. Every ID is
 //! discovered by scanning the user's local `Data` directory, and every display
 //! name comes from localized tables inside that same directory when present.
+mod display;
+pub use display::DisplayOrder;
+
 #[cfg(test)]
 use crate::assets::parse_pack_document as parse_document;
 use crate::assets::{read_pack_document, Client};

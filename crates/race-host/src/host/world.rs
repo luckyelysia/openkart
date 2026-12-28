@@ -391,21 +391,16 @@ fn opponent_uniform(
 }
 
 fn prepare_story_drivers<T>(
-    story: Option<&crate::story::Mission>,
+    actors: &[Value],
+    appearances: &[NpcAppearance],
     mut prepare: impl FnMut(usize, &Value, NpcAppearance) -> Result<T, String>,
 ) -> Result<(Vec<T>, bool), String> {
     let mut models = Vec::new();
     let mut decorated = false;
-    if let Some(mission) = story {
-        for (index, player) in mission.actors.iter().enumerate() {
-            let npc = mission
-                .npc_appearances
-                .get(index)
-                .copied()
-                .unwrap_or_default();
-            models.push(prepare(index, player, npc)?);
-            decorated |= npc.balloon.is_some();
-        }
+    for (index, player) in actors.iter().enumerate() {
+        let npc = appearances.get(index).copied().unwrap_or_default();
+        models.push(prepare(index, player, npc)?);
+        decorated |= npc.balloon.is_some();
     }
     Ok((models, decorated))
 }
@@ -428,6 +423,24 @@ fn resolve_npc_uniform<T>(
         }
     }
     Ok(resolve(None)?)
+}
+
+// The recording supplies motion. Mission opponents use the same materials as
+// live drivers, even when the mission's objective is named "Shadow".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DriverStyle {
+    Racer,
+    Ghost,
+}
+
+impl DriverStyle {
+    fn for_replay(story: Option<&crate::story::Mission>, duel: bool) -> Self {
+        if story.is_some() || duel {
+            Self::Racer
+        } else {
+            Self::Ghost
+        }
+    }
 }
 
 fn install_ghost<T, U>(
@@ -1038,6 +1051,19 @@ pub(crate) fn apply_settlement(
 mod tests;
 
 impl WorldScene {
+    pub(crate) fn update_school_fleet(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        lesson: &mut crate::lessons::Session,
+    ) -> Result<(), String> {
+        if let Some(inputs) = lesson.sample_school_fleet(&mut self.story_drivers)? {
+            renderer
+                .map_projected_fleet(self.view, inputs)
+                .map_err(msg)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_story(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -1063,7 +1089,7 @@ impl WorldScene {
             }
         }
         self.story_drivers.clone_from(&mission.hud_drivers);
-        self.hud.update_story(mission, now);
+        self.hud.update_story(mission, now, obs.finished);
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
@@ -1335,7 +1361,8 @@ impl WorldScene {
             split.reset();
         }
         self.story_drivers.fill(Default::default());
-        self.hud.story_failure_age_ms = None;
+        self.hud.story_result_age_ms = None;
+        self.hud.set_lesson_hint(None);
         self.reticle.reset();
         self.item_aims.fill(false);
         self.item_screens.reset();
@@ -1435,9 +1462,21 @@ impl WorldScene {
         ),
         peers: &[crate::session::feed::PeerVisual],
         story: Option<&crate::story::Mission>,
+        lesson: Option<&crate::lessons::Session>,
         field_items: Option<&crate::item_media::ItemMedia>,
         directories: &[String],
     ) -> Result<Self, String> {
+        let school = lesson
+            .filter(|_| client.is_p3563())
+            .map(crate::lessons::Session::course);
+        let actors = story
+            .map(|m| m.actors.as_slice())
+            .or_else(|| lesson.map(|s| s.school_actors()))
+            .unwrap_or_default();
+        let appearances = story
+            .map(|m| m.npc_appearances.as_slice())
+            .unwrap_or_default();
+        let duel = school.is_some_and(|course| course.kind == crate::lessons::Kind::OutRun);
         let live_count = driver_names.len().checked_sub(1).ok_or("Missing driver")?;
         if primary_slot > live_count {
             return Err("Invalid primary driver slot".into());
@@ -1821,10 +1860,10 @@ impl WorldScene {
         let mut item_rivals = Vec::new();
         let mut driving_mounts;
         let (driver_actor, nodes, driving_root, equipped_peers);
-        if live_count > 0 || story.is_some_and(|m| !m.actors.is_empty()) || ghost.is_some() {
+        if live_count > 0 || !actors.is_empty() || ghost.is_some() {
             use crate::discovery::{AssetKind, PaintTable};
             let paints = PaintTable::load(uploader.client);
-            if let Some(mission) = story.filter(|m| !m.actors.is_empty()) {
+            if !actors.is_empty() {
                 let locales = crate::discovery::region_order(
                     uploader.client.region(),
                     uploader.client.region_override().is_some(),
@@ -1836,7 +1875,7 @@ impl WorldScene {
                         .map(String::as_str)
                         .filter(|s| !s.is_empty())
                 };
-                for (i, actor) in mission.actors.iter().enumerate() {
+                for (i, actor) in actors.iter().enumerate() {
                     let id = actor["equipment"]["character"]
                         .as_u64()
                         .and_then(|v| u32::try_from(v).ok());
@@ -1884,12 +1923,29 @@ impl WorldScene {
                     });
                 let mut required_layers = false;
                 let appearance = (|| {
+                    if duel && (kart_name.is_none() || character_name.is_none()) {
+                        return Err("Missing school opponent kart or character".into());
+                    }
                     let ghost_kart = kart_name
                         .map(|name| uploader.client.read_kart(name))
                         .transpose()?;
-                    let ghost_character = character_name
-                        .map(|name| uploader.client.read_character(name))
-                        .transpose()?;
+                    // Some old KSV rosters reference a retired character.
+                    // Keep their kart when only the character model is absent.
+                    let ghost_character = match character_name {
+                        Some(name)
+                            if story.is_some() && npc.is_none() && uploader.client.is_p3563() =>
+                        {
+                            let model = uploader
+                                .client
+                                .find_asset_with_provenance(AssetKind::Character, name)?;
+                            if model.is_none() {
+                                eprintln!("Missing story rider {name}, keeping the recorded kart with the local rider");
+                            }
+                            model.map(|asset| (asset.path, asset.bytes))
+                        }
+                        Some(name) => Some(uploader.client.read_character(name)?),
+                        None => None,
+                    };
                     let ghost_kart_root = ghost_kart
                         .as_ref()
                         .map(|(path, _)| parent(path))
@@ -1986,19 +2042,20 @@ impl WorldScene {
                 (appearance, kart_paint, required_layers)
             };
             // Resolve every NPC through the same path before the first actor seals raw sources.
-            let (models, decorated) = prepare_story_drivers(story, |index, player, npc| {
-                let (driver, paint, _) =
-                    load_driver(&mut uploader, player, None, None, Some((index, npc)));
-                let driver = driver?.upload(&mut uploader)?;
-                let balloon = npc
-                    .balloon
-                    .map(|id| super::cosmetics::story_balloon(uploader.client, id))
-                    .transpose()?;
-                let decorations =
-                    uploader.driver_decorations(balloon.iter(), paint, &mut missing)?;
-                actor_colors.push(paint.map(|p| p.rank));
-                Ok((driver, decorations))
-            })?;
+            let (models, decorated) =
+                prepare_story_drivers(actors, appearances, |index, player, npc| {
+                    let (driver, paint, _) =
+                        load_driver(&mut uploader, player, None, None, Some((index, npc)));
+                    let driver = driver?.upload(&mut uploader)?;
+                    let balloon = npc
+                        .balloon
+                        .map(|id| super::cosmetics::story_balloon(uploader.client, id))
+                        .transpose()?;
+                    let decorations =
+                        uploader.driver_decorations(balloon.iter(), paint, &mut missing)?;
+                    actor_colors.push(paint.map(|p| p.rank));
+                    Ok((driver, decorations))
+                })?;
             let batch = if decorated { &models[..] } else { &[] };
             let scripted = batch
                 .iter()
@@ -2029,33 +2086,42 @@ impl WorldScene {
             };
             equipped_peers = grid;
             driving_mounts = vec![(driver_actor, driving_root)];
-            let mount_driver =
-                |uploader: &mut TextureUploader<'_, '_>, driver: &LoadedDriver, opaque: bool| {
-                    let LoadedDriver {
-                        kart: ghost_kart,
-                        character: ghost_character,
-                        actor,
-                    } = driver;
-                    let refs: Vec<_> = actor.clips.iter().collect();
-                    let [body, suit, face] = actor.textures;
-                    let renderer = &mut *uploader.renderer;
-                    let mount = if opaque {
-                        BevyRenderer::map_driver_actor
-                    } else {
-                        BevyRenderer::map_ghost_driver_actor
-                    };
-                    mount(
-                        renderer,
-                        view,
-                        ghost_kart.as_ref().unwrap_or(&kart),
-                        ghost_character.as_ref().unwrap_or(&character),
-                        &refs,
-                        &actor.motions,
-                        [toon, body, suit, face],
-                        &actor.options,
-                    )
-                    .map_err(msg)
+            let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
+                                driver: Option<&LoadedDriver>,
+                                style: DriverStyle| {
+                let mount = match style {
+                    DriverStyle::Racer => BevyRenderer::map_driver_actor,
+                    DriverStyle::Ghost => BevyRenderer::map_ghost_driver_actor,
                 };
+                // A missing optional appearance can change the model, never the material policy.
+                let Some(driver) = driver else {
+                    return mount(
+                        uploader.renderer,
+                        view,
+                        &kart,
+                        &character,
+                        &clip_refs,
+                        &motions,
+                        [toon, kart_tex, suit_tex, face_tex],
+                        &options,
+                    )
+                    .map_err(msg);
+                };
+                let actor = &driver.actor;
+                let refs: Vec<_> = actor.clips.iter().collect();
+                let [body, suit, face] = actor.textures;
+                mount(
+                    uploader.renderer,
+                    view,
+                    driver.kart.as_ref().unwrap_or(&kart),
+                    driver.character.as_ref().unwrap_or(&character),
+                    &refs,
+                    &actor.motions,
+                    [toon, body, suit, face],
+                    &actor.options,
+                )
+                .map_err(msg)
+            };
             let mut bindings = Vec::new();
             let mut drivers = Vec::with_capacity(live_count);
             // FieldFeed moves the focus to the front, retaining the relative
@@ -2069,7 +2135,10 @@ impl WorldScene {
                         let (driver, _, _) =
                             load_driver(&mut uploader, &Value::Null, None, None, None);
                         let driver = driver?.upload(&mut uploader)?;
-                        (mount_driver(&mut uploader, &driver, true)?, driving_root)
+                        (
+                            mount_driver(&mut uploader, Some(&driver), DriverStyle::Racer)?,
+                            driving_root,
+                        )
                     }
                 };
                 driving_mounts.push((actor, root));
@@ -2087,7 +2156,7 @@ impl WorldScene {
                         .ok_or("Missing scripted driver")?
                         .actor
                 } else {
-                    mount_driver(&mut uploader, driver, true)?
+                    mount_driver(&mut uploader, Some(driver), DriverStyle::Racer)?
                 };
                 bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
                 item_rivals.push(ItemRival {
@@ -2097,32 +2166,31 @@ impl WorldScene {
                 });
             }
             if let Some(playback) = ghost {
+                let style = DriverStyle::for_replay(story, duel);
                 let metadata = playback.recorded_metadata();
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
                     let story_uniform = playback.story_opponent_uniform().filter(|_| index == 0);
+                    // A missing optional NPC costume falls back to the authored
+                    // rider, just like a live story driver.
+                    let npc = story_uniform
+                        .filter(|_| story.is_some() && uploader.client.is_p3563())
+                        .map(|id| {
+                            (
+                                index,
+                                NpcAppearance {
+                                    uniform: std::num::NonZeroU16::new(id),
+                                    ..Default::default()
+                                },
+                            )
+                        });
                     let (appearance, paint, required_layers) =
-                        load_driver(&mut uploader, player, recorded, story_uniform, None);
+                        load_driver(&mut uploader, player, recorded, story_uniform, npc);
                     let tint = paint.map(|p| p.rank);
                     let ghost_actor =
-                        install_ghost(index, appearance, required_layers, |prepared| {
-                            if let Some(driver) = prepared {
-                                let driver = driver.upload(&mut uploader)?;
-                                mount_driver(&mut uploader, &driver, false)
-                            } else {
-                                uploader
-                                    .renderer
-                                    .map_ghost_driver_actor(
-                                        view,
-                                        &kart,
-                                        &character,
-                                        &clip_refs,
-                                        &motions,
-                                        [toon, kart_tex, suit_tex, face_tex],
-                                        &options,
-                                    )
-                                    .map_err(msg)
-                            }
+                        install_ghost(index, appearance, required_layers || duel, |prepared| {
+                            let driver = prepared.map(|p| p.upload(&mut uploader)).transpose()?;
+                            mount_driver(&mut uploader, driver.as_ref(), style)
                         })?;
                     let progress = ReplayProgress::new(
                         uploader.renderer,
@@ -2132,8 +2200,18 @@ impl WorldScene {
                         &playback,
                     )?;
                     bindings.extend([ghost_actor, progress.owner, 2]);
-                    let name = super::ghost::player_name(player)
-                        .unwrap_or_else(|| format!("Ghost {}", index + 1));
+                    let name = if duel {
+                        let id = player["equipment"]["character"].to_string();
+                        let locales =
+                            crate::discovery::region_order(uploader.client.region(), true);
+                        crate::discovery::load_item_names(uploader.client, &locales)
+                            .get(&("1".to_owned(), id))
+                            .cloned()
+                            .ok_or("Missing school opponent name")?
+                    } else {
+                        super::ghost::player_name(player)
+                            .unwrap_or_else(|| format!("Ghost {}", index + 1))
+                    };
                     world_ghost.push(WorldGhost {
                         progress,
                         name,
@@ -2298,9 +2376,11 @@ impl WorldScene {
                 room_mode,
                 primary_slot,
                 kart_items_by_seat: &kart_items_by_seat,
-                item_mode: item_media.is_some(),
+                item_mode: item_media.is_some()
+                    || school.is_some_and(|course| course.kind == crate::lessons::Kind::Driving),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
+                school,
                 has_live_peers: live_count > 0,
                 driver_name,
                 rank_colors: &std::iter::once(visuals.kart_paint.map(|p| p.rank))
@@ -2490,7 +2570,9 @@ impl WorldScene {
             diagnostics,
             frame_evidence: None,
             live_count,
-            story_drivers: story.map(|m| m.hud_drivers.clone()).unwrap_or_default(),
+            story_drivers: story
+                .map(|m| m.hud_drivers.clone())
+                .unwrap_or_else(|| vec![Default::default(); actors.len()]),
             primary_slot,
             scanned: vec![],
             insets: Default::default(),
@@ -2603,7 +2685,7 @@ impl WorldScene {
             renderer,
             obs,
             self.frame_capabilities(),
-            self.hud.story_failure_age_ms,
+            self.hud.story_result_age_ms,
             self.projection.is_none().then_some((new_record, best_ms)),
         )?;
         let pet_clock = frame.pet_clock(obs.revision.generation, obs.countdown_step);
@@ -2923,7 +3005,7 @@ impl WorldScene {
                 eprintln!("pet poses {poses:?}");
             }
         }
-        if self.hud.story_failure_age_ms.is_some() {
+        if self.hud.story_result_age_ms.is_some() {
             for rival in &self.item_rivals {
                 let state = renderer
                     .map_actor_state(self.view, rival.actor, 5)

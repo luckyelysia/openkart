@@ -48,7 +48,7 @@ Read `resolved` and `result` from the single JSON document on stdout.
 The simulation disables records. A `tickLimit` outcome means it reached 300 ticks.
 
 - Save exact IDs. For the same pack and locale, tracks, karts and characters
-  follow ID byte order in the menu, `list` and the API. Searches rank matches
+  follow the same [display order](../cli/reference.md#openkart-list) in the menu, `list` and the API. Searches rank matches
   first. Older menu numbers may change. Filtered menus retain original numbers
   while API offsets count from zero in the filtered results. Use `--kart-item-id`
   to select a row from `kartItemIds` for an ambiguous model.

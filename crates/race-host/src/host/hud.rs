@@ -117,6 +117,7 @@ struct MinimapHud {
 
 struct UiHud {
     story: crate::story::hud::Panels,
+    school_limit_ms: Option<u32>,
     tree_id: u32,
     opening: ui::OpeningWindows,
     lap_action_nodes: BTreeMap<&'static str, u32>,
@@ -174,6 +175,7 @@ pub(crate) struct VehicleDashboard<'a> {
     pub item_mode: bool,
     pub animal_icon: Option<u16>,
     pub story: Option<&'a crate::story::Mission>,
+    pub school: Option<&'a crate::lessons::Course>,
     pub has_live_peers: bool,
     pub driver_name: &'a str,
     pub rank_colors: &'a [Option<u32>],
@@ -195,7 +197,7 @@ struct BoostHud {
 pub struct HudRenderer {
     pub(crate) room: crate::desktop::room::Results,
     room_overlay: crate::desktop::hud::room_overlay::RoomOverlay,
-    pub(crate) story_failure_age_ms: Option<u32>,
+    pub(crate) story_result_age_ms: Option<u32>,
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
     ghost_markers: Vec<(u32, Option<u32>)>,
@@ -203,6 +205,7 @@ pub struct HudRenderer {
     last_gauge_full_revision: Option<u32>,
     classic_start: Option<scene::ClassicAction>,
     classic_finish: Option<scene::ClassicAction>,
+    lesson: Option<lesson::Hints>,
     lap_scenes: BTreeMap<&'static str, scene::ClassicAction>,
     wrong_way: Option<scene::ClassicAction>,
     zone_countdown: Option<scene::ClassicAction>,
@@ -484,11 +487,16 @@ impl HudRenderer {
         ((layout.origin_y + list[1] + height) * layout.ratio).ceil() as u32
     }
 
-    pub(crate) fn update_story(&mut self, mission: &crate::story::Mission, now: u32) {
-        self.story_failure_age_ms = mission
+    pub(crate) fn update_story(
+        &mut self,
+        mission: &crate::story::Mission,
+        now: u32,
+        crossed: bool,
+    ) {
+        self.story_result_age_ms = mission
             .report
             .finish_ms
-            .filter(|_| mission.report.passed == Some(false))
+            .filter(|_| mission.report.passed == Some(false) || !crossed)
             .map(|finish| now.saturating_sub(finish));
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
@@ -711,7 +719,10 @@ impl HudRenderer {
         let native_room = dashboard.room_mode.is_some() && client.is_p3563();
         let observer = dashboard.observer;
         let item_mode = dashboard.item_mode;
-        let story = dashboard.story.is_some();
+        let story = dashboard.story.is_some() || dashboard.school.is_some();
+        let lesson = dashboard
+            .school
+            .map(|course| lesson::Hints::new(session, course.kind));
         let indexed_depth = dashboard.story.is_some_and(|m| m.nine_seat_hud);
         let stay = dashboard.story.is_some_and(|m| m.report.kind == "StayZone");
         let ui = load_ui_hud(
@@ -725,6 +736,7 @@ impl HudRenderer {
         )
         .map_err(|err| format!("failed to load HUD UI: {err}"))?;
         let mut hud = Self {
+            lesson,
             ui: Some(ui),
             ..Self::default()
         };
@@ -843,12 +855,22 @@ impl HudRenderer {
         let mut presentation = frame.hud;
         // A retirement uses its own action in place of the finish-line banner.
         // Keep the frame's hidden instruments and letterbox through the hold.
-        let retire = self.story_failure_age_ms.and_then(|_| {
-            let finish = presentation.finish.as_mut()?;
-            finish.stage = openkart_race_hud::finish::FinishStage::Racing;
-            finish.finish_at_ms.map(|start| ("retire", start))
-        });
-        let winner = (self.room.crossing_cue() == Some(true)
+        let victory = self.story_result_age_ms.is_some()
+            && obs.finish_outcome == Some(openkart_race_hud::finish::FinishOutcome::BeatTarget);
+        let retire = self
+            .story_result_age_ms
+            .filter(|_| !victory)
+            .and_then(|age| {
+                let finish = presentation.finish.as_mut()?;
+                finish.stage = openkart_race_hud::finish::FinishStage::Racing;
+                Some((
+                    "retire",
+                    finish
+                        .finish_at_ms
+                        .unwrap_or(presentation.timing.time_ms - f64::from(age)),
+                ))
+            });
+        let winner = ((victory || self.room.crossing_cue() == Some(true))
             && self
                 .ui
                 .as_ref()
@@ -888,6 +910,14 @@ impl HudRenderer {
                 lap_action
                     .filter(|(active, _)| active == name)
                     .map(|(_, start)| start),
+            )?;
+        }
+        if let Some(hints) = &mut self.lesson {
+            hints.prepare(
+                renderer,
+                client,
+                now,
+                actions == ActionWindows::Visible && !obs.finished,
             )?;
         }
         if let Some(countdown) = &mut self.zone_countdown {
@@ -1038,6 +1068,7 @@ impl HudRenderer {
             .values()
             .chain(self.wrong_way.iter())
             .chain(self.zone_countdown.iter())
+            .chain(self.lesson.iter().flat_map(|hints| hints.scenes.values()))
         {
             action.emit(target, &ui.layout, commands);
         }
@@ -1109,6 +1140,12 @@ impl HudRenderer {
             .into_values()
             .chain(self.wrong_way.take())
             .chain(self.zone_countdown.take())
+            .chain(
+                self.lesson
+                    .take()
+                    .into_iter()
+                    .flat_map(|hints| hints.scenes.into_values()),
+            )
         {
             action.dispose(renderer);
         }
@@ -1144,6 +1181,7 @@ fn msg(err: RuntimeError) -> String {
 }
 
 mod item_screens;
+mod lesson;
 mod panels;
 mod scene;
 pub(crate) use item_screens::ItemScreens;

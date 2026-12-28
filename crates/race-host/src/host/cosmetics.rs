@@ -16,8 +16,9 @@ pub fn list_equipment(
 ) -> Result<Vec<AssetEntry>, String> {
     let mut client = Client::open_with_region(directory, region)?;
     let catalog = equipment_catalog(&mut client)?;
-    Ok(catalog
-        .items(slot)?
+    let mut items = catalog.items(slot)?;
+    discovery::DisplayOrder::items(&mut client).equipment(slot, &mut items);
+    Ok(items
         .into_iter()
         .map(|item| AssetEntry {
             aliases: Vec::new(),

@@ -851,10 +851,16 @@ impl GhostPlayback {
         kart: Option<u16>,
         character: Option<u16>,
         kart_paint: Option<u16>,
+        dye: Option<u16>,
         uniform: u16,
+        name: Option<&str>,
     ) {
         // Keep the recorded start slot and motion while applying the level's appearance.
-        let equipment = &mut self.info["players"][0]["equipment"];
+        let player = &mut self.info["players"][0];
+        if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
+            player["playerName"] = json!(name);
+        }
+        let equipment = &mut player["equipment"];
         if let Some(kart) = kart {
             equipment["kart"] = json!(kart);
         }
@@ -863,7 +869,9 @@ impl GhostPlayback {
         }
         if let Some(character) = character {
             equipment["character"] = json!(character);
-            equipment["characterColor"] = Value::Null;
+        }
+        if character.is_some() || dye.is_some() {
+            equipment["characterColor"] = json!(dye);
         }
         self.story_opponent_uniform = Some(uniform);
     }

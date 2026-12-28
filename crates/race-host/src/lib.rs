@@ -46,7 +46,7 @@ pub mod viewer;
 
 #[cfg(feature = "desktop")]
 pub use controls::{ControlBindings, ControlsConfig, KeyCode, ResolvedControls};
-pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog};
+pub use discovery::{ActorPaint, AssetEntry, AssetKind, Catalog, DisplayOrder};
 pub use host::cosmetics::list_equipment;
 pub use host::{action, AudioFrame, FrameObservation, InputEdge, NativeSession};
 #[cfg(feature = "desktop")]

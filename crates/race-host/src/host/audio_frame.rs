@@ -44,12 +44,15 @@ pub struct AudioFrame {
 
 impl AudioFrame {
     pub(crate) fn retire(&mut self) {
-        // Switch only the sound mix to results. A retirement has no finish-line FX.
+        self.story_result(FinishOutcome::MissedTarget);
+    }
+
+    pub(crate) fn story_result(&mut self, outcome: FinishOutcome) {
         self.phase = 4;
-        self.retired = true;
+        self.retired = outcome == FinishOutcome::MissedTarget;
         self.finished = true;
         self.wrong_way_since = None;
-        self.finish_outcome = Some(FinishOutcome::MissedTarget);
+        self.finish_outcome = Some(outcome);
     }
 
     pub fn from_observation(obs: &FrameObservation, total_laps: u32) -> Self {

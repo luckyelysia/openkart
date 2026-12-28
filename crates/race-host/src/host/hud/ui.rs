@@ -532,7 +532,20 @@ fn build_ui_hud(
     let enabled = |part| !disabled.contains(&part);
     let observer = vehicle.observer && client.is_p3563() && enabled(RoomPart::Stage);
     let tachometer = vehicle.path.filter(|_| !observer);
-    let roster = vehicle.has_live_peers || vehicle.story.is_some_and(|m| !m.actors.is_empty());
+    let school_limit_ms = vehicle
+        .school
+        .filter(|c| !c.hide_timer)
+        .and_then(|c| c.limit_ms)
+        .filter(|&ms| ms > 0);
+    let duel = vehicle
+        .school
+        .is_some_and(|c| c.kind == crate::lessons::Kind::OutRun);
+    let roster = vehicle.has_live_peers
+        || duel
+        || vehicle
+            .school
+            .is_some_and(|c| c.kind == crate::lessons::Kind::Ranked)
+        || vehicle.story.is_some_and(|m| !m.actors.is_empty());
     let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
     let art = if pack == "p2626" {
         VehicleHudArt::p2626(tachometer)
@@ -553,6 +566,11 @@ fn build_ui_hud(
         .with_story_actions(vehicle.story.is_some())
         .with_room_stage(stage)
         .with_item_mode(vehicle.item_mode);
+    let art = if vehicle.school.is_some() {
+        art.with_school_actions(duel)
+    } else {
+        art
+    };
     let mut slot_item_ids = available_slot_items(client)?;
     if vehicle.animal_icon.is_some() && !slot_item_ids.contains(&31) {
         slot_item_ids.push(31);
@@ -561,6 +579,9 @@ fn build_ui_hud(
     let story_start = windows.len();
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
+    }
+    if school_limit_ms.is_some() {
+        windows.push(crate::story::hud::mission_timer(client)?);
     }
     let base = windows.len();
     let mut groups = Vec::new();
@@ -1030,6 +1051,7 @@ fn build_ui_hud(
     });
     Ok(UiHud {
         story,
+        school_limit_ms,
         panels,
         dashboard_source,
         dashboard_clock: None,
@@ -1490,6 +1512,13 @@ impl UiHud {
         }
         let mut horizontal_by_node: BTreeMap<u32, f64> =
             plan.horizontal_offsets.into_iter().collect();
+        if let Some(limit) = self.school_limit_ms {
+            self.story.update_clock(
+                "RiderSchool",
+                limit.saturating_sub(obs.elapsed_ms as u32),
+                None,
+            );
+        }
         self.story
             .patch(&self.layout, pending, &mut horizontal_by_node);
         let score_roll = self.results.as_mut().and_then(|bindings| {

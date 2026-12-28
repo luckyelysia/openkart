@@ -291,6 +291,46 @@ impl HeadlessRaceHost {
     ) -> Result<openkart_rules::scenario_ai::ScenarioResponse, RuntimeError> {
         crate::race_modes::scenario_command(&mut self.world, id, cmd)
     }
+    /// Complete a telemetry-only frame with the same pose as a resident grid.
+    /// Sampling must not consume the driver's finish motion or reset edges.
+    #[cfg(feature = "desktop")]
+    pub fn project_driver_pose(
+        &mut self,
+        session: u32,
+        race: u32,
+        frame: &mut crate::RolloutFrame,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::edit_driver_local(&mut self.world, session, race, |driver| {
+            frame.camera_mode = driver.camera_mode;
+            frame.rider = Some(crate::RiderPose::capture(driver, frame.time_ms as u32));
+            Ok(())
+        })
+    }
+
+    /// Sample an already-running scenario for a separate desktop view.
+    /// This uses the same actor inputs as the resident story renderer.
+    #[cfg(feature = "desktop")]
+    pub fn story_fleet_inputs(
+        &mut self,
+        id: u32,
+        time: u32,
+        count: usize,
+    ) -> Result<Vec<[f64; 64]>, RuntimeError> {
+        use bevy::ecs::system::In;
+        fn sample(
+            In((id, time, count)): In<(u32, u32, usize)>,
+            mut modes: crate::race_modes::ModeParams,
+        ) -> Option<Vec<[f64; 64]>> {
+            (1..=count)
+                .map(|slot| modes.scenario_actor_input(id, slot as u32, time))
+                .collect()
+        }
+        self.world
+            .run_system_cached_with(sample, (id, time, count))
+            .map_err(|err| RuntimeError::message(&err.to_string()))?
+            .ok_or_else(|| RuntimeError::message("Missing projected story actor"))
+    }
+
     pub fn story_route_drop(&mut self, pose: u32, route: u32) -> Result<(), RuntimeError> {
         self.ghost_route_owner_remove(route);
         self.ghost_owner_remove(pose);

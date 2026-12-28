@@ -92,7 +92,7 @@ pub struct FrameSettings {
     /// A host mission can end before the local lap counter finishes.
     /// Advance presentation only, leaving the race observation and records alone.
     #[serde(skip)]
-    pub story_failure_age_ms: Option<u32>,
+    pub story_result: Option<(u32, openkart_race_hud::finish::FinishOutcome)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -255,10 +255,7 @@ fn projected_display(
     finish_at_ms: Option<f64>,
     observer: Option<ObserverView>,
 ) -> Result<(FrameStage, HudTiming, Option<FinishFrame>), RuntimeError> {
-    use openkart_race_hud::{
-        orchestrator::RaceResults,
-        presentation::{CountdownDisplay, COUNTDOWN_MS},
-    };
+    use openkart_race_hud::presentation::{CountdownDisplay, COUNTDOWN_MS};
     let phase = observer.map_or(frame.phase, |view| view.phase(frame.phase));
     let stage = FrameStage::from_phase(phase)?;
     let timing = HudTiming {
@@ -275,20 +272,32 @@ fn projected_display(
             frame.time_ms,
         ),
     };
-    let finish = matches!(stage, FrameStage::Finish | FrameStage::Results).then(|| FinishFrame {
-        stage: FinishStage::from_race(true, phase),
-        finish_at_ms: finish_at_ms.filter(|_| observer.is_none()),
-        results: frame
-            .finish_ms
-            .filter(|_| stage == FrameStage::Results && observer.is_none())
-            .map(|finish_ms| RaceResults {
+    let finish = matches!(stage, FrameStage::Finish | FrameStage::Results).then(|| {
+        presented_finish(
+            phase,
+            finish_at_ms.filter(|_| observer.is_none()),
+            frame.finish_ms.filter(|_| observer.is_none()),
+        )
+    });
+    Ok((stage, timing, finish))
+}
+
+// Both a projected driver and a mission ending between crossings use the
+// ordinary result panel without writing a time-trial record.
+fn presented_finish(phase: u32, start: Option<f64>, elapsed: Option<f64>) -> FinishFrame {
+    let stage = FinishStage::from_race(true, phase);
+    FinishFrame {
+        stage,
+        finish_at_ms: start,
+        results: elapsed
+            .filter(|_| stage == FinishStage::Results)
+            .map(|finish_ms| openkart_race_hud::orchestrator::RaceResults {
                 finish_ms,
                 whole_race_best_ms: finish_ms,
             }),
         record_at_ms: None,
-        lifecycle_complete: stage == FrameStage::Results,
-    });
-    Ok((stage, timing, finish))
+        lifecycle_complete: stage == FinishStage::Results,
+    }
 }
 
 impl NormalRaceFrame {
@@ -423,23 +432,25 @@ impl NormalRaceFrame {
             settings.pause.suppressed = true;
             let timing = life.historical_hud_timing(historical.time_ms)?;
             (FrameStage::from_phase(timing.phase)?, None, timing, None)
-        } else if let Some(age) = settings.story_failure_age_ms {
+        } else if let Some((age, outcome)) = settings.story_result {
             let (_, _, mut timing) = life.frame_display(race_time)?;
             let start = timing.time_ms;
             timing.time_ms += f64::from(age);
-            timing.phase = 3;
+            let passed = outcome == openkart_race_hud::finish::FinishOutcome::BeatTarget;
+            timing.phase = if passed && age > 3000 { 4 } else { 3 };
             timing.paused = false;
             timing.resetting = false;
             timing.countdown = Default::default();
+            let finish = presented_finish(
+                timing.phase,
+                Some(start),
+                passed.then_some(timing.elapsed_ms),
+            );
             (
-                FrameStage::Finish,
+                FrameStage::from_phase(timing.phase)?,
                 None,
                 timing,
-                Some(FinishFrame {
-                    stage: FinishStage::Finish,
-                    finish_at_ms: Some(start),
-                    ..Default::default()
-                }),
+                Some(finish),
             )
         } else {
             let (stage, warp, timing) = life.frame_display(race_time)?;

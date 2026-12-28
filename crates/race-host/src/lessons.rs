@@ -169,12 +169,16 @@ pub struct Frame {
 const DRIVER: ParticipantId = ParticipantId(1);
 
 fn driver_roster() -> Result<Roster, &'static str> {
+    driver_roster_at(0)
+}
+
+fn driver_roster_at(slot: u8) -> Result<Roster, &'static str> {
     Roster::new(
         RaceId(1),
         vec![Entry {
             participant: DRIVER,
             vehicle: VehicleId(1),
-            slot: 0,
+            slot,
         }],
     )
 }
@@ -230,8 +234,19 @@ fn prime_grid(
 
 impl Simulation {
     fn solo(race: &mut PreparedRace, opponent: Option<outrun::OutRun>) -> Result<Self, String> {
+        // The scene also reserves the recording's start slot. The projected
+        // driver must use the same free slot on the very first tick and on retry.
+        let attempt = opponent
+            .as_ref()
+            .map(|run| run.start().map(Box::new))
+            .transpose()?;
+        if let Some(run) = opponent {
+            race.0.ghost = crate::host::ghost::status_for_playback("outrun".into(), run.playback());
+            race.0.ghost_playback = Some(run.into_playback());
+        }
+        let slot = race.0.start_slot();
         let mut world = race.world_session(
-            driver_roster()?,
+            driver_roster_at(slot)?,
             Policy {
                 ahead: 0,
                 hold_steps: 1,
@@ -243,7 +258,7 @@ impl Simulation {
         Ok(Self::Solo {
             world: Box::new(world),
             initial: Box::new(initial),
-            opponent: opponent.map(|run| run.start().map(Box::new)).transpose()?,
+            opponent: attempt,
         })
     }
 
@@ -423,10 +438,12 @@ impl Course {
         }
         let mut race = PreparedRace::load(data, &self.track, kart, character, options, Region::Cn)?;
         if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
-            pack.preparation
+            let preparation = pack
+                .preparation
                 .as_mut()
-                .ok_or("Missing lesson preparation")?
-                .lesson_hints = true;
+                .ok_or("Missing lesson preparation")?;
+            preparation.lesson_hints = true;
+            preparation.ranked_lesson = self.kind == Kind::Ranked;
         }
         Ok(race)
     }
@@ -440,6 +457,18 @@ impl Session {
         kart: &str,
         character: &str,
     ) -> Result<Self, String> {
+        Self::prepare_session(data, directory, key, kart, character).map(|(session, _)| session)
+    }
+
+    // Keep the prepared assets for the desktop. Both the grid and the scene
+    // consume this selection, including the identical school recording.
+    pub(crate) fn prepare_session(
+        data: &Path,
+        directory: &Path,
+        key: Id,
+        kart: &str,
+        character: &str,
+    ) -> Result<(Self, Option<PreparedRace>), String> {
         let (courses, opponent) = catalog::load(data, Some(key))?;
         let course = courses
             .into_iter()
@@ -464,7 +493,7 @@ impl Session {
         };
         if course.kind == Kind::Ranked {
             let ranked = Simulation::Ranked(Box::new(ranked::Field::load(race, data, &course)?));
-            return Ok(start(course, ranked, Vec::new()));
+            return Ok((start(course, ranked, Vec::new()), None));
         }
         let simulation = match course.kind {
             Kind::Swap
@@ -514,7 +543,7 @@ impl Session {
         } else {
             Vec::new()
         };
-        Ok(start(course, simulation, hints))
+        Ok((start(course, simulation, hints), Some(race)))
     }
 
     pub fn course(&self) -> &Course {
@@ -567,12 +596,74 @@ impl Session {
     }
 
     #[cfg(feature = "desktop")]
+    pub(crate) fn load_item_media(
+        &self,
+        client: &mut crate::assets::Client<'_>,
+    ) -> Result<Option<crate::item_media::ItemMedia>, String> {
+        if !client.is_p3563() {
+            return Ok(None);
+        }
+        let track = &self.course.track;
+        let media = match &self.simulation {
+            Simulation::Items(field) => field.media(client, track)?,
+            Simulation::Ranked(field) => field.items.bank.lesson_media(client, track)?,
+            Simulation::Swap(field) if self.course.kind == Kind::Swap => {
+                let mut media = field.bank.lesson_media(client, track)?;
+                targets::mount_magnet(client, track, &mut media)?;
+                media
+            }
+            Simulation::Solo { .. } if self.course.kind == Kind::ChangeItem => {
+                let mut media = crate::item_media::ItemMedia::default();
+                targets::mount_magnet(client, track, &mut media)?;
+                media
+            }
+            Simulation::Targets(field) => {
+                let mut media = field.media(client, track)?;
+                self.project_items(&mut media, &field.driver());
+                media
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(media))
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn project_items(
+        &self,
+        media: &mut crate::item_media::ItemMedia,
+        driver: &crate::RolloutFrame,
+    ) {
+        let view = match &self.simulation {
+            Simulation::Items(field) => field.item_view(),
+            Simulation::Swap(field) => field.item_view(),
+            Simulation::Ranked(field) => {
+                let source = &field.items.bank.media;
+                media.positions.clone_from(&source.positions);
+                media.poses.clone_from(&source.poses);
+                source.view.clone()
+            }
+            Simulation::Solo { .. } if self.course.kind == Kind::ChangeItem => {
+                let mut view = openkart_rules::race_items::ItemView::default();
+                view.now = driver.time_ms as u32;
+                view.slots.push((driver.slots, driver.slot_disabled));
+                view
+            }
+            Simulation::Targets(field) => field.item_view(media),
+            _ => return,
+        };
+        media.positions[0] = driver.position;
+        media.poses[0] = kart_pose(driver.position, driver.right, driver.forward, driver.up);
+        let now = view.now;
+        media.accept_view(view, now);
+    }
+
+    #[cfg(feature = "desktop")]
     pub(crate) fn devil_view(&self) -> Option<openkart_rules::race_items::ItemView> {
         if self.course.kind != Kind::Devil {
             return None;
         }
         match &self.simulation {
-            Simulation::Swap(field) => Some(field.devil_view()),
+            Simulation::Swap(field) => Some(field.item_view()),
             Simulation::SchoolItems(field) => Some(field.devil_view()),
             _ => None,
         }
@@ -733,10 +824,32 @@ impl Session {
 
     fn commit_frame(
         &mut self,
-        driver: crate::RolloutFrame,
+        mut driver: crate::RolloutFrame,
         mut cues: Vec<LessonAction>,
         route_hint: bool,
     ) -> Result<Frame, String> {
+        if self.course.kind == Kind::ChangeItem
+            && !self.course.p2626
+            && self.course.legacy_pack.is_none()
+        {
+            let item = if self.attempt.changed {
+                Item::Magnet
+            } else {
+                Item::TimeBomb
+            };
+            driver.slot_count = 1;
+            driver.slots = [item.slot_id().into(), -1., -1.];
+        }
+        // Solo drills have no item bank to project the authored capacity.
+        // Item exercises already project their own active and reserve slots.
+        if matches!(self.simulation, Simulation::Solo { .. }) {
+            if let Some(slots) = self.course.school_item_slots {
+                driver.slot_count = slots;
+            }
+        }
+        if self.course.wrong_way_off {
+            driver.wrong_way = false;
+        }
         if route_hint {
             self.route_hint(&driver, &mut cues);
         }

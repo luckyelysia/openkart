@@ -1,6 +1,5 @@
 //! The versioned boundary. Legacy commands keep their own streams.
 mod catalog;
-pub(crate) use catalog::player_entries;
 mod compile;
 mod contract;
 mod garage;
@@ -608,6 +607,11 @@ fn schema(name: Option<&str>) -> Result<Value, Failure> {
         });
         result["exitCodes"] = json!(EXITS);
         contract::describe(path, &mut result);
+    } else if path == "update" {
+        result["needsPack"] = json!(false);
+        result["interactive"] = json!(false);
+        result["effects"] = json!({"reads":["githubRelease","installedSkills"],
+            "writes":["executable","direct-server","installedSkills"],"checkWrites":[],"skillsOnlyNetwork":false});
     } else if path == "session" {
         result["hosted"] = json!({"requires":["--events-v1","--preview-v1","--control-v1","--render-size","--render-fps"],"liveRequires":["--input-v1"],"noDriving":["--replay","--showroom"],"stability":"experimental"});
         result["eventStream"] = crate::session::contract();

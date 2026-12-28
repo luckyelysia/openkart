@@ -1,30 +1,65 @@
-use crate::play::picker::{pick, Choice, Row};
+use crate::play::picker::{Choice, Cursor, Row};
 use crate::progress::Story;
 use serde_json::Value;
 use std::io::{self, BufRead, Write};
 
-pub(crate) fn choose(
-    saved: &Story,
-    mut list: impl FnMut(Option<&str>) -> Result<Vec<Value>, String>,
-) -> Result<Option<String>, String> {
-    let chapters = list(None)?;
-    let mut input = io::stdin().lock();
-    let mut output = io::stderr().lock();
-    loop {
-        let Some(chapter) =
-            select(&chapters, None, saved, &mut input, &mut output).map_err(|e| e.to_string())?
-        else {
-            return Ok(None);
-        };
-        if chapter.contains(':') {
-            return Ok(Some(chapter));
+#[derive(Default)]
+pub(crate) struct Browser {
+    chapters: Option<Vec<Value>>,
+    chapter_cursor: Cursor,
+    active: Option<(String, Vec<Value>, Cursor)>,
+}
+
+impl Browser {
+    pub(crate) fn choose(
+        &mut self,
+        saved: &Story,
+        list: impl FnMut(Option<&str>) -> Result<Vec<Value>, String>,
+    ) -> Result<Option<String>, String> {
+        self.choose_with(
+            saved,
+            list,
+            &mut io::stdin().lock(),
+            &mut io::stderr().lock(),
+        )
+    }
+
+    fn choose_with(
+        &mut self,
+        saved: &Story,
+        mut list: impl FnMut(Option<&str>) -> Result<Vec<Value>, String>,
+        input: &mut impl BufRead,
+        output: &mut impl Write,
+    ) -> Result<Option<String>, String> {
+        if self.chapters.is_none() {
+            self.chapters = Some(list(None)?);
         }
-        let steps = list(Some(&chapter))?;
-        match select(&steps, Some(&chapter), saved, &mut input, &mut output)
+        loop {
+            if let Some((chapter, steps, cursor)) = &mut self.active {
+                let chosen = select(cursor, steps, Some(chapter), saved, input, output)
+                    .map_err(|e| e.to_string())?;
+                if chosen.as_deref() != Some("b") {
+                    return Ok(chosen);
+                }
+                self.active = None;
+            }
+            let Some(chapter) = select(
+                &mut self.chapter_cursor,
+                self.chapters.as_deref().unwrap(),
+                None,
+                saved,
+                input,
+                output,
+            )
             .map_err(|e| e.to_string())?
-        {
-            Some(back) if back == "b" => continue,
-            result => return Ok(result),
+            else {
+                return Ok(None);
+            };
+            if chapter.contains(':') {
+                return Ok(Some(chapter));
+            }
+            let steps = list(Some(&chapter))?;
+            self.active = Some((chapter, steps, Cursor::default()));
         }
     }
 }
@@ -42,6 +77,7 @@ fn blocked(row: &Value) -> Option<&str> {
 }
 
 fn select(
+    cursor: &mut Cursor,
     rows: &[Value],
     chapter: Option<&str>,
     saved: &Story,
@@ -81,7 +117,7 @@ fn select(
     } else {
         "chapters"
     });
-    let i = match pick(&choices, prompt, chapter.is_some(), resume, input, out)? {
+    let i = match cursor.pick(&choices, prompt, chapter.is_some(), resume, input, out)? {
         Choice::Pick(i) => i,
         Choice::Resume => return Ok(saved.last.clone()),
         Choice::Quit => return Ok(None),
@@ -123,6 +159,7 @@ fn blocked_and_unknown_steps_allow_retry_and_back() {
     let saved = Story::default();
     assert_eq!(
         select(
+            &mut Cursor::default(),
             &rows,
             Some("chapter"),
             &saved,
@@ -138,6 +175,7 @@ fn blocked_and_unknown_steps_allow_retry_and_back() {
     for (input, expected) in [("b\n", Some("b")), ("q\n", None), ("", None)] {
         assert_eq!(
             select(
+                &mut Cursor::default(),
                 &rows,
                 Some("chapter"),
                 &saved,
@@ -149,4 +187,65 @@ fn blocked_and_unknown_steps_allow_retry_and_back() {
             expected
         );
     }
+}
+
+#[test]
+fn returning_from_a_mission_refreshes_progress_and_preserves_both_pages() {
+    use serde_json::json;
+    let mut browser = Browser::default();
+    let mut saved = Story::default();
+    let list = |chapter: Option<&str>| {
+        Ok(match chapter {
+            None => (1..=15).map(|i| json!({"id": format!("ch{i}")})).collect(),
+            Some("ch12") => (1..=23)
+                .map(|i| {
+                    json!({
+                        "id": i.to_string(), "title": if i%2==0 {"other"} else {"race"},
+                        "status":"defined","levels":[{"level":"0"}]
+                    })
+                })
+                .collect(),
+            _ => panic!("unexpected chapter"),
+        })
+    };
+    let id = browser
+        .choose_with(
+            &saved,
+            list,
+            &mut &b"n\n12\nrace\nn\n21\n"[..],
+            &mut Vec::new(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(id, "ch12:21");
+    saved.passed.insert(id);
+    let mut log = Vec::new();
+    let next = browser
+        .choose_with(
+            &saved,
+            |_| panic!("reloaded catalog"),
+            &mut &b"23\n"[..],
+            &mut log,
+        )
+        .unwrap();
+    assert_eq!(next.as_deref(), Some("ch12:23"));
+    let log = String::from_utf8(log).unwrap();
+    assert!(
+        log.contains("[2/2]")
+            && log.contains(&format!("21  race  [{}]", crate::player_text("passed")))
+            && !log.contains("other"),
+        "{log}"
+    );
+    let mut log = Vec::new();
+    assert!(browser
+        .choose_with(
+            &saved,
+            |_| panic!("reloaded catalog"),
+            &mut &b"b\nq\n"[..],
+            &mut log
+        )
+        .unwrap()
+        .is_none());
+    let log = String::from_utf8(log).unwrap();
+    assert!(log.contains("ch12") && !log.contains("ch1  "), "{log}");
 }

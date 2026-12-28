@@ -123,6 +123,20 @@ fn rider(roster: &Roster, index: usize) -> Result<Rider, &'static str> {
 }
 
 impl Field {
+    #[cfg(feature = "desktop")]
+    pub(super) fn media(
+        &self,
+        client: &mut Client<'_>,
+        track: &str,
+    ) -> Result<crate::item_media::ItemMedia, String> {
+        self.bank.lesson_media(client, track)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn item_view(&self) -> game::ItemView {
+        self.state.items.presentation()
+    }
+
     pub(super) fn load(
         race: &mut PreparedRace,
         data: &Path,

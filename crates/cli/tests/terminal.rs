@@ -358,3 +358,49 @@ fn developer_example_follows_pages_and_matches_player_preflight() {
     }
     assert!(!home.join("records").exists());
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_browsing_follows_the_track_tabs_and_item_dictionary() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    // These include non-monotonic pairs from the localized track list and
+    // balloon dictionary. Neither ID sort nor reversing it can reproduce them.
+    for (kind, expected) in [
+        (
+            "tracks",
+            &["tomb_F01", "tomb_I01", "tomb_I10", "tomb_I02"][..],
+        ),
+        ("karts", &["magmaXUN", "rabbit2XUN"][..]),
+        ("characters", &["lora", "elizabeth"][..]),
+        ("equipment", &["1493", "1492", "1490", "1491"][..]),
+    ] {
+        for api in [false, true] {
+            let mut args = if api {
+                vec!["api", "catalog", "list", "--kind", kind]
+            } else {
+                vec!["list", kind, "--json"]
+            };
+            args.extend(["--client", &data, "--region", "cn"]);
+            if kind == "equipment" {
+                args.extend(["--category", "balloon"]);
+            }
+            let output = invoke(root.path(), &args, "");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let rows = if api { &result["items"] } else { &result };
+            let ids: Vec<_> = rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .take(expected.len())
+                .map(|row| row["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, expected, "{args:?}");
+        }
+    }
+}

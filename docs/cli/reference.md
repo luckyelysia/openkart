@@ -29,6 +29,12 @@ normal stdout. Never post terminal logs containing private invitation paths.
   `api catalog list`. Older menu numbers may change. Use exact IDs in scripts.
   A filtered API offset is relative to the results, while a menu number always
   refers to the unfiltered list. See the [Python example](../integration/public-api.md#from-catalog-lookup-to-a-simulation-in-python).
+- Closing a game window returns to the screen that launched it. The lesson
+  and story menus refresh progress and retain the current page and search.
+  Press `b` in a mission list to return to the same chapter page. Free races
+  retain your choices, and LAN returns to the host/join menu. This navigation
+  lasts for the current CLI session. Commands with an explicit course or
+  mission ID still run once.
 - Press `c` to show the resolved settings from `run --dry-run`. Current choices
   show explicit overrides and indicate which values use defaults. Enter starts a desktop
   race with `run --remember`. After the window exits normally it saves the
@@ -146,6 +152,24 @@ Enter to retry or Esc to exit. Holding Esc while resuming will not dismiss
 the results. The JSON summary lists
 `ranks` in starting order. This option excludes headless runs. Include it in the dry run to validate the grid.
 
+## Update OpenKart
+
+`openkart update --check` compares the running version with the latest stable
+[GitHub release](../../README.md#install).
+It leaves programs and skills untouched. No Data pack or config file is needed.
+
+`openkart update` uses the installer bundled with the CLI to select the platform
+archive. It queries the GitHub API and falls back to the release page redirect.
+It verifies the archive against the same tag's `SHA256SUMS.txt` and checks the
+staged player's version before replacing the running CLI and adjacent
+`direct-server`. The installation directory must be writable. It skips
+downgrades and leaves PATH, Data, settings, profiles and saves alone.
+Older builds without this command can use the [installer](../../README.md#quickstart).
+
+Even when the CLI is current, `update` refreshes existing skills using the
+installed version. Use `openkart update --skills-only` to retry that step
+offline. See [skill upgrades](#skill-upgrades) for the locations and edit policy.
+
 ## Agent skill
 
 Run `openkart skills get` to print the Markdown guide bundled with this
@@ -239,13 +263,18 @@ the skill. The entry points to the relevant pages for each task.
 - `openkart skills get` still prints the complete guide for older entries.
   It combines the entry instructions and the same pages from the active binary.
 
-Updating the executable updates these commands. It leaves installed files
-alone. Repeat the install command to add missing files. Identical files stay
-untouched. If any bundled file differs, the installer reports the conflict
-before adding files to that destination. Compare with the command shown in
-the error. To migrate a single-file installation or keep local edits, move
-the existing `openkart` directory outside the skills search path, install
-again and merge your changes. Reload the agent's skills.
+`openkart update` looks for existing OpenKart skills at the user and current
+directory locations in the table above, plus the older `~/.codex/skills` path.
+Run it from the project root for a
+project install. Add `--skills-dir DIR` for each custom directory containing
+an `openkart` folder. It does not install skills into empty locations.
+
+The installer records bundled file hashes in `openkart/.openkart-files.json`.
+During refresh, unchanged files keep their timestamps, missing topics are
+restored, and locally edited files are kept with a warning. Copies from
+5.3.0 are recognized by their original file hashes. Unknown older entries
+are skipped. Back those up before migrating or using `skills install --replace`.
+Reload the agent's skills after updating.
 
 For older builds check `openkart skills install --help`. The 5.2.0 release
 requires an explicit directory. To uninstall, remove only the installed entry
@@ -268,7 +297,7 @@ Read the [stream and error rules](#offline-machine-protocol) below.
   `counts.equipment`. Each item has a string `id`, nullable `name` and nullable
   `match` rank. Keep the entire ID, including any qualifiers. Karts include
   `kartItemIds` for model disambiguation. Equipment includes `category`.
-  Search sorts by match quality, with stable ID ordering within ties.
+  Search sorts by match quality and keeps the display order for ties.
   `total` counts all matches before pagination. Start at offset zero. Pass `nextOffset` as `--offset` until null.
   The default page size is 20 and maximum is 100.
 - `export` requires at least one explicit `--kind`. Repeat for distinct kinds.
@@ -597,8 +626,10 @@ For scripts, use the displayed
 `exam-XX` (hexadecimal) or `school-N` (decimal) with `--check` to prepare the
 session and desktop scene without running the GPU or writing progress. Omit
 `--check` to play. Selectors for karts and characters are exact IDs. Explicit
-values take priority over the selected profile and YAML defaults. The fallback
-rider is `dao` with `practiceR4` for exams or `monster10` for school.
+values take priority. P3563 uses the item or speed kart from the client’s
+`reformedRiderSchool` settings before profile and YAML defaults. Other courses
+use profile and YAML defaults, falling back to `practiceR4` for exams or
+`monster10` for school. The fallback rider is `dao`.
 Some older courses have no persistent grade or progress.
 
 Course records and story history live under `~/.openkart/progress/`. The folder
@@ -746,7 +777,16 @@ compact forms, substrings and skipped characters.
 
 Human output prints one asset per line. When a localized display name exists it
 is printed after the ID, aligned to the widest ID in the result; otherwise the
-row contains the ID only. Results are sorted by ID.
+row contains the ID only.
+
+For client packs, the menu, player list and catalog API use the same display
+order. Tracks follow the region's `selectTrackEx` theme tabs, then the localized
+track table and the common track table. Vehicles, characters and equipment
+follow `itemDictionary.xml` where available. Remaining registrations follow
+ItemTable order. Shared models appear at their first matching position.
+Unlisted assets remain available with ID as the final tie-breaker. These
+display rules leave race defaults and equipment resolution unchanged.
+Static content collections keep their qualified ID order.
 
 `equipment` accepts these case-insensitive ItemTable tags or category names:
 `character`, `color`, `kart`, `plate`, `goggle`, `balloon`, `headBand`,

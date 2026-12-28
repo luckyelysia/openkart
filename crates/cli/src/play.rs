@@ -34,39 +34,58 @@ fn story(config: Option<&Path>, args: &RunArgs, argv: &[OsString]) -> Result<(),
     if args.content.is_some() {
         return Err(text("need_data").into());
     }
-    let mut saved = crate::progress::Story::default();
-    if args.records != Some(RecordMode::Off) && !args.headless && args.screenshot.is_none() {
-        let mut cmd = cli(config, &["progress", "--story-only", "--json"])?;
-        if let Some(path) = &args.client {
-            cmd.arg("--client").arg(path);
-        }
-        if args.no_profile {
-            cmd.arg("--no-profile");
-        } else if let Some(path) = &args.profile {
-            cmd.arg("--profile").arg(path);
-        }
-        saved = json(&mut cmd)?;
-    } else if args.story.as_deref() == Some("resume") {
-        return Err(text("no_history").into());
-    }
-    let selected = if args.story.as_deref() == Some("resume") {
-        saved.last.ok_or(text("no_story"))?
-    } else {
-        let chosen = crate::launch::story_menu::choose(&saved, |chapter| {
-            let mut cmd = cli(config, &["run", "--story"])?;
-            cmd.arg(chapter.map_or_else(|| "list".into(), |ch| format!("list:{ch}")));
+    let progress = || {
+        if args.records != Some(RecordMode::Off) && !args.headless && args.screenshot.is_none() {
+            let mut cmd = cli(config, &["progress", "--story-only", "--json"])?;
             if let Some(path) = &args.client {
                 cmd.arg("--client").arg(path);
             }
-            if let Some(region) = args.region {
-                cmd.arg("--region")
-                    .arg(serde_json::json!(region).as_str().unwrap());
+            if args.no_profile {
+                cmd.arg("--no-profile");
+            } else if let Some(path) = &args.profile {
+                cmd.arg("--profile").arg(path);
             }
-            json(&mut cmd)
-        })?;
-        let Some(id) = chosen else { return Ok(()) };
-        id
+            json::<crate::progress::Story>(&mut cmd)
+        } else if args.story.as_deref() == Some("resume") {
+            Err(text("no_history").into())
+        } else {
+            Ok(Default::default())
+        }
     };
+    let mut saved = progress()?;
+    if args.story.as_deref() == Some("resume") {
+        return launch_story(argv, saved.last.ok_or(text("no_story"))?);
+    }
+    let mut browser = crate::launch::story_menu::Browser::default();
+    while let Some(id) = browser.choose(&saved, |chapter| {
+        let mut cmd = cli(config, &["run", "--story"])?;
+        cmd.arg(chapter.map_or_else(|| "list".into(), |ch| format!("list:{ch}")));
+        if let Some(path) = &args.client {
+            cmd.arg("--client").arg(path);
+        }
+        if let Some(region) = args.region {
+            cmd.arg("--region")
+                .arg(serde_json::json!(region).as_str().unwrap());
+        }
+        json(&mut cmd)
+    })? {
+        let result = launch_story(argv, id);
+        if args.headless
+            || args.screenshot.is_some()
+            || args.one_shot
+            || argv.iter().any(|a| a == "--dry-run")
+        {
+            return result;
+        }
+        if let Err(e) = result {
+            eprintln!("openkart: {e}");
+        }
+        saved = progress()?;
+    }
+    Ok(())
+}
+
+fn launch_story(argv: &[OsString], selected: String) -> Result<(), String> {
     if !selected.contains(':') || selected.starts_with("list:") {
         return Err("Invalid story selector".into());
     }
@@ -161,22 +180,22 @@ impl Menu<'_> {
                 blocked: None,
             })
             .collect();
-        match picker::pick_with(
-            &rows,
-            text(kind),
-            false,
-            None,
-            &mut io::stdin().lock(),
-            &mut io::stderr().lock(),
-            |query| {
-                Ok(list(Some(query))
-                    .map_err(io::Error::other)?
-                    .into_iter()
-                    .map(|item| item.id)
-                    .collect())
-            },
-        )
-        .map_err(|e| e.to_string())?
+        match picker::Cursor::default()
+            .pick_with(
+                &rows,
+                text(kind),
+                false,
+                None,
+                (&mut io::stdin().lock(), &mut io::stderr().lock()),
+                |query| {
+                    Ok(list(Some(query))
+                        .map_err(io::Error::other)?
+                        .into_iter()
+                        .map(|item| item.id)
+                        .collect())
+                },
+            )
+            .map_err(|e| e.to_string())?
         {
             picker::Choice::Pick(i) => Ok(Some(rows[i].id.clone())),
             _ => Ok(None),
@@ -319,43 +338,53 @@ pub(super) fn lessons(
         }
         Ok::<_, String>(cmd)
     };
-    let entries: Vec<crate::lesson::Entry> = call::json(base()?.arg("--json"))?;
-    if entries.is_empty() {
-        eprintln!("{}", crate::player_text("no_courses"));
-        return Ok(());
+    let mut cursor = picker::Cursor::default();
+    loop {
+        let entries: Vec<crate::lesson::Entry> = call::json(base()?.arg("--json"))?;
+        if entries.is_empty() {
+            eprintln!("{}", crate::player_text("no_courses"));
+            return Ok(());
+        }
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|e| Row {
+                id: e.id.clone(),
+                label: e.label(),
+                blocked: (!e.supported).then(|| crate::player_text("unavailable").into()),
+            })
+            .collect();
+        let Choice::Pick(i) = cursor
+            .pick(
+                &rows,
+                crate::player_text("courses"),
+                false,
+                None,
+                &mut io::stdin().lock(),
+                &mut io::stderr().lock(),
+            )
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(());
+        };
+        let mut launch = base()?;
+        launch.arg(&rows[i].id);
+        if let Some(k) = kart {
+            launch.arg("--kart").arg(k);
+        }
+        if let Some(c) = character {
+            launch.arg("--character").arg(c);
+        }
+        if check {
+            launch.arg("--check");
+        }
+        let result = call::run(&mut launch);
+        if check {
+            return result;
+        }
+        if let Err(e) = result {
+            eprintln!("openkart: {e}");
+        }
     }
-    let rows: Vec<_> = entries
-        .iter()
-        .map(|e| Row {
-            id: e.id.clone(),
-            label: e.label(),
-            blocked: (!e.supported).then(|| crate::player_text("unavailable").into()),
-        })
-        .collect();
-    let Choice::Pick(i) = picker::pick(
-        &rows,
-        crate::player_text("courses"),
-        false,
-        None,
-        &mut io::stdin().lock(),
-        &mut io::stderr().lock(),
-    )
-    .map_err(|e| e.to_string())?
-    else {
-        return Ok(());
-    };
-    let mut launch = base()?;
-    launch.arg(&rows[i].id);
-    if let Some(k) = kart {
-        launch.arg("--kart").arg(k);
-    }
-    if let Some(c) = character {
-        launch.arg("--character").arg(c);
-    }
-    if check {
-        launch.arg("--check");
-    }
-    call::run(&mut launch)
 }
 
 #[cfg(test)]

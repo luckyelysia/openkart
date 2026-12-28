@@ -75,7 +75,9 @@ pub(super) struct Field {
     fleet: u32,
     origin: u32,
     actors: Vec<ScenarioObservation>,
-    items: StoryItems,
+    #[cfg(feature = "desktop")]
+    models: Vec<Value>,
+    pub(super) items: StoryItems,
     prizes: Vec<Item>,
     stats: Stats,
     previous: Action,
@@ -217,6 +219,8 @@ impl Field {
             .kart_item_id
             .ok_or("Missing local school kart")?];
         let paints = PaintTable::load(&mut client);
+        #[cfg(feature = "desktop")]
+        let mut models = Vec::new();
         for i in 1..grid.len() {
             let (kart, character, color) = match (step, i) {
                 (22, 1) => (9, 9, 1),
@@ -236,6 +240,10 @@ impl Field {
             client.read_kart(model)?;
             client.read_character(rider)?;
             karts.push(kart);
+            #[cfg(feature = "desktop")]
+            models.push(serde_json::json!({
+                "equipment": { "kart": kart, "character": character, "kartPaint": color }
+            }));
         }
         let graph = openkart_resources::parse_track(&client.read_track(&course.track)?.bytes)?;
         let mut prizes = Vec::new();
@@ -313,12 +321,6 @@ impl Field {
         items.prepare(&graph)?;
         items.school = true;
         items.game.assign_fixed_prizes(&prizes)?;
-        race.0
-            .legacy_mut()?
-            .preparation
-            .as_mut()
-            .ok_or("Missing school preparation")?
-            .ranked_lesson = true;
         let (session, fleet, actors) = start(&mut race, step)?;
         Ok(Self {
             roster,
@@ -329,6 +331,8 @@ impl Field {
             session,
             fleet,
             actors,
+            #[cfg(feature = "desktop")]
+            models,
             items,
             prizes,
             stats: Stats::default(),
@@ -353,6 +357,10 @@ impl Field {
             .driving_events(s.session)
             .map_err(|e| e.to_string())?;
         let mut frame = s.last.driving_frame(drifting, crashes);
+        #[cfg(feature = "desktop")]
+        s.engine
+            .project_driver_pose(s.session, s.race, &mut frame)
+            .map_err(|e| e.to_string())?;
         frame.left_course = s.engine.left_course(s.session).map_err(|e| e.to_string())?;
         frame.small_boost_ready = s.last.small_boost_ready.unwrap_or_default();
         Ok(frame)
@@ -517,6 +525,42 @@ fn judge(
         CourseDecision::Finish { passed, elapsed_ms } => Some(Verdict { passed, elapsed_ms }),
         _ => None,
     })
+}
+
+#[cfg(feature = "desktop")]
+impl Session {
+    pub(crate) fn school_actors(&self) -> &[Value] {
+        match &self.simulation {
+            Simulation::Ranked(field) => &field.models,
+            _ => &[],
+        }
+    }
+
+    pub(crate) fn sample_school_fleet(
+        &mut self,
+        drivers: &mut [crate::story::hud::Driver],
+    ) -> Result<Option<Vec<[f64; 64]>>, String> {
+        let Simulation::Ranked(field) = &mut self.simulation else {
+            return Ok(None);
+        };
+        for (driver, actor) in drivers.iter_mut().zip(&field.actors) {
+            driver.distance = actor.route.distance;
+            driver.marker = Some(crate::story::hud::marker(
+                actor.position,
+                &actor.body.matrix,
+            ));
+        }
+        field
+            .session
+            .engine
+            .story_fleet_inputs(
+                field.fleet,
+                field.session.last.time_ms as u32,
+                field.actors.len(),
+            )
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]

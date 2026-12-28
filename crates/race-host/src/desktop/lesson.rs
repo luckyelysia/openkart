@@ -1,8 +1,9 @@
 //! Project the lesson grid's committed driver into the race window.
 //! The desktop scene owns rendering only. Never advance a second driver.
+mod result;
 use super::*;
 use crate::item_media::{kart_pose, ItemMedia, Purpose, RaceItems};
-use crate::{host::ghost::outrun, lessons, session::Action, TICK_MS};
+use crate::{lessons, session::Action, TICK_MS};
 use openkart_rules::lesson::LessonAction;
 use openkart_rules::race_items::{Draws, Item, ItemView};
 
@@ -36,37 +37,6 @@ fn project_devil(media: &mut ItemMedia, mut view: ItemView, driver: &crate::Roll
     media.accept_view(view, now);
 }
 
-// Mount the lesson's recording in the normal scene. ReplayProgress already
-// samples the projected driver's elapsed time and resets with the scene.
-fn bind_outrun(race: &mut Race, course: &lessons::Course) -> Result<(), String> {
-    let lessons::Id::School(step) = course.key else {
-        return Ok(());
-    };
-    if !outrun::STEPS.contains(&step) {
-        return Ok(());
-    }
-    let speed = race.speed;
-    let pack = &mut race.legacy_mut()?.pack;
-    let mut client = pack.take_client()?;
-    let opponent = outrun::OutRun::from_client(&mut client, step, speed);
-    pack.prepared = Some(client);
-    let opponent = opponent?;
-    if opponent.playback().track() != course.track || race.ids[0] != course.track {
-        return Err("OutRun scene track mismatch".into());
-    }
-    if opponent.laps != course.laps
-        || race.laps != course.laps
-        || Some(opponent.limit_ms) != course.limit_ms
-    {
-        return Err("OutRun scene lap count or time limit mismatch".into());
-    }
-    race.recording_allowed = false;
-    race.refresh_best = false;
-    race.ghost = crate::host::ghost::status_for_playback("outrun".into(), opponent.playback());
-    race.ghost_playback = Some(opponent.into_playback());
-    Ok(())
-}
-
 impl lessons::Session {
     /// Prepare the presentation for the same course, using the session's rules.
     /// A check builds the scene without opening a window or advancing a tick.
@@ -80,8 +50,12 @@ impl lessons::Session {
         check: bool,
     ) -> Result<(), String> {
         options.validate()?;
-        let session = Self::enter(data, directory, key, kart, character)?;
-        let scene = session.course().prepare(data, kart, character)?.0;
+        let (session, prepared) = Self::prepare_session(data, directory, key, kart, character)?;
+        // Ranked grids retain their loader to restart the scenario fleet.
+        let scene = match prepared {
+            Some(race) => race.0,
+            None => session.course().prepare(data, kart, character)?.0,
+        };
         let app = Desktop::for_lesson(scene, Box::new(session), options)?;
         if !check {
             run_app(app)?;
@@ -111,8 +85,19 @@ impl Desktop {
         session: Box<lessons::Session>,
         options: DesktopOptions,
     ) -> Result<Self, String> {
-        bind_outrun(&mut race, session.course())?;
+        if race.ids[0] != session.course().track || race.laps != session.course().laps {
+            return Err("Lesson scene track or lap count mismatch".into());
+        }
+        race.recording_allowed = false;
+        race.refresh_best = false;
         if let crate::RaceSource::Legacy(pack) = &mut race.source {
+            if matches!(
+                session.course().kind,
+                lessons::Kind::OutRun | lessons::Kind::Ranked
+            ) {
+                let client = pack.pack.prepared.as_mut().ok_or("Missing school client")?;
+                client.include_opponent_karts();
+            }
             pack.preparation
                 .get_or_insert_with(Default::default)
                 .lesson_hints = true;
@@ -124,11 +109,12 @@ impl Desktop {
 }
 
 pub(super) struct Run {
-    session: Box<lessons::Session>,
+    pub(super) session: Box<lessons::Session>,
     pub(super) items: Option<ItemMedia>,
     held: Action,
     change_at: Option<f64>,
-    hint: Option<&'static str>,
+    pub(super) hint: Option<(&'static str, u32)>,
+    result: Option<result::Presentation>,
     next_ms: f64,
 }
 
@@ -153,8 +139,13 @@ impl Run {
             held: Action::default(),
             change_at: None,
             hint: None,
+            result: None,
             next_ms: f64::from(TICK_MS),
         }
+    }
+
+    pub(super) fn course(&self) -> &lessons::Course {
+        self.session.course()
     }
 
     pub(super) fn load_items(
@@ -163,6 +154,9 @@ impl Run {
         race: &Race,
     ) -> Result<(), String> {
         let course = self.session.course();
+        if self.items.is_none() {
+            self.items = self.session.load_item_media(client)?;
+        }
         if course.kind != lessons::Kind::Devil || self.items.is_some() {
             return Ok(());
         }
@@ -193,6 +187,7 @@ impl Run {
 
     pub(super) fn retry(&mut self, now: f64) -> Result<(), String> {
         self.session.retry()?;
+        self.result = None;
         if let Some(items) = &mut self.items {
             items.reset();
         }
@@ -244,7 +239,8 @@ impl Run {
         if let Some((item, remaining)) = self.session.inventory() {
             title.push_str(&format!(" · {item} · X: change ({remaining})"));
         }
-        if let Some(hint) = self.hint {
+        if let Some((name, _)) = self.hint {
+            let hint = driving_prompt(name);
             title.push_str(&format!(" · {hint}"));
         }
         title
@@ -258,17 +254,29 @@ impl Run {
     ) -> Result<Option<crate::RolloutFrame>, String> {
         let mut latest = None;
         while self.next_ms <= now && !self.finished() {
+            // A press and release can both arrive within one simulation step.
+            // Keep one aiming frame and let the next step publish the release.
+            let mut tap = false;
             for edge in input.take_edges_through(self.next_ms) {
+                tap |= edge.action == crate::action::BOOST && edge.down && !self.held.boost;
                 self.held.apply_edge(edge.action, edge.down);
             }
             let change = self.change_at.take_if(|at| *at <= self.next_ms).is_some();
-            let frame = self.session.advance_local(self.held, change)?;
-            if let (Some(items), Some(view)) = (self.items.as_mut(), self.session.devil_view()) {
-                project_devil(items, view, &frame.driver);
+            let mut action = self.held;
+            action.boost |= tap;
+            let frame = self.session.advance_local(action, change)?;
+            if let Some(items) = self.items.as_mut() {
+                if let Some(view) = self.session.devil_view() {
+                    project_devil(items, view, &frame.driver);
+                } else {
+                    self.session.project_items(items, &frame.driver);
+                }
             }
             for cue in frame.cues {
                 match cue {
-                    LessonAction::ShowAction { name, .. } => self.hint = Some(driving_prompt(name)),
+                    LessonAction::ShowAction { name, .. } => {
+                        self.hint = Some((name, frame.driver.time_ms as u32))
+                    }
                     LessonAction::ClearActions => self.hint = None,
                     _ => {}
                 }
@@ -296,31 +304,29 @@ mod tests {
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]
     fn outrun_scene_keeps_the_school_recording_on_retry() -> Result<(), String> {
         let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
-        let mut course = lessons::list(&data)?
-            .into_iter()
-            .find(|c| c.key == lessons::Id::School(21))
-            .unwrap();
-        let spec = outrun::OutRun::load(&data, 21, crate::SpeedGrade::Standard)?;
-        let mut prepared = crate::PreparedRace::load(
+        let dir = tempfile::tempdir().unwrap();
+        let (session, prepared) = lessons::Session::prepare_session(
             &data,
-            &course.track,
+            dir.path(),
+            lessons::Id::School(21),
             "monster10",
             "dao",
-            crate::RaceOptions::new(course.laps),
-            crate::Region::Cn,
         )?;
-        let race = &mut prepared.0;
+        let mut race = prepared.unwrap().0;
+        assert_eq!(race.start_slot(), session.roster().entries()[0].slot);
+        assert_eq!(race.start_slot(), 1);
         race.refresh_best = true;
         race.recording_allowed = true;
-        bind_outrun(race, &course)?;
+        let mut app = Desktop::for_lesson(race, Box::new(session), DesktopOptions::new(800, 600))?;
+        let race = app.race.as_mut().unwrap();
         assert!(!race.recording_allowed);
         assert!(!race.refresh_best_for_retry());
         assert_eq!(
-            race.ghost_playback.as_ref().unwrap().info(),
-            spec.playback().info()
+            race.ghost_playback.as_ref().unwrap().info()["players"][0]["equipment"]["kart"],
+            1430
         );
-        course.track = "factory_R03".into();
-        assert!(bind_outrun(race, &course).unwrap_err().contains("track"));
+        app.lesson.as_mut().unwrap().retry(0.)?;
+        assert_eq!(race.start_slot(), 1);
         Ok(())
     }
 
@@ -571,3 +577,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod school_tests;

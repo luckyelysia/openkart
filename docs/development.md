@@ -253,6 +253,17 @@ cargo test --locked -p openkart-race-host --features desktop --lib -- \
   local_keyboard_and_pause_share_the_field story_p3563_ --ignored --test-threads=1
 ```
 
+With an offscreen GPU and the P3563 variables above, run the school scene
+sweep and the early victory test. The sweep launches a fresh process per
+course, draws the scene, and reports every failed course. Set
+`OPENKART_TEST_SCHOOL=4` to repeat a single course. The pickup and missile
+tests also check the verdict after driving or firing.
+
+```sh
+cargo test --locked -p openkart-race-host --features desktop --lib -- \
+  school_scene knockout_victory_before_crossing --ignored --test-threads=1
+```
+
 The story probes supply scripted observations. Check actual steering and
 audio separately. For room changes, run the [isolated room suite](../tools/verify-direct.sh)
 on Linux with Python 3.11+, `pygame-ce==2.5.6` and NumPy for the SDL pixel checks.

@@ -1,6 +1,8 @@
 //! Install and print the same embedded skill bundle.
 use clap::{Subcommand, ValueEnum};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
@@ -48,7 +50,7 @@ fn command_index() -> io::Result<String> {
             "profile" | "config" => "profile",
             "tune" => "tuning",
             "replay" => "replay",
-            "schema" | "session" | "render" | "race" | "skills" => "advanced",
+            "schema" | "session" | "render" | "race" | "skills" | "update" => "advanced",
             _ => return Err(io::Error::other(format!("missing skill topic for {path}"))),
         };
         let summary = command["summary"]
@@ -275,7 +277,8 @@ fn install_selected(
 fn install_one(skills_dir: PathBuf, note: &str, replace: bool) -> Result<(), String> {
     let dir = skills_dir.join("openkart");
     let path = dir.join("SKILL.md");
-    let status = install(&dir, replace).map_err(|e| format!("{}: {e}", path.display()))?;
+    let status = install(&dir, if replace { Mode::Replace } else { Mode::Create })
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     writeln!(io::stdout(), "{status} {}{note}", path.display())
         .map_err(|e| format!("cannot write stdout: {e}"))
 }
@@ -343,7 +346,62 @@ fn check_directory(path: &Path, replace: bool) -> io::Result<()> {
     }
 }
 
-fn install(dir: &Path, replace: bool) -> io::Result<&'static str> {
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Create,
+    Replace,
+    Refresh,
+}
+
+pub(super) fn refresh(extra: Vec<PathBuf>) -> Result<(), String> {
+    let mut dirs = BTreeSet::new();
+    for &agent in Harness::value_variants() {
+        for project in [false, true] {
+            if let Ok(dir) = agent.skills_dir(project) {
+                dirs.insert(dir);
+            }
+        }
+    }
+    // Earlier Codex instructions used this location explicitly.
+    if let Some(home) = crate::config::home_dir().filter(|home| home.is_absolute()) {
+        dirs.insert(home.join(".codex/skills"));
+    }
+    dirs.extend(extra);
+    let mut errors = Vec::new();
+    let mut found = false;
+    for root in dirs {
+        let dir = root.join("openkart");
+        let entry = dir.join("SKILL.md");
+        match entry.symlink_metadata() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => errors.push(format!("{}: {e}", entry.display())),
+            Ok(_) => {
+                found = true;
+                match install(&dir, Mode::Refresh) {
+                    Ok(status) => println!("{status} {}", entry.display()),
+                    Err(e) => errors.push(format!("{}: {e}", entry.display())),
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        if !found {
+            println!("No installed OpenKart skills found.");
+        }
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+// Hash only the bundled pages. Never take a destination filename from the
+// receipt. A manually edited file remains protected across repeated updates.
+fn fingerprint(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn install(dir: &Path, mode: Mode) -> io::Result<&'static str> {
+    let replace = mode != Mode::Create;
     let refs = dir.join("references");
     // Explicit paths and agent home overrides can also redirect writes.
     if replace {
@@ -361,6 +419,41 @@ fn install(dir: &Path, replace: bool) -> io::Result<&'static str> {
     check_directory(dir, replace)?;
     check_directory(&refs, replace)?;
 
+    let receipt = dir.join(".openkart-files.json");
+    let (before, permissions) = match receipt.symlink_metadata() {
+        Ok(meta) if meta.is_file() && !is_link(&meta) && meta.len() < 64 * 1024 => {
+            (Some(fs::read(&receipt)?), Some(meta.permissions()))
+        }
+        Ok(_) => {
+            return Err(io::Error::other(format!(
+                "{}: invalid skill receipt",
+                receipt.display()
+            )))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (None, None),
+        Err(e) => return Err(e),
+    };
+    // 5.3.0 predates receipts. Recognize only its exact shipped files.
+    let previous: BTreeMap<String, String> = serde_json::from_slice(
+        before
+            .as_deref()
+            .unwrap_or(include_bytes!("../skills/legacy-5.3.0.json")),
+    )?;
+    if mode == Mode::Refresh && before.is_none() {
+        let entry = dir.join("SKILL.md");
+        let meta = entry.symlink_metadata()?;
+        if is_link(&meta) || !meta.is_file() {
+            return Err(io::Error::other("expected a regular skill entry"));
+        }
+        if meta.len() > 1024 * 1024 {
+            return Ok("Skipped unrecognized");
+        }
+        let stub = fs::read(entry)?;
+        if stub != STUB.as_bytes() && previous.get("SKILL.md") != Some(&fingerprint(&stub)) {
+            return Ok("Skipped unrecognized");
+        }
+    }
+    let mut hashes = BTreeMap::new();
     // Check every conflict before changing any files. Publish the entry last.
     let index = command_index()?;
     let files = REFERENCES
@@ -381,6 +474,8 @@ fn install(dir: &Path, replace: bool) -> io::Result<&'static str> {
         )));
     let mut changes = Vec::new();
     for (path, content, option) in files {
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        hashes.insert(name.clone(), fingerprint(content.as_bytes()));
         match path.symlink_metadata() {
             Ok(meta) if replace && (!meta.is_file() || is_link(&meta)) => {
                 return Err(io::Error::other(format!(
@@ -389,6 +484,10 @@ fn install(dir: &Path, replace: bool) -> io::Result<&'static str> {
             }
             Ok(meta) if meta.is_file() && meta.len() == content.len() as u64
                 && fs::read(&path)? == content.as_bytes() => {}
+            Ok(meta) if mode == Mode::Refresh && (meta.len() > 1024 * 1024 ||
+                previous.get(&name) != Some(&fingerprint(&fs::read(&path)?))) => {
+                eprintln!("Kept local changes: {}", path.display());
+            }
             Ok(meta) if replace => changes.push((path, content, Some(meta.permissions()))),
             Ok(_) => return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -398,13 +497,25 @@ fn install(dir: &Path, replace: bool) -> io::Result<&'static str> {
             Err(e) => return Err(e),
         }
     }
-    if changes.is_empty() {
-        return Ok("Unchanged");
+    let after = serde_json::to_vec_pretty(&hashes)?;
+    let write_receipt = before.as_deref() != Some(&after);
+    if !replace && before.is_some() && write_receipt {
+        return Err(io::Error::other(
+            "skill receipt differs. Use openkart update --skills-only",
+        ));
     }
+    let status = if changes.is_empty() {
+        "Unchanged"
+    } else {
+        "Installed"
+    };
     fs::create_dir_all(&refs)?;
     for (path, content, permissions) in changes {
         // None selects persist_noclobber, including when installers race.
         crate::machine::persist(&path, content.as_bytes(), permissions)?;
     }
-    Ok("Installed")
+    if write_receipt {
+        crate::machine::persist(&receipt, &after, permissions)?;
+    }
+    Ok(status)
 }

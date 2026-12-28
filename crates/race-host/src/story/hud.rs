@@ -70,6 +70,12 @@ fn attack_hints(
     Ok(())
 }
 
+pub(crate) fn mission_timer(client: &mut Client<'_>) -> Result<Value, String> {
+    let mut timer = document(client, "stage_/speedIndiGame/missionTimer.bml")?;
+    Layout::P3563.prepare(&mut timer, false)?;
+    Ok(timer)
+}
+
 pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<Value>, String> {
     let report = &mission.report;
     let layout = Layout::identify(client)?;
@@ -105,12 +111,13 @@ pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<
         }
     }
     if report.limit_ms.is_some() {
-        let mut clock = if standalone {
-            document(client, "stage_/speedIndiGame/missionTimer.bml")?
+        let clock = if standalone {
+            mission_timer(client)?
         } else {
-            named(named(&mut root, "ScreenUI")?, "lefttimeinfo")?.take()
+            let mut clock = named(named(&mut root, "ScreenUI")?, "lefttimeinfo")?.take();
+            layout.prepare(&mut clock, pursuit)?;
+            clock
         };
-        layout.prepare(&mut clock, pursuit)?;
         windows.push(clock);
     }
     if hints {
@@ -275,24 +282,15 @@ impl Panels {
         Ok(())
     }
 
-    pub(crate) fn update(&mut self, mission: &Mission, now: u32) {
-        let r = &mission.report;
-        let mut set = |name: &str, attr, value| {
-            if let Some(&id) = self.nodes.get(name) {
-                self.values.insert((id, attr), value);
-            }
-        };
-        if let Some(items) = &r.items {
-            for (item, panel) in ATTACK_HINTS {
-                let held = items.inventory.first().is_some_and(|name| name == item);
-                set(panel, "visible", (held && r.passed.is_none()).to_string());
-            }
-        }
-        if let (Some(limit), Some(layout)) = (r.limit_ms, self.clock) {
-            let left = limit.saturating_sub(r.finish_ms.unwrap_or(now));
-            let generation = mission.last_tick.map(|t| t.0);
+    pub(crate) fn update_clock(&mut self, kind: &str, left: u32, generation: Option<u32>) {
+        if let Some(layout) = self.clock {
+            let mut set = |name: &str, attr, value| {
+                if let Some(&id) = self.nodes.get(name) {
+                    self.values.insert((id, attr), value);
+                }
+            };
             self.red = layout.warning(
-                &r.kind,
+                kind,
                 left,
                 self.red && generation.is_some() && self.generation == generation,
             );
@@ -323,6 +321,28 @@ impl Panels {
                     }
                     set(&key, "text", text.clone());
                 }
+            }
+        }
+    }
+
+    pub(crate) fn update(&mut self, mission: &Mission, now: u32) {
+        let r = &mission.report;
+        if let Some(limit) = r.limit_ms {
+            self.update_clock(
+                &r.kind,
+                limit.saturating_sub(r.finish_ms.unwrap_or(now)),
+                mission.last_tick.map(|t| t.0),
+            );
+        }
+        let mut set = |name: &str, attr, value| {
+            if let Some(&id) = self.nodes.get(name) {
+                self.values.insert((id, attr), value);
+            }
+        };
+        if let Some(items) = &r.items {
+            for (item, panel) in ATTACK_HINTS {
+                let held = items.inventory.first().is_some_and(|name| name == item);
+                set(panel, "visible", (held && r.passed.is_none()).to_string());
             }
         }
         if self.clock.is_some_and(Layout::classic) {

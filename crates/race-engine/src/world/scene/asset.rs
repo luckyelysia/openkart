@@ -654,7 +654,11 @@ fn raw_source_impl(
     // Item pools may grow after actors have been bound. Like other late
     // sources, append draw identities and invalidate the GPU resource cache.
     // Unlike borrowed live sources, the view owns each new item scene.
-    let late_item = kind == SourceKind::Item && super::model(world, view)?.view.sealed;
+    // Actors close raw admission even before the first draw. A projected
+    // field may already have multiple active casts on that first frame.
+    let model = super::model(world, view)?;
+    let raw_closed = model.view.sealed || !model.instance.actors.is_empty();
+    let late_item = kind == SourceKind::Item && raw_closed;
     if (live || late_item)
         && super::model(world, view)?
             .instance
@@ -672,11 +676,7 @@ fn raw_source_impl(
     if live && existing_bank.is_none() {
         return Err(error("Live source requires a resident callback bank"));
     }
-    if !live
-        && !late_item
-        && (super::model(world, view)?.view.sealed
-            || !super::model(world, view)?.instance.actors.is_empty())
-    {
+    if !live && !late_item && raw_closed {
         return Err(error("Raw resources sealed"));
     }
     let roots = parent[17..]

@@ -1,0 +1,226 @@
+//! The lesson grid stops at its verdict. Keep its final pose and race time,
+//! but let the renderer advance the rider, camera and result controls.
+use super::{lessons, DesktopInput, NormalRaceDisplay, Run, SimulationClock};
+use crate::{FrameObservation, RolloutFrame};
+use openkart_race_hud::finish::FinishOutcome;
+
+pub(super) struct Presentation {
+    frame: RolloutFrame,
+    outcome: FinishOutcome,
+    age_ms: f64,
+}
+
+impl Presentation {
+    fn new(mut frame: RolloutFrame, verdict: lessons::Verdict) -> Self {
+        // A crossing can still fail the exercise. A drill can also succeed
+        // before a crossing. Neither gets to override the course verdict.
+        let outcome = if verdict.passed {
+            FinishOutcome::BeatTarget
+        } else {
+            FinishOutcome::MissedTarget
+        };
+        // A target hit has no line crossing. Give only the presentation copy
+        // a completion time so the normal finish action has a stable origin.
+        if verdict.passed && frame.finish_ms.is_none() {
+            frame.finish_ms = Some(frame.elapsed_ms);
+        }
+        frame.phase = 3;
+        frame.camera_mode = 2;
+        frame.wrong_way = false;
+        if let Some(rider) = &mut frame.rider {
+            rider.finish_motion = outcome.rider_motion();
+        }
+        Self {
+            frame,
+            outcome,
+            age_ms: 0.,
+        }
+    }
+
+    fn advance(&mut self, delta_ms: f64) -> RolloutFrame {
+        self.age_ms += delta_ms;
+        // The HUD reconstructs the action start from integer milliseconds.
+        // Keep the fractional remainder without restarting it on each draw.
+        let mut frame = self.frame;
+        let age = self.age_ms.floor();
+        frame.time_ms += age;
+        frame.reset_kart_action = false;
+        // Same strict boundary as the native finish-to-results transition.
+        if age > 3000. {
+            frame.phase = 4;
+        }
+        frame
+    }
+}
+
+impl Run {
+    pub(in crate::desktop) fn present(
+        &mut self,
+        display: &mut NormalRaceDisplay,
+        clock: &mut SimulationClock,
+        input: &mut DesktopInput,
+        ticks: &mut u32,
+        elapsed_ms: f64,
+    ) -> Result<Option<RolloutFrame>, String> {
+        if let Some(result) = &mut self.result {
+            return Ok(display
+                .finish_step(elapsed_ms, clock.max_frame_advance_ms())
+                .map(|step| result.advance(step)));
+        }
+        if !display.plan().input_active {
+            return Ok(None);
+        }
+        clock.accumulate(elapsed_ms);
+        let Some(frame) = self.drive(input, clock.sim_ms(), ticks)? else {
+            return Ok(None);
+        };
+        let Some(verdict) = self.session.verdict() else {
+            return Ok(Some(frame));
+        };
+        self.hint = None;
+        display.stage_finish_event();
+        let result = self.result.insert(Presentation::new(frame, verdict));
+        Ok(Some(result.frame))
+    }
+
+    /// Restore the lesson's outcome after generic field projection, which
+    /// would otherwise wait for a multiplayer receipt that will never come.
+    pub(in crate::desktop) fn project_result(&self, obs: &mut FrameObservation) -> Option<u32> {
+        let result = self.result.as_ref()?;
+        obs.finished = true;
+        obs.finish_outcome = Some(result.outcome);
+        obs.results_complete = obs.phase == 4;
+        (result.outcome == FinishOutcome::MissedTarget).then_some(result.age_ms as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openkart_race_engine::race_display_handoff::RaceDisplayEvent;
+    use openkart_race_hud::finish::FinishStage;
+
+    #[test]
+    fn motion_follows_the_verdict_even_without_a_crossing_or_after_a_failed_crossing() {
+        for (passed, finish_ms, expected) in [
+            (true, None, FinishOutcome::BeatTarget),
+            (false, Some(1500.), FinishOutcome::MissedTarget),
+            (false, None, FinishOutcome::MissedTarget),
+        ] {
+            let frame = RolloutFrame {
+                phase: 2,
+                wrong_way: true,
+                reset_kart_action: true,
+                rider: Some(openkart_race_engine::RiderPose {
+                    resetting: false,
+                    visible: true,
+                    visual_mode: 0,
+                    scale: [1.; 3],
+                    secondary: [1.; 3],
+                    finish_motion: 12,
+                    affect: None,
+                    pose_revision: 0,
+                }),
+                time_ms: 4500.,
+                elapsed_ms: 1500.,
+                finish_ms,
+                ..Default::default()
+            };
+            let mut r = Presentation::new(
+                frame,
+                lessons::Verdict {
+                    passed,
+                    elapsed_ms: 1500,
+                },
+            );
+            assert_eq!(r.outcome, expected);
+            assert_eq!(r.frame.camera_mode, 2);
+            assert!(!r.frame.wrong_way);
+            assert_eq!(
+                r.frame.rider.unwrap().finish_motion,
+                expected.rider_motion()
+            );
+            assert_eq!(r.advance(3000.75).phase, 3);
+            let shown = r.advance(0.25);
+            assert!(!shown.reset_kart_action);
+            assert_eq!(shown.phase, 4);
+            assert_eq!(shown.time_ms, 7501.);
+            assert_eq!(shown.elapsed_ms, 1500.);
+            assert_eq!(
+                shown.finish_ms,
+                finish_ms.or(passed.then_some(frame.elapsed_ms))
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn pickup_victory_advances_the_scene_without_advancing_the_lesson() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let course = lessons::list(data.as_ref())?
+            .into_iter()
+            .find(|c| c.key == lessons::Id::School(2))
+            .unwrap();
+        let mut run = Run::new(Box::new(lessons::Session::enter(
+            data.as_ref(),
+            dir.path(),
+            lessons::Id::School(2),
+            course.school_kart.as_deref().unwrap(),
+            "dao",
+        )?));
+        let mut input = DesktopInput::new(Default::default());
+        let mut clock = SimulationClock::new();
+        let mut display = NormalRaceDisplay::new(false).with_result_confirmation();
+        let mut ticks = 0;
+        let finish = super::super::school_tests::drive_pickup(
+            &mut run,
+            &mut display,
+            &mut clock,
+            &mut input,
+            &mut ticks,
+        )?;
+        let verdict = run.session.verdict().unwrap();
+        assert_eq!(finish.phase, 3);
+        assert_eq!(
+            finish.rider.unwrap().finish_motion,
+            FinishOutcome::BeatTarget.rider_motion()
+        );
+        let mut obs = FrameObservation::default();
+        obs.project(&finish, ticks, false);
+        assert_eq!(run.project_result(&mut obs), None);
+        assert_eq!(obs.finish_outcome, Some(FinishOutcome::BeatTarget));
+        let final_tick = ticks;
+        // No advance until the first pose is actually presented.
+        assert!(run
+            .present(&mut display, &mut clock, &mut input, &mut ticks, 16.)?
+            .is_none());
+        let mut frame = finish;
+        for _ in 0..200 {
+            display.event(RaceDisplayEvent::FinishPresented {
+                stage: FinishStage::Finish,
+                results_visible: false,
+                lifecycle_complete: false,
+                cue_complete: false,
+                settlement_complete: true,
+            });
+            frame = run
+                .present(&mut display, &mut clock, &mut input, &mut ticks, 16.)?
+                .unwrap();
+            if frame.phase == 4 {
+                break;
+            }
+        }
+        assert_eq!(frame.phase, 4);
+        assert!(frame.time_ms > finish.time_ms + 3000.);
+        assert_eq!(frame.position, finish.position);
+        assert_eq!(frame.finish_ms, finish.finish_ms);
+        assert_eq!(frame.elapsed_ms, finish.elapsed_ms);
+        assert_eq!(ticks, final_tick);
+        assert_eq!(run.session.verdict(), Some(verdict));
+        run.retry(0.)?;
+        assert!(run.result.is_none());
+        assert!(!run.finished());
+        Ok(())
+    }
+}

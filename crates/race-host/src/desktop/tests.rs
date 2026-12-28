@@ -391,3 +391,98 @@ fn story_result_hold() {
     assert!(!story_result_over(Duration::from_millis(5000)));
     assert!(story_result_over(Duration::from_millis(5001)));
 }
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(), String> {
+    use crate::{RaceOptions, RacePack, Records, Region};
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let (mut pack, catalog) = RacePack::discover(&data, Region::Cn, &mut |_| {})?;
+    let mut mission = pack.story_mission("chapter_tomb:1:0")?;
+    assert_eq!(mission.resolve_track(&catalog)?, "village_R01");
+    let mut equipment = crate::RaceEquipmentSelection::default();
+    pack.prepare_story_loadout(&mut mission, "marathonXUN", &mut equipment)?;
+    let options = RaceOptions {
+        speed: mission.resolve_speed(&catalog, None)?,
+        ..RaceOptions::new(mission.laps)
+    };
+    let mut race = mission.load_race(
+        pack.with_records(Records::Disabled),
+        "marathonXUN",
+        "bazzi",
+        options,
+        equipment,
+        None,
+        &mut |_| {},
+    )?;
+    let client = race.scene_client()?;
+    let size = [960, 540];
+    let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+    let mut app = Desktop::new(
+        Some(race),
+        DesktopOptions::new(size[0], size[1]),
+        None,
+        None,
+    )?;
+    app.send_display(RaceDisplayEvent::BeginEntry {
+        previous_owns_simulation: false,
+    });
+    app.mount_candidate(gpu, client)?;
+    app.audio = None;
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.world.as_mut().unwrap().legacy()?.offscreen = true;
+    let draw = |app: &mut Desktop| -> Result<(), String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app.draw_candidate(|| now)?.is_none());
+        Ok(())
+    };
+    draw(&mut app)?;
+    let mission = app.race.as_mut().unwrap().story.as_mut().unwrap();
+    let session = app.session.as_mut().unwrap();
+    // Replay the measured local progress at the overtake. The real KSV
+    // samplers and mission judge decide whether that beats all three rivals.
+    for _ in 0..1200 {
+        let dt = (27506. - session.last.elapsed_ms).min(32.);
+        session.advance(app.clock.step_fixed(dt), &[])?;
+        if session.last.elapsed_ms >= 27506. {
+            session.last.continuous_distance = 1676.853271484375;
+        }
+        if mission.update(session)? {
+            break;
+        }
+    }
+    assert_eq!(mission.report.finish_ms, Some(27506));
+    assert_eq!(mission.report.reason, Some("survived"));
+    assert_eq!(mission.report.retired.len(), 3);
+    assert!(!session.last.finished);
+    let elapsed = session.last.elapsed_ms;
+    draw(&mut app)?;
+    app.story_result_at = Some(Instant::now() - Duration::from_millis(960));
+    draw(&mut app)?;
+    let session = app.session.as_mut().unwrap();
+    let world = app.world.as_mut().unwrap().legacy()?;
+    assert!(world.hud.story_result_age_ms.is_some_and(|ms| ms >= 960));
+    assert!(!session.last.finished);
+    assert_eq!(session.last.elapsed_ms, elapsed);
+    if let Some(out) = std::env::var_os("OPENKART_TEST_STORY_CAPTURE") {
+        world
+            .save_png(&mut session.engine, &PathBuf::from(out))
+            .map_err(|e| e.to_string())?;
+    }
+    app.story_result_at = Some(Instant::now() - Duration::from_millis(3600));
+    draw(&mut app)?;
+    assert!(app.display.can_dismiss_results(true, true, true));
+    if let Some(out) = std::env::var_os("OPENKART_TEST_STORY_CAPTURE") {
+        let path = PathBuf::from(out).with_extension("result.png");
+        let session = app.session.as_mut().unwrap();
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .save_png(&mut session.engine, &path)
+            .map_err(|e| e.to_string())?;
+    }
+    app.release_candidate();
+    Ok(())
+}

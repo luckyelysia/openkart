@@ -388,6 +388,7 @@ fn load_actions(
     let HudBuild {
         room_stage, art, ..
     } = options;
+    let finish_action = art.finish_action.unwrap_or("finish@zz");
     let action_path = "stage_/speedIndiGame/action2d@zz.bml";
     let (path, mut actions) = load(&[action_path.into()])?
         .ok_or_else(|| format!("required countdown template {action_path} missing"))?;
@@ -397,9 +398,12 @@ fn load_actions(
     windows.retain(|node| {
         node["name"] == "ControlWindow"
             && xml_attr(node, "name").is_some_and(|name| {
-                matches!(name, "start@zz" | "finish@zz" | "newRecord@zz")
+                name == finish_action
+                    || matches!(name, "start@zz" | "newRecord@zz")
                     || (room_stage.is_some() && matches!(name, "winner@zz" | FINISH_COUNT_ACTION))
-                    || (art.story_actions && name == "retire@zz")
+                    || (art.story_actions
+                        && (name == "retire@zz"
+                            || (art.finish_action.is_none() && name == "winner@zz")))
                     || (art.race_roster && !art.story_actions && name == "raceover@zz")
                     || LAP_ACTIONS.contains(&name.trim_end_matches("@zz"))
             })
@@ -414,7 +418,7 @@ fn load_actions(
     }
     for window in windows {
         let name = match xml_attr(window, "name") {
-            Some("finish@zz") => "openkartFinishWindow",
+            Some(name) if name == finish_action => "openkartFinishWindow",
             Some("newRecord@zz") => "openkartRecordWindow",
             Some(name)
                 if matches!(name, "retire@zz" | "raceover@zz" | "winner@zz")

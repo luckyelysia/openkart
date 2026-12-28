@@ -31,7 +31,11 @@ curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.s
 irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
 ```
 
-Re-run the same command to upgrade; set `OPENKART_VERSION` and
+Run `openkart update` to install the latest stable GitHub release and refresh
+installed OpenKart skills. Use `openkart update --check` to check versions only.
+For older builds without this command, repeat the installer above.
+
+Set `OPENKART_VERSION` and
 `OPENKART_INSTALL_DIR`, or use `--version <tag>` / `--install-dir <dir>` in
 `install.sh` and `-Version <tag>` / `-InstallDir <dir>` in `install.ps1`, to
 choose a release and destination. Running a race still requires `--client` to

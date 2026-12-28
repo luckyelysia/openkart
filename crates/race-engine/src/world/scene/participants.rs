@@ -106,6 +106,7 @@ fn projection_edges(
 pub struct Participants {
     field: Option<Entity>,
     pub(crate) story: Option<(u32, u32)>,
+    pub(crate) projected_fleet: Vec<[f64; 64]>,
     pub(crate) pending_results: Vec<(u32, openkart_race_hud::finish::FinishOutcome)>,
     bindings: Vec<Binding>,
     effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
@@ -157,6 +158,7 @@ impl Participants {
     }
     pub fn reset(&mut self) {
         self.story = None;
+        self.projected_fleet.clear();
         self.pending_results.clear();
         self.hidden.clear();
         for (_, timeline) in &mut self.effects {
@@ -444,6 +446,7 @@ fn bind(
     model.instance.participants = Some(Participants {
         field,
         story: None,
+        projected_fleet: Vec::new(),
         pending_results: Vec::new(),
         bindings: roster,
         effects: timelines,
@@ -543,6 +546,9 @@ impl ParticipantPreparation<'_, '_> {
         for binding in &participants.bindings {
             let available = match binding.pose {
                 Pose::Driver(i) => i < drivers.len(),
+                Pose::Fleet(slot) if participants.story.is_none() => {
+                    (1..=participants.projected_fleet.len()).contains(&(slot as usize))
+                }
                 Pose::Fleet(slot) => participants
                     .story
                     .and_then(|(fleet, _)| self.modes.scenario_pose(fleet, slot))
@@ -559,6 +565,9 @@ impl ParticipantPreparation<'_, '_> {
         for &Binding { actor, pose, flags } in &participants.bindings {
             let mut input = match pose {
                 Pose::Driver(i) => Some(drivers[i]),
+                Pose::Fleet(slot) if participants.story.is_none() => {
+                    participants.projected_fleet.get(slot as usize - 1).copied()
+                }
                 Pose::Fleet(slot) => participants.story.and_then(|(fleet, elapsed)| {
                     self.modes.scenario_actor_input(fleet, slot, elapsed)
                 }),
@@ -645,6 +654,7 @@ mod binding_budget_tests {
         let mut participants = Participants {
             field: None,
             story: Some((7, 1234)),
+            projected_fleet: vec![[0.; 64]],
             pending_results: vec![(1, openkart_race_hud::finish::FinishOutcome::BeatTarget)],
             bindings: vec![Binding::from_wire(&[1, 0x80000001, 0])],
             effects: vec![],
@@ -653,6 +663,7 @@ mod binding_budget_tests {
         };
         participants.reset();
         assert_eq!(participants.story, None);
+        assert!(participants.projected_fleet.is_empty());
         assert!(participants.pending_results.is_empty());
         assert!(participants.hidden.is_empty());
         assert_eq!(participants.bindings[0].pose, Pose::Fleet(1));

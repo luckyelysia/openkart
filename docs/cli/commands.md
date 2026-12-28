@@ -26,6 +26,7 @@ See [workflows and runtime rules](reference.md) for selection, defaults and side
 - [`openkart api profile read`](#openkart-api-profile-read)
 - [`openkart api profile create`](#openkart-api-profile-create)
 - [`openkart api profile patch`](#openkart-api-profile-patch)
+- [`openkart update`](#openkart-update)
 - [`openkart skills get`](#openkart-skills-get)
 - [`openkart skills install`](#openkart-skills-install)
 - [`openkart play`](#openkart-play)
@@ -435,6 +436,19 @@ Apply a typed set/unset patch to one profile offline
 * `--dry-run` — Plan without writing or locking
 * `--json` — Emit one JSON value (default)
 * `--non-interactive` — Never prompt (always enabled)
+* `-h`, `--help` — Print help
+
+## `openkart update`
+
+Update OpenKart and installed skills from the latest stable GitHub release
+
+**Usage:** `openkart update [OPTIONS]`
+
+### Options
+
+* `--check` — Report the installed and latest stable versions without installing anything
+* `--skills-only` — Refresh installed skills from this binary without contacting GitHub
+* `--skills-dir <DIR>` — Also refresh an existing OpenKart skill under this custom skills directory. Repeatable
 * `-h`, `--help` — Print help
 
 ## `openkart skills get`

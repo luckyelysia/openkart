@@ -994,3 +994,94 @@ fn p2626_series_drive() -> Result<(), String> {
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_target_media_follows_the_aim_shot_hit_and_retry() -> Result<(), String> {
+    use openkart_rules::item_presentation::place_world_matrix;
+    let data = pack(3563);
+    let mut client = Client::open_with_region(&data, Region::Cn)?;
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = open(4, dir.path())?;
+    let mut media = session.load_item_media(&mut client)?.unwrap();
+    assert_eq!(media.models["target"], "stage_/riderSchoolItem/target2.1s");
+    let target = &field(&session).layout.targets[0];
+    let expected = Some((place_world_matrix(target.anchor), None));
+    assert_eq!(media.placement("target", 0, 0), expected);
+    assert_eq!(media.positions[1], target.pos);
+    // The painted side of target2 faces local -Y and looks toward the grid.
+    let m = expected.unwrap().0;
+    let to_grid = [0, 2].map(|i| media.positions[0][i] - target.pos[i]);
+    let dot = -m[4] * to_grid[0] - m[6] * to_grid[1];
+    assert!(dot > 0.95 * to_grid[0].hypot(to_grid[1]));
+
+    let mut locked = false;
+    let mut in_flight = false;
+    for tick in 1..400 {
+        let frame = session.advance_local(
+            Action {
+                forward: tick >= 186,
+                right: (201..250).contains(&tick),
+                boost: (211..219).contains(&tick),
+                ..Default::default()
+            },
+            false,
+        )?;
+        session.project_items(&mut media, &frame.driver);
+        assert_eq!(media.view.slots[0].0, frame.driver.slots);
+        locked |= media.view.aim(0) == Some(Some(1));
+        in_flight |= media.placement("rocket", 0, media.view.now).is_some();
+        if let Some(verdict) = frame.verdict {
+            assert!(verdict.passed);
+            break;
+        }
+        assert_eq!(media.placement("target", 0, media.view.now), expected);
+    }
+    assert!(locked && in_flight);
+    assert!(session.verdict().is_some_and(|v| v.passed));
+    assert!(media.placement("target", 0, media.view.now).is_none());
+    reset(&mut session)?;
+    media.reset();
+    session.project_items(&mut media, &field(&session).driver());
+    assert_eq!(media.placement("target", 0, 0), expected);
+    assert_eq!(media.view.aim(0), None);
+    assert!(media.view.active.is_empty());
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_target_media_keeps_the_series_iron_separate_from_rocket_targets() -> Result<(), String> {
+    let data = pack(3563);
+    let mut client = Client::open_with_region(&data, Region::Cn)?;
+    let dir = tempfile::tempdir().unwrap();
+    for (step, model, count) in [(5, "iron", 1), (11, "target", 1), (20, "target2", 5)] {
+        let session = open(step, dir.path())?;
+        let media = session.load_item_media(&mut client)?.unwrap();
+        assert_eq!(
+            media.models["target"],
+            format!("stage_/riderSchoolItem/{model}.1s")
+        );
+        assert_eq!(media.instances("target"), count);
+        assert_eq!(media.cubes.len(), field(&session).bank.rules.cubes.len());
+        assert_eq!(media.models.contains_key("school-iron"), step == 20);
+        if step == 20 {
+            assert_eq!(
+                media.models["school-iron"],
+                "stage_/riderSchoolItem/iron.1s"
+            );
+            assert_eq!(
+                media.placement("school-iron", 0, 0),
+                Some((
+                    openkart_rules::item_presentation::place_world_matrix(
+                        field(&session).layout.targets[5].anchor
+                    ),
+                    None
+                ))
+            );
+        }
+    }
+    Ok(())
+}

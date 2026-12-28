@@ -75,6 +75,13 @@ fn catalogs() -> Result<(), String> {
         assert_eq!(school(step).track, track);
         assert_eq!(school(step).limit_ms, Some(ms));
     }
+    assert_eq!(school(1).school_item_slots, Some(1));
+    assert_eq!(school(1).school_kart.as_deref(), Some("practice7item"));
+    assert_eq!(school(3).school_kart.as_deref(), Some("practice7speed"));
+    assert!(school(3).wrong_way_off);
+    assert!(school(4).hide_minimap && school(4).hide_timer);
+    assert_eq!(school(21).school_kart.as_deref(), Some("practice7speed"));
+    assert!(!school(21).hide_timer);
     assert_eq!(school(21).limit_ms, Some(95300));
     assert_eq!(school(35).limit_ms, Some(113380));
     Ok(())
@@ -85,8 +92,21 @@ fn catalogs() -> Result<(), String> {
 fn school_admission() -> Result<(), String> {
     let data = data(false);
     let dir = tempfile::tempdir().unwrap();
+    let courses = list(&data)?;
     for step in 1..=42 {
-        let session = Session::enter(&data, dir.path(), Id::School(step), "monster10", "dao");
+        let session = Session::enter(
+            &data,
+            dir.path(),
+            Id::School(step),
+            courses
+                .iter()
+                .find(|c| c.key == Id::School(step))
+                .unwrap()
+                .school_kart
+                .as_deref()
+                .unwrap(),
+            "dao",
+        );
         let kind = match step {
             15 | 22 | 26 => Kind::Ranked,
             1 => Kind::Driving,
@@ -321,6 +341,11 @@ fn grade_cache_must_agree_with_exam_records() {
         laps: 1,
         kind: Kind::Timed,
         grade: Some(4),
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: false,
+        hide_minimap: false,
+        hide_timer: false,
         start_hint: None,
         pass_message: None,
     };
@@ -362,6 +387,11 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
         laps: 1,
         kind: Kind::Timed,
         grade: None,
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: false,
+        hide_minimap: false,
+        hide_timer: false,
         start_hint: None,
         pass_message: None,
     };
@@ -407,6 +437,11 @@ fn speed_booster_course(p2626: bool) -> Course {
         laps: 1,
         kind: Kind::SpeedBoosterUse,
         grade: None,
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: false,
+        hide_minimap: false,
+        hide_timer: false,
         start_hint: None,
         pass_message: None,
     }
@@ -542,6 +577,11 @@ fn change_requires_both_receipt_and_finish_before_timeout() -> Result<(), String
         laps: 1,
         kind: Kind::ChangeItem,
         grade: None,
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: false,
+        hide_minimap: false,
+        hide_timer: false,
         start_hint: None,
         pass_message: None,
     };
@@ -746,6 +786,11 @@ fn legacy_writes_preserve_modern_school_and_exam_records() {
         laps: 1,
         kind: Kind::ChangeItem,
         grade: None,
+        school_kart: None,
+        school_item_slots: None,
+        wrong_way_off: false,
+        hide_minimap: false,
+        hide_timer: false,
         start_hint: None,
         pass_message: None,
     };

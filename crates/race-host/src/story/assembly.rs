@@ -82,11 +82,14 @@ impl RacePack {
                 }
                 let offset = story_start_offset(kind, get("startOffset"))?;
                 ghost.story_offset(offset);
-                if matches!(kind, "Shadow" | "Tracing" | "Escape") && c.is_p872() {
-                    if matches!(kind, "Tracing" | "Escape") {
+                // Single-opponent definitions own the appearance. KnockOut
+                // instead supplies an entire roster in the recording.
+                if matches!(kind, "Shadow" | "Tracing" | "Escape") && (c.is_p872() || c.is_p3563())
+                {
+                    if c.is_p872() && matches!(kind, "Tracing" | "Escape") {
                         ghost.retain_first_story_driver();
                     }
-                    apply_p872_opponent_preset(&mut ghost, get)?;
+                    apply_opponent_preset(&mut ghost, get, c.is_p3563())?;
                 }
                 let (limit, rules) = recording_objective(kind, &ghost, offset, || num("distance"))?;
                 pursuit = rules;
@@ -357,12 +360,15 @@ fn valid_deadline(time: i64) -> Result<u32, String> {
         .ok_or_else(|| "invalid opponent deadline".into())
 }
 
-fn apply_p872_opponent_preset<'a>(
+fn apply_opponent_preset<'a>(
     ghost: &mut GhostPlayback,
     get: impl Fn(&str) -> Option<&'a str>,
+    p3563: bool,
 ) -> Result<(), String> {
     let id = |field| {
         get(field)
+            // P3563 also uses an empty uniform selector for a stock rider.
+            .filter(|s| !(p3563 && field == "uniformId" && s.is_empty()))
             .map(str::parse::<u16>)
             .transpose()
             .map_err(|_| format!("invalid story opponent {field}"))
@@ -373,11 +379,20 @@ fn apply_p872_opponent_preset<'a>(
         id("colorId")?,
         id("uniformId")?,
     );
-    if [kart, character, kart_paint, uniform]
+    let dye = if p3563 { id("dyeId")? } else { None };
+    let name = if p3563 { get("characterName") } else { None };
+    if [kart, character, kart_paint, uniform, dye]
         .iter()
         .any(Option::is_some)
     {
-        ghost.apply_story_opponent_preset(kart, character, kart_paint, uniform.unwrap_or(0));
+        ghost.apply_story_opponent_preset(
+            kart,
+            character,
+            kart_paint,
+            dye,
+            uniform.unwrap_or(0),
+            name,
+        );
     }
     Ok(())
 }

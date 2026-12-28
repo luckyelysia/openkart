@@ -24,7 +24,9 @@ curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.s
 irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
 ```
 
-重跑同一条命令即可升级；可设置 `OPENKART_VERSION`、`OPENKART_INSTALL_DIR`，
+安装后用 `openkart update` 更新到 GitHub 最新稳定版，同时刷新已安装的 OpenKart 技能。用 `openkart update --check` 只查版本。旧版若没有这个命令，重跑上面的安装命令即可升级。
+
+可设置 `OPENKART_VERSION`、`OPENKART_INSTALL_DIR`，
 也可在 `install.sh` 中使用 `--version <tag>`、`--install-dir <dir>`，或在
 `install.ps1` 中使用 `-Version <tag>`、`-InstallDir <dir>` 来指定版本和目录。
 运行比赛时仍需用 `--client` 指向已有的本地 `Data` 目录。
@@ -114,7 +116,7 @@ openkart run --headless --ticks 300
 
 脚本中建议明确指定目标，例如 `openkart skills install --harness claude`。设置了 `CI` 或重定向标准流时，无参数命令仅写入 `~/.agents/skills`，默认配置的 Codex、Pi 和 DeepSeek Harness 可读取该目录。详见[安装目标与目录](docs/cli/reference.md#agent-skill)。
 
-安装时会写入入口 `SKILL.md` 和 `references/` 下的分主题文档，复制或上传时请保留整个目录。无需安装也可以用 `openkart skills get --topic race` 只看比赛，或用 `openkart skills get` 查看完整指南。升级程序不会覆盖已安装的文件。旧版单文件技能可先移到技能目录外备份，再重新安装并合并个人修改。
+安装时会写入入口 `SKILL.md` 和 `references/` 下的分主题文档，复制或上传时请保留整个目录。无需安装也可以用 `openkart skills get --topic race` 只看比赛，或用 `openkart skills get` 查看完整指南。`openkart update` 检查用户目录和当前目录的技能，保留手工改动。自定义目录可追加 `--skills-dir DIR`。只想离线刷新技能时用 `openkart update --skills-only`。旧版单文件技能可先移到技能目录外备份，再重新安装并合并个人修改。
 
 5.2.0 发布版仍需指定目录，例如在项目根目录运行 `openkart skills install .agents/skills`。
 

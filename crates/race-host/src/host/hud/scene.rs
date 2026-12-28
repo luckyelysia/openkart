@@ -248,7 +248,7 @@ pub(super) fn load_feedback_action(
     }
 }
 
-fn load_classic_action(
+pub(super) fn load_classic_action(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
     session: u32,
@@ -257,8 +257,33 @@ fn load_classic_action(
 ) -> Result<ClassicAction, String> {
     let pack = client.resource_version()?.to_owned();
     let dir = "stage_/common/action";
-    let (path, asset) = load_scene(client, &pack, component, paths)?;
-    let manifest = scene_manifest(&asset)?;
+    let (path, mut asset) = load_scene(client, &pack, component, paths)?;
+    let mut manifest = scene_manifest(&asset)?;
+    let missile_prompt = openkart_rules::lesson::targets::Drill::Missile.prompt();
+    if client.is_p3563() && Some(component) == missile_prompt {
+        // The CN missile prompt includes a full-screen reference plane with
+        // no "bg" texture in the pack. Keep the actual Ctrl, backing and
+        // missile layers and their authored camera. All their textures remain required.
+        if let Some(line) = manifest.nodes.iter().find(|n| {
+            n.name == "Line_Geom"
+                && manifest
+                    .textures
+                    .iter()
+                    .any(|t| t.node as usize == n.node && t.name.as_deref() == Some("bg"))
+        }) {
+            let root = manifest.root_object.ok_or("Missing missile prompt root")?;
+            asset = asset
+                .scene_variant(
+                    &json!({
+                        "roots": [root], "excludedSubtrees": [line.object],
+                        "invisible": [], "matrixOnly": [], "alpha": [], "z": [], "poses": [],
+                    })
+                    .to_string(),
+                )
+                .map_err(msg)?;
+            manifest = scene_manifest(&asset)?;
+        }
+    }
     let camera = scene_camera(&manifest)?;
     let view = load_scene_view(
         renderer,
@@ -292,7 +317,7 @@ fn load_classic_action(
 pub(super) struct ClassicAction {
     view: u32,
     group: u32,
-    duration: f64,
+    pub(super) duration: f64,
     started_at: Option<f64>,
 }
 
