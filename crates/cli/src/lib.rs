@@ -3,9 +3,12 @@
 pub mod config;
 mod content;
 mod launch;
+mod lesson;
 mod machine;
+mod progress;
 pub use machine::run_cli;
 mod params;
+mod play;
 pub mod preflight;
 mod profile;
 mod profile_use;
@@ -65,6 +68,16 @@ pub enum Command {
         #[command(subcommand)]
         command: skills::Action,
     },
+    /// Guided terminal launcher. Print each generated command before executing it.
+    Play {
+        /// Use this Data directory for this session without saving it.
+        #[arg(long)]
+        client: Option<PathBuf>,
+    },
+    /// Inspect local lesson and story progress without starting a race.
+    Progress(progress::Args),
+    /// List or play a local license exam or driving school lesson.
+    Lesson(lesson::Args),
     /// Watch a local KSV without entering a race.
     Replay {
         #[command(subcommand)]
@@ -75,6 +88,9 @@ pub enum Command {
         /// Emit JSON without launching, advancing ticks or writing records. Inspect sources for inheritance, selectedParts for item IDs and tiers, and scope for live effects.
         #[arg(long, conflicts_with_all = ["story", "connect", "plan", "screenshot"])]
         dry_run: bool,
+        /// Remember track, kart, character, speed and laps after a local desktop race.
+        #[arg(long, conflicts_with_all=["dry_run","headless","story","connect","plan","screenshot","one_shot","content","share","records","record"])]
+        remember: bool,
         #[command(flatten)]
         args: RunArgs,
     },
@@ -220,8 +236,8 @@ pub struct RunArgs {
     /// Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout.
     #[arg(long,conflicts_with_all=["story","headless","plan","share"])]
     pub local_player: bool,
-    /// Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors.
-    #[arg(long,value_name="list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]", conflicts_with_all=["plan","share","track","laps","mode","ghost","record"])]
+    /// Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use resume to replay the last desktop mission.
+    #[arg(long,value_name="list[:CHAPTER[:STEP]]|play|resume|audit|CHAPTER|CHAPTER:STEP[:LEVEL]", conflicts_with_all=["plan","share","track","laps","mode","ghost","record"])]
     pub story: Option<String>,
     /// Drive a local story test with steering inputs. Never writes competitive records.
     #[arg(long,requires_all=["story","headless"])]
@@ -773,7 +789,7 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
             channels,
             args.headless,
             |outputs| {
-                launch_race(config_path.as_deref(), args, outputs, None)?
+                launch_race(config_path.as_deref(), args, outputs, None, false)?
                     .ok_or_else(|| "missing race outcome".into())
             },
         ),
@@ -783,11 +799,13 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
         Some(Command::Run {
             dry_run: true,
             args,
+            ..
         }) => launch_race(
             config_path.as_deref(),
             args,
             Default::default(),
             Some(Preflight::Run),
+            false,
         )
         .map(|_| ()),
         Some(Command::Run { args, .. }) if args.plan.is_some() => {
@@ -796,14 +814,19 @@ fn dispatch(cli: Cli) -> Result<(), machine::Failure> {
         Some(Command::Share { command }) => {
             return machine::race::player(config_path.as_deref(), command)
         }
-        Some(Command::Run { args, .. }) => run_race(config_path.as_deref(), args),
+        Some(Command::Run { args, remember, .. }) => {
+            run_race(config_path.as_deref(), args, remember)
+        }
+        Some(Command::Play { client }) => play::start(config_path.as_deref(), client),
+        Some(Command::Progress(args)) => progress::show(config_path.as_deref(), args),
+        Some(Command::Lesson(args)) => lesson::run(config_path.as_deref(), args),
         Some(Command::Tune(args)) => tune::execute(config_path.as_deref(), args),
         Some(Command::Profile { command }) => {
             return profile::execute(config_path.as_deref(), command)
         }
         Some(Command::List { kind, region }) => run_list(config_path.as_deref(), &kind, region),
         Some(Command::Config { command }) => run_config(config_path.as_deref(), command),
-        None => run_race(config_path.as_deref(), run),
+        None => run_race(config_path.as_deref(), run, false),
     }
     .map_err(machine::Failure::legacy)
 }
@@ -881,7 +904,7 @@ fn run_list(
         .clone()
         .or(resolved.client)
         .ok_or_else(no_client_error)?;
-    let pack_error = |err| format!("cannot read local pack {}: {err}", client.display());
+    let pack_error = |err| config::pack_error(&client, err);
     let rows = if let ListKind::Equipment { category, .. } = kind {
         list_equipment(&client, region, *category).map_err(pack_error)?
     } else {
@@ -1013,3 +1036,11 @@ fn select_asset(
 
 #[cfg(test)]
 mod tests;
+
+fn player_text(key: &str) -> &'static str {
+    use std::{collections::BTreeMap, sync::OnceLock};
+    static TEXT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    &TEXT.get_or_init(|| {
+        serde_json::from_str(include_str!("player_text.json")).expect("valid player messages")
+    })[key]
+}

@@ -1,0 +1,7 @@
+{
+  "server": "仅限可信局域网。道具房各端使用同一份 --rules 文件。每局重新分发各自邀请并核对新 PIN。",
+  "client": "默认自动驾驶。加入道具房时请传入房主提供的同一份 --rules 文件。",
+  "next": "下一局请关闭上一局窗口后重新加入。",
+  "round": "请分发本局邀请并核对新 PIN。",
+  "rules": ". Match the host's --rules FILE on every client. 请向房主确认并使用同一份 --rules 文件。"
+}

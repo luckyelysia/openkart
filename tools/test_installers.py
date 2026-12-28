@@ -98,9 +98,10 @@ class SourceTests(unittest.TestCase):
             cargo.write_text("""#!/bin/sh
 set -eu
 [ -f .git/shallow ]
-[ "$*" = "build --release --locked -p openkart-cli --target $7 --target-dir ../target" ]
-mkdir -p "../target/$7/release"
-printf '%s\\n' '#!/bin/sh' 'echo "mock $1"' > "../target/$7/release/openkart"
+[ "$*" = "build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server --target ${13} --target-dir ../target" ]
+mkdir -p "../target/${13}/release"
+printf '%s\\n' '#!/bin/sh' 'echo "mock $1"' > "../target/${13}/release/openkart"
+cp "../target/${13}/release/openkart" "../target/${13}/release/direct-server"
 exit "$BUILD_STATUS"
 """)
             cargo.chmod(0o755)
@@ -111,6 +112,7 @@ exit "$BUILD_STATUS"
             result = self.run_source("--install-dir", str(self.dest))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"Installed mock --version", result.stdout)
+            self.assertEqual((self.dest / "direct-server").stat().st_mode & 0o777, 0o755)
             self.assertEqual(self.target.stat().st_mode & 0o777, 0o755)
 
 

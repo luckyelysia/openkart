@@ -265,7 +265,7 @@ fn config_set_names_inline_field_and_points_to_supported_keys() {
             "--config",
             config.to_str().unwrap(),
             "--set",
-            "client=\"Data\"",
+            "unsupported=\"Data\"",
             "--dry-run",
             "--json",
         ],
@@ -797,6 +797,7 @@ fn generated_controls_and_concurrent_config_writers() {
     let root = dir.path();
     let path = root.join("config.yaml");
     let target = path.to_str().unwrap();
+    fs::write(root.join("aaa.pk"), b"fixture").unwrap();
     let created = Command::new(env!("CARGO_BIN_EXE_openkart"))
         .args(["config", "init", "--config", target, "--client", "."])
         .current_dir(root)

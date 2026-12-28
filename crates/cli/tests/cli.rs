@@ -5,6 +5,11 @@ use std::process::{Command, Output};
 mod support;
 use support::TempDir;
 
+fn pack_marker(dir: &std::path::Path) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("aaa.pk"), b"fixture").unwrap();
+}
+
 fn openkart<I, S>(args: I) -> Output
 where
     I: IntoIterator<Item = S>,
@@ -102,6 +107,7 @@ fn config_init_show_path_round_trip_and_protects_existing_yaml() {
     let temp = TempDir::new("roundtrip");
     let config = temp.path().join("nested").join("config.yaml");
     let client = temp.path().join("packs").join("Data");
+    pack_marker(&client);
     let init = openkart([
         OsStr::new("config"),
         OsStr::new("init"),
@@ -350,6 +356,7 @@ fn config_init_uses_default_home_path_and_env_override() {
     let temp = TempDir::new("default-init");
     let home = temp.path().join("home");
     let default_client = temp.path().join("home-pack").join("Data");
+    pack_marker(&default_client);
     let init = Command::new(env!("CARGO_BIN_EXE_openkart"))
         .args(["config", "init", "--client"])
         .arg(&default_client)
@@ -368,6 +375,7 @@ fn config_init_uses_default_home_path_and_env_override() {
 
     let env_config = temp.path().join("env").join("custom.yaml");
     let env_client = temp.path().join("env-pack").join("Data");
+    pack_marker(&env_client);
     let init_env = Command::new(env!("CARGO_BIN_EXE_openkart"))
         .args(["config", "init", "--client"])
         .arg(&env_client)
@@ -414,6 +422,7 @@ fn list_uses_client_from_config_when_flag_is_omitted() {
     let temp = TempDir::new("list-config-client");
     let config = temp.path().join("config.yaml");
     let missing_pack = temp.path().join("missing-pack");
+    pack_marker(&missing_pack);
     let init = openkart([
         OsStr::new("config"),
         OsStr::new("init"),
@@ -423,6 +432,7 @@ fn list_uses_client_from_config_when_flag_is_omitted() {
         missing_pack.as_os_str(),
     ]);
     assert_ok(&init);
+    fs::rename(&missing_pack, temp.path().join("moved-pack")).unwrap();
     let output = openkart([
         OsStr::new("list"),
         OsStr::new("tracks"),
@@ -461,6 +471,7 @@ fn hints_at_help_and_run_ticks_requirement() {
 #[test]
 fn run_accepts_native_audio_smaa_and_best_ghost_and_rejects_invalid_inputs() {
     let temp = TempDir::new("honesty");
+    pack_marker(&temp.path().join("Data"));
 
     // SMAA and best-ghost are real configured modes, not rejected values.
     let smaa_cfg = temp.path().join("smaa.yaml");
@@ -610,6 +621,7 @@ fn speed_channel_help_and_config_init_cover_all_clean_room_grades() {
     assert!(text.contains("--speed standard --mode infinite-boost"));
     assert!(text.contains("--speed infinite for extra-long boosts"));
     let temp = TempDir::new("speed-grades");
+    pack_marker(&temp.path().join("Data"));
     for (grade, canonical) in [
         ("beginner", "beginner"),
         ("PRO", "pro"),
@@ -632,4 +644,138 @@ fn speed_channel_help_and_config_init_cover_all_clean_room_grades() {
         let loaded = load_config_file(&config).unwrap().unwrap();
         assert_eq!(loaded.defaults.speed.as_deref(), Some(canonical), "{grade}");
     }
+}
+
+#[test]
+fn bad_pack_never_replaces_settings_and_client_can_be_repaired() {
+    let tmp = TempDir::new("repair-pack");
+    let root = tmp.path();
+    let config = root.join("player.yaml");
+    let data = root.join("Data");
+    pack_marker(&data);
+    let run = |command: &str, dir: &std::path::Path, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_openkart"))
+            .args(["config", command, "--config"])
+            .arg(&config)
+            .arg("--client")
+            .arg(dir)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let failed = run("init", root, &[]);
+    assert!(!failed.status.success());
+    assert!(stderr(&failed).contains(data.to_str().unwrap()));
+    assert!(!config.exists());
+    let old = "# rider\nclient: broken # old path\nvideo:\n  width: 900\n";
+    fs::write(&config, old).unwrap();
+    assert_ok(&run("set", &data, &["--dry-run"]));
+    assert!(!run("set", root, &[]).status.success());
+    assert_eq!(fs::read_to_string(&config).unwrap(), old);
+    assert_ok(&run("set", &data, &[]));
+    let text = fs::read_to_string(&config).unwrap();
+    assert!(text.starts_with("# rider\n") && text.contains("# old path"));
+    let file = load_config_file(&config).unwrap().unwrap();
+    assert_eq!(file.client, Some(data));
+    assert_eq!(file.video.unwrap().width, 900);
+}
+
+#[test]
+fn lesson_check_requires_id_and_story_resume_is_documented() {
+    let help = openkart(["lesson", "--help"]);
+    assert_ok(&help);
+    assert!(stdout(&help).contains("play|exam-XX"));
+    assert!(!openkart(["lesson", "--check"]).status.success());
+    assert!(stdout(&openkart(["run", "--help"])).contains("resume"));
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn player_can_check_courses_and_reselect_blocked_story_without_writes() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let temp = TempDir::new("courses");
+    let root = temp.path();
+    let command = |pack: &str| {
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_openkart"));
+        cli.env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("OPENKART_CONFIG", root.join("config.yaml"))
+            .env("OPENKART_GHOST_DIR", root.join("records"))
+            .arg("lesson")
+            .arg("--client")
+            .arg(std::env::var_os(pack).unwrap());
+        cli
+    };
+    for (pack, id) in [
+        ("OPENKART_TEST_P872_DATA", "exam-25"),
+        ("OPENKART_TEST_P3563_DATA", "school-1"),
+    ] {
+        let list = command(pack).output().unwrap();
+        assert_ok(&list);
+        assert!(stdout(&list).contains(id));
+        let checked = command(pack).args([id, "--check"]).output().unwrap();
+        assert_ok(&checked);
+        assert!(stdout(&checked).contains("ready"));
+        let mut chooser = command(pack)
+            .args(["play", "--check"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = if id == "exam-25" {
+            "0\nexam-33\nexam-25\n"
+        } else {
+            "0\n1\n"
+        };
+        chooser
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let result = chooser.wait_with_output().unwrap();
+        assert_ok(&result);
+        assert_eq!(stdout(&result).trim(), format!("{id} ready"));
+        let menu = String::from_utf8(result.stderr).unwrap();
+        assert!(menu.contains("invalid selection"));
+        if id == "exam-25" {
+            assert_eq!(menu.matches("Select row number").count(), 3);
+        }
+        let eof = command(pack).args(["play", "--check"]).output().unwrap();
+        assert_ok(&eof);
+        assert!(eof.stdout.is_empty());
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openkart"))
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("OPENKART_CONFIG", root.join("config.yaml"))
+        .env("OPENKART_GHOST_DIR", root.join("records"))
+        .args([
+            "run",
+            "--headless",
+            "--ticks",
+            "1",
+            "--story",
+            "play",
+            "--client",
+        ])
+        .arg(std::env::var_os("OPENKART_TEST_P872_DATA").unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"Castle_Episode4\n4\n1\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_ok(&out);
+    assert!(stderr(&out).contains("multiplayer history"));
+    assert!(stdout(&out).contains("Castle_Episode4:1"));
+    assert!(!root.join(".openkart/progress").exists());
 }

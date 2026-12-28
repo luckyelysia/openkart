@@ -172,6 +172,11 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
         .await?;
         let error = result.err().unwrap().to_string();
         assert!(error.contains(reason), "{error}");
+        assert_eq!(
+            error.contains("--rules"),
+            reason == "rules.items.seed",
+            "{error}"
+        );
     }
     Ok(())
 }

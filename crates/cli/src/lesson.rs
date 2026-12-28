@@ -1,0 +1,160 @@
+//! Player entry to the existing local course sessions.
+use crate::{active_config_path, config, launch, progress, Profile, ResolvedConfig};
+use openkart_runtime::lessons::{self, Course, Id, Kind, Progress};
+use std::io;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, clap::Args)]
+pub struct Args {
+    /// Omit to list courses. Use play to choose in the terminal or pass a course ID.
+    #[arg(value_name = "play|exam-XX|school-N")]
+    course: Option<String>,
+    /// Local Data directory containing aaa.pk.
+    #[arg(long)]
+    client: Option<PathBuf>,
+    /// Use this local rider profile for course progress and default IDs.
+    #[arg(long)]
+    profile: Option<PathBuf>,
+    /// Exact kart ID.
+    #[arg(long)]
+    kart: Option<String>,
+    /// Exact character ID.
+    #[arg(long)]
+    character: Option<String>,
+    /// Prepare the selected lesson without opening a window or saving progress.
+    #[arg(long, requires = "course")]
+    check: bool,
+    /// List course IDs, support and completion times as JSON.
+    #[arg(long, conflicts_with = "course")]
+    json: bool,
+}
+
+fn selector(key: Id) -> String {
+    match key {
+        Id::Exam(id) => format!("exam-{id:02X}"),
+        Id::School(step) => format!("school-{step}"),
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Entry {
+    pub id: String,
+    pub title: String,
+    track: String,
+    pub supported: bool,
+    pub saved: bool,
+    pub completed_ms: Option<u32>,
+}
+
+pub(super) fn rows(courses: &[Course], dir: &Path) -> Result<Vec<Entry>, String> {
+    let saved = Progress::read(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(courses
+        .iter()
+        .map(|c| Entry {
+            id: selector(c.key),
+            title: c.title.clone(),
+            track: c.track.clone(),
+            supported: c.kind != Kind::Unsupported,
+            saved: c.saves_progress(),
+            completed_ms: saved.completion_ms(c),
+        })
+        .collect())
+}
+
+impl Entry {
+    pub(super) fn label(&self) -> String {
+        let status = if !self.supported {
+            String::new()
+        } else if !self.saved {
+            crate::player_text("unsaved").to_string()
+        } else if let Some(ms) = self.completed_ms {
+            format!("{} {ms} ms", crate::player_text("passed"))
+        } else {
+            String::new()
+        };
+        format!("{}  {}  {status}", self.title, self.track)
+    }
+}
+
+pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> {
+    if args.course.as_deref() == Some("play") {
+        return crate::play::lessons(
+            config_path,
+            args.client.as_deref(),
+            args.profile.as_deref(),
+            args.kart.as_deref(),
+            args.character.as_deref(),
+            args.check,
+        );
+    }
+    let config = ResolvedConfig::load(&active_config_path(config_path)?)?;
+    let request = config.with_cli_overrides(&config::CliOverrides {
+        client: args.client.as_deref(),
+        ..Default::default()
+    })?;
+    let data = &config::required_client(request.client.as_deref())?;
+    let profile = args.profile.as_deref().or(config.profile.as_deref());
+    let courses = lessons::list(data)?;
+    let directory = progress::directory(&config.config_path, profile, data)?;
+    let Some(id) = args.course else {
+        let entries = rows(&courses, &directory)?;
+        if args.json {
+            return crate::write_summary(io::stdout().lock(), &entries);
+        }
+        for row in entries {
+            println!(
+                "{}  {}{}",
+                row.id,
+                row.label(),
+                if row.supported {
+                    ""
+                } else {
+                    crate::player_text("unavailable")
+                }
+            );
+        }
+        return Ok(());
+    };
+    let course = courses
+        .iter()
+        .find(|c| selector(c.key).eq_ignore_ascii_case(&id))
+        .ok_or(crate::player_text("unknown"))?;
+    if course.kind == Kind::Unsupported {
+        return Err(format!(
+            "{id} {} {}",
+            course.title,
+            crate::player_text("unavailable")
+        ));
+    }
+    let rider = profile.map(Profile::load).transpose()?;
+    let kart = args
+        .kart
+        .or_else(|| rider.as_ref()?.kart.clone())
+        .or_else(|| request.kart.clone());
+    let character = args
+        .character
+        .or_else(|| rider.as_ref()?.character.clone())
+        .or_else(|| request.character.clone());
+    let default_kart = if matches!(course.key, Id::Exam(_)) {
+        "practiceR4"
+    } else {
+        "monster10"
+    };
+    request.audio.ensure_supported()?;
+    let options =
+        launch::desktop_options(&request, request.video.antialiasing.ensure_supported()?)?;
+    eprintln!("{} · {} · {}", id, course.title, course.track);
+    lessons::Session::launch(
+        data,
+        &directory,
+        course.key,
+        kart.as_deref().unwrap_or(default_kart),
+        character.as_deref().unwrap_or("dao"),
+        options,
+        args.check,
+    )?;
+    if args.check {
+        println!("{id} ready");
+    }
+    Ok(())
+}

@@ -91,7 +91,7 @@ function Build-Source([string]$Directory) {
     }
     Push-Location -LiteralPath $src
     try {
-        & cargo build --release --locked -p openkart-cli --target x86_64-pc-windows-msvc --target-dir ..\target
+        & cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server --target x86_64-pc-windows-msvc --target-dir ..\target
         if ($LASTEXITCODE -ne 0) {
             Stop-Installer 'could not build OpenKart.'
         }
@@ -172,24 +172,31 @@ try {
     catch {
         Stop-Installer "could not create install directory '$InstallDir': $($_.Exception.Message)"
     }
-    $targetPath = Join-Path $InstallDir 'openkart.exe'
-    if (Test-Path -LiteralPath $targetPath -PathType Container) {
-        Stop-Installer "install target is a directory: $targetPath"
+    $serverPath = Join-Path (Split-Path -Parent $candidatePath) 'direct-server.exe'
+    $programs = @($candidatePath)
+    if (Test-Path -LiteralPath $serverPath -PathType Leaf) {
+        $programs = @($serverPath, $candidatePath)
     }
+    foreach ($program in $programs) {
+        $targetPath = Join-Path $InstallDir ([IO.Path]::GetFileName($program))
+        if (Test-Path -LiteralPath $targetPath -PathType Container) {
+            Stop-Installer "install target is a directory: $targetPath"
+        }
 
-    $stagedPath = Join-Path $InstallDir ('.openkart-' + [guid]::NewGuid().ToString('N') + '.tmp')
-    [IO.File]::Copy($candidatePath, $stagedPath, $false)
-    try {
-        if ([IO.File]::Exists($targetPath)) {
-            [IO.File]::Replace($stagedPath, $targetPath, $null)
+        $stagedPath = Join-Path $InstallDir ('.openkart-' + [guid]::NewGuid().ToString('N') + '.tmp')
+        [IO.File]::Copy($program, $stagedPath, $false)
+        try {
+            if ([IO.File]::Exists($targetPath)) {
+                [IO.File]::Replace($stagedPath, $targetPath, $null)
+            }
+            else {
+                [IO.File]::Move($stagedPath, $targetPath)
+            }
+            $stagedPath = $null
         }
-        else {
-            [IO.File]::Move($stagedPath, $targetPath)
+        catch {
+            Stop-Installer "could not replace '$targetPath'. Close any running OpenKart process and try again. Details: $($_.Exception.Message)"
         }
-        $stagedPath = $null
-    }
-    catch {
-        Stop-Installer "could not replace '$targetPath'. Close any running OpenKart process and try again. Details: $($_.Exception.Message)"
     }
 
     $installedVersion = (& $targetPath --version | Out-String).Trim()

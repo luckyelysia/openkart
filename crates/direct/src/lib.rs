@@ -777,3 +777,11 @@ pub mod room;
 #[cfg(all(test, target_os = "linux"))]
 mod server_allocator;
 pub mod wal;
+
+fn player_text(key: &str) -> &'static str {
+    use std::{collections::BTreeMap, sync::OnceLock};
+    static TEXT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    &TEXT.get_or_init(|| {
+        serde_json::from_str(include_str!("player_text.json")).expect("valid player messages")
+    })[key]
+}

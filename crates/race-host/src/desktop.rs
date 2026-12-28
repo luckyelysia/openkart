@@ -1056,6 +1056,9 @@ impl Desktop {
                 }
             }
             if let Some(lesson) = &mut self.lesson {
+                if boot.minimap.is_some() && !lesson::has_minimap(client, &visuals.track.path)? {
+                    boot.minimap = None;
+                }
                 lesson.load_items(client, race)?;
             }
             WorldScene::load(

@@ -57,6 +57,8 @@ cargo build --release -p openkart-cli
 
 ## 3. 发现本地资源包
 
+可以先运行 `openkart play`。复制终端打印的命令即可单独重跑该步骤。第一次按提示输入资源目录，预检后输入 `y` 保存，直接回车仅本次使用。以下步骤也可以直接用命令完成。
+
 ### 先验证资源，再决定是否保存
 
 把下面的路径换成直接包含 `aaa.pk` 的目录。先试一次，不需要写配置。
@@ -203,7 +205,7 @@ OpenKart 会在 stderr 输出可操作的错误信息，并以非零状态码退
 | `no track asset matched "<QUERY>"; examples from the local pack: ...` | 选择器没有匹配到任何本地 ID 或本地化显示名称。运行 `openkart list tracks --client /path/to/Data --search <QUERY>`，并复制列表中的 ID。 |
 | `no track assets were found in <PATH>; run \`openkart list tracks --client <PATH>\` ...` | 资源包可以打开，但在预期目录结构下没有该类型的资源。确认资源包完整，并指向了正确的区域/数据目录。 |
 | `--ticks requires --headless` | 使用 `--ticks` 时补上 `--headless`；桌面运行则去掉 `--ticks`。 |
-| `config already exists at <PATH>` | `config init` 保护已有的配置文件。用 `--config <PATH>` 指定另一份文件。 |
+| `config already exists at <PATH>` | `config init` 保护已有的配置文件。修正路径可用 `openkart config set --client "/path/to/Data"`。用 `--config <PATH>` 指定另一份文件。 |
 | 配置解析或取值错误 | `config.yaml` 格式有误或包含非法值。运行 `openkart config show` 查看解析后的有效值，并检查 YAML 语法。 |
 | GPU 或表面错误，例如 `No unorm surface format`、`Surface cannot present the production render attachment` | 窗口表面或显卡驱动不可用。请更新显卡驱动；Linux 上确认存在 X11/XWayland 会话和 Vulkan 驱动。可以先用 `--headless` 确认资源包和模拟部分正常。 |
 | 显示名称只显示 ID | 你的资源包中没有对应资源的本地化字符串表/物品表，或者表中缺少该条目。ID 始终可以作为选择器使用；显示名称来自你的资源包，而不是 OpenKart。 |

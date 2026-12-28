@@ -222,10 +222,7 @@ pub async fn connect(
             Some(quinn::ConnectionError::ApplicationClosed(close))
                 if close.error_code == AGREEMENT_REJECTED.into() =>
             {
-                Error::from(format!(
-                    "Room rejected: {}",
-                    String::from_utf8_lossy(&close.reason)
-                ))
+                Error::from(rejection_message(&String::from_utf8_lossy(&close.reason)))
             }
             _ => error,
         })?;
@@ -766,4 +763,29 @@ fn m5_ticket_lost_before_save() -> Outcome<()> {
     t.saved();
     assert!(t.reclaim(2, &next, false, true).is_err());
     Ok(())
+}
+
+fn rejection_message(reason: &str) -> String {
+    let mut message = format!("Room rejected: {reason}");
+    if matches!(
+        reason,
+        "Incompatible rules.items"
+            | "Incompatible rules.items.seed"
+            | "Incompatible rules.items.layout"
+            | "Incompatible rules.teams"
+            | "Incompatible rules.contact"
+    ) {
+        message.push_str(crate::player_text("rules"));
+    }
+    message
+}
+
+#[test]
+fn rule_mismatches_suggest_the_host_file_without_changing_revision_errors() {
+    assert!(rejection_message("Incompatible rules.items").contains("--rules"));
+    assert!(rejection_message("Incompatible rules.items.seed").contains("--rules"));
+    assert_eq!(
+        rejection_message("Incompatible rules.items.revision"),
+        "Room rejected: Incompatible rules.items.revision"
+    );
 }

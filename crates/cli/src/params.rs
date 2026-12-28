@@ -92,7 +92,7 @@ pub(super) fn prepare(
                 &mut |_| {},
             ),
         }
-        .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?;
+        .map_err(|err| crate::config::pack_error(client, err))?;
         Prepared::Data(Some(pair))
     };
     let mut session = parameter_session(&resolved.config_path, client, request.region, args);
@@ -648,7 +648,7 @@ fn rerun_command(argv: impl IntoIterator<Item = OsString>, resolved: &Mapping) -
     }
 }
 
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     if !word.is_empty()
         && word
             .bytes()

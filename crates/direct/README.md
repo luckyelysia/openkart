@@ -7,6 +7,13 @@ Use `openkart run --connect` to drive or watch in the native 3D window.
 `direct-client` command drives automatically by default, which lets you test
 a two-car room on one machine.
 
+Use a trusted LAN. The loopback address `127.0.0.1` only works on one machine.
+For an item room, every player and spectator needs the same `--rules FILE`
+as the host. Check this file and the seed if admission rejects `rules.items`.
+Run `direct-server --help` and `direct-client --help` for argument order.
+When using `--rounds`, close the previous window and join again with a fresh
+invitation and verified PIN within the new round's 120-second loading period.
+
 ## Content v1 rooms
 
 On Unix, host 2–8 drivers and one spectator using local loose or packed
@@ -31,9 +38,13 @@ use the CN region, standard speed, one lap and a shared loadout by default.
 Replace `YOUR_TRACK` with an exact track ID. Leave vehicle, profile, equipment, local record, ghost, story and
 lap options unset. Two-machine testing with human drivers is still pending.
 
-Release archives include the native runner. Hosting a room requires
-`direct-server`. Automated driving and the SDL diagnostic tool require
-`direct-client`. Build these two programs from the matching source revision.
+New release builds put `direct-server` beside the native runner. Keep both
+files together for `openkart play` → LAN. Host in one terminal and use another
+to join. Next reuses the address, track and rules for this menu session.
+Enter the new invitation path and verified fingerprint each round. Printed
+commands contain local paths and the fingerprint. Keep the invitation private.
+Older releases may only have the runner. Build missing programs and the
+automatic driver `direct-client` from the matching source revision.
 The following commands also build the native runner from the repository root.
 Set the data path and use an isolated record directory in each terminal.
 

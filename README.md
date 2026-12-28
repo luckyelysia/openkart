@@ -17,6 +17,10 @@ Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/archive/v
 
 ## Quickstart
 
+After installation, run `openkart play`. Enter your Data directory and choose
+whether to save it after the preflight. The [terminal menu](docs/cli/reference.md#terminal-menu)
+prints every generated command before running it.
+
 Install or upgrade the CLI with one command:
 
 ```sh
@@ -35,11 +39,12 @@ point to an existing local `Data` directory.
 
 To build the latest `main` with Git and Cargo, use `curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh -s -- --from-source` or `.\install.ps1 -FromSource`.
 
-After installing the executable, save your local pack path, list the available
-assets, and select a track, kart, and character.
+Check the Data directory containing `aaa.pk` before saving it. If you already have a configuration, use `openkart config set --client "/path/to/Data"` to correct its path.
 
 ```sh
-# Save the pack path to ~/.openkart/config.yaml
+openkart run --dry-run --one-shot --client "/path/to/Data"
+
+# Save the pack path to ~/.openkart/config.yaml on first use
 openkart config init --client /path/to/Data
 
 # List assets in the pack
@@ -68,7 +73,9 @@ openkart run --headless --ticks 300
 
 Add `--local-player` to a desktop time trial for a second local driver. Each driver has a chase camera and instruments on their half of the window. On the numeric keypad, use 8/5/4/6 for throttle, brake, left and right, 7 to drift, 9 to boost, 1 for instant boost, 3 to swap slots and 0 to reset. The two local karts collide. This offline multiplayer race never updates solo personal bests or best ghosts. While either driver is still racing, Esc pauses both drivers. Press Esc again to resume, or choose Retry or Leave from the pause menu. Once both finish, use Enter to retry or Esc to exit at the results screen.
 
-To drive or watch online, use the same window with `--connect`, `--invite` and `--pin`. To host a room or run an automatic driver, [build the direct tools from source](crates/direct/README.md). Release archives omit `direct-server` and `direct-client`.
+Direct races support trusted LANs. The example address `127.0.0.1` only works on the same computer. Drivers and spectators in item rooms need the host's matching `--rules FILE`.
+
+To drive or watch online, use the same window with `--connect`, `--invite` and `--pin`. New release builds include `direct-server` alongside `openkart`. For an older archive or the automatic driver `direct-client`, [build the matching direct tools](crates/direct/README.md).
 
 Desktop windows use vertical sync by default. Run `openkart run --vsync off`
 to request immediate presentation. This may cause tearing. The terminal reports
@@ -81,6 +88,16 @@ Choose a speed and the default `auto` selects the driving rules. Standard,
 infinite and extended speeds use the current pack's stock settings. S1–S3
 keep each kart family's peak handling, and classic speeds use original
 controls. See [speed defaults, records and advanced comparisons](docs/gameplay/driving-eras.md).
+
+## License exams, lessons and story progress
+
+Use `openkart lesson` to list courses and completion times in the current pack.
+Use `openkart lesson play` to choose a row number or course ID in the terminal. Enter `q` to quit.
+For example, use `openkart lesson exam-25` for the P872 L3 exam or
+`openkart lesson school-1` for the first P3563 lesson. Add `--check` to prepare
+without opening a window. Use `openkart run --story play` to choose a playable
+mission or `openkart run --story resume` to restart the last desktop mission.
+See [local progress](docs/cli/reference.md#local-course-progress).
 
 ## Runtime features
 

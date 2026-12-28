@@ -5,6 +5,34 @@ For the installed version, run `openkart --version` and
 `openkart schema --command run`. Replace `run` with any dotted path from
 `openkart skills get --topic index`.
 
+## Terminal menu
+
+Run `openkart play` or `openkart play --client "/path/to/Data"`. With no
+arguments the CLI opens this menu only when all three standard streams are
+terminals and CI is unset. For scripts, use the explicit commands. The menu
+prints each generated command to stderr and flushes it before starting the
+process. It passes arguments directly. Copy the printed line in the same
+working directory and environment, using a POSIX shell or PowerShell on Windows.
+Queries consume the child command's JSON or YAML. Direct commands keep their
+normal stdout. Never post terminal logs containing private invitation paths.
+
+- On first use a one-shot preflight checks Data. Only `y` saves its path.
+- Browse ten rows per page. Enter a number or exact ID, type a keyword to
+  narrow results, use `/` to clear, `n` or `p` to page, `b` to go back, and
+  `q` to leave the current activity. Filtered rows retain their numbers.
+  Numeric mission steps keep their original step IDs.
+- Free race uses `run --dry-run` to check selections. Enter starts a desktop
+  race with `run --remember`. After the window exits normally it saves the
+  resolved track, kart, character, speed and laps per player and pack.
+  Press lowercase `l` at the main menu to review those choices before launching.
+  This starts a new race and applies the current profile and settings.
+- `openkart progress` shows recorded courses, completed missions and the last
+  mission. Use `--json`, `--story-only --json` or `--last-race --json` for
+  structured reads. `openkart lesson --json` lists course availability.
+  Press `r` to restart the last saved story mission from its beginning.
+- For LAN play, see [hosting and joining](../../crates/direct/README.md).
+  The terminal does not save invitations or fingerprints in the race selection.
+
 ## Find the right entry point
 
 | Goal | Start here | What to check |
@@ -352,7 +380,7 @@ The index lists these categories in exit-code order.
 
 Use `schema --protocol openkart.config-patch/1` to inspect the editable paths.
 A patch contains up to 256 distinct replacements and deletions. Keys belong
-to `defaults`, `video`, `audio`, `controls.active` or
+to `client` (set only), `defaults`, `video`, `audio`, `controls.active` or
 `controls.profiles.NAME.ACTION`. Use a complete string or key array per
 action. Names accept letters, numbers, hyphens and underscores. Deleting a
 leaf restores inheritance and removes empty parents.
@@ -449,7 +477,10 @@ The active config path is resolved in this order:
 3. `~/.openkart/config.yaml` (or `%USERPROFILE%\.openkart\config.yaml` on Windows)
 
 Config values are resolved as **CLI flags > config file > built-in defaults**.
-Relative `client` paths in the YAML file are resolved against the directory
+Use `openkart config set --client DIR` to correct the Data directory. Both this
+shortcut and the `client` key in a settings patch check for a readable `aaa.pk`
+and store an absolute path. Run `openkart run --dry-run --one-shot --client DIR`
+to check actual race preparation before saving. Relative `client` paths in the YAML file are resolved against the directory
 containing the config file. See the
 [configuration guide](../../tutorial/configuration.md) for every YAML key and
 default.
@@ -541,6 +572,28 @@ Selecting a model with `--kart` also drops the inherited kart row. Driver, pets 
 cosmetics remain subject to pack compatibility. Check `scope.ignoreInheritedPerformance`
 and the final `race.profile`. A validated `race.profile` can serve as the input
 to `api profile create` when creating a new driver file.
+
+### Local course progress
+
+`openkart lesson` lists courses and first completion times.
+Use `openkart lesson play` to select a row number or full course ID in the
+terminal. Invalid or unavailable choices leave the prompt open. Enter `q`
+or end input to quit. Add `--check` for a preparation check only.
+For scripts, use the displayed
+`exam-XX` (hexadecimal) or `school-N` (decimal) with `--check` to prepare the
+session and desktop scene without running the GPU or writing progress. Omit
+`--check` to play. Selectors for karts and characters are exact IDs. Explicit
+values take priority over the selected profile and YAML defaults. The fallback
+rider is `dao` with `practiceR4` for exams or `monster10` for school.
+Some older courses have no persistent grade or progress.
+
+Course records and story history live under `~/.openkart/progress/`. The folder
+key combines the pack index digest and the profile path, or the config path
+when no profile is selected. Changing either can select a different history.
+Ordinary desktop story sessions save the last mission and retain passes.
+Headless runs, screenshots, external sessions and `--records off` skip story
+history. Use `--story resume` to restart at the beginning of the last mission.
+`--story play` marks blocked missions, accepts `b` to go back and `q` to exit.
 
 ### Story queries and launch
 

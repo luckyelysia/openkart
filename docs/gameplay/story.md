@@ -13,7 +13,7 @@ The mission selects the track, laps and any required kart or character. The wind
 
 ## Playing and testing
 
-Use `--story play` to choose a chapter and a step in the terminal. It prints a copyable command to stderr, runs just that step and exits. Edit the mission ID to play another step. Run each command separately. The regression script below starts its own headless races. Results live only for the current run. The final report is printed to stdout. A story ghost is a read-only opponent supplied by the client pack.
+Use `--story play` to choose a chapter and a step in the terminal. It prints a copyable command to stderr, runs just that step and exits. Edit the mission ID to play another step. Run each command separately. The regression script below starts its own headless races. Desktop sessions remember the last mission and passed missions in [local progress](../cli/reference.md#local-course-progress). Use `--story resume` to restart that mission. Headless tests do not update progress. The final report is printed to stdout. A story ghost is a read-only opponent supplied by the client pack.
 
 ```sh
 cargo build -p openkart-cli

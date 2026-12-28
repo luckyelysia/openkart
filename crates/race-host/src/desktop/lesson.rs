@@ -67,9 +67,45 @@ fn bind_outrun(race: &mut Race, course: &lessons::Course) -> Result<(), String> 
     Ok(())
 }
 
+impl lessons::Session {
+    /// Prepare the presentation for the same course, using the session's rules.
+    /// A check builds the scene without opening a window or advancing a tick.
+    pub fn launch(
+        data: &std::path::Path,
+        directory: &std::path::Path,
+        key: lessons::Id,
+        kart: &str,
+        character: &str,
+        options: crate::DesktopOptions,
+        check: bool,
+    ) -> Result<(), String> {
+        options.validate()?;
+        let session = Self::enter(data, directory, key, kart, character)?;
+        let scene = session.course().prepare(data, kart, character)?.0;
+        let app = Desktop::for_lesson(scene, Box::new(session), options)?;
+        if !check {
+            run_app(app)?;
+        }
+        Ok(())
+    }
+}
+
+// Short practice courses may contain projection metadata but no route image.
+// Only omit the minimap for lessons with no matching image. Propagate pack
+// errors and let the HUD validate any texture it does find.
+pub(super) fn has_minimap(client: &mut Client<'_>, track: &str) -> Result<bool, String> {
+    let (root, _) = track
+        .rsplit_once('/')
+        .ok_or("Missing lesson track directory")?;
+    let candidates = [root, "stage_/common", "stage/common"]
+        .into_iter()
+        .flat_map(|dir| ["dds", "png", "tga"].map(|ext| format!("{dir}/xt_minimap.{ext}")))
+        .collect::<Vec<_>>();
+    Ok(client.find_ui(&candidates)?.is_some())
+}
+
 impl Desktop {
     // Keep the lesson grid authoritative. The race only supplies the scene.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no standalone lesson launcher"))]
     fn for_lesson(
         mut race: Race,
         session: Box<lessons::Session>,
@@ -94,6 +130,19 @@ pub(super) struct Run {
     change_at: Option<f64>,
     hint: Option<&'static str>,
     next_ms: f64,
+}
+
+// These names select pack animations. Only the window title needs text.
+fn driving_prompt(name: &'static str) -> &'static str {
+    use std::{collections::BTreeMap, sync::OnceLock};
+    static PROMPTS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    PROMPTS
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("lesson_prompts.json")).expect("valid lesson prompts")
+        })
+        .get(name)
+        .map(String::as_str)
+        .unwrap_or(name)
 }
 
 impl Run {
@@ -189,7 +238,7 @@ impl Run {
         if self.finished() {
             return format!("{} · Enter: retry · Esc: exit", self.summary());
         }
-        if let Some(limit) = course.limit_ms {
+        if let Some(limit) = course.limit_ms.filter(|&ms| ms > 0) {
             title.push_str(&format!(" · {:.2} s", f64::from(limit) / 1000.));
         }
         if let Some((item, remaining)) = self.session.inventory() {
@@ -219,7 +268,7 @@ impl Run {
             }
             for cue in frame.cues {
                 match cue {
-                    LessonAction::ShowAction { name, .. } => self.hint = Some(name),
+                    LessonAction::ShowAction { name, .. } => self.hint = Some(driving_prompt(name)),
                     LessonAction::ClearActions => self.hint = None,
                     _ => {}
                 }
@@ -235,6 +284,13 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_uses_directions_instead_of_pack_animation_ids() {
+        for cue in ["앞으로1@zz", "뒤로2@zz", "왼쪽1@zz", "오른쪽2@zz", "ok@zz"] {
+            assert!(!driving_prompt(cue).contains("@zz"));
+        }
+    }
 
     #[test]
     #[ignore = "requires OPENKART_TEST_P3563_DATA"]

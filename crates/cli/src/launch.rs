@@ -1,5 +1,6 @@
 //! Resolve and admit a single request for preview, sharing, or execution.
 mod assembly;
+pub(crate) mod story_menu;
 
 use super::{
     active_config_path, config, ensure_supported_mode, no_client_error, params, preflight, profile,
@@ -12,8 +13,38 @@ use config::{ensure_supported_ghost, Antialiasing};
 use openkart_runtime::AntialiasingMode;
 use std::path::Path;
 
-pub(super) fn run_race(config_flag: Option<&Path>, args: RunArgs) -> Result<(), String> {
-    launch_race(config_flag, args, Default::default(), None)?.map_or(Ok(()), |r| r.written)
+pub(super) fn desktop_options(
+    request: &config::RunRequest,
+    antialiasing: Antialiasing,
+) -> Result<DesktopOptions, String> {
+    let controls = request.controls.active_bindings()?;
+    let antialiasing = match antialiasing {
+        Antialiasing::Off => AntialiasingMode::Off,
+        Antialiasing::Fxaa => AntialiasingMode::Fxaa,
+        Antialiasing::Smaa => AntialiasingMode::Smaa,
+    };
+    Ok(DesktopOptions {
+        width: request.video.width,
+        height: request.video.height,
+        fullscreen: request.video.fullscreen,
+        antialiasing,
+        boost_blur: request.video.boost_blur,
+        adaptive_fov: request.video.adaptive_fov,
+        z7_head_effect: request.video.z7_head_effect,
+        stress_mirror: request.video.stress_mirror,
+        display_filter: request.video.display_filter,
+        controls,
+        audio: request.audio.clone(),
+    })
+}
+
+pub(super) fn run_race(
+    config_flag: Option<&Path>,
+    args: RunArgs,
+    remember: bool,
+) -> Result<(), String> {
+    launch_race(config_flag, args, Default::default(), None, remember)?
+        .map_or(Ok(()), |r| r.written)
 }
 
 impl config::RunRequest {
@@ -103,6 +134,7 @@ pub(super) fn launch_race(
     mut args: RunArgs,
     outputs: openkart_runtime::session::Outputs,
     preflight: Option<Preflight>,
+    remember: bool,
 ) -> Result<Option<session::Receipt>, String> {
     let explicit = preflight::Explicit::from(&args);
     let mut yaml = None;
@@ -197,11 +229,28 @@ pub(super) fn launch_race(
         Profile::prepare(&mut args, &mut resolved)?
     };
     let mut request = args.request(&resolved)?;
+    let mut story_directory = None;
+    let mut race_selection = None;
+    let memory = if remember {
+        let rider = if args.no_profile {
+            None
+        } else {
+            args.profile.as_deref().or(resolved.profile.as_deref())
+        };
+        Some(crate::progress::directory(
+            &resolved.config_path,
+            rider,
+            request
+                .client
+                .as_deref()
+                .ok_or(crate::player_text("need_data"))?,
+        )?)
+    } else {
+        None
+    };
     if let Some(id) = &args.story {
-        let data = request
-            .client
-            .as_deref()
-            .ok_or("Missing mission catalog and scenario actors")?;
+        let checked = config::required_client(request.client.as_deref())?;
+        let data = checked.as_path();
         if let Some(query) = id.strip_prefix("list:") {
             let (chapter, step) = query
                 .split_once(':')
@@ -223,12 +272,45 @@ pub(super) fn launch_race(
             write_summary(std::io::stdout().lock(), &audit)?;
             return Ok(None);
         }
+        let interactive = matches!(id.as_str(), "play" | "resume");
         let mut chosen = id.clone();
-        if chosen == "play" {
-            let chapters = openkart_runtime::story::list(data, request.region, None)?;
-            chosen = story_choice(&chapters, "chapter")?;
-            let menu = openkart_runtime::story::list(data, request.region, Some(&chosen))?;
-            chosen = format!("{}:{}", chosen, story_choice(&menu, "step")?);
+        let live = !check
+            && !args.headless
+            && args.screenshot.is_none()
+            && args.records != Some(RecordMode::Off)
+            && outputs.observer.is_none()
+            && outputs.remote.is_none()
+            && outputs.hosted.is_none()
+            && outputs.preview.is_none();
+        if live && (interactive || id.contains(':')) {
+            let rider = if args.no_profile {
+                None
+            } else {
+                args.profile.as_deref().or(resolved.profile.as_deref())
+            };
+            story_directory = Some(crate::progress::directory(
+                &resolved.config_path,
+                rider,
+                data,
+            )?);
+        }
+        if interactive {
+            let saved = story_directory
+                .as_deref()
+                .map(crate::progress::Story::read)
+                .transpose()?
+                .unwrap_or_default();
+            if id == "resume" {
+                chosen = saved.last.ok_or(crate::player_text("no_story"))?;
+            } else {
+                let Some(selection) = story_menu::choose(&saved, |ch| {
+                    openkart_runtime::story::list(data, request.region, ch)
+                })?
+                else {
+                    return Ok(None);
+                };
+                chosen = selection;
+            }
         }
         let id = &chosen;
         args.story = Some(chosen.clone());
@@ -241,7 +323,7 @@ pub(super) fn launch_race(
             write_summary(std::io::stdout().lock(), &rows)?;
             return Ok(None);
         }
-        if id != "sweep" && !check {
+        if interactive && !check {
             eprintln!("{}", params::story_command(std::env::args_os(), data, id));
         }
         if check {
@@ -366,27 +448,12 @@ pub(super) fn launch_race(
         }
         race.run_headless_observed(args.ticks.unwrap_or(DEFAULT_TICKS), outputs.observer)?
     } else {
-        let controls = request.controls.active_bindings()?;
-        let antialiasing = match antialiasing {
-            Antialiasing::Off => AntialiasingMode::Off,
-            Antialiasing::Fxaa => AntialiasingMode::Fxaa,
-            Antialiasing::Smaa => AntialiasingMode::Smaa,
-        };
-        let options = DesktopOptions {
-            width: request.video.width,
-            height: request.video.height,
-            fullscreen: request.video.fullscreen,
-            antialiasing,
-            boost_blur: request.video.boost_blur,
-            adaptive_fov: request.video.adaptive_fov,
-            z7_head_effect: request.video.z7_head_effect,
-            stress_mirror: request.video.stress_mirror,
-            display_filter: request.video.display_filter,
-            controls,
-            audio: request.audio.clone(),
-        };
+        let options = desktop_options(&request, antialiasing)?;
         let screenshot = args.screenshot.clone();
         let (mut race, share, _) = load()?;
+        if remember {
+            race_selection = Some(crate::progress::Selection::from(&share));
+        }
         #[cfg(feature = "capture")]
         if args.fixture_capture.is_some() {
             race.enable_capture_fixture();
@@ -416,7 +483,19 @@ pub(super) fn launch_race(
             )?,
         }
     };
+    if let (Some(dir), Some(selection)) = (memory, race_selection) {
+        if let Err(error) = selection.save(&dir) {
+            eprintln!("{}: {error}", crate::player_text("remember_error"));
+        }
+    }
     if let Some(report) = &summary.story {
+        if let Some(dir) = story_directory {
+            if let Err(error) =
+                crate::progress::Story::record(&dir, &report.mission, report.passed == Some(true))
+            {
+                eprintln!("{}: {error}", crate::player_text("save_error"));
+            }
+        }
         if let Some(pass) = report.passed {
             eprintln!(
                 "{} · {} ms",
@@ -429,24 +508,4 @@ pub(super) fn launch_race(
         outcome: summary.outcome,
         written: write_summary(std::io::stdout().lock(), &summary),
     }))
-}
-
-fn story_choice(rows: &[serde_json::Value], prompt: &str) -> Result<String, String> {
-    for row in rows {
-        eprintln!(
-            "{}  {}",
-            row["id"].as_str().unwrap_or_default(),
-            row["title"].as_str().unwrap_or_default()
-        );
-    }
-    eprintln!("Select {prompt} ID");
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    let id = line.trim();
-    if !rows.iter().any(|r| r["id"] == id) {
-        return Err(format!("invalid selection {id}"));
-    }
-    Ok(id.to_owned())
 }

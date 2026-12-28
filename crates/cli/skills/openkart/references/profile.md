@@ -11,7 +11,7 @@
 
 用 `openkart config show` 查看配置，`openkart config path` 定位配置，`openkart profile show`
 查看已存档案。创建、导出、覆盖或切换前确认目标。`openkart config set` 仅支持
-api.config.patch 列出的键。不要把 client 或 region 塞进设置补丁。
+api.config.patch 列出的键。修正路径时用 `openkart config set --client DATA --dry-run` 预览，region 不在设置补丁内。
 `openkart config init --client DATA` 只用于新建配置。
 
 ### 验证继承

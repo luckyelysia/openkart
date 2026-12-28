@@ -44,7 +44,7 @@ fn command_index() -> io::Result<String> {
         let topic = match group {
             "catalog" if path == "api.catalog.tuning" => "tuning",
             "catalog" | "list" => "catalog",
-            "run" | "content" | "share" => "race",
+            "run" | "play" | "progress" | "lesson" | "content" | "share" => "race",
             "profile" | "config" => "profile",
             "tune" => "tuning",
             "replay" => "replay",

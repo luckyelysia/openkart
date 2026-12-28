@@ -12,6 +12,8 @@ OpenKart 是用 Rust 编写的开源跨平台卡丁车竞速引擎和命令行�
 
 ## 快速开始
 
+安装后运行 `openkart play`。第一次按提示输入 `Data` 目录，预检成功后可选择是否保存。已配置时直接选自由比赛、课程、剧情、局域网或进度。菜单会在执行前逐条打印实际命令，方便复制。详见[终端操作说明](docs/player-journeys.zh-CN.md)。
+
 用一条命令安装或升级命令行工具：
 
 ```sh
@@ -29,10 +31,12 @@ irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | ie
 
 装好 Git 和 Cargo 后，可用 `curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh -s -- --from-source` 或 `.\install.ps1 -FromSource` 编译安装最新的 `main`。
 
-安装可执行文件后，先保存本地资源包路径，再列出可用资源并选择赛道、卡丁车和角色。
+先把路径换成直接含有 `aaa.pk` 的 Data 目录。第一条命令只检查能否准备比赛，不写配置。成功后再保存路径。
 
 ```sh
-# 将资源包路径保存到 ~/.openkart/config.yaml
+openkart run --dry-run --one-shot --client "/path/to/Data"
+
+# 第一次设置时，将资源包路径保存到 ~/.openkart/config.yaml
 openkart config init --client /path/to/Data
 
 # 列出资源包里的可用资源
@@ -44,6 +48,8 @@ openkart list characters
 openkart run --track YOUR_TRACK --kart YOUR_KART --character YOUR_CHARACTER
 ```
 
+已有配置选错了目录，可以用 `openkart config set --client "/path/to/Data"` 修正，无需删除原来的配置。可先加 `--dry-run` 查看变化。
+
 用 `openkart list tracks --search 森林` 可以查找 ID 或名称里含“森林”的赛道。资源包有中文名称时，也可以直接运行 `openkart run --track 森林`，在终端确认匹配结果。精确 ID 无需确认。多项匹配和 `--bypass-param-confirm` 的用法见[用关键词选择资源](tutorial/getting-started.zh-CN.md#用关键词选择资源)。
 
 直接运行 `openkart run` 会使用配置文件里的默认值。某一类资源未设置默认值时，会选用该类中第一个可用的资源。以下命令以固定的油门输入进行确定性的无窗口模拟，并输出 JSON 摘要。
@@ -54,7 +60,8 @@ openkart run --headless --ticks 300
 
 桌面计时赛可加 `--local-player`，在原场景加入第二名本地车手。窗口左右两侧分别跟随一号车和二号车，各自显示驾驶仪表。第二名车手用数字小键盘 8/5/4/6 加速、刹车、左转和右转，7 漂移，9 加速器，1 瞬间加速，3 换位，0 复位。本地多人比赛无需联网，真人车手之间有碰撞，不更新单人个人纪录或最佳幽灵。只要还有车手在比赛，按 Esc 就会暂停双方，再按一次继续。可在暂停菜单选择重试或退出。两车完赛后，在结算画面按 Enter 重试或 Esc 退出。
 
-联机驾驶和观战用同一个游戏窗口，加上 `--connect`、`--invite` 和 `--pin`。发行包不含 `direct-server` 和 `direct-client`。开房或使用自动驾驶客户端时，请按[直连比赛指南](crates/direct/README.zh-CN.md)从源码构建这两个程序。
+直连比赛限可信局域网。示例里的 `127.0.0.1` 仅适用于同机。在道具房中，车手和观战者都要加上房主使用的 `--rules 文件路径`。
+联机驾驶和观战用同一个游戏窗口，加上 `--connect`、`--invite` 和 `--pin`。新版打包流程会把开房程序 `direct-server` 放在 `openkart` 旁边。旧版缺少该程序或需要自动驾驶工具 `direct-client` 时，按[直连比赛指南](crates/direct/README.zh-CN.md)从同一版本源码构建。
 
 桌面端默认开启垂直同步。可用 `openkart run --vsync off` 请求关闭，画面可能撕裂。
 终端会显示实际选择的呈现模式和回退情况。省略参数或传入 `--vsync on` 即可恢复默认。
@@ -63,9 +70,15 @@ openkart run --headless --ticks 300
 
 平时只需选速度档。默认的 `auto` 让标准、无限和扩展档使用当前包原装参数，S1–S3 保留各车系的巅峰手感，经典档使用初始操控。详见[速度档映射、成绩与高级对照选项](docs/gameplay/driving-eras.zh-CN.md)。
 
+## 驾照、驾校和故事
+
+运行 `openkart lesson` 查看当前资源包的课程和通过记录。用 `openkart lesson play` 在终端输入左侧序号或完整课程 ID，输入 `q` 退出。也可直接用命令启动。P872 的 L3 计时考试用 `openkart lesson exam-25`，P3563 的第一课用 `openkart lesson school-1`。加 `--check` 只做准备检查。速度档 `--speed l3` 只影响行驶参数。
+
+`openkart run --story play` 在选关时标明多人条件。输入 `b` 返回选章，`q` 退出。下次用 `openkart run --story resume` 从上次关卡起点重玩。详见[存档与验收说明](docs/player-journeys.zh-CN.md)。
+
 ## 运行功能
 
-- 用 `openkart run --client /path/to/Data --story play` 在终端选章、选关，进入故事比赛。要复查关卡和资源，请看故事模式设计与实测范围。
+- 要复查故事关卡和资源，请看故事模式设计与实测范围。
 - 桌面模式通过系统音频输出播放本地资源包中的赛道背景音乐（BGM）和比赛音效。
 - 将 `video.antialiasing` 设为 `smaa` 可启用分三步渲染的 SMAA 抗锯齿，设为 `fxaa` 可启用 FXAA。
 - 用 `--ghost PATH.ksv` 播放幽灵回放。桌面模式下，`--ghost best` 会加载对应的本地最佳记录，并把录制时限内更快的完赛回放保存到 `~/.openkart/ghosts/`。

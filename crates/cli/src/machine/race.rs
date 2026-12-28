@@ -709,8 +709,14 @@ pub(crate) fn player(config: Option<&Path>, command: PlayerShare) -> Result<(), 
             if a.plan.is_some() || a.has_execution_options() {
                 return Err(Failure::usage("share make accepts only race options"));
             }
-            crate::launch_race(config, a, Default::default(), Some(crate::Preflight::Share))
-                .map_err(Failure::legacy)?;
+            crate::launch_race(
+                config,
+                a,
+                Default::default(),
+                Some(crate::Preflight::Share),
+                false,
+            )
+            .map_err(Failure::legacy)?;
             Ok(())
         }
     }

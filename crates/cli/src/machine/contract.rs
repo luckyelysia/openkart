@@ -419,7 +419,13 @@ fn settings() -> Value {
             .collect::<Vec<_>>()
             .join("|")
     );
-    let paths = fields.as_object().unwrap().keys().collect::<Vec<_>>();
+    let paths = fields
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    fields["client"] = c["properties"]["client"].clone();
     json!({"type":"object","required":["schema"],"additionalProperties":false,"maxOperations":256,
  "anyOf":[{"required":["set"],"properties":{"set":{"minProperties":1}}},{"required":["unset"],"properties":{"unset":{"minItems":1}}}],
  "properties":{"schema":{"const":"openkart.config-patch/1"},"set":{"type":"object","properties":fields,"additionalProperties":false,"patternProperties":{(pattern.clone()):{"oneOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}}},

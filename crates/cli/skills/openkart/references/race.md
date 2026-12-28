@@ -47,6 +47,12 @@ CLI 会检查第二位车手的加入条件。只说“双人”时，先确认�
 - 预检 `openkart run --dry-run --one-shot --content CONTENT --region cn --headless --ticks 400`
 - 要求试跑且预检通过才执行 `openkart run --one-shot --content CONTENT --region cn --headless --ticks 400`
 
+### 驾照与驾校
+
+终端用户可以运行 `openkart play`，它在调用前打印实际命令。脚本直接传完整参数。用 `openkart progress --client DATA --json` 只读查询进度。
+
+用 `openkart lesson --client DATA` 列出当前资源包的课程和通过记录。玩家可运行 `openkart lesson play` 在终端按序号选课，输入 `q` 退出。脚本用列表里的 ID 替换示例编号，`openkart lesson --client DATA exam-25 --check` 可准备课程而不开窗。启动课程会在通过后保存本地进度。--speed l3 只选速度档。故事模式的 --story resume 从上次关卡的起点重玩。
+
 ### 其他入口
 
 故事、直连、截图、严格计划都不接受 run --dry-run。分别按下面的故事流程、

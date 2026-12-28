@@ -746,6 +746,15 @@ fn protocol_path(argv: &[OsString]) -> Option<String> {
 
 pub fn run_cli() -> ExitCode {
     let mut argv: Vec<_> = std::env::args_os().collect();
+    use std::io::IsTerminal;
+    if argv.len() == 1
+        && std::env::var_os("CI").is_none()
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && std::io::stderr().is_terminal()
+    {
+        argv.push("play".into());
+    }
     // Allow the two transport switches before the machine command too.
     let prefix = argv
         .iter()
@@ -831,6 +840,13 @@ pub fn run_cli() -> ExitCode {
         Some("run" | "api.race.plan" | "api.race.simulate" | "api.race.capture")
     ) {
         race::isolate_diagnostics()
+    }
+    // Keep the original flag spelling and all overrides for the generated run.
+    if let Some(result) = crate::play::story_entry(&cli, &argv[1..]) {
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => Failure::legacy(e).report(command),
+        };
     }
     match crate::dispatch(cli) {
         Ok(()) => ExitCode::SUCCESS,

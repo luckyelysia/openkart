@@ -740,7 +740,31 @@ fn baseline(
     Broadcast::new(a, seats, cursor, World::capture(a)).baseline(l, a, driver, render)
 }
 
+const SERVER_USAGE: &str = "direct-server [--rules FILE] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR | --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR)...";
+const CLIENT_USAGE: &str = "direct-client [--rules FILE] [--drive|--display] IP:PORT TRACK DATA INVITE_JSON SHA256\n       direct-client [--rules FILE] [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256";
+
+fn help_requested() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    args.len() == 1 && args.next().is_some_and(|s| s == "--help" || s == "-h")
+}
+
 pub fn server() -> Outcome<()> {
+    if help_requested() {
+        println!(
+            "Usage: {SERVER_USAGE}
+       direct-server --verify RECORDING (DATA | --content DIR --kart ID --character ID)
+       direct-server --recover JOURNAL
+
+Trusted LAN only. 127.0.0.1 is local to this machine.
+--rules FILE         Use the same rules file on every client.
+--seat-profile SEAT FILE  Load the nickname for one seat (1-based).
+--rounds N           Run 2–65535 races in one room, with fresh invitations and PIN each round.
+Share each invitation privately. Verify the PIN through a trusted channel.
+{}",
+            crate::player_text("server")
+        );
+        return Ok(());
+    }
     let (mut rules, args) = arguments()?;
     if let [flag, path, rest @ ..] = args.as_slice() {
         if flag == "--verify" {
@@ -788,7 +812,7 @@ pub fn server() -> Outcome<()> {
         remaining = next;
     }
     if rooms.is_empty() {
-        return Err("direct-server [--rules FILE] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR | --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR)...".into());
+        return Err(SERVER_USAGE.into());
     }
     if let Some(rounds) = rounds {
         let [(source, bind, n, track, dir)] = rooms.as_slice() else {
@@ -837,8 +861,15 @@ fn serve_series(
             |bound| {
                 addr = bound;
                 println!("round={round}/{rounds} invites={}", invitations.display());
+                println!("Round {round}/{rounds}: send each driver their new invitation privately, verify the new PIN and rejoin within {}s. {}", (TICK * LIMITS.loading_steps).as_secs(),crate::player_text("round"));
             },
         )?;
+        if round < rounds {
+            println!(
+                "Round {round} complete. Close the previous race window. {}",
+                crate::player_text("next")
+            );
+        }
     }
     Ok(())
 }
@@ -1349,6 +1380,17 @@ fn serve(
     Ok(times)
 }
 pub fn client() -> Outcome<()> {
+    if help_requested() {
+        println!(
+            "Usage: {CLIENT_USAGE}
+
+Automatic driver by default. Use openkart run --connect for the native window.
+Use the host's --rules file, your own invitation and the verified PIN for this round.
+{}",
+            crate::player_text("client")
+        );
+        return Ok(());
+    }
     let (rules, mut args) = arguments()?;
     let keyboard = args.first().is_some_and(|v| v == "--drive");
     let visual = keyboard || args.first().is_some_and(|v| v == "--display");
@@ -1360,8 +1402,7 @@ pub fn client() -> Outcome<()> {
             (addr, track, Source::content(selectors)?, file, pin)
         }
         [addr, track, data, file, pin] => (addr, track, Source::legacy(data), file, pin),
-        _ => return Err("direct-client [--rules FILE] IP:PORT TRACK DATA INVITE_JSON SHA256 or \
-            direct-client [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256".into()),
+        _ => return Err(CLIENT_USAGE.into()),
     };
     let connection = native::Connection::load(
         addr,

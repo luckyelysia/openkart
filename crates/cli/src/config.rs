@@ -681,6 +681,38 @@ pub(crate) fn config_text(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+pub(crate) fn required_client(path: Option<&Path>) -> Result<PathBuf, String> {
+    checked_client(path.ok_or_else(|| crate::player_text("need_data").to_string())?)
+}
+
+pub(crate) fn pack_error(client: &Path, err: impl std::fmt::Display) -> String {
+    checked_client(client)
+        .err()
+        .unwrap_or_else(|| format!("cannot read local pack {}: {err}", client.display()))
+}
+
+/// Check the pack marker before persisting a local selection. The race
+/// preflight still performs the full archive and asset checks.
+pub(crate) fn checked_client(dir: &Path) -> Result<PathBuf, String> {
+    let path = absolutize(dir)?;
+    let index = path.join("aaa.pk");
+    if !dir.as_os_str().is_empty() && index.is_file() {
+        fs::File::open(&index).map_err(|e| format!("{}: {e}", index.display()))?;
+        return Ok(path);
+    }
+    let hint = if path.join("Data/aaa.pk").is_file() {
+        format!(" Try {}", path.join("Data").display())
+    } else {
+        String::new()
+    };
+    Err(format!(
+        "Missing {}. Choose the Data directory containing aaa.pk.{} {}",
+        index.display(),
+        hint,
+        crate::player_text("bad_data")
+    ))
+}
+
 pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     let client = (!options.client.as_os_str().is_empty()).then_some(&options.client);
     if client.is_some() == options.content.is_some()
@@ -693,7 +725,7 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     }
     if path.try_exists().map_err(|e| e.to_string())? {
         return Err(format!(
-            "config already exists at {} (choose another --config path)",
+            "config already exists at {} (use openkart config set --client <Data> to correct the pack, or choose another --config path)",
             path.display()
         ));
     }
@@ -737,7 +769,7 @@ pub fn init_config(path: &Path, options: &InitOptions) -> Result<(), String> {
     let file = ConfigFile {
         content: options.content.as_deref().map(absolutize).transpose()?,
         profile: options.profile.as_deref().map(absolutize).transpose()?,
-        client: client.map(|p| absolutize(p)).transpose()?,
+        client: client.map(|p| checked_client(p)).transpose()?,
         region,
         defaults: ConfigDefaults {
             track: options.track.clone(),
@@ -1181,7 +1213,9 @@ mod tests {
         let path = temp_path("nested/config.yaml");
         let root = path.parent().unwrap().parent().unwrap().to_path_buf();
         let _ = fs::remove_dir_all(&root);
-        let client = temp_path("client-pack");
+        let client = root.join("client-pack");
+        fs::create_dir_all(&client).unwrap();
+        fs::write(client.join("aaa.pk"), b"fixture").unwrap();
         let options = InitOptions {
             profile: None,
             content: None,
@@ -1243,7 +1277,9 @@ mod tests {
     fn init_accepts_native_audio_smaa_and_best_ghost_and_rejects_invalid_inputs() {
         let root = temp_path("valid-init");
         let _ = fs::remove_dir_all(&root);
-        let client = temp_path("client-pack");
+        let client = root.join("client-pack");
+        fs::create_dir_all(&client).unwrap();
+        fs::write(client.join("aaa.pk"), b"fixture").unwrap();
         let invalid_aa_err = Antialiasing::parse("msaa").unwrap_err();
         assert!(
             invalid_aa_err.contains("expected one of: off, fxaa, smaa"),

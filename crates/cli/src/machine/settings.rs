@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Args)]
 pub struct Set {
+    /// Change the local Data directory without replacing other settings.
+    #[arg(long, value_name = "PATH")]
+    client: Option<String>,
     /// Repeat PATH=JSON for each replacement.
     #[arg(long, value_name = "PATH=JSON")]
     set: Vec<String>,
@@ -36,6 +39,9 @@ fn invalid(field: &'static str) -> Failure {
 }
 pub(crate) fn player(path: Option<PathBuf>, args: Set) -> Result<(), Failure> {
     let mut set = BTreeMap::new();
+    if let Some(client) = args.client {
+        set.insert("client".to_owned(), Value::String(client));
+    }
     for pair in args.set {
         let (k, v) = pair.split_once('=').ok_or_else(|| invalid("--set"))?;
         if set
@@ -192,7 +198,13 @@ pub(super) fn apply(
     if bytes.len() > files::LIMIT {
         return Err(invalid(field));
     }
-    let patch: Patch = documents::strict_json(bytes, field)?;
+    let mut patch: Patch = documents::strict_json(bytes, field)?;
+    if let Some(client) = patch.set.get_mut("client") {
+        let dir = client.as_str().ok_or_else(|| invalid(field))?;
+        let path = crate::config::checked_client(std::path::Path::new(dir))
+            .map_err(|e| Failure::new(4, "invalid_document", e, Some(field)))?;
+        *client = json!(path.to_str().ok_or_else(|| invalid(field))?);
+    }
     if patch.schema != "openkart.config-patch/1"
         || patch.set.len() + patch.unset.len() == 0
         || patch.set.len() + patch.unset.len() > 256
@@ -230,6 +242,7 @@ pub(super) fn apply(
             [section @ ("video" | "audio" | "defaults"), key] => {
                 props[*section]["properties"].get(*key).is_some()
             }
+            ["client"] => new.is_some() && tree.get("content").is_none(),
             ["controls", "active"] => true,
             ["controls", "profiles", name, key] => {
                 plain(name)

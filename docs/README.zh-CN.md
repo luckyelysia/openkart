@@ -9,6 +9,7 @@
 
 | 想做什么 | 先看这里 | 需要细节时 |
 | --- | --- | --- |
+| 首次配置、驾照考试、故事续玩和好友连赛 | [玩家路径优化与验收计划](player-journeys.zh-CN.md) | [直连比赛](../crates/direct/README.zh-CN.md) |
 | 开局或编写自动化脚本 | [CLI 操作流程](cli/reference.md) | [命令和参数参考](cli/commands.md) |
 | 让 Agent 操作 | [安装 Skill](cli/reference.md#agent-skill) | 运行 `openkart skills get --topic index` 查询本机版本的操作主题 |
 | 保存按键、车手或改装 | [配置与按键](../tutorial/configuration.zh-CN.md) | [玩家档案](../tutorial/player-profiles.zh-CN.md) |

@@ -374,6 +374,11 @@ fn driving_hint(surface: &str) -> Option<&'static str> {
 }
 
 impl Course {
+    /// Some older catalogs implement in-race goals only.
+    pub fn saves_progress(&self) -> bool {
+        !self.p2626
+    }
+
     fn p3563_speed_lesson(&self) -> bool {
         !self.p2626
             && self.legacy_pack.is_none()
@@ -396,7 +401,12 @@ impl Course {
         }
     }
 
-    fn prepare(&self, data: &Path, kart: &str, character: &str) -> Result<PreparedRace, String> {
+    pub(crate) fn prepare(
+        &self,
+        data: &Path,
+        kart: &str,
+        character: &str,
+    ) -> Result<PreparedRace, String> {
         let mut options = RaceOptions::new(self.laps);
         if let Some(speed) = self.speed {
             options.speed = speed;

@@ -40,7 +40,7 @@ pub(super) fn load_race(
         None => {
             let selectors = params::config_selectors(request, args, resolved, profile);
             RacePack::discover_for_race(client, request.region, selectors, progress)
-                .map_err(|err| format!("cannot read local pack {}: {err}", client.display()))?
+                .map_err(|err| crate::config::pack_error(client, err))?
         }
     };
     let mut mission = args

@@ -28,6 +28,9 @@ See [workflows and runtime rules](reference.md) for selection, defaults and side
 - [`openkart api profile patch`](#openkart-api-profile-patch)
 - [`openkart skills get`](#openkart-skills-get)
 - [`openkart skills install`](#openkart-skills-install)
+- [`openkart play`](#openkart-play)
+- [`openkart progress`](#openkart-progress)
+- [`openkart lesson`](#openkart-lesson)
 - [`openkart replay play`](#openkart-replay-play)
 - [`openkart run`](#openkart-run)
 - [`openkart share make`](#openkart-share-make)
@@ -483,6 +486,56 @@ Pass --replace to update bundled files, including local edits. In a terminal, se
    Use a real directory path without symlinks. Each file is replaced atomically, with SKILL.md published last.
 * `-h`, `--help` — Print help (see a summary with '-h')
 
+## `openkart play`
+
+Guided terminal launcher. Print each generated command before executing it
+
+**Usage:** `openkart play [OPTIONS]`
+
+### Options
+
+* `--client <CLIENT>` — Use this Data directory for this session without saving it
+* `--config <PATH>` — YAML config for player commands and api config
+* `-h`, `--help` — Print help
+
+## `openkart progress`
+
+Inspect local lesson and story progress without starting a race
+
+**Usage:** `openkart progress [OPTIONS]`
+
+### Options
+
+* `--client <CLIENT>` — Local Data directory
+* `--profile <PROFILE>` — Override the rider profile used for progress
+* `--no-profile` — Use progress scoped to the configuration instead of a rider
+* `--story-only` — Read only story history, without opening the lesson catalog
+* `--last-race` — Read the last remembered local race selection
+* `--json` — Emit structured data for terminal clients
+* `--config <PATH>` — YAML config for player commands and api config
+* `-h`, `--help` — Print help
+
+## `openkart lesson`
+
+List or play a local license exam or driving school lesson
+
+**Usage:** `openkart lesson [OPTIONS] [play|exam-XX|school-N]`
+
+### Arguments
+
+* `<play|exam-XX|school-N>` — Omit to list courses. Use play to choose in the terminal or pass a course ID
+
+### Options
+
+* `--client <CLIENT>` — Local Data directory containing aaa.pk
+* `--profile <PROFILE>` — Use this local rider profile for course progress and default IDs
+* `--kart <KART>` — Exact kart ID
+* `--character <CHARACTER>` — Exact character ID
+* `--check` — Prepare the selected lesson without opening a window or saving progress
+* `--json` — List course IDs, support and completion times as JSON
+* `--config <PATH>` — YAML config for player commands and api config
+* `-h`, `--help` — Print help
+
 ## `openkart replay play`
 
 Play, pause, scrub and switch riders
@@ -526,13 +579,14 @@ Run a race from the local pack
 ### Options
 
 * `--dry-run` — Emit JSON without launching, advancing ticks or writing records. Inspect sources for inheritance, selectedParts for item IDs and tiers, and scope for live effects
+* `--remember` — Remember track, kart, character, speed and laps after a local desktop race
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
 * `--connect <HOST:PORT>` — Join a direct room in the native window. The invitation fixes the starting slot
 * `--invite <FILE>` — Writable driver or spectator invitation. Keep this file private
 * `--pin <HEX>` — Server certificate fingerprint verified out of band
 * `--rules <FILE>` — Use the same rules file as the room
 * `--local-player` — Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout
-* `--story <list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors
+* `--story <list[:CHAPTER[:STEP]]|play|resume|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use resume to replay the last desktop mission
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
@@ -600,19 +654,20 @@ Run a race from the local pack
 
 | Option | Cannot combine with |
 | --- | --- |
-| `--dry-run` | `--connect`, `--plan`, `--screenshot`, `--story` |
-| `--content` | `--client` |
-| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
+| `--dry-run` | `--connect`, `--plan`, `--remember`, `--screenshot`, `--story` |
+| `--remember` | `--connect`, `--content`, `--dry-run`, `--headless`, `--one-shot`, `--plan`, `--record`, `--records`, `--screenshot`, `--share`, `--story` |
+| `--content` | `--client`, `--remember` |
+| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--remember`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
 | `--local-player` | `--connect`, `--headless`, `--plan`, `--share`, `--story` |
-| `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--record`, `--share`, `--track` |
+| `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--record`, `--remember`, `--share`, `--track` |
 | `--story-drive` | `--story-idle` |
 | `--story-idle` | `--story-drive` |
-| `--one-shot` | `--config`, `--connect`, `--plan`, `--records-dir`, `--screenshot`, `--story` |
-| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--record`, `--story` |
+| `--one-shot` | `--config`, `--connect`, `--plan`, `--records-dir`, `--remember`, `--screenshot`, `--story` |
+| `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--record`, `--remember`, `--story` |
 | `--profile` | `--connect`, `--no-profile`, `--share` |
 | `--no-profile` | `--profile`, `--share` |
 | `--no-inherited-performance` | `--connect`, `--plan`, `--share`, `--story` |
-| `--share` | `--connect`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-inherited-performance`, `--no-profile`, `--parts`, `--profile`, `--story` |
+| `--share` | `--connect`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-inherited-performance`, `--no-profile`, `--parts`, `--profile`, `--remember`, `--story` |
 | `--client` | `--content` |
 | `--region` | `--connect` |
 | `--track` | `--story` |
@@ -623,14 +678,14 @@ Run a race from the local pack
 | `--era` | `--connect` |
 | `--mode` | `--connect`, `--story` |
 | `--ghost` | `--connect`, `--story` |
-| `--record` | `--connect`, `--headless`, `--plan`, `--screenshot`, `--story` |
-| `--records` | `--connect` |
+| `--record` | `--connect`, `--headless`, `--plan`, `--remember`, `--screenshot`, `--story` |
+| `--records` | `--connect`, `--remember` |
 | `--records-dir` | `--connect`, `--one-shot` |
 | `--fullscreen` | `--windowed` |
 | `--windowed` | `--fullscreen` |
 | `--vsync` | `--headless` |
-| `--headless` | `--connect`, `--local-player`, `--record`, `--screenshot`, `--vsync` |
-| `--screenshot` | `--connect`, `--dry-run`, `--headless`, `--one-shot`, `--record` |
+| `--headless` | `--connect`, `--local-player`, `--record`, `--remember`, `--screenshot`, `--vsync` |
+| `--screenshot` | `--connect`, `--dry-run`, `--headless`, `--one-shot`, `--record`, `--remember` |
 | `--legacy-stock` | `--connect` |
 | `--kart-item-id` | `--connect`, `--plan`, `--share`, `--story` |
 | `--parts` | `--connect`, `--plan`, `--share`, `--story` |
@@ -655,7 +710,7 @@ Preflight and print one plain-text token on stdout. Pass it directly to share de
 ### Options
 
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
-* `--story <list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors
+* `--story <list[:CHAPTER[:STEP]]|play|resume|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use resume to replay the last desktop mission
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
@@ -764,7 +819,7 @@ Run a race with events, GPU preview or explicit desktop control
 * `--input-v1 <ENDPOINT>` — Separate desktop input endpoint. Requires control and events
 * `--content <DIR>` — Static content v1 directory (loose or packed). Use run --dry-run to validate
 * `--local-player` — Add a second driver on the numeric keypad (8/5/4/6, 7 drift, 9 boost, 0 reset). Both use the same kart, character and equipment. No independent second loadout
-* `--story <list[:CHAPTER[:STEP]]|play|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use the returned selectors
+* `--story <list[:CHAPTER[:STEP]]|play|resume|audit|CHAPTER|CHAPTER:STEP[:LEVEL]>` — Read only with list, list:CHAPTER or list:CHAPTER:STEP. CHAPTER:STEP[:LEVEL] launches a mission. Use resume to replay the last desktop mission
 * `--story-drive` — Drive a local story test with steering inputs. Never writes competitive records
 * `--story-idle` — Observe a natural story result with no input
 * `--one-shot` — Use built-in settings and explicit race options. Requires --client or --content. Skip YAML, default profile, remembered choices, ghosts and PBs. Only use explicitly requested --profile or --record files
@@ -1020,6 +1075,7 @@ Apply multiple settings atomically
 
 ### Options
 
+* `--client <PATH>` — Change the local Data directory without replacing other settings
 * `--set <PATH=JSON>` — Repeat PATH=JSON for each replacement
 * `--unset <PATH>` — Delete a leaf, restoring inherited defaults
 * `--json` — Print the configuration change as JSON

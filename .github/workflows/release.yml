@@ -45,8 +45,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libsdl2-dev libvulkan-dev
 
-      - name: Build CLI
-        run: cargo build --release --locked -p openkart-cli --target ${{ matrix.target }}
+      - name: Build CLI and LAN host
+        run: cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server --target ${{ matrix.target }}
 
       - name: Build RL library without desktop features
         run: cargo build --release --locked -p openkart-rl-ffi --target ${{ matrix.target }}
@@ -74,6 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           name="openkart-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          cp "target/${{ matrix.target }}/release/direct-server" "dist/$name/direct-server"
           cp "target/${{ matrix.target }}/release/openkart" "dist/$name/openkart"
           if [[ "$RUNNER_OS" == macOS ]]; then
             arch=x86_64
@@ -92,6 +93,7 @@ jobs:
         shell: pwsh
         run: |
           $name = "openkart-${env:GITHUB_REF_NAME}-${{ matrix.target }}"
+          Copy-Item "target/${{ matrix.target }}/release/direct-server.exe" "dist/$name/direct-server.exe"
           Copy-Item "target/${{ matrix.target }}/release/openkart.exe" "dist/$name/openkart.exe"
           cargo build --locked --release --target-dir target --target ${{ matrix.target }} --manifest-path examples/preview/windows/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

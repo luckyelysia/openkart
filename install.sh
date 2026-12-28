@@ -111,7 +111,7 @@ build_source() {
     fail 'could not clone OpenKart main'
   (
     cd "$tmp_dir/src" || exit 1
-    cargo build --release --locked -p openkart-cli --target "$target" --target-dir ../target
+    cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server --target "$target" --target-dir ../target
   ) || fail 'could not build OpenKart'
   candidate="$tmp_dir/target/$target/release/openkart"
   [ -f "$candidate" ] || fail 'build did not produce openkart'
@@ -180,6 +180,11 @@ download_release() {
   archive_root="openkart-$version-$target"
   tar -xzf "$archive_path" -C "$extract_dir" "$archive_root/openkart" ||
     fail "could not extract $archive_root/openkart from $archive"
+  # Older tagged archives shipped only the player.
+  if tar -tzf "$archive_path" | grep -Fxq "$archive_root/direct-server"; then
+    tar -xzf "$archive_path" -C "$extract_dir" "$archive_root/direct-server" ||
+      fail "could not extract $archive_root/direct-server from $archive"
+  fi
   candidate="$extract_dir/$archive_root/openkart"
   [ -f "$candidate" ] || fail "archive does not contain $archive_root/openkart"
 }
@@ -191,14 +196,21 @@ else
 fi
 
 mkdir -p "$install_dir" || fail "could not create install directory: $install_dir"
-target_path="$install_dir/openkart"
-[ ! -d "$target_path" ] || fail "install target is a directory: $target_path"
-replacement=$(mktemp "$install_dir/.openkart.XXXXXX") ||
-  fail "could not stage the executable in $install_dir"
-cp "$candidate" "$replacement" || fail 'could not stage the executable'
-chmod 0755 "$replacement" || fail 'could not mark the executable as runnable'
-mv -f "$replacement" "$target_path" || fail "could not replace $target_path"
-replacement=
+install_program() {
+  target_path="$install_dir/$2"
+  [ ! -d "$target_path" ] || fail "install target is a directory: $target_path"
+  replacement=$(mktemp "$install_dir/.openkart.XXXXXX") ||
+    fail "could not stage the executable in $install_dir"
+  cp "$1" "$replacement" || fail 'could not stage the executable'
+  chmod 0755 "$replacement" || fail 'could not mark the executable as runnable'
+  mv -f "$replacement" "$target_path" || fail "could not replace $target_path"
+  replacement=
+}
+server_candidate="${candidate%/*}/direct-server"
+if [ -f "$server_candidate" ]; then
+  install_program "$server_candidate" direct-server
+fi
+install_program "$candidate" openkart
 
 installed_version=$("$target_path" --version) ||
   fail "installed file could not run: $target_path"
