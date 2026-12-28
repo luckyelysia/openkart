@@ -433,6 +433,29 @@ fn repeated_talisman_preserves_the_panel_then_accepts_a_new_hit_in_post() {
 }
 
 #[test]
+fn talisman_escape_overflow_preserves_the_last_arrow() -> Result<(), String> {
+    let rules = rules();
+    let mut game = attacked(&rules, false, Talisman);
+    for key in game.cars[0].talisman.unwrap().keys {
+        game.talisman_press(0, key.into(), HIT);
+    }
+    for i in 1..5 {
+        tick(&mut game, &rules, false, HIT + i * 112, None);
+    }
+    let before = game.clone();
+    let cars = [racer(0, 20.), racer(1, 0.)];
+    let now = HIT + 560;
+    let last = u64::MAX - steps(500);
+    let result = game.tick(&rules, &cars, now, last + 1, 0, fixed_destination);
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    game.tick(&rules, &cars, now, last, 0, fixed_destination)?;
+    assert!(game.cars[0].talisman.is_none());
+    assert_eq!(game.cars[0].hit_until, u64::MAX);
+    Ok(())
+}
+
+#[test]
 fn talisman_escape_does_not_release_an_infection_or_revert_the_angel_flag() {
     let rules = rules();
     let mut game = attacked(&rules, false, InfectedBomb);

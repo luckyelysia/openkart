@@ -49,13 +49,18 @@ impl ItemState {
         }
     }
 
+    pub(super) fn flight_deadline(&self, cast: &Cast) -> Option<u64> {
+        self.step
+            .checked_add(steps(cast.impact.saturating_sub(self.now)))
+    }
+
     pub fn flights(&self) -> impl Iterator<Item = (u64, usize, usize, u64)> + '_ {
         self.casts.iter().filter(|c| !c.hit).map(|c| {
             (
                 c.id,
                 c.owner,
                 c.target,
-                self.step + steps(c.impact.saturating_sub(self.now)),
+                self.flight_deadline(c).unwrap_or(u64::MAX),
             )
         })
     }

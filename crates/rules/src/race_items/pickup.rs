@@ -84,7 +84,9 @@ impl ItemState {
                     None
                 };
                 contacted[i] = true;
-                self.ready[j] = step + steps(bank.cube_ms);
+                self.ready[j] = step
+                    .checked_add(steps(bank.cube_ms))
+                    .ok_or("Item phase deadline overflow")?;
                 self.signal_at(prize, "eaten", i, i, now, None);
             }
         }

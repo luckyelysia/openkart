@@ -1,6 +1,6 @@
 //! Exclusive append-only journal. One writer per room, off other rooms' clocks.
 use super::*;
-use openkart_race_host::authority::{MemoryResults, Receipt};
+use openkart_race_host::authority::{valid_finish_segment, MemoryResults, Receipt};
 use std::{
     fs::File,
     io::{Read, Write},
@@ -47,13 +47,7 @@ impl Pending {
             let [fraction, t0, t1] = bits.map(f64::from_bits);
             // Match GatePass::time_ms in finish order, independent of grid slots.
             let time_ms = t0 + fraction * (t1 - t0);
-            if !finish
-                || !fraction.is_finite()
-                || !t0.is_finite()
-                || !t1.is_finite()
-                || !time_ms.is_finite()
-                || time_ms != event.time_ms
-            {
+            if !finish || !valid_finish_segment(fraction, t0, t1) || time_ms != event.time_ms {
                 return Err("Invalid finish pass in WAL".into());
             }
         }
@@ -336,6 +330,42 @@ mod tests {
         p.passes.swap(0, 1);
         p.result.ranked[1].time_ms = 1.0 + f64::EPSILON;
         recover(&p, Some("finish pass"))
+    }
+
+    #[test]
+    fn recovery_rejects_impossible_segments_even_when_times_match() -> Outcome<()> {
+        let mut p = pending(&individual_manifest()?, 1)?;
+        for (fraction, t0, t1) in [
+            (-0.5_f64, 10., 12.),
+            (1.5, 0., 16.),
+            (0.5, 16., 0.),
+            (0.5, -1., 16.),
+        ] {
+            p.passes[0].0 = [fraction, t0, t1].map(f64::to_bits);
+            p.result.ranked[0].time_ms = t0 + fraction * (t1 - t0);
+            recover(&p, Some("finish pass"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_and_projection_reject_out_of_order_finishes() -> Outcome<()> {
+        let m = individual_manifest()?;
+        let mut p = pending(&m, 2)?;
+        for (i, fraction) in [0.75_f64, 0.25].into_iter().enumerate() {
+            p.passes[i].0 = [fraction, 0., 16.].map(f64::to_bits);
+            p.result.ranked[i].time_ms = fraction * 16.;
+        }
+        for (first, second) in [(0, 0), (1, 0), (0, p.result.steps)] {
+            p.result.ranked[0].step = first;
+            p.result.ranked[1].step = second;
+            assert!(p.result.validated_ranks(&m.roster).is_err());
+            recover(&p, Some("Invalid finish order"))?;
+        }
+        p.result.ranked[1].step = 0;
+        p.result.ranked[1].time_ms = p.result.ranked[0].time_ms;
+        p.passes[1] = p.passes[0];
+        recover(&p, None)
     }
 
     #[test]

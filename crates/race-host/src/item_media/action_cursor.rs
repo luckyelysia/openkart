@@ -483,7 +483,7 @@ mod tests {
             frames[0].continuous_distance = 10.;
             let mut camera = Spectator::default();
             let mut retired = [false; 8];
-            camera.sample(&frames, None, retired);
+            camera.sample(1000, &frames, None, retired);
             assert!(camera.key(KeyCode::Digit1));
             assert_eq!(camera.seat(), Some(last));
             let generation = camera.view(false).reset_generation;
@@ -505,10 +505,7 @@ mod tests {
                 request: DriverRequest::Throw,
             });
             for (elapsed, focus) in [(499, last), (500, last), (501, 0)] {
-                for frame in &mut frames {
-                    frame.time_ms = f64::from(1000 + elapsed);
-                }
-                camera.sample(&frames, None, retired);
+                camera.sample(1000 + elapsed, &frames, None, retired);
                 assert_eq!(camera.seat(), Some(focus));
                 assert_eq!(camera.view(false).seat, focus);
                 assert_eq!(camera.view(false).reset_generation, generation);

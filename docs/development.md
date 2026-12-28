@@ -325,11 +325,18 @@ python3 tools/audit-cleanliness.py --strict
 
 ## Three-platform CI and release workflow
 
+### Race checks (`.github/workflows/race-checks.yml`)
+
+Run **Actions → Race checks → Run workflow** manually or push a `v*` tag.
+Branch pushes and pull requests do not trigger these checks. The Linux tests
+cover item rules, finish receipts and journal recovery without client assets.
+The desktop spectator tests run in the full workspace suite.
+
 ### CI (`.github/workflows/ci.yml`)
 
 Run CI manually from **Actions → CI → Run workflow** or with
 `gh workflow run ci.yml --ref main`. Branch pushes and pull requests do not
-start CI. Pushing a `v*` tag starts CI and the separate Release workflow
+start the three-platform suite. Pushing a `v*` tag starts CI and the separate Release workflow
 independently. CI permissions remain limited to `contents: read`.
 
 The test job builds the synthetic preview producer and each platform's

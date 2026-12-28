@@ -65,6 +65,20 @@ mod slot_timing {
     }
 
     #[test]
+    fn cube_cooldown_overflow_rolls_back_pickup_and_random_draws() -> Result<(), String> {
+        let (rules, cars, mut game) = setup();
+        let last = u64::MAX - steps(rules.cube_ms);
+        let before = game.clone();
+        let result = game.tick(&rules, &cars, 1504, last + 1, 0, fixed_destination);
+        assert!(matches!(result, Err("Item phase deadline overflow")));
+        assert_eq!(game, before);
+        game.tick(&rules, &cars, 1504, last, 0, fixed_destination)?;
+        assert_eq!(game.ready[0], u64::MAX);
+        assert_eq!(game.cars[1].slot, Some(Item::Rocket));
+        Ok(())
+    }
+
+    #[test]
     fn pickup_always_draws_once_for_selection_and_once_for_conversion() -> Result<(), String> {
         for grid in [false, true] {
             let (mut rules, cars, game) = setup();

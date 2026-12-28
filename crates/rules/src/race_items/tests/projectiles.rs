@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn flight_deadline_must_fit_before_publishing_the_tick() -> Result<(), String> {
+    let rules = test_rules(Item::WaterFly);
+    let mut cars = field();
+    cars[1].pressed = true;
+    let mut game = ItemState::new(3, 0, 90);
+    game.cars[1].slot = Some(Item::WaterFly);
+    let last = u64::MAX - steps(1500);
+    let before = game.clone();
+    let result = game.tick(&rules, &cars, 0, last + 1, 0, fixed_destination);
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    game.tick(&rules, &cars, 0, last, 0, fixed_destination)?;
+    assert_eq!(game.flights().next().unwrap().3, u64::MAX);
+    Ok(())
+}
+
+#[test]
 fn fly_launch_changes_height_without_shortening_the_approach() -> Result<(), String> {
     for (item, initial) in [(Item::WaterFly, 1.1808), (Item::SnowWaterFly, 0.)] {
         let rules = test_rules(item);

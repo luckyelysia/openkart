@@ -9,7 +9,7 @@ use super::*;
 use admission::{preflight, prepare};
 use display::Display;
 use openkart_race_host::{
-    authority::{AdmissionError, Limits, Phase},
+    authority::{valid_finish_order, AdmissionError, Limits, Phase},
     EquipmentItem, GridPack, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
 };
 #[cfg(test)]
@@ -206,6 +206,9 @@ impl Finish {
     /// Finishers name slots, while DNFs name participants. Neither is a row index.
     pub fn validated_ranks(&self, roster: &Roster) -> Result<Vec<Option<u8>>, String> {
         let entries = roster.entries();
+        if !valid_finish_order(self.steps, self.ranked.iter().map(|e| (e.step, e.time_ms))) {
+            return Err("Invalid finish order or time".into());
+        }
         let mut ranks = vec![None; entries.len()];
         let mut seen = vec![false; entries.len()];
         for (index, event) in self.ranked.iter().enumerate() {

@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn shield_launch_and_refresh_reject_step_overflow_atomically() -> Result<(), String> {
+    let rules = test_rules(Item::Shield);
+    let mut cars = field();
+    cars[1].pressed = true;
+    let mut game = ItemState::new(3, 0, 90);
+    game.cars[1].slot = Some(Item::Shield);
+    let last = u64::MAX - steps(3000);
+    let before = game.clone();
+    let result = game.tick(&rules, &cars, 1504, last + 1, 0, fixed_destination);
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    game.tick(&rules, &cars, 1504, last, 0, fixed_destination)?;
+    assert_eq!(game.cars[1].shield_expiry(), u64::MAX);
+    cars[1].pressed = false;
+    let before = game.clone();
+    let result = game.tick(&rules, &cars, 1520, u64::MAX, 0, fixed_destination);
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    Ok(())
+}
+
+#[test]
 fn overlapping_shields_keep_cast_order_owner_and_expiry() -> Result<(), String> {
     use Item::*;
     let mut rules = test_rules(WaterFly);

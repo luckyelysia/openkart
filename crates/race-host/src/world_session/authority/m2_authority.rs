@@ -412,6 +412,37 @@ fn receipts_reject_non_finite_finish_times_without_reserving_race_id() -> Result
 }
 
 #[test]
+fn receipts_reject_impossible_crossings_before_reserving_the_race() {
+    let valid = receipt_results(
+        roster(2),
+        vec![receipt_finish(0, 1), receipt_finish(1, 2)],
+        vec![],
+    );
+    let mut store = MemoryResults::default();
+    for (fraction, t0, t1) in [
+        (-0.5, 0., 16.),
+        (1.5, 0., 16.),
+        (0.5, 16., 0.),
+        (0.5, -1., 16.),
+    ] {
+        let mut bad = valid.clone();
+        let pass = &mut bad.finishers[0].pass;
+        (pass.fraction, pass.t0, pass.t1) = (fraction, t0, t1);
+        assert!(store.commit(Arc::new(bad)).is_err());
+        assert!(store.0.is_empty());
+    }
+    let mut reversed = valid.clone();
+    reversed.finishers[0].pass.fraction = 0.75;
+    reversed.finishers[1].pass.fraction = 0.25;
+    assert!(store.commit(Arc::new(reversed)).is_err());
+    assert!(store.0.is_empty());
+    let mut endpoints = valid;
+    endpoints.finishers[0].pass.fraction = 0.;
+    endpoints.finishers[1].pass.fraction = 1.;
+    store.commit(Arc::new(endpoints)).unwrap();
+}
+
+#[test]
 fn receipts_require_contiguous_finish_ranks_and_known_slots() {
     let finishers = vec![receipt_finish(1, 1), receipt_finish(0, 2)];
     let results = receipt_results(roster(2), finishers, vec![]);

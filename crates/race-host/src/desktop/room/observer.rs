@@ -81,6 +81,7 @@ impl Spectator {
     /// pending until strictly more than 500 ms after the preceding refresh.
     pub(crate) fn sample(
         &mut self,
+        now: u32,
         frames: &[RolloutFrame],
         receipt: Option<&[Option<u8>]>,
         dnf: [bool; 8],
@@ -88,7 +89,6 @@ impl Spectator {
         let ranks = ParticipantProgress::grid_ranks(frames, 0, receipt, dnf);
         self.ranks_changed |= ranks != self.ranks;
         self.ranks = ranks;
-        let now = frames[0].time_ms as u32;
         if !self.ranks_changed || now.wrapping_sub(self.refreshed_ms) <= 500 {
             return;
         }
@@ -117,7 +117,7 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        s.sample(&frames, None, [false; 8]);
+        s.sample(now, &frames, None, [false; 8]);
     }
 
     #[test]
@@ -207,6 +207,39 @@ mod tests {
     }
 
     #[test]
+    fn first_seat_retirement_does_not_stop_rank_following() {
+        use super::super::{FieldUpdate, FocusSelection};
+
+        let mut s = Spectator::default();
+        let mut update = FieldUpdate {
+            step: 64,
+            frames: [10., 30., 20.]
+                .map(|distance| RolloutFrame {
+                    phase: 2,
+                    time_ms: 1008.,
+                    continuous_distance: distance,
+                    ..Default::default()
+                })
+                .to_vec(),
+            receipt: None,
+            status: Default::default(),
+        };
+        Some(&mut s).sample(&update);
+        s.key(Digit1);
+        assert_eq!(s.seat(), Some(1));
+
+        update.status.dnf[0] = true;
+        update.frames[2].continuous_distance = 40.;
+        for (step, expected) in [(95, 1), (96, 2)] {
+            update.step = step;
+            for frame in &mut update.frames[1..] {
+                frame.time_ms = f64::from((step - 1) * crate::TICK_MS);
+            }
+            assert_eq!(Some(&mut s).sample(&update), Some(expected));
+        }
+    }
+
+    #[test]
     fn ranks_follow_retirements_and_final_receipts() {
         let mut s = Spectator::default();
         sample(&mut s, 1000, &[10, 30, 20]);
@@ -217,13 +250,13 @@ mod tests {
         frames[2].continuous_distance = 20.;
         let mut dnf = [false; 8];
         dnf[1] = true;
-        s.sample(&frames, None, dnf);
+        s.sample(1600, &frames, None, dnf);
         assert_eq!(s.seat(), Some(2));
         s.key(Digit3);
         assert_eq!(s.seat(), None);
         s.key(Digit1);
         frames[0].time_ms = 2200.;
-        s.sample(&frames, Some(&[Some(1), None, Some(2)]), dnf);
+        s.sample(2200, &frames, Some(&[Some(1), None, Some(2)]), dnf);
         assert_eq!(s.seat(), Some(0));
         assert!(s.view(true).settled);
     }

@@ -153,7 +153,8 @@ impl ItemState {
                 } else if motion < life || (cast.item == Item::Thunderbolt && now < cast.end) {
                     // The last partial step can start before the motion deadline.
                     let until = &mut self.cars[cast.target].hit_until;
-                    *until = (*until).max(step + 1);
+                    *until =
+                        (*until).max(step.checked_add(1).ok_or("Item phase deadline overflow")?);
                 }
             }
             if !cast.hit || cast.end > now {
@@ -212,7 +213,9 @@ impl ItemState {
         // A step-only shield supplied independently keeps its own deadline.
         for s in &mut self.shields {
             if !s.item.persistent() {
-                s.until = s.until.max(step + 1);
+                s.until = s
+                    .until
+                    .max(step.checked_add(1).ok_or("Item phase deadline overflow")?);
                 let car = &mut self.cars[s.owner];
                 if s.item == Item::SirenShield {
                     car.siren_shield_until = car.siren_shield_until.max(Some(s.until));
@@ -358,7 +361,14 @@ impl ItemState {
         if let Some(def) = bank.defs.get("areaUfo") {
             self.area_ufo_contacts(def, field, actions)?;
         }
-        if self.history.deadline_overflow {
+        // Only near the step limit can a pending flight outlive the clock.
+        if self.history.deadline_overflow
+            || (self.step > u64::MAX - steps(u32::MAX)
+                && self
+                    .casts
+                    .iter()
+                    .any(|c| !c.hit && self.flight_deadline(c).is_none()))
+        {
             return Err("Item phase deadline overflow");
         }
         if self.history.invalid_area_size {

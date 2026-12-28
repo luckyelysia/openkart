@@ -265,7 +265,9 @@ impl ItemState {
                             .checked_add(d.affect_ms.max(d.life("siren")))
                             .ok_or("Item phase deadline overflow")?
                     };
-                    let until = step + steps(life);
+                    let until = step
+                        .checked_add(steps(life))
+                        .ok_or("Item phase deadline overflow")?;
                     self.shields.push(Protection {
                         item,
                         owner,

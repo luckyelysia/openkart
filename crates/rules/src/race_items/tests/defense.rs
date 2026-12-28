@@ -719,6 +719,25 @@ fn overlapping_devils_resolve_each_axis_and_resistance_independently() -> Result
 }
 
 #[test]
+fn invisibility_deadline_overflow_preserves_the_pending_cast() -> Result<(), String> {
+    let rules = test_rules(Item::TigerGhost);
+    let mut game = ItemState::new(3, 0, 73);
+    let mut cars = field();
+    game.cars[1].slot = Some(Item::TigerGhost);
+    cars[1].pressed = true;
+    game.tick(&rules, &cars, 0, 0, 0, fixed_destination)?;
+    cars[1].pressed = false;
+    let before = game.clone();
+    let last = u64::MAX - steps(1500);
+    let result = game.tick(&rules, &cars, 1500, last + 1, 0, fixed_destination);
+    assert!(matches!(result, Err("Item phase deadline overflow")));
+    assert_eq!(game, before);
+    game.tick(&rules, &cars, 1500, last, 0, fixed_destination)?;
+    assert_eq!(game.cars[1].invisible_until, u64::MAX);
+    Ok(())
+}
+
+#[test]
 fn scan_and_invisibility_keep_separate_windows_and_team_visibility() -> Result<(), String> {
     use Item::*;
     let mut rules = test_rules(Scanning);

@@ -109,6 +109,28 @@ pub struct Results {
     pub teams: Vec<TeamScore>,
 }
 
+/// Only crossings on the simulated segment can produce a finish.
+pub fn valid_finish_segment(fraction: f64, t0: f64, t1: f64) -> bool {
+    (0.0..=1.0).contains(&fraction) && t0 >= 0. && t0 <= t1 && t1.is_finite()
+}
+
+/// The grid publishes steps in order and interpolates within each step.
+/// Keep the published ranks for exact ties, including on sparse grids.
+pub fn valid_finish_order(steps: u32, finishes: impl IntoIterator<Item = (u32, f64)>) -> bool {
+    let mut previous = None;
+    for (step, time) in finishes {
+        if step >= steps
+            || !time.is_finite()
+            || time < 0.
+            || previous.is_some_and(|prior| (step, time) < prior)
+        {
+            return false;
+        }
+        previous = Some((step, time));
+    }
+    true
+}
+
 impl Results {
     pub fn winning_team(&self) -> Option<u8> {
         TeamScore::winner(&self.teams)
@@ -119,15 +141,18 @@ impl Results {
         if self.finishers.len() + self.dnf.len() != entries.len() {
             return false;
         }
+        if !valid_finish_order(
+            self.steps,
+            self.finishers.iter().map(|e| (e.step, e.pass.time_ms())),
+        ) {
+            return false;
+        }
         // Ranks are published in finish order, independent of grid order.
         for (i, event) in self.finishers.iter().enumerate() {
             let pass = event.pass;
             if !pass.finish
                 || event.rank.map(usize::from) != Some(i + 1)
-                || !pass.fraction.is_finite()
-                || !pass.t0.is_finite()
-                || !pass.t1.is_finite()
-                || !pass.time_ms().is_finite()
+                || !valid_finish_segment(pass.fraction, pass.t0, pass.t1)
             {
                 return false;
             }

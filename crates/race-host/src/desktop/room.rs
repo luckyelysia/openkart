@@ -9,7 +9,14 @@ use openkart_race_hud::finish::FinishOutcome;
 impl FocusSelection for Option<&mut Spectator> {
     fn sample(self, update: &FieldUpdate) -> Option<usize> {
         let observer = self?;
-        observer.sample(&update.frames, update.receipt.as_deref(), update.status.dnf);
+        // A retired driver's frame freezes. The first committed input has time zero.
+        let now = update.step.saturating_sub(1).wrapping_mul(crate::TICK_MS);
+        observer.sample(
+            now,
+            &update.frames,
+            update.receipt.as_deref(),
+            update.status.dnf,
+        );
         Some(observer.seat().unwrap_or(usize::MAX))
     }
 }

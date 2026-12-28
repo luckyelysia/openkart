@@ -1,0 +1,27 @@
+name: Race checks
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: race-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check item rules, race receipts and journal recovery without client assets
+        run: >-
+          cargo test --locked --lib
+          -p openkart-rules -p openkart-race-host -p openkart-direct --
+          race_items:: world_session::authority::m2_authority::receipts_ wal::tests::

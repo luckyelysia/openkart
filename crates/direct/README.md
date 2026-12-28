@@ -324,6 +324,13 @@ Use matching resources and binaries to verify the recording independently.
 The current recording format is 2. Use the corresponding older build for
 version 1 recordings and journals lacking structured rules.
 
+Protocol v4 and recording format v2 have independent versions. Verification and
+journal recovery also check the physics revision (5) and the revisions of enabled
+rules for contact (3), items (49) and teams (2). Keep the original files and use
+the matching build and assets for older revisions. Recovery checks finishes in
+step order, then by crossing time within a step, retaining published ranks on
+exact ties. Invalid crossing intervals prevent recovery from appending a commit marker.
+
 ```sh
 target/debug/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3563_DATA"
 target/debug/direct-server --recover /tmp/kart-room/results.wal

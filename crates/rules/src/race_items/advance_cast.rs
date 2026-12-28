@@ -85,10 +85,15 @@ impl ItemState {
                     c.end = now;
                     return;
                 }
-                let until = self.step + steps(remaining);
                 match item {
                     Item::Scanning => self.cars[j].scan_until_ms = affect_end,
-                    Item::TigerGhost => self.cars[j].invisible_until = until,
+                    Item::TigerGhost => {
+                        let Some(until) = self.step.checked_add(steps(remaining)) else {
+                            self.history.deadline_overflow = true;
+                            return;
+                        };
+                        self.cars[j].invisible_until = until;
+                    }
                     Item::Emp => (),
                     _ => unreachable!(),
                 }

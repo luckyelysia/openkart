@@ -80,8 +80,12 @@ impl ItemState {
         };
         if t.complete(self.now) {
             let life = d.life("escape");
+            let Some(until) = self.step.checked_add(steps(life)) else {
+                self.history.deadline_overflow = true;
+                return;
+            };
             car.talisman = None;
-            car.hit_until = self.step + steps(life);
+            car.hit_until = until;
             // 72CA87 releases on entering EscapeAffect. Only natural
             // timeout proceeds to Postaffect and releases there (72D6CC).
             car.slot_locks.release(Item::Talisman, self.now);
