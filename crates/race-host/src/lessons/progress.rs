@@ -15,7 +15,21 @@ pub struct Progress {
 
 impl Progress {
     pub fn read(directory: &Path) -> io::Result<Self> {
-        match fs::File::open(directory.join("lessons-v1.json")) {
+        let path = directory.join("lessons-v1.json");
+        Self::read_file(&path).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "{}: {e}\n{}",
+                    path.display(),
+                    include_str!("progress-error.txt").trim_end()
+                ),
+            )
+        })
+    }
+
+    fn read_file(path: &Path) -> io::Result<Self> {
+        match fs::File::open(path) {
             Ok(file) => {
                 let mut progress: Self = serde_json::from_reader(file)?;
                 progress.validate()?;

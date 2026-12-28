@@ -47,7 +47,7 @@ pub(super) struct Entry {
 }
 
 pub(super) fn rows(courses: &[Course], dir: &Path) -> Result<Vec<Entry>, String> {
-    let saved = Progress::read(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let saved = Progress::read(dir).map_err(|e| e.to_string())?;
     Ok(courses
         .iter()
         .map(|c| Entry {

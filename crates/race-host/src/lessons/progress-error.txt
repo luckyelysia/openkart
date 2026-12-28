@@ -1,0 +1,1 @@
+课程存档读取失败，原文件已保留。请备份并检查文件，或换用另一份档案。Cannot read lesson progress. Back up the file before restoring it.

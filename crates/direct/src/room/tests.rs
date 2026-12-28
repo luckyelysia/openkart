@@ -956,3 +956,25 @@ pub(super) fn spectator_room() -> Outcome<(u64, usize)> {
     std::fs::remove_dir_all(dir)?;
     Ok((race.0, queued))
 }
+
+#[test]
+fn room_files_explain_failed_reads_and_preserve_existing_directories() -> Outcome<()> {
+    let dir = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    let path = dir.to_str().unwrap();
+    create_invitation_directory(path)?;
+    let invite = dir.join("driver 2.json");
+    let rules = dir.join("room settings.json");
+    let message = Invite::load(&invite).err().unwrap();
+    assert!(message.contains("--invite") && message.contains("driver 2.json"));
+    let message = Rules::load(Some(&rules)).err().unwrap();
+    assert!(message.contains("--rules") && message.contains("room settings.json"));
+    std::fs::write(&invite, br#"{"seat":"private-value"}"#)?;
+    let message = Invite::load(&invite).err().unwrap();
+    assert!(!message.contains("private-value") && message.contains("driver 2.json"));
+    let message = create_invitation_directory(path).unwrap_err().to_string();
+    assert!(message.contains("new path") && message.contains(path));
+    assert_eq!(std::fs::read(&invite)?, br#"{"seat":"private-value"}"#);
+    std::fs::remove_file(invite)?;
+    std::fs::remove_dir(dir)?;
+    Ok(())
+}

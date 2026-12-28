@@ -40,7 +40,9 @@ lap options unset. Two-machine testing with human drivers is still pending.
 
 New release builds put `direct-server` beside the native runner. Keep both
 files together for `openkart play` → LAN. Host in one terminal and use another
-to join. Next reuses the address, track and rules for this menu session.
+to join. Next reuses the address, track and rules from the last successful
+host or join in this menu session. Cancelled and failed calls leave it unchanged.
+Change the last argument to a fresh directory before reusing a host command.
 Enter the new invitation path and verified fingerprint each round. Printed
 commands contain local paths and the fingerprint. Keep the invitation private.
 Older releases may only have the runner. Build missing programs and the

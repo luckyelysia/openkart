@@ -88,12 +88,18 @@ fn story(config: Option<&Path>, args: &RunArgs, argv: &[OsString]) -> Result<(),
 struct Menu<'a> {
     config: Option<&'a Path>,
     data: PathBuf,
-
     last: race::Race,
-    room: room::Room,
+    room: Option<room::Room>,
 }
 
 fn ask(key: &str, default: &str) -> Result<String, String> {
+    Ok(read_input(key, default)?
+        .chars()
+        .map(crate::search::half_width)
+        .collect())
+}
+
+fn read_input(key: &str, default: &str) -> Result<String, String> {
     eprint!("{}", text(key));
     if !default.is_empty() {
         eprint!(" [{default}]");
@@ -134,22 +140,41 @@ impl Menu<'_> {
         story(self.config, &args, &argv)
     }
     fn select(&self, kind: &str) -> Result<Option<String>, String> {
-        let items: Vec<Value> = json(&mut self.command(&["list", kind, "--json"])?)?;
-        let rows: Vec<_> = items
+        // list --search can see localized aliases omitted from the list JSON.
+        #[derive(serde::Deserialize)]
+        struct Item {
+            id: String,
+            name: Option<String>,
+        }
+        let list = |query: Option<&str>| -> Result<Vec<Item>, String> {
+            let mut cmd = self.command(&["list", kind, "--json"])?;
+            if let Some(query) = query {
+                cmd.arg(format!("--search={query}"));
+            }
+            json(&mut cmd)
+        };
+        let rows: Vec<_> = list(None)?
             .into_iter()
             .map(|item| picker::Row {
-                id: item["id"].as_str().unwrap_or_default().to_string(),
-                label: item["name"].as_str().unwrap_or_default().to_string(),
+                id: item.id,
+                label: item.name.unwrap_or_default(),
                 blocked: None,
             })
             .collect();
-        match picker::pick(
+        match picker::pick_with(
             &rows,
             text(kind),
             false,
             None,
             &mut io::stdin().lock(),
             &mut io::stderr().lock(),
+            |query| {
+                Ok(list(Some(query))
+                    .map_err(io::Error::other)?
+                    .into_iter()
+                    .map(|item| item.id)
+                    .collect())
+            },
         )
         .map_err(|e| e.to_string())?
         {
@@ -159,12 +184,38 @@ impl Menu<'_> {
     }
 }
 
+// Terminal paste is literal. Remove only a matching pair of outer
+// quotes on path prompts, without expanding variables or backslashes.
+fn ask_path(key: &str) -> Result<Option<String>, String> {
+    Ok(path_input(&read_input(key, "")?).map(str::to_owned))
+}
+
+fn path_input(input: &str) -> Option<&str> {
+    let mut chars = input.chars();
+    if matches!(
+        (chars.next().map(crate::search::half_width), chars.next()),
+        (Some('b' | 'q'), None)
+    ) {
+        return None;
+    }
+    for (left, right) in [
+        ('"', '"'),
+        ('\'', '\''),
+        ('\u{201c}', '\u{201d}'),
+        ('\u{2018}', '\u{2019}'),
+    ] {
+        if let Some(path) = input.strip_prefix(left).and_then(|s| s.strip_suffix(right)) {
+            return Some(path);
+        }
+    }
+    Some(input)
+}
+
 fn setup(config: Option<&Path>, existing: bool) -> Result<Option<PathBuf>, String> {
     loop {
-        let path = ask("data", "")?;
-        if matches!(path.as_str(), "b" | "q") {
+        let Some(path) = ask_path("data")? else {
             return Ok(None);
-        }
+        };
         if path.is_empty() {
             continue;
         }
@@ -172,17 +223,22 @@ fn setup(config: Option<&Path>, existing: bool) -> Result<Option<PathBuf>, Strin
         if call::read(check.arg(&path)).is_err() {
             continue;
         }
-        let action = ask("save", "n")?;
-        match action.as_str() {
-            "y" | "Y" => {
-                let mut save = cli(
-                    config,
-                    &["config", if existing { "set" } else { "init" }, "--client"],
-                )?;
-                run(save.arg(&path))?;
+        let persist = loop {
+            let action = ask("save", "n")?;
+            if matches!(action.as_str(), "q" | "b") {
+                return Ok(None);
             }
-            "b" | "q" => return Ok(None),
-            _ => {}
+            if let Some(answer) = crate::params::confirmation(&action, false) {
+                break answer;
+            }
+            eprintln!("{}", text("confirm"));
+        };
+        if persist {
+            let mut save = cli(
+                config,
+                &["config", if existing { "set" } else { "init" }, "--client"],
+            )?;
+            run(save.arg(&path))?;
         }
         return Ok(Some(PathBuf::from(path)));
     }
@@ -300,4 +356,19 @@ pub(super) fn lessons(
         launch.arg("--check");
     }
     call::run(&mut launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_navigation_only_applies_to_a_single_unquoted_key() {
+        for input in ["q", "b", "ｑ", "ｂ"] {
+            assert_eq!(path_input(input), None);
+            assert_eq!(path_input(&format!("“{input}”")), Some(input));
+        }
+        assert_eq!(path_input("‘Ａ１'s.json’"), Some("Ａ１'s.json"));
+        assert_eq!(path_input("ｂ/Data"), Some("ｂ/Data"));
+    }
 }

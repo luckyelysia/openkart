@@ -325,6 +325,7 @@ fn grade_cache_must_agree_with_exam_records() {
         pass_message: None,
     };
     for invalid in [
+        r#"{"exams":"#,
         r#"{"exams":{},"school":{},"license_grade":255}"#,
         r#"{"exams":{},"school":{"5":1200},"license_grade":0}"#,
         r#"{"exams":{"69":155000},"school":{},"license_grade":3}"#,
@@ -333,7 +334,9 @@ fn grade_cache_must_agree_with_exam_records() {
         r#"{"exams":{"70":15000},"school":{},"license_grade":4}"#,
     ] {
         std::fs::write(&file, invalid).unwrap();
-        assert!(Progress::read(path).is_err(), "{invalid}");
+        let error = Progress::read(path).unwrap_err().to_string();
+        assert!(error.contains("lessons-v1.json"), "{error}");
+        assert!(error.contains("Back up the file"), "{error}");
         assert!(Progress::complete(path, &course, 150000).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), invalid);
     }

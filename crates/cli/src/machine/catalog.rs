@@ -199,6 +199,23 @@ fn section(pack: &mut RacePack, t: &Tuning, key: &str) -> Result<Value> {
     })
 }
 
+// Sort before ranking. The stable search sort keeps this byte order for
+// equal scores, including localized aliases. Do not reorder the host catalog:
+// its first entries also supply the player's default race selections.
+fn order(entries: &mut [AssetEntry]) {
+    entries.sort_by(|a, b| (&a.id, &a.name).cmp(&(&b.id, &b.name)));
+}
+
+// The player CLI can detect the locale and browse without equipment tables.
+// Share the machine query, projecting just id/name for its existing JSON array.
+pub(crate) fn player_entries<'a>(
+    entries: &'a mut [AssetEntry],
+    query: Option<&str>,
+) -> Vec<&'a AssetEntry> {
+    order(entries);
+    search::filter_entries(entries, query)
+}
+
 #[derive(Default, Serialize)]
 struct Rows {
     tracks: Vec<AssetEntry>,
@@ -249,7 +266,7 @@ impl Rows {
             .into_iter()
             .chain(rows.equipment.values_mut())
         {
-            group.sort_by(|a, b| (&a.id, &a.name).cmp(&(&b.id, &b.name)));
+            order(group);
         }
         Ok(rows)
     }
@@ -276,20 +293,11 @@ impl Rows {
                 .get(filter.category.as_deref().unwrap_or_default())
                 .ok_or_else(|| Failure::usage("Expected an exact equipment category"))?,
         };
-        Ok(
-            match filter
-                .search
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(q) => search::listed(entries, q)
-                    .into_iter()
-                    .map(|(rank, e)| (e, Some(rank.0)))
-                    .collect(),
-                None => entries.iter().map(|e| (e, None)).collect(),
-            },
-        )
+        Ok(search::query(
+            entries,
+            filter.search.as_deref(),
+            |entry, tier| (entry, tier),
+        ))
     }
 
     // Materialize only the requested page, including the row references.
@@ -669,6 +677,53 @@ mod tests {
             vec!["slow", "swift"],
             "swift",
         )
+    }
+
+    #[test]
+    fn player_and_api_positions_agree_across_pages_and_equal_search_scores() {
+        let mut rows = Vec::new();
+        for id in ["z", "rider_baby", "rider_F4", "a"] {
+            rows.push(AssetEntry {
+                id: id.into(),
+                name: None,
+                aliases: vec!["test racer".into()],
+            });
+        }
+        let mut pack = snapshot(0, Region::Cn);
+        pack.rows.characters = rows.clone();
+        order(&mut pack.rows.characters);
+        for query in [None, Some("testRacer"), Some("rider"), Some("absent")] {
+            let filter = Filter {
+                search: query.map(str::to_owned),
+                ..plain()
+            };
+            let mut input = rows.clone();
+            let legacy = player_entries(&mut input, query);
+            let ids = legacy.iter().map(|e| e.id.as_str()).collect::<Vec<_>>();
+            if query == Some("rider") {
+                assert_eq!(ids, ["rider_F4", "rider_baby"]);
+            } else if query == Some("absent") {
+                assert!(ids.is_empty());
+            } else {
+                assert_eq!(ids, ["a", "rider_F4", "rider_baby", "z"]);
+            }
+            let mut offset = 0;
+            loop {
+                let page = pack.list(Kind::Characters, &filter, offset, 1).unwrap();
+                assert_eq!(page["total"], ids.len());
+                if ids.is_empty() {
+                    assert_eq!(page["items"], json!([]));
+                } else {
+                    assert_eq!(page["items"][0]["id"], ids[offset]);
+                }
+                let Some(next) = page["nextOffset"].as_u64() else {
+                    break;
+                };
+                assert_eq!(next as usize, offset + 1);
+                offset += 1;
+            }
+            assert_eq!(offset + 1, ids.len().max(1));
+        }
     }
 
     #[test]

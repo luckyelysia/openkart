@@ -897,7 +897,7 @@ fn run_list(
         .as_ref()
         .or(resolved.content.as_ref().filter(|_| args.client.is_none()))
     {
-        return print_entries(args, &content::list(root, kind, region)?);
+        return print_entries(kind, content::list(root, kind, region)?);
     }
     let client = args
         .client
@@ -913,10 +913,16 @@ fn run_list(
             .entries(kind.asset_kind().expect("asset list kind"))
             .to_vec()
     };
-    print_entries(args, &rows)
+    print_entries(kind, rows)
 }
-fn print_entries(args: &ListArgs, rows: &[AssetEntry]) -> Result<(), String> {
-    let entries = filter_entries(rows, args.search.as_deref());
+fn print_entries(kind: &ListKind, mut rows: Vec<AssetEntry>) -> Result<(), String> {
+    let args = kind.args();
+    let query = args.search.as_deref();
+    let entries = match kind {
+        // The original equipment list includes rows omitted by the machine catalog.
+        ListKind::Equipment { .. } => filter_entries(&rows, query),
+        _ => machine::player_entries(&mut rows, query),
+    };
     if args.json {
         println!(
             "{}",

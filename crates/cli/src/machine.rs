@@ -1,5 +1,6 @@
 //! The versioned boundary. Legacy commands keep their own streams.
 mod catalog;
+pub(crate) use catalog::player_entries;
 mod compile;
 mod contract;
 mod garage;

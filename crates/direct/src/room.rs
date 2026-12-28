@@ -92,9 +92,23 @@ pub fn prepare_reconnect(addr: &str, file: &Path, pin: &str) -> Result<(), Strin
 
 impl Invite {
     fn load(path: &Path) -> Result<Self, String> {
-        let mut invite: Self =
-            serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let data = std::fs::read(path).map_err(|e| {
+            format!(
+                "{} {}: {e}",
+                crate::player_text("invite_path"),
+                path.display()
+            )
+        })?;
+        // An invalid invitation may contain credentials. Never echo its contents.
+        let mut invite: Self = serde_json::from_slice(&data).map_err(|e| {
+            format!(
+                "{} {}: invalid JSON at line {}, column {}",
+                crate::player_text("invite_path"),
+                path.display(),
+                e.line(),
+                e.column()
+            )
+        })?;
         if !invite.nicknames.is_empty() && invite.nicknames.len() != usize::from(invite.count) {
             return Err("Invalid invitation nickname count".into());
         }
@@ -303,7 +317,13 @@ impl Rules {
 
     pub fn load(path: Option<&Path>) -> Result<Self, String> {
         match path {
-            Some(path) => read_rules(path).map_err(|e| format!("{}: {e}", path.display())),
+            Some(path) => read_rules(path).map_err(|e| {
+                format!(
+                    "{} {}: {e}",
+                    crate::player_text("rules_path"),
+                    path.display()
+                )
+            }),
             None => Ok(Self::default()),
         }
     }
@@ -526,7 +546,7 @@ impl Source {
 fn arguments() -> Outcome<(Rules, Vec<String>)> {
     let mut args = std::env::args().skip(1).collect::<Vec<_>>();
     let rules = if args.first().is_some_and(|s| s == "--rules") {
-        let rules = read_rules(Path::new(args.get(1).ok_or("missing rules path")?))?;
+        let rules = Rules::load(Some(Path::new(args.get(1).ok_or("missing rules path")?)))?;
         args.drain(..2);
         rules
     } else {
@@ -838,6 +858,18 @@ fn parse_rounds(args: &mut &[String]) -> Outcome<Option<u16>> {
     Ok(Some(rounds))
 }
 
+fn create_invitation_directory(dir: &str) -> Outcome<()> {
+    // Exclusive creation protects prior invitations and race recordings.
+    std::fs::create_dir(dir).map_err(|e| {
+        let message = if e.kind() == std::io::ErrorKind::AlreadyExists {
+            crate::player_text("existing_directory")
+        } else {
+            crate::player_text("new_directory")
+        };
+        format!("{message} {dir}: {e}").into()
+    })
+}
+
 fn serve_series(
     rules: &Rules,
     bind: &str,
@@ -848,7 +880,7 @@ fn serve_series(
     rounds: u16,
 ) -> Outcome<()> {
     let mut addr: std::net::SocketAddr = bind.parse()?;
-    std::fs::create_dir(dir)?;
+    create_invitation_directory(dir)?;
     for round in 1..=rounds {
         let invitations = Path::new(dir).join(format!("round-{round}"));
         serve(
@@ -981,7 +1013,7 @@ fn serve(
     let mut tickets = vec![];
     let mut seats = vec![];
     let mut links: Vec<Option<Link>> = vec![];
-    std::fs::create_dir(dir)?;
+    create_invitation_directory(dir)?;
     let mut store = wal::Wal::open(&Path::new(dir).join("results.wal"))?;
     let mut viewer = Ticket::new(0)?;
     Invite {

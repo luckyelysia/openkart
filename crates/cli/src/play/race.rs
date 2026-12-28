@@ -10,6 +10,18 @@ pub(super) struct Race {
     laps: Option<u32>,
 }
 
+impl From<crate::progress::Selection> for Race {
+    fn from(row: crate::progress::Selection) -> Self {
+        Self {
+            track: Some(row.track),
+            kart: row.kart,
+            character: row.character,
+            speed: Some(row.speed),
+            laps: Some(row.laps),
+        }
+    }
+}
+
 impl Race {
     fn command(&self, menu: &Menu) -> Result<Command, String> {
         let mut cmd = menu.command(&["run"])?;
@@ -30,21 +42,18 @@ impl Race {
     }
 
     fn preview(&self, menu: &Menu) -> Result<Self, String> {
-        let result: serde_json::Value = call::json(self.command(menu)?.arg("--dry-run"))?;
-        let race = &result["race"];
-        let id = |v: &serde_json::Value| v.as_str().map(str::to_owned);
-        let preview = Self {
-            track: id(&race["track"]),
-            kart: id(&race["profile"]["kart"]),
-            character: id(&race["profile"]["character"]),
-            speed: id(&race["speed"]),
-            laps: race["laps"].as_u64().map(|n| n as u32),
-        };
-        preview.show();
+        #[derive(serde::Deserialize)]
+        struct Preflight {
+            race: crate::Share,
+        }
+        let result: Preflight = call::json(self.command(menu)?.arg("--dry-run"))?;
+        let preview = Self::from(crate::progress::Selection::from(&result.race));
+        preview.show("actual");
         Ok(preview)
     }
 
-    fn show(&self) {
+    fn show(&self, heading: &str) {
+        eprintln!("{}", text(heading));
         for (key, value) in [
             ("tracks", &self.track),
             ("karts", &self.kart),
@@ -74,16 +83,14 @@ impl Menu<'_> {
         if resume {
             let row: crate::progress::Selection =
                 call::json(&mut self.command(&["progress", "--last-race", "--json"])?)?;
-            choice = Race {
-                track: Some(row.track),
-                kart: row.kart,
-                character: row.character,
-                speed: Some(row.speed),
-                laps: Some(row.laps),
-            };
+            choice = row.into();
         }
+        let mut show_selection = true;
         loop {
-            choice.show();
+            if show_selection {
+                choice.show("selection");
+            }
+            show_selection = true;
             let action = ask("race", "")?;
             let result = match action.as_str() {
                 "1" | "2" | "3" => {
@@ -121,7 +128,7 @@ impl Menu<'_> {
                     continue;
                 }
                 "b" | "q" => return Ok(()),
-                "c" => choice.preview(self).map(|_| ()),
+                "c" => choice.preview(self).map(|_| show_selection = false),
                 "" => match choice.preview(self) {
                     Ok(actual) => {
                         let result: serde_json::Value =

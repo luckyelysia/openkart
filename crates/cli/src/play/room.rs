@@ -1,17 +1,19 @@
-use super::{ask, call, text, Menu};
+use super::{ask, ask_path, call, text, Menu};
 use std::process::Command;
 
-#[derive(Default)]
 pub(super) struct Room {
     address: String,
     track: String,
     rules: String,
 }
 fn field(key: &str, default: &str) -> Result<Option<String>, String> {
-    let value = ask(key, default)?;
-    if matches!(value.as_str(), "q" | "b") {
+    let value = match key {
+        "rules" | "folder" | "invite" => ask_path(key)?,
+        _ => Some(ask(key, default)?).filter(|s| !matches!(s.as_str(), "q" | "b")),
+    };
+    let Some(value) = value else {
         return Ok(None);
-    }
+    };
     if value.starts_with('-') || (key != "rules" && value.is_empty()) {
         return Err(text("invalid").into());
     }
@@ -25,7 +27,7 @@ impl Menu<'_> {
             return Ok(());
         }
         let host = action == "1";
-        if action != "3" {
+        let pending = if action != "3" {
             if !matches!(action.as_str(), "1" | "2") {
                 return Err(text("invalid").into());
             }
@@ -38,16 +40,18 @@ impl Menu<'_> {
             let Some(rules) = field("rules", "")? else {
                 return Ok(());
             };
-            self.room = Room {
+            Some(Room {
                 address,
                 track,
                 rules,
-            };
-        }
-        let room = &self.room;
-        if room.address.is_empty() {
-            return Err(text("no_room").into());
-        }
+            })
+        } else {
+            None
+        };
+        let room = pending
+            .as_ref()
+            .or(self.room.as_ref())
+            .ok_or(text("no_room"))?;
         let mut cmd = if host {
             let server = std::env::current_exe()
                 .map_err(|e| e.to_string())?
@@ -98,6 +102,11 @@ impl Menu<'_> {
                 .arg("--pin")
                 .arg(pin);
         }
-        call::run(&mut cmd)
+        call::run(&mut cmd)?;
+        // Only a successful command may replace the previous destination.
+        if let Some(room) = pending {
+            self.room = Some(room);
+        }
+        Ok(())
     }
 }

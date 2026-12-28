@@ -133,13 +133,19 @@ impl Profile {
                 && config.kart.is_none()
                 && p.equipment.kart_item_id.is_none()
             {
-                return Err("profile missing kart: set kart or pass --kart".into());
+                return Err(format!(
+                    "profile missing kart: set kart or pass --kart. {}",
+                    crate::player_text("need_kart")
+                ));
             }
             if args.character.is_none()
                 && config.character.is_none()
                 && p.equipment.character_id.is_none()
             {
-                return Err("profile missing character: set character or pass --character".into());
+                return Err(format!(
+                    "profile missing character: set character or pass --character. {}",
+                    crate::player_text("need_character")
+                ));
             }
         }
         Ok(selected)

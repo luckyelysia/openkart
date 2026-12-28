@@ -39,11 +39,19 @@
   "rules": "规则文件路径（各端相同，无则回车）/ Rules file (optional)",
   "invite": "本局个人邀请文件路径 / Private invitation file",
   "pin": "已核对的本局服务器证书指纹 / Verified PIN",
-  "folder": "新建邀请目录（填写不存在的路径）/ New invitation directory",
+  "folder": "全新邀请目录，每次开房请换一个未使用的路径 / New unused invitation directory for each host command",
   "no_room": "请先开房或加入 / Host or join first",
   "server": "请另开终端加入，私下分发邀请 / Join in another terminal. Share invitations privately.",
   "remember_error": "比赛已结束，上局选择保存失败 / Could not remember this selection",
   "result": "比赛结果 / Result",
   "no_server": "请将同版本 direct-server 放在 openkart 旁边。Build both with cargo build --locked -p openkart-cli -p openkart-direct --bins",
-  "bad_pin": "请核对本局服务器的 64 位十六进制指纹。Verify the 64-digit hex fingerprint."
+  "bad_pin": "请核对本局服务器的 64 位十六进制指纹。Verify the 64-digit hex fingerprint.",
+  "outside_filter": "该编号不在筛选结果中，按 / 清除筛选。Outside current results. Use / to clear.",
+  "no_hits": "没有匹配项。请换个关键词，或按 / 显示全部。No matches. Try another search or / to reset.",
+  "selection": "当前选择 / Current choices",
+  "actual": "预检通过，实际比赛参数 / Resolved race settings",
+  "story_recovery": "剧情存档读取失败，原文件已保留。请先备份。临时游玩可运行以下命令，期间不读写剧情进度。Story history unavailable. Back up the file. To play without reading or writing history, run",
+  "need_kart": "请在自由比赛按 2 选择赛车。",
+  "need_character": "请在自由比赛按 3 选择角色。",
+  "confirm": "请输入 y/yes 保存，n/no 仅本次，或 q 退出 / Enter y or n, or q to quit."
 }

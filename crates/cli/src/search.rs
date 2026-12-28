@@ -14,12 +14,16 @@ static ZH_CN: LazyLock<SearchTerms> = LazyLock::new(|| {
     serde_json::from_str(include_str!("search.zh-CN.json")).expect("valid Chinese search terms")
 });
 
+pub(super) fn half_width(c: char) -> char {
+    match c {
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap(),
+        _ => c,
+    }
+}
+
 fn compact(text: &str) -> String {
     text.chars()
-        .map(|c| match c {
-            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap(),
-            _ => c,
-        })
+        .map(half_width)
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
@@ -147,14 +151,27 @@ fn literal_ranks<'a>(
     hits
 }
 
+// Project the same ranked hits into either the player list or an API page.
+// Keep aliases in the input even when the output only exposes id and name.
+pub(super) fn query<'a, T>(
+    entries: &'a [AssetEntry],
+    search: Option<&str>,
+    mut project: impl FnMut(&'a AssetEntry, Option<Tier>) -> T,
+) -> Vec<T> {
+    match search.map(str::trim).filter(|q| !q.is_empty()) {
+        Some(term) => listed(entries, term)
+            .into_iter()
+            .map(|(rank, entry)| project(entry, Some(rank.0)))
+            .collect(),
+        None => entries.iter().map(|entry| project(entry, None)).collect(),
+    }
+}
+
 pub(super) fn filter_entries<'a>(
     entries: &'a [AssetEntry],
     search: Option<&str>,
 ) -> Vec<&'a AssetEntry> {
-    match search.map(str::trim).filter(|q| !q.is_empty()) {
-        Some(query) => listed(entries, query).into_iter().map(|(_, e)| e).collect(),
-        None => entries.iter().collect(),
-    }
+    query(entries, search, |entry, _| entry)
 }
 
 // Run already checked exact selectors and pack aliases. Keep existing literal

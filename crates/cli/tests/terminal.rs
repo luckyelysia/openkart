@@ -84,7 +84,7 @@ fn guided_menu_queries_and_launches_are_reproducible() {
     let out = invoke(
         home,
         &flags,
-        &format!("{data}\ny\n1\n1\n高速公路\nvillage_R01\nc\nb\n5\n3\n1\n4\nq\nq\n"),
+        &format!("“{data}”\nmaybe\nyes\n１\n１\n高速公路\nvillage_R01\nc\nb\n5\n3\n1\n4\nq\nq\n"),
     );
     let trace = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.success() && config.exists(), "{trace}");
@@ -92,6 +92,7 @@ fn guided_menu_queries_and_launches_are_reproducible() {
     for item in [
         "config show",
         "run --dry-run --one-shot",
+        "Enter y or n",
         "config init --client",
         "list tracks --json",
         "城镇高速公路",
@@ -133,4 +134,227 @@ fn guided_menu_queries_and_launches_are_reproducible() {
         .unwrap()
         .contains("Castle_Episode4:1"));
     assert!(!home.join(".openkart/progress").exists());
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn menu_uses_catalog_search_and_keeps_the_resolved_preview_visible() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let inputs=format!("\"{data}\"\nn\n1\n1\n城镇高速公路\nvillage_R01\n2\n棉花糖9\ncotton_9th\n3\n皮蛋\ndao\nc\nb\nq\n");
+    let result = invoke(root.path(), &["play"], &inputs);
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        result.status.success() && !log.contains("invalid selection"),
+        "{log}"
+    );
+    for (query, item) in [
+        ("城镇高速公路", "village_R01"),
+        ("棉花糖9", "cotton_9th"),
+        ("皮蛋", "dao"),
+    ] {
+        let (_, tail) = log.split_once(&format!("--search={query}")).unwrap();
+        assert!(tail.contains(item));
+    }
+    assert!(log.contains("--track village_R01 --kart cotton_9th --character dao --dry-run"));
+    let (_, tail) = log.split_once("Resolved race settings").unwrap();
+    assert!(!tail.contains("default") && !tail.contains("Current choices"));
+    assert!(!root.path().join("session.yaml").exists());
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA"]
+fn filtered_mission_rejects_hidden_step_and_launches_visible_id() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P872_DATA").unwrap();
+    let out = invoke(
+        root.path(),
+        &[
+            "run",
+            "--client",
+            &data,
+            "--story",
+            "play",
+            "--headless",
+            "--ticks",
+            "1",
+        ],
+        "Castle_Episode4\n失踪\n1\n2\n",
+    );
+    let trace = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.success() && trace.contains("Outside current results"),
+        "{trace}"
+    );
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["story"]["mission"], "Castle_Episode4:2");
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn cancelling_or_failing_join_does_not_enable_next_round() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let bad = root.path().join("missing invite.json");
+    let input = format!(
+        "4\n2\n\nvillage_R01\n\nb\n4\n3\n4\n2\n\nvillage_R01\n\n'{}'\n{}\n4\n3\nq\n",
+        bad.display(),
+        "0".repeat(64)
+    );
+    let out = invoke(root.path(), &["play", "--client", &data], &input);
+    let trace = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{trace}");
+    assert_eq!(trace.matches("Host or join first").count(), 2, "{trace}");
+    assert_eq!(trace.matches("--connect ").count(), 1);
+    assert!(
+        trace.contains("Check invitation file (--invite)") && trace.contains("missing invite.json")
+    );
+    assert!(trace.find("--connect ").unwrap() < trace.find("Check invitation file").unwrap());
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn menu_numbers_follow_api_offsets_and_search_keeps_the_original_number() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let home = root.path();
+    let catalog = |args: &[&str]| {
+        let mut words = vec![
+            "api", "catalog", "list", "--client", &data, "--region", "cn",
+        ];
+        words.extend_from_slice(args);
+        let out = invoke(home, &words, "");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let mut input = String::from("1\n");
+    let mut expected = String::new();
+    let mut characters = Vec::new();
+    for (choice, kind, number, flag) in [
+        ("1", "tracks", 410, "--track"),
+        ("2", "karts", 345, "--kart"),
+        ("3", "characters", 81, "--character"),
+    ] {
+        let page = catalog(&[
+            "--kind",
+            kind,
+            "--limit",
+            "1",
+            "--offset",
+            &(number - 1).to_string(),
+        ]);
+        let id = page["items"][0]["id"].as_str().unwrap();
+        let out = invoke(
+            home,
+            &["list", kind, "--json", "--region", "cn", "--client", &data],
+            "",
+        );
+        let items: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(items[number - 1]["id"], id);
+        if kind == "characters" {
+            characters = items;
+        }
+        input.push_str(&format!("{choice}\n{number}\n"));
+        expected.push_str(&format!("{flag} {id} "));
+    }
+    let page = catalog(&["--kind", "characters", "--search", "皮蛋", "--limit", "10"]);
+    input.push_str("c\n3\n皮蛋\nb\nb\nq\n");
+    let out = invoke(home, &["play", "--client", &data], &input);
+    let trace = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success() && out.stdout.is_empty(), "{trace}");
+    assert!(trace.contains(&format!("{expected}--dry-run")), "{trace}");
+    assert!(trace.contains("Resolved race settings"), "{trace}");
+    let (_, hits) = trace.split_once("--search=皮蛋").unwrap();
+    let mut rows = hits.lines().skip(1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 10);
+    for item in page["items"].as_array().unwrap() {
+        let line = rows.next().unwrap();
+        let mut columns = line.split_whitespace();
+        let index = columns
+            .next()
+            .unwrap()
+            .trim_end_matches('.')
+            .parse::<usize>()
+            .unwrap();
+        assert_eq!(columns.next(), item["id"].as_str(), "{line}");
+        assert_eq!(characters[index - 1]["id"], item["id"], "{line}");
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and Python 3.9+"]
+fn developer_example_follows_pages_and_matches_player_preflight() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let out = Command::new(if cfg!(windows) { "python" } else { "python3" })
+        .args([
+            "-B",
+            "../../examples/catalog_race.py",
+            "--binary",
+            env!("CARGO_BIN_EXE_openkart"),
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--track",
+            "village_R01",
+            "--kart",
+            "cotton4",
+            "--character",
+            "皮蛋",
+        ])
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("OPENKART_CONFIG", home.join("missing.yaml"))
+        .env("OPENKART_GHOST_DIR", home.join("records"))
+        .env("PYTHONUTF8", "1")
+        .output()
+        .unwrap();
+    let trace = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success(), "{trace}");
+    assert!(
+        trace.contains("--offset 20") || trace.contains("'--offset' '20'"),
+        "{trace}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["result"]["hostCalls"], 300);
+    assert_eq!(report["result"]["records"], "off");
+    let api = &report["resolved"];
+    let out = invoke(
+        home,
+        &[
+            "run",
+            "--dry-run",
+            "--client",
+            &data,
+            "--region",
+            "cn",
+            "--track",
+            "village_R01",
+            "--kart",
+            "cotton4",
+            "--character",
+            "dao",
+        ],
+        "",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let preview: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let race = &preview["race"];
+    assert_eq!(api["trackId"], race["track"]);
+    assert_eq!(api["kartId"], race["profile"]["kart"]);
+    assert_eq!(api["characterId"], race["profile"]["character"]);
+    for key in ["region", "mode", "laps", "speed"] {
+        assert_eq!(api[key], race[key], "{key}");
+    }
+    assert!(!home.join("records").exists());
 }

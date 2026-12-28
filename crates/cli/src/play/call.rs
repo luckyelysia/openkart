@@ -18,7 +18,7 @@ pub(crate) fn cli(config: Option<&Path>, words: &[&str]) -> Result<Command> {
     Ok(cmd)
 }
 
-fn render(cmd: &Command) -> Result<String> {
+pub(crate) fn render(cmd: &Command) -> Result<String> {
     let word = |w: &OsStr| {
         w.to_str()
             .filter(|s| !s.chars().any(char::is_control))

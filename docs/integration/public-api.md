@@ -31,6 +31,34 @@ protocol for structured data; help text, translations and logs are display
 output. An application can fall back to `run` when events are optional. When
 external driving is required, return an error if a required channel is missing.
 
+## From catalog lookup to a simulation in Python
+
+Run the [Python 3.9+ example](../../examples/catalog_race.py) from the repository root.
+It uses only the standard library. Supply the Data path and substitute IDs from
+your pack if needed.
+
+```sh
+cargo build --locked -p openkart-cli
+python3 examples/catalog_race.py --binary target/debug/openkart --client "/path/to/Data" --region cn --track village_R01 --kart cotton4 --character dao
+```
+
+The example prints each command and its JSON input to stderr before execution.
+It calls `api catalog list`, `api race plan` and `api race simulate`.
+Read `resolved` and `result` from the single JSON document on stdout.
+The simulation disables records. A `tickLimit` outcome means it reached 300 ticks.
+
+- Save exact IDs. For the same pack and locale, tracks, karts and characters
+  follow ID byte order in the menu, `list` and the API. Searches rank matches
+  first. Older menu numbers may change. Filtered menus retain original numbers
+  while API offsets count from zero in the filtered results. Use `--kart-item-id`
+  to select a row from `kartItemIds` for an ambiguous model.
+- Supply an explicit region. Follow `nextOffset` until the ID is found or the
+  offset is null. Restart on a change of `catalogRevision` across pages, kinds or plan.
+- Check the exit code first. An unknown track ID gives exit 3 and a structured
+  `not_found` error on stderr from `api race plan`. An unmatched track in
+  `run --dry-run` gives exit 1 and a text diagnostic. On success, `list --json`
+  returns an array and `api catalog list` returns an object with `items`.
+
 ## Native race clients
 
 `Race::add_local_driver` registers additional keyboard controls.

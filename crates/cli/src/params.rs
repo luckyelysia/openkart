@@ -450,6 +450,15 @@ struct Session<R> {
     resolved: Mapping,
 }
 
+pub(super) fn confirmation(value: &str, default: bool) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "" => Some(default),
+        "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
+    }
+}
+
 impl<R: BufRead> Session<R> {
     fn read(&mut self, prompt: &str) -> Result<String, String> {
         eprint!("{prompt} ");
@@ -463,12 +472,10 @@ impl<R: BufRead> Session<R> {
 
     fn confirm(&mut self, prompt: &str, default: bool) -> Result<bool, String> {
         loop {
-            match self.read(prompt)?.as_str() {
-                "" => return Ok(default),
-                "y" | "yes" => return Ok(true),
-                "n" | "no" => return Ok(false),
-                _ => eprintln!("Enter y or n."),
+            if let Some(answer) = confirmation(&self.read(prompt)?, default) {
+                return Ok(answer);
             }
+            eprintln!("Enter y or n.");
         }
     }
 

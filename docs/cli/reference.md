@@ -16,12 +16,21 @@ working directory and environment, using a POSIX shell or PowerShell on Windows.
 Queries consume the child command's JSON or YAML. Direct commands keep their
 normal stdout. Never post terminal logs containing private invitation paths.
 
-- On first use a one-shot preflight checks Data. Only `y` saves its path.
+- On first use a one-shot preflight checks Data. Answer `y` or `yes` to save its path.
+  Path prompts accept matching straight or curly quotes. Numeric menu choices also accept full-width digits.
+  Creating a configuration again requires a new destination.
 - Browse ten rows per page. Enter a number or exact ID, type a keyword to
   narrow results, use `/` to clear, `n` or `p` to page, `b` to go back, and
   `q` to leave the current activity. Filtered rows retain their numbers.
-  Numeric mission steps keep their original step IDs.
-- Free race uses `run --dry-run` to check selections. Enter starts a desktop
+  Only matching numbers and IDs can be selected until the filter is cleared.
+  Numeric mission steps keep their original step IDs. Track, kart and
+  character searches run `list --search`, including localized aliases.
+  For the same pack and locale these lists use the same order as
+  `api catalog list`. Older menu numbers may change. Use exact IDs in scripts.
+  A filtered API offset is relative to the results, while a menu number always
+  refers to the unfiltered list. See the [Python example](../integration/public-api.md#from-catalog-lookup-to-a-simulation-in-python).
+- Press `c` to show the resolved settings from `run --dry-run`. Current choices
+  show explicit overrides and indicate which values use defaults. Enter starts a desktop
   race with `run --remember`. After the window exits normally it saves the
   resolved track, kart, character, speed and laps per player and pack.
   Press lowercase `l` at the main menu to review those choices before launching.
@@ -30,7 +39,12 @@ normal stdout. Never post terminal logs containing private invitation paths.
   mission. Use `--json`, `--story-only --json` or `--last-race --json` for
   structured reads. `openkart lesson --json` lists course availability.
   Press `r` to restart the last saved story mission from its beginning.
+  If the story file cannot be read, back it up. Run the suggested
+  `run --story play --records off` command to play without reading or updating history.
 - For LAN play, see [hosting and joining](../../crates/direct/README.md).
+  A new host command requires a new invitation directory. Change its last
+  argument before reusing a printed command. Next uses the last successful
+  host or join in the current menu, even after a cancellation or error.
   The terminal does not save invitations or fingerprints in the race selection.
 
 ## Find the right entry point

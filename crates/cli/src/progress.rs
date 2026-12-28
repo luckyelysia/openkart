@@ -160,7 +160,25 @@ pub(super) fn show(config: Option<&Path>, args: Args) -> Result<(), String> {
         let selection: Selection = serde_json::from_reader(file).map_err(|e| e.to_string())?;
         return crate::write_summary(io::stdout().lock(), &selection);
     }
-    let story = Story::read(&dir)?;
+    let story = Story::read(&dir).map_err(|reason| {
+        // Offer a read-only way back into the story. Never replace a
+        // damaged save or disable recording silently.
+        let retry = crate::play::call::cli(config, &["run", "--story", "play", "--records", "off"])
+            .and_then(|mut cmd| {
+                cmd.arg("--client").arg(&data);
+                if args.no_profile {
+                    cmd.arg("--no-profile");
+                } else if let Some(path) = &args.profile {
+                    cmd.arg("--profile").arg(path);
+                }
+                crate::play::call::render(&cmd)
+            })
+            .unwrap_or_else(|_| "openkart run --story play --records off".to_string());
+        format!(
+            "{reason}\n{}\n{retry}",
+            crate::player_text("story_recovery")
+        )
+    })?;
     if args.story_only && args.json {
         return crate::write_summary(io::stdout().lock(), &story);
     }
