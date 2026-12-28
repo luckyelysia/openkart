@@ -189,17 +189,39 @@ struct Signals {
     reader_gate: std::sync::Mutex<()>,
 }
 struct Link<T> {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     endpoint: std::os::unix::net::UnixStream,
     inbox: mpsc::Receiver<T>,
     replies: mpsc::SyncSender<Value>,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 impl<T> Drop for Link<T> {
     fn drop(&mut self) {
         // Wake a blocked reader. Let the writer flush the final receipt.
         let _ = self.endpoint.shutdown(std::net::Shutdown::Read);
+    }
+}
+
+// On macOS a read racing shutdown(Read) can stay blocked even after shutdown
+// succeeds. Check cancellation between bounded reads, including mid-frame.
+#[cfg(target_os = "macos")]
+struct SessionReader<'a> {
+    file: File,
+    signals: &'a Signals,
+}
+
+#[cfg(target_os = "macos")]
+impl Read for SessionReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use io::ErrorKind::{TimedOut, WouldBlock};
+        while !self.signals.lost.load(Ordering::Acquire) {
+            match self.file.read(buf) {
+                Err(e) if matches!(e.kind(), WouldBlock | TimedOut) => continue,
+                result => return result,
+            }
+        }
+        Ok(0)
     }
 }
 
@@ -210,7 +232,7 @@ fn send(tx: &mpsc::SyncSender<Value>, signals: &Signals, value: Value) {
 }
 
 fn read_line(
-    reader: &mut BufReader<File>,
+    reader: &mut BufReader<impl Read>,
     line: &mut Vec<u8>,
     _signals: &Signals,
 ) -> io::Result<()> {
@@ -254,6 +276,8 @@ fn link<T: Send + 'static>(
         std::os::unix::net::UnixStream::from(std::os::fd::OwnedFd::from(file.try_clone()?));
     #[cfg(unix)]
     endpoint.set_write_timeout(Some(Duration::from_secs(1)))?;
+    #[cfg(target_os = "macos")]
+    endpoint.set_read_timeout(Some(Duration::from_millis(50)))?;
     let mut out = file.try_clone()?;
     let (replies, rx) = mpsc::sync_channel::<Value>(capacity * 4);
     let (tx, inbox) = mpsc::sync_channel(capacity);
@@ -287,6 +311,11 @@ fn link<T: Send + 'static>(
         .spawn(move || {
             #[cfg(all(test, unix))]
             drop(signals.reader_gate.lock().unwrap());
+            #[cfg(target_os = "macos")]
+            let file = SessionReader {
+                file,
+                signals: &signals,
+            };
             let mut reader = BufReader::new(file);
             let mut line = Vec::new();
             let mut window = Instant::now();
@@ -316,7 +345,7 @@ fn link<T: Send + 'static>(
             signals.lost.store(true, Ordering::Release);
         })?;
     Ok(Link {
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         endpoint,
         inbox,
         replies,
@@ -750,6 +779,12 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         assert!(remote.lost());
+        // The idle reader must release its reply sender even without a shutdown.
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            remote.control.inbox.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     #[cfg(unix)]
