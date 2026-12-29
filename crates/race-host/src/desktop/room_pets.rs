@@ -263,99 +263,11 @@ fn check_pets(
         )
     };
     let mut prepared = prepared_for(0)?;
-    let race_id = RaceId(42);
-    let roster = Roster::new(
-        race_id,
-        (0..2)
-            .map(|slot| Entry {
-                slot,
-                participant: ParticipantId(u64::from(slot) + 1),
-                vehicle: VehicleId(u64::from(slot) + 1),
-            })
-            .collect(),
-    )?;
-    let mut grid = prepared.authority_with_peers(
-        roster,
-        Policy {
-            ahead: 2,
-            hold_steps: 1,
-        },
-        Limits {
-            loading_steps: 10,
-            grace_steps: 600,
-            first_finish_steps: None,
-            finish_steps: 100,
-        },
+    let (manifest, updates) = room_frames(
+        &mut prepared,
         mixed.then(|| prepared_for(1)).into_iter(),
+        pair.is_some(),
     )?;
-    // The second driver leads. The first collects a rocket and fires at step 284.
-    grid.enable_items(88, BOXES.to_vec())?;
-    let manifest = grid.manifest().clone();
-    grid.begin_loading(0)?;
-    for car in manifest.roster.entries() {
-        grid.loaded(0, race_id, car.participant, &manifest)?;
-    }
-    let mut updates = Vec::new();
-    let mut previous = [Action::default(); 2];
-    for tick in 1..=if pair.is_some() { 276 } else { 555 } {
-        if tick == 284 {
-            let view = grid.items().unwrap().presentation();
-            assert_eq!(
-                (view.slots[0].0[0], view.slots[0].1[0]),
-                (f64::from(crate::items::Item::Rocket.slot_id()), false),
-                "seat 1 must have a usable rocket before pressing the item key"
-            );
-        }
-        let inputs = manifest
-            .roster
-            .entries()
-            .iter()
-            .map(|car| {
-                let mut edges = [InputEdge::default(); 8];
-                let held = Action {
-                    right: pair.is_some() && car.slot == 0 && (243..=260).contains(&tick),
-                    swap: car.slot == 0 && tick == 284,
-                    forward: tick > 204 - u64::from(car.slot) * 9,
-                    ..Action::default()
-                };
-                let before = std::mem::replace(&mut previous[car.slot as usize], held);
-                StepInput::from_edges(
-                    race_id,
-                    car.participant,
-                    tick - 1,
-                    tick - 1,
-                    held,
-                    held.edges(before, &mut edges),
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
-        grid.advance(race_id, tick, &inputs)?;
-        // Include the held frame immediately before the rocket is released.
-        if tick % 3 != 0 && tick != 284 {
-            continue;
-        }
-        let view = grid.items().unwrap().presentation();
-        if matches!(tick, 300 | 402) {
-            let phase = if tick == 300 { "use" } else { "hit" };
-            assert!(view
-                .active
-                .iter()
-                .any(|row| row.item == crate::items::Item::Rocket
-                    && row.owner == 0
-                    && row.target == 1
-                    && row.phase == phase));
-        }
-        updates.push(FieldUpdate {
-            step: grid.steps(),
-            frames: grid.frames().to_vec(),
-            receipt: None,
-            status: FieldStatus {
-                item_view: Some(view),
-                ..Default::default()
-            },
-        });
-    }
     let size = SIZE;
     for seat in [Some(1), Some(0), None] {
         let focus = seat.unwrap_or(0);
@@ -559,4 +471,201 @@ fn check_pets(
         gpu = app.entry_renderer.take().unwrap();
     }
     Ok(gpu)
+}
+
+fn room_frames(
+    prepared: &mut PreparedRace,
+    peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    short_turn: bool,
+) -> Result<(Manifest, Vec<FieldUpdate>), String> {
+    let race_id = RaceId(42);
+    let roster = Roster::new(
+        race_id,
+        (0..2)
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(u64::from(slot) + 1),
+                vehicle: VehicleId(u64::from(slot) + 1),
+            })
+            .collect(),
+    )?;
+    let mut grid = prepared.authority_with_peers(
+        roster,
+        Policy {
+            ahead: 2,
+            hold_steps: 1,
+        },
+        Limits {
+            loading_steps: 10,
+            grace_steps: 600,
+            first_finish_steps: None,
+            finish_steps: 100,
+        },
+        peers,
+    )?;
+    // The second driver leads. The first collects a rocket and fires at step 284.
+    grid.enable_items(88, BOXES.to_vec())?;
+    let manifest = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    for car in manifest.roster.entries() {
+        grid.loaded(0, race_id, car.participant, &manifest)?;
+    }
+    let mut updates = Vec::new();
+    let mut previous = [Action::default(); 2];
+    for tick in 1..=if short_turn { 276 } else { 555 } {
+        if tick == 284 {
+            let view = grid.items().unwrap().presentation();
+            assert_eq!(
+                (view.slots[0].0[0], view.slots[0].1[0]),
+                (f64::from(crate::items::Item::Rocket.slot_id()), false),
+                "seat 1 must have a usable rocket before pressing the item key"
+            );
+        }
+        let inputs = manifest
+            .roster
+            .entries()
+            .iter()
+            .map(|car| {
+                let mut edges = [InputEdge::default(); 8];
+                let held = Action {
+                    right: short_turn && car.slot == 0 && (243..=260).contains(&tick),
+                    swap: car.slot == 0 && tick == 284,
+                    forward: tick > 204 - u64::from(car.slot) * 9,
+                    ..Action::default()
+                };
+                let before = std::mem::replace(&mut previous[car.slot as usize], held);
+                StepInput::from_edges(
+                    race_id,
+                    car.participant,
+                    tick - 1,
+                    tick - 1,
+                    held,
+                    held.edges(before, &mut edges),
+                )
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        grid.advance(race_id, tick, &inputs)?;
+        // Include the held frame immediately before the rocket is released.
+        if tick % 3 != 0 && tick != 284 {
+            continue;
+        }
+        let view = grid.items().unwrap().presentation();
+        if matches!(tick, 300 | 402) {
+            let phase = if tick == 300 { "use" } else { "hit" };
+            assert!(view
+                .active
+                .iter()
+                .any(|row| row.item == crate::items::Item::Rocket
+                    && row.owner == 0
+                    && row.target == 1
+                    && row.phase == phase));
+        }
+        updates.push(FieldUpdate {
+            step: grid.steps(),
+            frames: grid.frames().to_vec(),
+            receipt: None,
+            status: FieldStatus {
+                item_view: Some(view),
+                ..Default::default()
+            },
+        });
+    }
+    Ok((manifest, updates))
+}
+
+#[test]
+#[ignore = "requires offscreen desktop GPU, P3563 and isolated ghost storage"]
+fn desktop_queues_the_room_rocket_once_for_each_driver() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
+    let mut options = RaceOptions::new(1);
+    options.mode = crate::RaceMode::ItemSolo;
+    let mut prepared = PreparedRace::load_room_driver(
+        &data,
+        track,
+        kart,
+        character,
+        options.clone(),
+        Region::Cn,
+        None,
+    )?;
+    let (manifest, updates) = room_frames(&mut prepared, std::iter::empty(), false)?;
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen([480, 270], true)).map_err(|e| e.to_string())?;
+    for seat in [1, 0] {
+        let (pack, _) = RacePack::discover_for_race(
+            &data,
+            Region::Cn,
+            Some([track, kart, character]),
+            &mut |_| {},
+        )?;
+        let mut race = Race::load_room_from_pack(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            character,
+            options.clone(),
+            None,
+            &mut |_| {},
+        )?;
+        let frames = updates
+            .iter()
+            .filter(|u| matches!(u.step, 282 | 284 | 285 | 288 | 300))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(frames.len(), 5);
+        race.follow_field(
+            2,
+            Some(seat),
+            Feed {
+                manifest: manifest.clone(),
+                updates: frames.into_iter(),
+            },
+        )?;
+        let client = race.scene_client()?;
+        let mut app = Desktop::new(Some(race), DesktopOptions::new(480, 270), None, None)?;
+        app.send_display(RaceDisplayEvent::BeginEntry {
+            previous_owns_simulation: false,
+        });
+        app.mount_candidate(gpu, client)?;
+        app.audio = None;
+        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        app.world.as_mut().unwrap().legacy()?.offscreen = true;
+        let mut observed = vec![];
+        // Prime, consume the snapshots and redraw the last frame once.
+        for _ in 0..7 {
+            let now = Instant::now();
+            app.pacing = FramePacing::new(now);
+            assert!(app
+                .draw_candidate(|| now + Duration::from_millis(16))?
+                .is_none());
+            let feed = app.race.as_ref().unwrap().feed.as_ref().unwrap();
+            let media = feed.items.as_ref().unwrap();
+            assert!(media.cues.is_empty());
+            for &(group, index) in &app.muted_frame_cues {
+                if group != u32::MAX {
+                    continue;
+                }
+                let (key, path) = media
+                    .sounds
+                    .iter()
+                    .nth(index as usize)
+                    .ok_or("unknown item cue")?;
+                if path.ends_with("/rocket/shooting.ogg") || key == "rocket-aiming" {
+                    observed.push((app.ticks, key.clone()));
+                }
+            }
+        }
+        assert_eq!(app.ticks, 300);
+        let mut expected = vec![];
+        if seat == 0 {
+            expected.push((284, "rocket-aiming".to_owned()));
+        }
+        expected.push((285, "rocket".to_owned()));
+        assert_eq!(observed, expected, "seat={seat}");
+        app.release_candidate();
+        gpu = app.entry_renderer.take().unwrap();
+    }
+    Ok(())
 }

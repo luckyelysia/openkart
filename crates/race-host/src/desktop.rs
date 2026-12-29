@@ -267,6 +267,8 @@ struct Desktop {
     audio_config: AudioConfig,
     audio: Option<Sound>,
     audio_reset_pending: bool,
+    #[cfg(test)]
+    muted_frame_cues: Vec<(u32, u32)>,
     screenshot: Option<PathBuf>,
     capture_deadline: Option<Instant>,
     pacing: FramePacing,
@@ -518,6 +520,8 @@ impl Desktop {
             audio_config: options.audio,
             audio: None,
             audio_reset_pending: false,
+            #[cfg(test)]
+            muted_frame_cues: Vec::new(),
             screenshot,
             capture_deadline: None,
             pacing: FramePacing::new(Instant::now()),
@@ -2312,6 +2316,10 @@ impl Desktop {
                 audio.update(session, world, &obs, &frame)?;
             }
         } else {
+            // Observe exactly what a muted desktop would have sent to the mixer.
+            #[cfg(test)]
+            self.muted_frame_cues
+                .clone_from(&session.last.map_audio_cues);
             session.last.map_audio_cues.clear();
         }
         let acquired = session.engine.take_presented_acquisition();
