@@ -3265,3 +3265,93 @@ fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_devil_checks_each_opponents_own_pet_after_registration() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let load = |pet: Option<u16>| {
+            PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "dragonSaberX",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut owner = load(None)?;
+        let mut drivers = roster(4);
+        if teams {
+            drivers = drivers.with_teams(vec![1, 2, 1, 2])?;
+        }
+        // Guaranteed resistance, missing defense, and a zero first column.
+        let peers = [87, 1, 110].into_iter().map(|pet| load(Some(pet)));
+        let mut room = owner.authority_with_peers(
+            drivers,
+            POLICY,
+            Limits {
+                loading_steps: 20,
+                first_finish_steps: None,
+                grace_steps: 4,
+                finish_steps: 50,
+            },
+            peers,
+        )?;
+        room.enable_items(42, vec![[1e5; 3]])?;
+        let manifest = room.manifest().clone();
+        room.begin_loading(0)?;
+        for id in 1..=4 {
+            room.loaded(2, RACE, ParticipantId(id), &manifest)?;
+        }
+        let advance = |room: &mut Authority, tick| {
+            let mut inputs = [1, 2, 3, 4].map(|id| super::m2_authority::neutral(RACE, tick, id));
+            if tick == 210 {
+                inputs[0] = tap(tick, 1);
+            }
+            room.advance(RACE, tick + 3, &inputs)
+        };
+        for tick in 0..210 {
+            advance(&mut room, tick)?;
+        }
+        room.world.items.as_mut().unwrap().cars[0].slot = Some(Item::Devil);
+        advance(&mut room, 210)?;
+        let pending = room
+            .items()
+            .unwrap()
+            .casts
+            .iter()
+            .filter(|c| c.item == Item::Devil && c.phase == "pre")
+            .map(|c| c.target)
+            .collect::<Vec<_>>();
+        assert_eq!(pending, if teams { vec![1, 3] } else { vec![1, 2, 3] });
+        for tick in 211..=275 {
+            advance(&mut room, tick)?;
+        }
+        let view = room.items().unwrap().presentation();
+        for (target, phase) in [
+            (1, Some("escape")),
+            (2, (!teams).then_some("hit")),
+            (3, Some("hit")),
+        ] {
+            let row = view
+                .active
+                .iter()
+                .find(|c| c.item == Item::Devil && c.target == target);
+            assert_eq!(
+                row.map(|c| c.phase.as_str()),
+                phase,
+                "teams={teams}, target={target}"
+            );
+        }
+    }
+    Ok(())
+}
