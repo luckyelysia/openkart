@@ -863,3 +863,68 @@ fn low_speed_deadline_wraps_before_the_unsigned_clock_comparison() {
         s.try_end().unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn low_speed_expiry_and_fall_share_one_relocation() {
+    use openkart_race_host::host::RaceEngine;
+    use openkart_simulation::race_driver::ResetTarget;
+    for mode in [
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+        RaceMode::TimeAttack,
+    ] {
+        let mut s = race_session(mode, 1);
+        for fall in [false, true] {
+            s.restart(0.).unwrap();
+            for t in (0..3200).step_by(20) {
+                s.advance(f64::from(t), &[]).unwrap();
+            }
+            let grid = s.last.position;
+            for elapsed in (0..=2010).step_by(10) {
+                // Hold still under throttle, falling on the first overdue step.
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 3, &[0.; 3])
+                    .unwrap();
+                if fall && elapsed == 2010 {
+                    s.engine
+                        .simulation_write(s.session, 1, 0, 0, 1, &[-6.])
+                        .unwrap();
+                }
+                let edge = (elapsed == 0).then_some(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+                let f = s
+                    .advance(f64::from(3200 + elapsed), edge.as_slice())
+                    .unwrap();
+                assert!(f.speed_kmh <= 3.6);
+                assert_eq!(
+                    f.reset_kart_action,
+                    elapsed == 2010,
+                    "{mode:?} {fall} {elapsed}"
+                );
+            }
+            assert_eq!(s.last.position[1] == 0., fall);
+            RaceEngine::set_reset_target(
+                &mut s.engine,
+                s.session,
+                s.race,
+                ResetTarget::StartingSlot,
+            )
+            .unwrap();
+            for t in (5220..=8000).step_by(10) {
+                let release = (t == 5220).then_some(InputEdge {
+                    action: action::FORWARD,
+                    down: false,
+                });
+                let f = s.advance(f64::from(t), release.as_slice()).unwrap();
+                assert!(!f.reset_kart_action, "{mode:?} {fall} {t}");
+                if t == 5800 {
+                    assert_eq!(f.position, grid);
+                }
+            }
+        }
+        s.try_end().unwrap();
+    }
+}

@@ -1471,3 +1471,103 @@ fn same_step_team_settlement_includes_the_new_drift_slot() -> Result<(), String>
     }
     Err("no team settlement".into())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn stationary_timer_clears_during_lightning_and_talisman_hits() -> Result<(), String> {
+    use super::super::items::{Item, Outcome};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut pack = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "trigramXUN",
+        "bazzi",
+        crate::RaceOptions {
+            mode: crate::RaceMode::ItemSolo,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+    )?;
+    for item in [Item::Thunderbolt, Item::Talisman] {
+        let mut world = pack.world_session(roster(2), POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for _ in 0..210 {
+            world.advance(&[])?;
+        }
+        world.items.as_mut().unwrap().cars[1].slot = Some(item);
+        let base = world.grid.frames()[0].position;
+        let mut hit = None;
+        let mut locked = false;
+        let mut resumed = false;
+        for t in 210..710 {
+            let drive = StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                t,
+                t,
+                Action {
+                    forward: true,
+                    ..Action::default()
+                },
+                if t == 210 {
+                    &[crate::InputEdge {
+                        action: crate::action::FORWARD,
+                        down: true,
+                    }]
+                } else {
+                    &[]
+                },
+            )?;
+            let fire = StepInput::from_edges(
+                RACE,
+                ParticipantId(2),
+                t,
+                t,
+                Action::default(),
+                if t == 220 {
+                    &[
+                        crate::InputEdge {
+                            action: crate::action::SWAP_SLOT,
+                            down: true,
+                        },
+                        crate::InputEdge {
+                            action: crate::action::SWAP_SLOT,
+                            down: false,
+                        },
+                    ]
+                } else {
+                    &[]
+                },
+            )?;
+            if !world.grid.stationary_fixture()?.1 {
+                world.grid.contact_fixture(0, base, [0.; 3])?;
+            }
+            world.advance(&[drive, fire])?;
+            let (timer, stunned) = world.grid.stationary_fixture()?;
+            if t == 219 {
+                assert_ne!(timer, 0);
+            }
+            if let Some(event) = world
+                .items()
+                .unwrap()
+                .events
+                .iter()
+                .find(|e| e.item == item && e.outcome == Outcome::Hit)
+            {
+                assert_eq!(event.target, 0);
+                hit.get_or_insert(t);
+            }
+            if stunned && hit.is_some_and(|start| t > start) {
+                assert_eq!(timer, 0, "{item:?} step={t}");
+                locked = true;
+            }
+            if locked && !stunned && timer != 0 {
+                assert_eq!(timer, world.grid.frames()[0].time_ms as u32);
+                resumed = true;
+                break;
+            }
+        }
+        assert!(locked && resumed, "{item:?} hit={hit:?} locked={locked}");
+    }
+    Ok(())
+}

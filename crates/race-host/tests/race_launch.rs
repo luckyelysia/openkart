@@ -666,3 +666,41 @@ fn sparse_launch_preserves_authored_slots_through_countdown() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn manual_launch_keeps_held_input_and_idle_time_attack_distinct() -> Result<(), String>
+{
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for mode in [
+        RaceMode::TimeAttack,
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+    ] {
+        let mut prepared = load("solarAuto", SpeedGrade::Standard, mode)?;
+        let mut session = prepared.session()?;
+        session.begin()?;
+        for initial in [Some(3000), Some(100), None] {
+            // Only time attack supplies the idle control for this model.
+            if initial.is_none() && mode != RaceMode::TimeAttack {
+                continue;
+            }
+            session.restart(0.)?;
+            for t in (0..=3060).step_by(20) {
+                let press = (initial == Some(t)).then_some(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+                let f = session.advance(f64::from(t), press.as_slice())?;
+                assert_eq!(
+                    f.booster_state,
+                    u32::from(initial == Some(3000) && t >= 3000),
+                    "{mode:?} initial={initial:?} t={t}"
+                );
+            }
+            assert_eq!(session.last.phase, 2);
+        }
+        session.try_end()?;
+    }
+    Ok(())
+}
