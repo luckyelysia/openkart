@@ -178,3 +178,129 @@ fn story_p3563_reset_targets_restore_saved_gates() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn gate_reset_window() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(root.as_ref(), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter_tomb:15:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    let start = s.last.clone();
+    // Locate the first gate using the course itself. Keep the positions so
+    // the same approach can be replayed on either side of the reset receipt.
+    let mut approach = Vec::new();
+    for tick in 0..900 {
+        if s.last.elapsed_ms > 0. {
+            let pos = s.engine.sample_ahead(s.session, [5.]).unwrap()[0].unwrap();
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &pos)
+                .unwrap();
+            approach.push(pos);
+        }
+        s.advance(f64::from(tick * TICK_MS), &[])?;
+        assert!(!post_step(Some(m), &mut s)?.0);
+        if m.report.checkpoints == 1 {
+            break;
+        }
+    }
+    assert_eq!(m.report.checkpoints, 1);
+    let end = approach.pop().unwrap();
+    let near = *approach.last().unwrap();
+    // Crawl 0.01 units per tick along the last segment. Use an unpowered
+    // pass to locate the crossing, then vary the start of sustained throttle
+    // one tick either way around the low speed reset threshold.
+    let mut crossing = None;
+    let hold_ticks = (2000 / TICK_MS) as i32;
+    for offset in [None, Some(-1), Some(0), Some(1)] {
+        m.restart()?;
+        s.restart(0.)?;
+        let mut now = 0.;
+        while s.last.elapsed_ms <= 0. {
+            assert!(now < 10000., "countdown did not finish");
+            s.advance(now, &[])?;
+            post_step(Some(m), &mut s)?;
+            now += f64::from(TICK_MS);
+        }
+        for pos in &approach {
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, pos)
+                .unwrap();
+            s.advance(now, &[])?;
+            post_step(Some(m), &mut s)?;
+            now += f64::from(TICK_MS);
+        }
+        assert_eq!(m.report.checkpoints, 0);
+        let mut gate = None;
+        let mut receipt = None;
+        for step in -(hold_ticks + 5)..=550 {
+            let mut body = [0.; 6];
+            let t = f64::from(step.max(0)) / 500.;
+            for i in 0..3 {
+                body[i] = near[i] + (end[i] - near[i]) * t;
+            }
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &body)
+                .unwrap();
+            let forward = [InputEdge {
+                action: action::FORWARD,
+                down: true,
+            }];
+            let fire = offset.is_some_and(|delta| Some(step + hold_ticks - delta) == crossing);
+            s.advance(now, if fire { &forward } else { &[] })?;
+            assert!(!post_step(Some(m), &mut s)?.0);
+            if m.report.checkpoints > 0 && gate.is_none() {
+                gate = Some((step, s.last.clone()));
+                if offset.is_none() {
+                    crossing = Some(step);
+                    break;
+                }
+            }
+            if s.advanced_reset {
+                receipt = Some(step);
+                break;
+            }
+            now += f64::from(TICK_MS);
+        }
+        let Some(offset) = offset else {
+            assert!(crossing.is_some());
+            continue;
+        };
+        let at = receipt.expect("automatic low speed reset");
+        let origin = s.last.clone();
+        assert!(horizontal(&origin, &start) > 100.);
+        assert_eq!(
+            gate.as_ref().map(|(step, _)| at - step),
+            (offset >= 0).then_some(offset)
+        );
+        // The tick after the receipt anchors recovery. A full desktop frame
+        // with a timestamped release must not move the kart at exactly 500 ms.
+        now += f64::from(TICK_MS);
+        s.advance(now, &[])?;
+        assert!(!post_step(Some(m), &mut s)?.0);
+        let release = crate::host::TimedInputEdge {
+            action: action::FORWARD,
+            down: false,
+            event_at_ms: now + 20.,
+        };
+        s.advance_timed(now + 500., &[release])?;
+        assert!(!post_step(Some(m), &mut s)?.0);
+        assert!(horizontal(&s.last, &origin) < 0.01);
+        s.advance(now + 502., &[])?;
+        assert!(!post_step(Some(m), &mut s)?.0);
+        eprintln!(
+            "reset offset {offset} tick {at} start distance {} gate distance {:?}",
+            horizontal(&s.last, &start),
+            gate.as_ref().map(|(_, v)| horizontal(&s.last, v))
+        );
+        match gate {
+            None => assert!(horizontal(&s.last, &start) < 0.01),
+            Some((step, pose)) if step < at => assert!(horizontal(&s.last, &pose) < 0.001),
+            // Same-tick destination priority remains unspecified.
+            Some(_) => assert_eq!(m.report.checkpoints, 1),
+        }
+    }
+    s.try_end()?;
+    Ok(())
+}
