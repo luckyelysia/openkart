@@ -225,3 +225,78 @@ fn flying_pet_launch_follows_the_selected_seat_through_restore() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn legacy_engine_and_support_launch_times_stack_once_across_retry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    // Two distinct slots add 15 and 105 ms to the same launch duration.
+    // A five-millisecond sample step resolves both deltas exactly.
+    let mut stock_end = None;
+    for (engine, support, extra_ms) in [
+        (false, false, 0),
+        (true, false, 15),
+        (false, true, 105),
+        (true, true, 120),
+    ] {
+        let mut selection = RaceEquipmentSelection {
+            kart_item_id: Some(232),
+            ..Default::default()
+        };
+        if engine || support {
+            let parts = selection.plant_parts.get_or_insert_with(Default::default);
+            parts.engine = engine.then_some(EquipmentItem::Id(3));
+            parts.booster = support.then_some(EquipmentItem::Id(7));
+        }
+        let mut prepared = PreparedRace::load_with_equipment(
+            data.as_ref(),
+            "village_R01",
+            "practiceR4",
+            "bazzi",
+            RaceOptions {
+                mode: RaceMode::SpeedSolo,
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            Some(selection),
+        )?;
+        let mut session = prepared.session()?;
+        session.begin()?;
+        for retry in [false, true] {
+            if retry {
+                session.restart(0.)?;
+            }
+            for t in (0..2980).step_by(20) {
+                session.advance(f64::from(t), &[])?;
+            }
+            for t in (2980..3000).step_by(5) {
+                session.advance(f64::from(t), &[])?;
+            }
+            assert_eq!(session.last.booster_state, 0);
+            let mut end = None;
+            for t in (3000..=4150).step_by(5) {
+                let press = (t == 3000).then_some(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+                let frame = session.advance(f64::from(t), press.as_slice())?;
+                if frame.booster_state == 0 {
+                    end = Some(t);
+                    break;
+                }
+                assert_eq!(frame.booster_state, 1);
+            }
+            let end = end.ok_or("launch never expired")?;
+            let stock = *stock_end.get_or_insert(end);
+            assert!((3995..=4000).contains(&stock), "stock expiry {stock}");
+            assert_eq!(
+                end - stock,
+                extra_ms,
+                "engine={engine} support={support} retry={retry}"
+            );
+        }
+        session.try_end()?;
+    }
+    Ok(())
+}
