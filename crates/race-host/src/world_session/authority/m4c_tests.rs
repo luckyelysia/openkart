@@ -7,6 +7,7 @@ use super::*;
 use crate::{session::Action, InputEdge};
 mod guard_order_tests;
 mod retired_objects;
+mod room_cube_admission;
 mod water_pet_overlap;
 
 fn tap(t: u64, i: u64) -> StepInput {
