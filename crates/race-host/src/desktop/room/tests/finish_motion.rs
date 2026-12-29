@@ -11,9 +11,10 @@ const TRACK: &str = "village_R01";
 const KART: &str = "dragonSaberX";
 const SIZE: [u32; 2] = [640, 360];
 
-// Both seats submit inputs; only the first one drives. Use the authority's
-// actual crossing and deadline rather than manufacturing a finish frame.
-fn race_feed(data: &std::path::Path, options: RaceOptions, focus: usize) -> Result<Feed, String> {
+fn two_seat_room(
+    data: &std::path::Path,
+    options: &RaceOptions,
+) -> Result<(RaceId, crate::authority::Authority), String> {
     let mut prepared = PreparedRace::load_room_driver(
         data,
         TRACK,
@@ -37,7 +38,7 @@ fn race_feed(data: &std::path::Path, options: RaceOptions, focus: usize) -> Resu
     if options.mode == RaceMode::SpeedTeam {
         roster = roster.with_teams(vec![1, 2])?;
     }
-    let mut room = prepared.authority(
+    let room = prepared.authority(
         roster,
         Policy {
             ahead: 2,
@@ -50,6 +51,13 @@ fn race_feed(data: &std::path::Path, options: RaceOptions, focus: usize) -> Resu
             finish_steps: 12,
         },
     )?;
+    Ok((id, room))
+}
+
+// Both seats submit inputs; only the first one drives. Use the authority's
+// actual crossing and deadline rather than manufacturing a finish frame.
+fn race_feed(data: &std::path::Path, options: RaceOptions, focus: usize) -> Result<Feed, String> {
+    let (id, mut room) = two_seat_room(data, &options)?;
     let manifest = room.manifest().clone();
     room.begin_loading(0)?;
     for seat in manifest.roster.entries() {
@@ -161,71 +169,244 @@ fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
             ..RaceOptions::new(1)
         };
         let feed = race_feed(&data, options.clone(), focus)?;
-        let (pack, _) = RacePack::discover_for_race(
-            &data,
-            Region::Cn,
-            Some([TRACK, KART, "bazzi"]),
-            &mut |_| {},
-        )?;
-        let mut race =
-            Race::load_room_from_pack(pack, TRACK, KART, "bazzi", options, None, &mut |_| {})?;
-        race.follow_field(2, Some(focus), feed)?;
-        let client = race.legacy_mut()?.pack.take_client()?;
-        let mut app = Desktop::new(
-            Some(race),
-            DesktopOptions::new(SIZE[0], SIZE[1]),
-            Some("room.png".into()),
-            None,
-        )?;
-        app.mount_candidate(gpu, Some(client))?;
-        let scene = app.world.as_mut().unwrap();
-        scene.legacy()?.offscreen = true;
-        let session = app.session.as_mut().unwrap();
-        let race = app.race.as_mut().unwrap();
-        let names = race.driver_names()?;
-        let feed = race.feed.as_mut().unwrap();
-        feed.start()?;
-        let mut count = 0;
-        while let Some(mut update) = feed.poll(&mut app.input, scene.room().observer.as_mut())? {
-            let ranks = update.receipt.as_deref();
-            let outcome = scene.room().accept(&mut update.frames, ranks, feed, &names);
-            let g = &mut session.engine;
-            scene.project_drivers(
-                g,
-                &update.frames,
-                update.step,
-                focus,
-                ranks,
-                feed.status.dnf,
-            )?;
-            scene.set_rank_teams(feed.teams());
-            session
-                .last
-                .project(&update.frames[0], update.step, ranks.is_some());
-            session.last.finish_outcome = outcome;
-            scene
-                .draw(
-                    g,
-                    app.client.as_mut(),
-                    &session.last,
-                    0.,
-                    1,
-                    ViewportMetrics::from_physical(SIZE, 1.),
-                    (false, None),
-                )
-                .map_err(|e| e.to_string())?;
-            let motion = scene.legacy()?.item_driver_motion(g, focus)?;
+        let (returned, motions) = draw_feed(&data, gpu, options, focus, feed)?;
+        gpu = returned;
+        assert_eq!(motions.len(), 3);
+        for (count, motion) in motions.into_iter().enumerate() {
+            let motion = motion[focus];
             match (focus, count) {
                 (0, 1) => assert_eq!(motion, 12),
                 (1, 2) => assert_eq!(motion, 13),
                 (_, 0) | (1, 1) => assert!(!matches!(motion, 12 | 13)),
                 _ => {}
             }
-            count += 1;
         }
-        assert_eq!(count, 3);
-        app.release_candidate();
-        gpu = app.entry_renderer.take().unwrap();
+    }
+    Ok(())
+}
+
+fn draw_feed(
+    data: &std::path::Path,
+    gpu: BevyRenderer,
+    options: RaceOptions,
+    focus: usize,
+    feed: Feed,
+) -> Result<(BevyRenderer, Vec<[u32; 2]>), String> {
+    let (pack, _) =
+        RacePack::discover_for_race(data, Region::Cn, Some([TRACK, KART, "bazzi"]), &mut |_| {})?;
+    let mut race =
+        Race::load_room_from_pack(pack, TRACK, KART, "bazzi", options, None, &mut |_| {})?;
+    race.follow_field(2, Some(focus), feed)?;
+    let client = race.legacy_mut()?.pack.take_client()?;
+    let mut app = Desktop::new(
+        Some(race),
+        DesktopOptions::new(SIZE[0], SIZE[1]),
+        Some("room.png".into()),
+        None,
+    )?;
+    app.mount_candidate(gpu, Some(client))?;
+    let scene = app.world.as_mut().unwrap();
+    scene.legacy()?.offscreen = true;
+    let session = app.session.as_mut().unwrap();
+    let race = app.race.as_mut().unwrap();
+    let names = race.driver_names()?;
+    let feed = race.feed.as_mut().unwrap();
+    feed.start()?;
+    let mut motions = Vec::new();
+    while let Some(mut update) = feed.poll(&mut app.input, scene.room().observer.as_mut())? {
+        let ranks = update.receipt.as_deref();
+        let outcome = scene.room().accept(&mut update.frames, ranks, feed, &names);
+        let g = &mut session.engine;
+        scene.project_drivers(
+            g,
+            &update.frames,
+            update.step,
+            focus,
+            ranks,
+            feed.status.dnf,
+        )?;
+        scene.set_rank_teams(feed.teams());
+        session
+            .last
+            .project(&update.frames[0], update.step, ranks.is_some());
+        session.last.finish_outcome = outcome;
+        if let Some(items) = feed.items.as_mut() {
+            scene
+                .legacy()?
+                .update_items(g, items, items.view.now, &session.last)?;
+        }
+        scene
+            .draw(
+                g,
+                app.client.as_mut(),
+                &session.last,
+                0.,
+                1,
+                ViewportMetrics::from_physical(SIZE, 1.),
+                (false, None),
+            )
+            .map_err(|e| e.to_string())?;
+
+        let world = scene.legacy()?;
+        motions.push([
+            world.item_driver_motion(g, 0)?,
+            world.item_driver_motion(g, 1)?,
+        ]);
+    }
+    app.release_candidate();
+    Ok((app.entry_renderer.take().unwrap(), motions))
+}
+
+fn contact_feed(data: &std::path::Path, options: RaceOptions, items: bool) -> Result<Feed, String> {
+    let (id, mut room) = two_seat_room(data, &options)?;
+
+    room.enable_car_contact()?;
+    if items {
+        room.enable_items(88, crate::desktop::room_pets::BOXES.to_vec())?;
+    }
+    let manifest = room.manifest().clone();
+    room.begin_loading(0)?;
+    for seat in manifest.roster.entries() {
+        room.loaded(0, id, seat.participant, &manifest)?;
+    }
+    let mut prev = [Action::default(); 2];
+    let mut updates = vec![];
+    for tick in 1..=500 {
+        let mut batch = Vec::new();
+        for i in 0..2 {
+            let held = Action {
+                forward: items && tick > 204 - i * 9,
+                swap: items && i == 0 && tick == 284,
+                ..Default::default()
+            };
+            let edges = held
+                .edges(prev[i as usize], &mut [InputEdge::default(); 8])
+                .to_vec();
+            prev[i as usize] = held;
+            batch.push(StepInput::from_edges(
+                id,
+                ParticipantId(1 + i),
+                tick - 1,
+                tick - 1,
+                held,
+                &edges,
+            )?);
+        }
+        let target = room.frames()[1];
+        let close = |r: &mut crate::authority::Authority| {
+            r.arrange_room_contact(
+                0,
+                std::array::from_fn(|k| target.position[k] - target.forward[k] * 2.1),
+                std::array::from_fn(|k| target.velocity[k] + target.forward[k] * 70.),
+            )
+        };
+        if !items && tick == 260 {
+            close(&mut room)?;
+        }
+        if !items && tick == 340 {
+            room.arrange_room_contact(1, target.position, target.right.map(|v| v * 80.))?;
+        }
+        // Find the actual rocket impact, then replay that step with a closing
+        // car. This forces a fresh motion sample after contact resolution.
+        let check = if items && tick > 284 {
+            Some(room.checkpoint()?)
+        } else {
+            None
+        };
+        room.advance(id, tick, &batch)?;
+        let hit = |r: &crate::authority::Authority| {
+            r.items().is_some_and(|bank| {
+                bank.events.iter().any(|e| {
+                    e.target == 1
+                        && e.outcome == crate::items::Outcome::Hit
+                        && e.item == crate::items::Item::Rocket
+                })
+            })
+        };
+        if hit(&room) {
+            assert!(room.contact_events().is_empty());
+            let solo = room.frames()[1];
+            assert!(solo.motion.is_some());
+            room.restore(&check.unwrap())?;
+            close(&mut room)?;
+            room.advance(id, tick, &batch)?;
+            assert!(hit(&room));
+            assert_eq!(room.contact_events().len(), 1);
+            assert_eq!(room.frames()[1].motion, solo.motion);
+            assert_eq!(room.frames()[1].crashes, solo.crashes);
+        }
+        let pair = room.contact_events().len() == 1;
+        let wall = room.frames()[1].crashes > target.crashes;
+        if !items && tick == 260 {
+            assert!(pair && !wall);
+            assert!(room.frames()[1].velocity.iter().any(|v| v.abs() > 20.));
+            assert_ne!(room.frames()[1].velocity, target.velocity);
+        }
+        if tick == 259 || pair || wall || hit(&room) {
+            updates.push(FieldUpdate {
+                step: room.steps(),
+                frames: room.frames().to_vec(),
+                receipt: None,
+                status: FieldStatus {
+                    item_view: room.items().map(|v| v.presentation()),
+                    ..Default::default()
+                },
+            });
+        }
+        if wall || hit(&room) {
+            assert_eq!(hit(&room), items);
+            assert_ne!(wall, items);
+            break;
+        }
+    }
+    assert_eq!(updates.last().unwrap().step, room.steps());
+    Ok(Feed {
+        manifest,
+        updates: updates.into_iter(),
+    })
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and P3563"]
+fn projected_contacts_keep_the_peer_wall_motion_independent() -> Result<(), String> {
+    const CHILD: &str = "OPENKART_CONTACT_FEED_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                std::thread::current().name().unwrap(),
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return Ok(());
+    }
+    let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
+
+    for items in [false, true] {
+        let options = RaceOptions {
+            mode: if items {
+                RaceMode::ItemSolo
+            } else {
+                RaceMode::SpeedSolo
+            },
+            ..RaceOptions::new(1)
+        };
+        let feed = contact_feed(&data, options.clone(), items)?;
+        let (returned, motions) = draw_feed(&data, gpu, options, 0, feed)?;
+        gpu = returned;
+        assert_eq!(motions.len(), if items { 2 } else { 3 });
+        for frame in &motions[..2] {
+            assert!(frame.iter().all(|m| !matches!(m, 10 | 11)), "{motions:?}");
+        }
+        if !items {
+            assert!(!matches!(motions[2][0], 10 | 11));
+            assert_eq!(motions[2][1], 10);
+        }
     }
     Ok(())
 }

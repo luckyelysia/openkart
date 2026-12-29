@@ -13,7 +13,7 @@ use crate::{
 };
 
 // Seat 1 reaches this box early enough for the 500 ms pickup delay to end before its shot.
-const BOXES: [[f64; 3]; 1] = [[142.5, 27., -527.5]];
+pub(super) const BOXES: [[f64; 3]; 1] = [[142.5, 27., -527.5]];
 
 pub(super) struct Feed {
     pub(super) manifest: Manifest,

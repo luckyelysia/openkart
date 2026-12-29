@@ -1571,3 +1571,16 @@ fn stationary_timer_clears_during_lightning_and_talisman_hits() -> Result<(), St
     }
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+impl Authority {
+    pub(crate) fn arrange_room_contact(
+        &mut self,
+        slot: usize,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), String> {
+        self.world.grid.contact_fixture(slot, position, velocity)?;
+        Ok(())
+    }
+}
