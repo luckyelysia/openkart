@@ -382,10 +382,13 @@ impl RacePack {
             initial_limit: limit_ms,
             knockout,
             p3563_knockout,
-            timed_drive: c.is_p3563()
-                && attr(node, "type") == Some("30")
-                && matches!(kind, "TimeAttack" | "Delivery" | "Shadow")
-                && limit_ms.is_some_and(|ms| ms > 0),
+            timed_lap: c.is_p3563()
+                && limit_ms.is_some_and(|ms| ms > 0)
+                && matches!(
+                    (attr(node, "type"), kind),
+                    (Some("30"), "TimeAttack" | "Delivery" | "Shadow")
+                        | (Some("36"), "ItemAttack" | "ItemAttackCheckPoint")
+                ),
             lap_crossing_clock: None,
             p3563_checkpoint: c.is_p3563()
                 && path == "checkPoint"

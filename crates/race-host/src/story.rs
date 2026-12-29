@@ -271,7 +271,7 @@ pub struct Mission {
     knockout: Option<Knockout>,
     p3563_knockout: bool,
     p3563_checkpoint: bool,
-    timed_drive: bool,
+    timed_lap: bool,
     lap_crossing_clock: Option<(u32, f64)>,
     pending_retirement: Option<bool>,
     lap_crossing_wins: bool,
@@ -725,12 +725,12 @@ impl Mission {
         // Bonus gates and breakable barriers affect the route, not the
         // verdict once the lap counter has accepted the crossing. Preserve
         // a failed speed check, a timeout or any earlier mission decision.
-        if (self.lap_crossing_wins || self.timed_drive)
+        if (self.lap_crossing_wins || self.timed_lap)
             && obs.finished
             && obs.lap > self.laps
             && end.is_none()
         {
-            if (self.p3563_checkpoint || self.timed_drive)
+            if (self.p3563_checkpoint || self.timed_lap)
                 && self.report.passed.is_none()
                 && !self.report.collision_limit_reached()
             {

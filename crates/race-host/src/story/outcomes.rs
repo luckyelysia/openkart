@@ -399,7 +399,7 @@ fn challenge(
         s.last.lap = m.laps + 1;
         s.last.finished = true;
         frame(m, s, 16)?;
-        if kind == "CheckpointTimeAttack" || m.timed_drive {
+        if kind == "CheckpointTimeAttack" || m.timed_lap {
             assert!(m.report.passed.is_none());
             frame(m, s, 16)?;
         }
