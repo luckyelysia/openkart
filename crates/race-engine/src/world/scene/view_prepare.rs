@@ -1127,6 +1127,65 @@ mod tests {
     }
 
     #[test]
+    fn projected_chase_lens_only_tracks_the_watched_boost() {
+        use crate::world_scene::participants::{project, race_participants};
+        let (mut world, _, race, view) = driver_view();
+        crate::world_scene::append_actor(
+            &mut world,
+            view,
+            crate::actor_model::actor_component_tests::actor(),
+        )
+        .unwrap();
+        race_participants(&mut world, view, race, &[1], &[]).unwrap();
+        let sample = |state, instant| {
+            let mut bits = [0; 36];
+            bits[6] = u8::from(instant);
+            crate::RolloutFrame {
+                phase: 2,
+                camera_mode: 1,
+                average_wheel_hit_normal: [0., 1., 0.],
+                time_ms: 13_000.,
+                position: [4., 5., 6.],
+                forward: [0., 0., -1.],
+                right: [1., 0., 0.],
+                up: [0., 1., 0.],
+                booster_state: state,
+                motion: Some(crate::KartMotion::capture(&[0.; 512], &bits)),
+                ..Default::default()
+            }
+        };
+        let mut time = 3000;
+        let mut lens = |state, instant, dt| {
+            time += dt;
+            let mut cars = [sample(3, true), sample(state, instant)];
+            for car in &mut cars {
+                car.time_ms = f64::from(time + 10_000);
+            }
+            let watch = openkart_race_hud::presentation::ObserverView {
+                seat: 1,
+                ..Default::default()
+            };
+            project(&mut world, view, &cars, time / 16, Some(watch)).unwrap();
+            native_prepare(&mut world, view, time, &[800., 600., 250., 1., 0., 1.]).unwrap()[53]
+        };
+        // The first car is boosted throughout. Only the second car should
+        // widen the spectator lens, including its separate instant action.
+        let base = lens(0, false, 0);
+        assert_eq!(base, lens(0, false, 1000));
+        let wide = lens(3, false, 1000);
+        assert!(wide > base, "{wide} <= {base}");
+        for (state, instant) in [(0, true), (4, false), (10, false), (13, false), (16, false)] {
+            let middle = lens(0, false, 750);
+            assert!(base < middle && middle < wide);
+            assert_eq!(lens(0, false, 1500), base);
+            assert_eq!(lens(state, instant, 1000), wide);
+        }
+        assert_eq!(lens(12, false, 1500), base);
+        assert_eq!(lens(17, false, 1000), base);
+        core::in_world(&mut world, core::reset);
+    }
+
+    #[test]
     fn projected_rider_reuses_native_blink_suspension_and_finish_motion() {
         let (mut world, session, race, view) = driver_view();
         crate::world_scene::append_actor(
