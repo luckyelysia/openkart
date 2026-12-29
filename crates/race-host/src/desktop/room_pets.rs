@@ -577,6 +577,10 @@ fn room_frames(
 #[test]
 #[ignore = "requires offscreen desktop GPU, P3563 and isolated ghost storage"]
 fn desktop_queues_the_room_rocket_once_for_each_driver() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(check_rocket_audio)
+}
+
+fn check_rocket_audio() -> Result<(), String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
     let mut options = RaceOptions::new(1);

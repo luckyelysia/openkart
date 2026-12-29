@@ -625,3 +625,30 @@ fn runtime_accepts_smaa_and_ghost_modes_while_rejecting_unwired_multi_racer_mode
         assert!(err.contains("infinite-boost"), "{err}");
     }
 }
+
+// A Bevy App can be restored in place, but a second App cannot be created
+// after disposal. Give each independent offscreen item test its own App.
+#[cfg(feature = "desktop")]
+pub(crate) fn run_item_gpu_test(body: fn() -> Result<(), String>) -> Result<(), String> {
+    const CHILD: &str = "OPENKART_ITEM_GPU_TEST";
+    let thread = std::thread::current();
+    let name = thread.name().ok_or("missing item test name")?;
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return body();
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = std::process::Command::new(exe)
+        .args(["--ignored", "--exact", name])
+        .env(CHILD, name)
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    if !result.status.success() || !stdout.contains("test result: ok. 1 passed;") {
+        return Err(format!(
+            "{name} ({}): {stdout}{}",
+            result.status,
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    Ok(())
+}

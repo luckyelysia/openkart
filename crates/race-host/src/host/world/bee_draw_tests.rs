@@ -15,6 +15,10 @@ use openkart_rules::race_items::{
 #[test]
 #[ignore = "requires desktop GPU, OPENKART_SHOW_FLYING_PET=1 and OPENKART_TEST_P3563_DATA"]
 fn room_bee_hits_reach_each_mounted_flying_pet_and_recover() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(check_bee_recovery)
+}
+
+fn check_bee_recovery() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let track = "village_R01";
     let mode = RaceMode::ItemSolo;

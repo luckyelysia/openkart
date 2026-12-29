@@ -76,6 +76,10 @@ fn draw(
 #[test]
 #[ignore = "requires both CN packs and an isolated desktop GPU process"]
 fn cloud_offscreen() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(check_cloud_offscreen)
+}
+
+fn check_cloud_offscreen() -> Result<(), String> {
     let mut gpu = pollster::block_on(BevyRenderer::offscreen([1024, 768], true)).map_err(msg)?;
     let session = gpu.simulation_begin().map_err(msg)?;
     let data = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
@@ -312,6 +316,10 @@ fn legacy_story_clouds_load_without_screen_panels() -> Result<(), String> {
 #[test]
 #[ignore = "requires P3563 and an offscreen adapter"]
 fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(check_overlapping_clouds)
+}
+
+fn check_overlapping_clouds() -> Result<(), String> {
     use crate::item_media::{Purpose, RaceItems};
     use openkart_rules::race_items::{
         test_fixtures::field, ItemCourse, ItemState, Point, Racer, TrapSite,
