@@ -1534,6 +1534,16 @@ fn legacy_stock_selection_matches_time_attack_grade_channels() {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn pack_movable_cube_scene_transforms() -> Result<(), String> {
+    check_cube_scenes(false)
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_cube_scene_clock_survives_seeks_and_reinstallation() -> Result<(), String> {
+    check_cube_scenes(true)
+}
+
+fn check_cube_scenes(check_clock: bool) -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
     let mut host = HeadlessRaceHost::new();
@@ -1612,8 +1622,74 @@ fn pack_movable_cube_scene_transforms() -> Result<(), String> {
         }
         // Only supply the isolated roots to the scene loader. No room is started.
 
-        let session = host.simulation_begin().map_err(|e| e.to_string())?;
         let features = json!({"sceneObjectId":course.scene_id(),"dummyVisualRoots":descriptors});
+        if check_clock {
+            let mut reference = HashMap::new();
+            let tick = crate::TICK_MS;
+            let mut changed = HashSet::new();
+            // Compare dense stepping to sparse seeks and a fresh scene. This
+            // exercises the room packet format, not a network checkpoint.
+            for retry in [false, true] {
+                let session = host.simulation_begin().map_err(|e| e.to_string())?;
+                let (scene, count, nodes, _variant) = install_authored_track_scene(
+                    &mut host,
+                    session,
+                    &graph,
+                    read.bytes.len(),
+                    &features,
+                    &[],
+                    [0.; 3],
+                    &TrackWarnings::default(),
+                )?;
+                let mut times: Vec<_> = if retry {
+                    vec![0, 1, 7, 31, 32]
+                } else {
+                    (0..=32).collect()
+                };
+                times.extend([128, 256, 469, 32, 7, 0, 256]);
+                for step in times {
+                    let ms = f64::from(step * tick);
+                    if retry {
+                        let packet =
+                            crate::host::session::track_scene_packet(count, ms, [ms, 0., 0.]);
+                        host.simulation_scene_resource(session, scene, 8, &packet)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        step_scene_at(&mut host, session, scene, count, ms, [0.; 3])?;
+                    }
+                    let mut cache = HashMap::new();
+                    for &root in &finite {
+                        let m = read_scene_client_matrix(
+                            &mut host,
+                            session,
+                            scene,
+                            count,
+                            nodes[&root],
+                            &mut cache,
+                        )?;
+                        let point = dynamic_point([0.; 3], &m);
+                        assert!(point.iter().all(|x| x.is_finite()));
+                        if retry || reference.contains_key(&(root, step)) {
+                            assert_eq!(
+                                point,
+                                reference[&(root, step)],
+                                "{id} root={root} step={step} retry={retry}"
+                            );
+                        } else {
+                            reference.insert((root, step), point);
+                        }
+                        if point != reference[&(root, 0)] {
+                            changed.insert(root);
+                        }
+                    }
+                }
+                host.simulation_end(session).map_err(|e| e.to_string())?;
+            }
+            assert_eq!(changed, finite, "{id}");
+            sampled += changed.len();
+            continue;
+        }
+        let session = host.simulation_begin().map_err(|e| e.to_string())?;
         let (scene, count, nodes, _variant) = install_authored_track_scene(
             &mut host,
             session,
