@@ -110,9 +110,15 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             }
             _ => {}
         }
-        // A speed race only arms the launch on a press. Time attack also accepts release.
-        if code == 2 || (code == 3 && self.driver.course_mode != CourseMode::SpeedRace) {
-            if start_window {
+        if code == 2 || code == 3 {
+            // Speed races dispatch only a press. Time attack dispatches both
+            // edges but must still have throttle after the input was applied.
+            let can_launch = match self.driver.course_mode {
+                CourseMode::SpeedRace => code == 2,
+                CourseMode::TimeAttack => input[0] != 0.,
+                CourseMode::Default => true,
+            };
+            if start_window && can_launch {
                 if self.values(kart_word::DRIFT_INFINITE_CHARGE, 1)?[0] != 0.
                     && self.values(RuntimeField::PhysicsState.word(), 1)?[0] == 0.
                 {

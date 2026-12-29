@@ -1,5 +1,12 @@
 use openkart_race_host::{
-    action, host::TimedInputEdge, InputEdge, PreparedRace, RaceMode, RaceOptions, Region,
+    action,
+    authority::{Authority, Limits},
+    host::{
+        inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
+        TimedInputEdge,
+    },
+    session::Action,
+    EquipmentItem, InputEdge, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
 };
 
 #[test]
@@ -54,7 +61,7 @@ fn scheduled_launch_distinguishes_press_and_release_across_retries() -> Result<(
                         event_at_ms: f64::from(at),
                     }],
                 )?;
-                let expected = inside && (down || mode == RaceMode::TimeAttack);
+                let expected = inside && down;
                 assert_eq!(
                     frame.booster_state,
                     u32::from(expected),
@@ -62,7 +69,159 @@ fn scheduled_launch_distinguishes_press_and_release_across_retries() -> Result<(
                 );
             }
         }
+        session.restart(0.)?;
+        for t in (0..=3000).step_by(20) {
+            let press = (t == 3000).then_some(InputEdge {
+                action: action::FORWARD,
+                down: true,
+            });
+            session.advance(f64::from(t), press.as_slice())?;
+        }
+        assert_eq!(session.last.booster_state, 1);
+        for (time, down, state) in [(3020., false, 0), (3040., true, 1)] {
+            let frame = session.advance(
+                time,
+                &[InputEdge {
+                    action: action::FORWARD,
+                    down,
+                }],
+            )?;
+            assert_eq!(frame.booster_state, state, "{mode:?} at {time}");
+        }
         session.try_end()?;
+    }
+    Ok(())
+}
+
+fn field(flying: [bool; 2]) -> Result<Authority, String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let load = |enabled: bool| {
+        PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "waveX",
+            "brodi",
+            RaceOptions {
+                mode: RaceMode::SpeedSolo,
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            Some(RaceEquipmentSelection {
+                flying_pet_id: enabled.then_some(EquipmentItem::Id(1)),
+                ..Default::default()
+            }),
+        )
+    };
+    let id = RaceId(80);
+    let roster = Roster::new(
+        id,
+        (0..2)
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(u64::from(slot) + 1),
+                vehicle: VehicleId(15 + u64::from(slot)),
+            })
+            .collect(),
+    )?;
+    let mut a = load(flying[0])?.authority_with_peers(
+        roster,
+        Policy {
+            ahead: 2,
+            hold_steps: 1,
+        },
+        Limits {
+            loading_steps: 10,
+            first_finish_steps: None,
+            grace_steps: 4,
+            finish_steps: 12,
+        },
+        std::iter::once(load(flying[1])),
+    )?;
+    let m = a.manifest().clone();
+    a.begin_loading(0)?;
+    for seat in m.roster.entries() {
+        a.loaded(0, id, seat.participant, &m)?;
+    }
+    Ok(a)
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn flying_pet_launch_follows_the_selected_seat_through_restore() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut stock = field([false, false])?;
+    let mut selected = field([true, true])?;
+    let mut mixed = field([false, true])?;
+    for grid in [&mut stock, &mut selected, &mut mixed] {
+        grid.advance(RaceId(80), 1, &[])?;
+    }
+    let starts = [
+        stock.checkpoint()?,
+        selected.checkpoint()?,
+        mixed.checkpoint()?,
+    ];
+    // Drive one seat at a time so that contact and draft cannot change
+    // the trajectory we compare with the two uniform grids.
+    for moving in 0..2 {
+        if moving == 1 {
+            for (grid, start) in [&mut stock, &mut selected, &mut mixed]
+                .into_iter()
+                .zip(&starts)
+            {
+                grid.restore(start)?;
+            }
+        }
+        let mut prev = Action::default();
+        for tick in 1..291 {
+            let next = Action {
+                forward: tick >= 187,
+                ..Default::default()
+            };
+            let batch = [1, 2].map(|seat| {
+                let (next, prev) = if seat != moving as u64 + 1 {
+                    (Action::default(), Action::default())
+                } else {
+                    (next, prev)
+                };
+                let mut buf = [InputEdge::default(); 8];
+                StepInput::from_edges(
+                    RaceId(80),
+                    ParticipantId(seat),
+                    tick,
+                    tick,
+                    next,
+                    next.edges(prev, &mut buf),
+                )
+                .unwrap()
+            });
+            prev = next;
+            let saved = (tick == 196).then(|| mixed.checkpoint()).transpose()?;
+            for race in [&mut stock, &mut selected, &mut mixed] {
+                race.advance(RaceId(80), tick + 1, &batch)?;
+            }
+            if let Some(saved) = saved {
+                let expected = mixed.frames().to_vec();
+                mixed.restore(&saved)?;
+                mixed.advance(RaceId(80), tick + 1, &batch)?;
+                assert_eq!(mixed.frames(), expected);
+            }
+            for (slot, refgrid) in [(0, &stock), (1, &selected)] {
+                let car = mixed.frames()[slot];
+                let base = refgrid.frames()[slot];
+                assert_eq!(
+                    (car.booster_state, car.velocity),
+                    (base.booster_state, base.velocity),
+                    "seat={slot} tick={tick}"
+                );
+            }
+            if tick == 200 {
+                assert_eq!(mixed.frames()[moving].booster_state, 1);
+                assert!(selected.frames()[moving].speed_kmh > stock.frames()[moving].speed_kmh);
+            }
+            if tick == 290 {
+                assert_eq!(mixed.frames()[moving].booster_state, 0);
+            }
+        }
     }
     Ok(())
 }
