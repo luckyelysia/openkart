@@ -818,3 +818,48 @@ fn rail_recontact_restores_support_without_a_landing_sound() -> Result<(), Strin
     }
     Err("kart never captured the rail".into())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn low_speed_deadline_wraps_before_the_unsigned_clock_comparison() {
+    for mode in [
+        RaceMode::ItemSolo,
+        RaceMode::ItemTeam,
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+        RaceMode::TimeAttack,
+    ] {
+        let mut s = race_session(mode, 1);
+        for (offset, expected) in [(2000, false), (1999, true)] {
+            s.restart(0.).unwrap();
+            for now in (0..=3200).step_by(20) {
+                s.advance(now as f64, &[]).unwrap();
+            }
+            // Shift only the time origin and previous physics clock. Let the
+            // drive input establish the stationary timer on this frame.
+            let at = f64::from(u32::MAX - offset);
+            s.engine
+                .race_lifecycle_command(s.session, s.race, 11, &[1., 13210. - at])
+                .unwrap();
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 230, &[at - 10.])
+                .unwrap();
+            let frame = s
+                .advance(
+                    3210.,
+                    &[InputEdge {
+                        action: action::FORWARD,
+                        down: true,
+                    }],
+                )
+                .unwrap();
+            assert_eq!(frame.time_ms, at);
+            assert!(frame.speed_kmh <= 3.6);
+            assert_eq!(
+                frame.reset_kart_action, expected,
+                "{mode:?} offset={offset}"
+            );
+        }
+        s.try_end().unwrap();
+    }
+}
