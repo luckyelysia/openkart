@@ -504,6 +504,35 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         Ok(())
     };
     draw(&mut app)?;
+    // Let the recordings finish ahead of an idle player. Retry through the
+    // result screen before testing the opposite outcome on the same grid.
+    let mission = app.race.as_mut().unwrap().story.as_mut().unwrap();
+    let session = app.session.as_mut().unwrap();
+    for _ in 0..5000 {
+        session.advance(app.clock.step_fixed(32.), &[])?;
+        if crate::story::post_step(Some(mission), session)?.0 {
+            break;
+        }
+    }
+    assert_eq!(mission.report.reason, Some("eliminated"));
+    assert_eq!(mission.report.passed, Some(false));
+    assert!(!session.last.finished);
+    draw(&mut app)?;
+    assert!(app.story_result_at.is_some());
+    assert!(app
+        .keyboard_input(
+            PhysicalKey::Code(KeyCode::Enter),
+            ElementState::Pressed,
+            false,
+            0.,
+        )?
+        .is_none());
+    assert!(app.story_result_at.is_none());
+    assert_eq!(app.session.as_ref().unwrap().last.elapsed_ms, 0.);
+    let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
+    assert!(report.passed.is_none() && report.reason.is_none() && report.finish_ms.is_none());
+    assert!(report.retired.is_empty());
+    draw(&mut app)?;
     let before = app.world.as_mut().unwrap().legacy()?.recording_distances();
     assert_eq!(
         app.world

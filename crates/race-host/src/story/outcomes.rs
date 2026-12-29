@@ -1672,3 +1672,66 @@ fn drive_deadline_from_pack_controls_timer_and_late_crossing() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn delivery_without_a_crash_limit_still_runs_to_its_deadline() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter_nymph:10:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let mission = race.story.as_mut().unwrap();
+    assert_eq!(mission.report.kind, "Delivery");
+    for attempt in 0..2 {
+        if attempt == 1 {
+            mission.restart()?;
+            s.restart(0.)?;
+        }
+        assert_eq!(mission.report.collision_limit, None);
+        assert_eq!(mission.report.limit_ms, Some(115_000));
+        assert!(mission.report.passed.is_none());
+        let mut moving = false;
+        let mut collisions = 0;
+        for tick in 0..7500 {
+            let forward = crate::InputEdge {
+                action: crate::action::FORWARD,
+                down: true,
+            };
+            let edges = if !moving && s.last.elapsed_ms > 0. {
+                moving = true;
+                std::slice::from_ref(&forward)
+            } else {
+                &[]
+            };
+            s.advance(f64::from(tick * TICK_MS), edges)?;
+            collisions = s
+                .engine
+                .driving_events(s.session)
+                .map_err(|e| e.to_string())?
+                .1;
+            if tick == 0 {
+                assert_eq!(collisions, 0);
+            }
+            if post_step(Some(mission), &mut s)?.0 {
+                break;
+            }
+            if attempt == 1 && collisions >= 2 {
+                // Model the crossing only. The mission still decides the outcome.
+                s.last.lap = mission.laps + 1;
+                s.last.finished = true;
+                frame(mission, &mut s, 16)?;
+                break;
+            }
+        }
+        assert!(collisions >= 2);
+        assert_eq!(mission.report.passed, Some(attempt == 1));
+        let reason = if attempt == 0 {
+            "timeout"
+        } else {
+            "finishLine"
+        };
+        assert_eq!(mission.report.reason, Some(reason));
+    }
+    s.try_end()?;
+    Ok(())
+}
