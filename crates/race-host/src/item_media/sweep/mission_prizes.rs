@@ -66,7 +66,8 @@ fn story_assigned_prizes_survive_kart_conversions_respawn_and_reset() -> Result<
             assert!(items.game.cars[0].slot.is_none());
             assert_eq!(items.game.ready[cube], 0);
             let mut stats = Stats::default();
-            for (now, count) in [(8, 1), (1992, 1), (2008, 2)] {
+            for (now, count) in [(8, 0), (24, 1), (1992, 1), (2008, 1), (2024, 2)] {
+                let before = items.game.rng;
                 s.last.elapsed_ms = f64::from(now);
                 items.step(&mut s, id, &others, true, &mut stats)?;
                 for i in 1..=others.len() {
@@ -85,7 +86,9 @@ fn story_assigned_prizes_survive_kart_conversions_respawn_and_reset() -> Result<
                     .iter()
                     .find(|e| e.owner == 0 && e.outcome == Outcome::Pickup(cube as u32))
                     .map(|e| e.item);
-                assert_eq!(event, (now != 1992).then_some(expected));
+                let delivered = matches!(now, 24 | 2024);
+                assert_eq!(event, delivered.then_some(expected));
+                assert_eq!(items.game.rng != before, delivered);
             }
             // A fresh contact at capacity consumes a draw but grants no item.
             let extra = (cube + 1) % items.bank.rules.cubes.len();
@@ -93,9 +96,19 @@ fn story_assigned_prizes_survive_kart_conversions_respawn_and_reset() -> Result<
             items.bank.rules.cubes[extra] = s.last.position;
             let rng = items.game.rng;
             let held = items.game.cars[0];
-            s.last.elapsed_ms = 2024.;
+            s.last.elapsed_ms = 2040.;
             items.step(&mut s, id, &others, true, &mut stats)?;
             assert!(items.game.ready[extra] > items.game.step);
+            assert_eq!(items.game.rng, rng);
+            assert_eq!(items.game.cars[0], held);
+            if attempt == 1 {
+                // Restart between contact and delivery. The next attempt must
+                // still have no item or draw on its first observation.
+                items.bank.rules.cubes[extra] = [1e6; 3];
+                continue;
+            }
+            s.last.elapsed_ms = 2056.;
+            items.step(&mut s, id, &others, true, &mut stats)?;
             assert_ne!(items.game.rng, rng, "{level} attempt={attempt}");
             assert_eq!(items.game.cars[0], held);
             assert!(!items
