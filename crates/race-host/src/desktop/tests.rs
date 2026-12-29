@@ -790,6 +790,7 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
         15000,
         110000,
         6,
+        16,
     )
 }
 
@@ -804,10 +805,47 @@ fn drive_two_lap_finish_clock() -> Result<(), String> {
         136000,
         136000,
         0,
+        16,
     )
 }
 
-fn finish_clock(mut app: Desktop, initial: u32, limit: u32, gates: u32) -> Result<(), String> {
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn checkpoint_two_laps_and_slow_frame_after_crossing() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    finish_clock(
+        story_desktop("chapter_tomb:7:0", "tomb_S04")?,
+        20000,
+        124000,
+        8,
+        96,
+    )
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn drive_slow_frame_after_crossing() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    finish_clock(
+        story_desktop("chapter_NewChina:18:0", "china_R01")?,
+        137000,
+        137000,
+        0,
+        96,
+    )
+}
+
+fn finish_clock(
+    mut app: Desktop,
+    initial: u32,
+    limit: u32,
+    gates: u32,
+    read_ms: u32,
+) -> Result<(), String> {
     let draw = |app: &mut Desktop, ms| -> Result<(), String> {
         let now = Instant::now();
         app.pacing = FramePacing::new(now);
@@ -824,7 +862,7 @@ fn finish_clock(mut app: Desktop, initial: u32, limit: u32, gates: u32) -> Resul
         audio.story_test_music().0
     };
     let mut route: Vec<[f64; 3]> = vec![];
-    for offset in [None, Some(0), Some(-16), Some(16)] {
+    for offset in [None, Some(0), Some(-(read_ms as i32)), Some(16)] {
         draw(&mut app, 0)?;
         let m = app.race.as_mut().unwrap().story.as_mut().unwrap();
         let mix = AudioEngine::story_test_mixer(app.client.as_mut().unwrap(), m);
@@ -876,16 +914,17 @@ fn finish_clock(mut app: Desktop, initial: u32, limit: u32, gates: u32) -> Resul
                     None
                 );
             }
-            draw(&mut app, 16)?;
+            draw(&mut app, u64::from(read_ms))?;
             let next = &app.session.as_ref().unwrap().last;
             assert_eq!(next.elapsed_ms, target);
             let summary = app.build_summary(Outcome::Finished).story.unwrap();
             if offset <= 0 {
-                assert_eq!(next.time_ms - clock, 16.);
+                assert_eq!(next.time_ms - clock, f64::from(read_ms));
             }
             let (reason, passed, decision) = match offset {
-                -16 => ("finishLine", true, limit),
-                0 | 16 => ("timeout", false, limit + 16),
+                n if n < 0 => ("finishLine", true, limit),
+                0 => ("timeout", false, limit + read_ms),
+                16 => ("timeout", false, limit + 16),
                 _ => unreachable!(),
             };
             assert_eq!(summary.passed, Some(passed));

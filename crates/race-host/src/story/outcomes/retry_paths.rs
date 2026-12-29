@@ -346,3 +346,155 @@ fn drive_lap_deadline_uses_the_next_update_only_for_timed_runs() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn timed_drives_read_the_lap_after_a_long_frame() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, kind) in [
+        ("chapter_god2:7:0", "TimeAttack"),
+        ("chapter_god2:14:0", "Shadow"),
+        ("chapter_god2:18:0", "Delivery"),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.report.kind, kind);
+        assert_eq!(m.laps, 3);
+        let limit = m.report.limit_ms.unwrap();
+        match kind {
+            "TimeAttack" => assert_eq!(limit, 110_000),
+            "Delivery" => {
+                assert_eq!(limit, 120_000);
+                assert_eq!(m.report.collision_limit, Some(10));
+            }
+            _ => assert!(limit > 500),
+        }
+
+        // An unfinished lap is still live at equality. The first later
+        // observation without a crossing must fail on the running clock.
+        s.last.lap = m.laps;
+        s.last.elapsed_ms = f64::from(limit);
+        s.last.time_ms = s.last.elapsed_ms + 3000.;
+        assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+        s.last.revision.simulation += 1;
+        s.last.time_ms += 250.;
+        s.last.elapsed_ms += 250.;
+        assert_eq!(post_step(Some(m), &mut s)?, (true, Some(false)), "{id}");
+        assert_eq!(m.report.reason, Some("timeout"));
+        assert_eq!(m.report.finish_ms, Some(limit + 250));
+
+        // Inject observation intervals, keeping the physical finish clock
+        // frozen. Only the next simulation revision may consume the lap.
+        for (margin, gap, passed) in [
+            (100, 100, true),
+            (100, 250, false),
+            (0, 500, false),
+            (500, 250, true),
+        ] {
+            restart(m, &mut s)?;
+            let crossing = limit - margin;
+            s.last.lap = m.laps;
+            s.last.elapsed_ms = f64::from(crossing - 16);
+            s.last.time_ms = s.last.elapsed_ms + 3000.;
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+            s.last.revision.simulation += 1;
+            s.last.time_ms += 16.;
+            s.last.elapsed_ms += 16.;
+            s.last.lap += 1;
+            s.last.finished = true;
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+            assert!(m.report.finish_ms.is_none());
+            s.last.revision.simulation += 1;
+            s.last.time_ms += f64::from(gap);
+            assert_eq!(post_step(Some(m), &mut s)?, (true, Some(passed)), "{id}");
+            assert_eq!(s.last.elapsed_ms, f64::from(crossing));
+            assert_eq!(m.report.finish_ms, Some(crossing + gap));
+            let reason = if passed { "finishLine" } else { "timeout" };
+            assert_eq!(m.report.reason, Some(reason), "{id}");
+            s.last.revision.simulation += 1;
+            s.last.time_ms += 500.;
+            assert_eq!(post_step(Some(m), &mut s)?, (true, Some(passed)), "{id}");
+            assert_eq!(m.report.finish_ms, Some(crossing + gap));
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn delivery_crash_at_the_limit_preempts_a_simultaneous_crossing() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter1:7:1", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    assert_eq!(m.report.kind, "Delivery");
+    assert_eq!(m.report.collision_limit, Some(2));
+    assert_eq!(m.report.limit_ms, Some(26_000));
+    let forward = crate::InputEdge {
+        action: crate::action::FORWARD,
+        down: true,
+    };
+    for target in [1, 2, 1] {
+        restart(m, &mut s)?;
+        assert_eq!(m.report.collisions, 0);
+        let mut moving = false;
+        let mut seen = 0;
+        for tick in 0..2000 {
+            let edges = if !moving && s.last.elapsed_ms > 0. {
+                moving = true;
+                std::slice::from_ref(&forward)
+            } else {
+                &[]
+            };
+            s.advance(f64::from(tick * TICK_MS), edges)?;
+            let crashes = s
+                .engine
+                .driving_events(s.session)
+                .map_err(|e| e.to_string())?
+                .1;
+            if tick == 0 {
+                assert_eq!(crashes, 0);
+            }
+            if crashes < target {
+                assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+                seen = crashes;
+                continue;
+            }
+            assert_eq!((seen, crashes), (target - 1, target));
+            assert!(!s.last.finished);
+            assert!(s.last.elapsed_ms < 26_000.);
+            // The crash is real. Only the simultaneous crossing is scripted.
+            s.last.lap = m.laps + 1;
+            s.last.finished = true;
+            let crossing = s.last.elapsed_ms;
+            let result = post_step(Some(m), &mut s)?;
+            assert_eq!(m.report.collisions, target);
+            if target == 2 {
+                assert_eq!(result, (true, Some(false)));
+                assert_eq!(m.report.reason, Some("collisionLimit"));
+                assert_eq!(m.report.finish_ms, Some(crossing.round() as u32));
+            } else {
+                assert_eq!(result, (false, None));
+                assert!(m.report.reason.is_none());
+                s.last.revision.simulation += 1;
+                s.last.time_ms += 100.;
+                assert_eq!(post_step(Some(m), &mut s)?, (true, Some(true)));
+                assert_eq!(m.report.reason, Some("finishLine"));
+                assert_eq!(m.report.finish_ms, Some(crossing.round() as u32 + 100));
+            }
+            break;
+        }
+        assert_eq!(m.report.collisions, target);
+        assert!(m.report.passed.is_some());
+    }
+    s.try_end()
+}
