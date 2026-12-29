@@ -1564,6 +1564,7 @@ mod attack_countdown;
 mod attack_finish;
 mod attack_pickup_tests;
 mod checkpoint_finish;
+mod cube_contacts;
 mod delivery_retry;
 mod grid;
 mod knockout_finish;
@@ -1600,6 +1601,7 @@ fn story_ai_inventory_keeps_two_slots_across_retry() -> Result<(), String> {
                     s.last.position = items.bank.rules.cubes[cube];
                 }
                 assert!(!post_step(Some(m), &mut s)?.0);
+                assert_eq!(s.last.slot_count, 2, "{id} tick {tick}");
                 if tick >= 188 {
                     let inventory = &m.report.items.as_ref().unwrap().inventory;
                     assert_eq!(inventory.len(), (tick - 188).min(2) as usize, "{id} {tick}");

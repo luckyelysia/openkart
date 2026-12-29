@@ -96,11 +96,13 @@ impl ItemState {
         room: bool,
     ) -> Result<Vec<Action>, &'static str> {
         let ordinary_room = room && bank.mode == ItemMode::Ordinary;
-        let pickup_usable_at = if ordinary_room {
+        // Special rooms also have an immediate deadline. Keep them distinct
+        // from the story entry even when both make a prize usable at once.
+        let room_deadline = room.then_some(if ordinary_room {
             item_usable_at(now)
         } else {
             0
-        };
+        });
         if step < self.step {
             return Err("Item clock moved backwards");
         }
@@ -114,7 +116,7 @@ impl ItemState {
         }
         let keys = progress.as_ref().map(|rows| rows.as_slice());
         let (inputs, mut actions) =
-            self.expire_and_pickup(bank, field, now, step, offset, pickup_usable_at)?;
+            self.expire_and_pickup(bank, field, now, step, offset, room_deadline)?;
         let deferred = self.claim_and_launch(
             bank,
             field,
@@ -137,7 +139,7 @@ impl ItemState {
         now: u32,
         step: u64,
         offset: usize,
-        pickup_usable_at: u32,
+        room_deadline: Option<u32>,
     ) -> Result<(LaunchInputs, Vec<Action>), &'static str> {
         // A driver may have escaped early, or the millisecond deadline may
         // fall inside this step. Release before processing input or new hits.
@@ -255,7 +257,7 @@ impl ItemState {
             field,
             now,
             step,
-            pickup_usable_at,
+            room_deadline,
             &mut contacted,
             &mut new_front,
         )?;

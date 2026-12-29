@@ -1027,3 +1027,75 @@ fn grid_full_contact_keeps_box_deadlines_across_skipped_steps() -> Result<(), St
     assert_eq!(game.cars[0].usable_at[0], 2820);
     Ok(())
 }
+
+#[test]
+fn mission_player_contact_survives_a_closer_npc_only_on_the_story_path() -> Result<(), String> {
+    let mut rules = test_rules(Item::Shield);
+    rules.cubes.push([0.; 3]);
+    rules.cube_ms = 2000;
+    for (room, mission, active, reserved) in [
+        (false, true, true, true),
+        (false, true, false, false),
+        (false, false, true, false),
+        (true, true, true, false),
+    ] {
+        let mut field = [racer(0, rules.radius), racer(1, 0.)];
+        field[0].active = active;
+        field[1].parameters = ItemParameters::STORY_NPC;
+        let mut state = ItemState::new(2, 1, 42);
+        if mission {
+            state.assign_story_prizes(&[Item::Shield]);
+        } else {
+            state.assign_fixed_prizes(&[Item::Shield])?;
+        }
+        let mut expected = state.rng;
+        if room {
+            state.tick_on_course(&rules, &field, 16, 1, 0, &mut NoCourse)?;
+        } else {
+            state.tick_story_course(&rules, &field, 16, 1, 0, &mut NoCourse)?;
+        }
+        assert!(state.ready[0] > 1);
+        assert_eq!(state.cars[0].slot, reserved.then_some(Item::Shield));
+        assert_eq!(state.cars[1].slot, None);
+        if reserved {
+            story_ai::story_roll(&mut expected, 100);
+        }
+        assert_eq!(state.rng, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn full_mission_inventory_consumes_one_contact_draw_per_respawn() -> Result<(), String> {
+    let mut rules = test_rules(Item::Shield);
+    rules.cubes.push([0.; 3]);
+    rules.cube_ms = 2000;
+    let field = [racer(0, 0.)];
+    let mut state = ItemState::new(1, 1, 42);
+    state.assign_story_prizes(&[Item::Shield]);
+    let mut expected = state.rng;
+    for count in [1, 2, 2] {
+        let step = state.ready[0].max(1);
+        let before = state.cars[0];
+        state.tick_story_course(&rules, &field, step as u32 * 16, step, 0, &mut NoCourse)?;
+        story_ai::story_roll(&mut expected, 100);
+        assert_eq!(state.rng, expected);
+        assert_eq!(state.cars[0].names().count(), count);
+        if before.names().count() == 2 {
+            assert_eq!(state.cars[0], before);
+            assert!(state.events.is_empty());
+        }
+        let next = state.ready[0];
+        assert!(next > step + 1);
+        state.tick_story_course(
+            &rules,
+            &field,
+            step as u32 * 16 + 16,
+            step + 1,
+            0,
+            &mut NoCourse,
+        )?;
+        assert_eq!((state.ready[0], state.rng), (next, expected));
+    }
+    Ok(())
+}
