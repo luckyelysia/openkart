@@ -110,7 +110,8 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             }
             _ => {}
         }
-        if code == 2 || code == 3 {
+        // A speed race only arms the launch on a press. Time attack also accepts release.
+        if code == 2 || (code == 3 && self.driver.course_mode != CourseMode::SpeedRace) {
             if start_window {
                 if self.values(kart_word::DRIFT_INFINITE_CHARGE, 1)?[0] != 0.
                     && self.values(RuntimeField::PhysicsState.word(), 1)?[0] == 0.
@@ -541,7 +542,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             Ok((p.body(), p.current_update_ms(), protected))
         })?;
         // Recover the pose before direction checks or the stationary timeout.
-        if self.driver.course_recovery != CourseRecovery::Default && body.position[1] < -5. {
+        if self.driver.course_mode != CourseMode::Default && body.position[1] < -5. {
             self.low_height_reset_pose()?;
             return Ok(true);
         }
@@ -555,7 +556,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             })
         })?;
         let previous = self.driver.wrong_way.state;
-        let penalize = self.driver.course_recovery != CourseRecovery::TimeAttack;
+        let penalize = self.driver.course_mode != CourseMode::TimeAttack;
         let warning = self.driver.wrong_way.update_with_penalty(
             wrong,
             crate::app_runtime::number_word(time),

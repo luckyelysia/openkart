@@ -239,10 +239,10 @@ pub struct GridVehicle {
     packet: DrivePacket,
     scale: f64,
 }
-/// Recovery rules selected by the race owner, independent of the kart's equipment.
+/// Course rules selected by the race owner, independent of the kart's equipment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CourseRecovery {
+pub enum CourseMode {
     #[default]
     Default,
     TimeAttack,
@@ -294,7 +294,7 @@ pub struct Driver {
     pub route_presentation: RoutePresentation,
     dynamic_affect: Option<(u32, [f64; 16])>,
     pending_warp_rail: bool,
-    course_recovery: CourseRecovery,
+    course_mode: CourseMode,
     reset_target: Option<ResetTarget>,
     wrong_way: wrong_way::WrongWay,
     wrong_way_enabled: bool,
@@ -414,7 +414,7 @@ impl Driver {
             route_presentation: RoutePresentation::default(),
             dynamic_affect: None,
             pending_warp_rail: false,
-            course_recovery: CourseRecovery::default(),
+            course_mode: CourseMode::default(),
             reset_target: None,
             wrong_way: Default::default(),
             wrong_way_enabled: true,
@@ -503,7 +503,7 @@ impl Driver {
                         driver.body_scale = scale;
                         driver.rail_capture = self.rail_capture;
                         driver.moving_road = self.moving_road;
-                        driver.course_recovery = self.course_recovery;
+                        driver.course_mode = self.course_mode;
                         driver.configure_wrong_way(self.wrong_way_enabled, self.wrong_way_visible);
                         driver.with_kernel(kernel).capability_io()?;
                         Ok(driver)

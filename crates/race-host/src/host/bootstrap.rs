@@ -2099,7 +2099,7 @@ pub(crate) fn upload_driver(
 }
 
 pub(crate) struct TrackCapabilities<'a> {
-    pub recovery: openkart_simulation::race_driver::CourseRecovery,
+    pub course_mode: openkart_simulation::race_driver::CourseMode,
     pub surfaces: &'a [String],
     pub section_surfaces: &'a [String],
     pub moving_road_id: Option<u32>,
@@ -2120,7 +2120,7 @@ pub(crate) fn configure_native_race(
         .race_native_configure(session, race, packet)
         .map_err(|err| err.to_string())?;
     let capabilities = json!({
-        "courseRecovery": track.recovery,
+        "courseMode": track.course_mode,
         "surfaces": track.surfaces,
         "movingRoadId": track.moving_road_id,
         "railCaptureDistance": track.rail_capture_distance,
@@ -3184,8 +3184,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         &packet,
         slot_count,
         TrackCapabilities {
-            recovery: {
-                use openkart_simulation::race_driver::CourseRecovery;
+            course_mode: {
+                use openkart_simulation::race_driver::CourseMode;
                 if client.is_p3563()
                     && story.is_none()
                     && !ranked
@@ -3193,12 +3193,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                     && !cache.reverse_practice
                 {
                     match mode {
-                        RaceMode::TimeAttack => CourseRecovery::TimeAttack,
-                        RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseRecovery::SpeedRace,
-                        _ => CourseRecovery::default(),
+                        RaceMode::TimeAttack => CourseMode::TimeAttack,
+                        RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseMode::SpeedRace,
+                        _ => CourseMode::default(),
                     }
                 } else {
-                    CourseRecovery::default()
+                    CourseMode::default()
                 }
             },
             surfaces: &surfaces,
