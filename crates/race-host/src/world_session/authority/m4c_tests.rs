@@ -2826,3 +2826,124 @@ fn room_water_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut prepared = PreparedRace::load_room_driver(
+        data.as_ref(),
+        "village_R01",
+        "cotton5",
+        "bazzi",
+        crate::RaceOptions {
+            mode: RaceMode::ItemTeam,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+        None,
+    )?;
+    let drivers = roster(4).with_teams(vec![1, 2, 1, 2])?;
+    let mut world = prepared.world_session(drivers, POLICY, None)?;
+    // Seat 2 leads at the first box. Seat 0 then overtakes it while
+    // seat 1 waits to reach the trailing draw pool at the second box.
+    let boxes = vec![[140.6, 26.85, -532.], [146.9, 26.85, -535.]];
+    world.enable_items(1474, boxes)?;
+    let mut prior = [Action::default()];
+    let drive = |id, t, release| {
+        let action = Action {
+            forward: true,
+            ..Default::default()
+        };
+        let mut storage = [InputEdge::default(); 8];
+        let current = if t == release {
+            Action::default()
+        } else {
+            action
+        };
+        let previous = if matches!(t, 210 | 1100) {
+            Action::default()
+        } else {
+            action
+        };
+        StepInput::from_edges(
+            RACE,
+            ParticipantId(id),
+            t,
+            t,
+            current,
+            current.edges(previous, &mut storage),
+        )
+    };
+    let mut pickups = vec![];
+    for t in 0..=1304 {
+        let mut batch = if t >= 300 {
+            pilot(&mut world, &mut prior, t)?
+        } else {
+            vec![]
+        };
+        if (210..=270).contains(&t) {
+            batch.push(drive(3, t, 270)?);
+        }
+        if (1100..=1180).contains(&t) {
+            batch.push(drive(2, t, 1180)?);
+        }
+        if t == 1210 {
+            let cars = &world.items().unwrap().cars;
+            assert_eq!(cars[1].slot, Some(Item::Ufo));
+            assert_eq!(cars[2].slot, Some(Item::Emp));
+            batch.push(tap(t, 2));
+        }
+        world.advance(&batch)?;
+        for event in &world.items().unwrap().events {
+            if let Outcome::Pickup(index) = event.outcome {
+                pickups.push((index, event.owner, event.item));
+            }
+        }
+    }
+    assert_eq!(pickups, [(0, 2, Item::Emp), (1, 1, Item::Ufo)]);
+    let hit = |world: &WorldSession| {
+        world.items().unwrap().casts.iter().any(|c| {
+            c.item == Item::Ufo && c.hit && c.owner == 1 && c.target == 0 && c.phase == "hit"
+        })
+    };
+    assert!(hit(&world));
+    // Fork after the hit. Replay the same steering and throttle inputs,
+    // changing only the teammate's EMP press on the first step.
+    let saved = world.checkpoint()?;
+    let start = u64::from(world.steps());
+    let mut driving = vec![];
+    for tick in start..start + 12 {
+        let batch = pilot(&mut world, &mut prior, tick)?;
+        world.advance(&batch)?;
+        driving.push(batch);
+    }
+    assert!(hit(&world));
+    let speed_squared = |world: &WorldSession| {
+        world.grid.frames()[0]
+            .velocity
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>()
+    };
+    let slowed = speed_squared(&world);
+    world.restore(&saved)?;
+    driving[0].push(tap(start, 3));
+    world.advance(&driving[0])?;
+    assert!(!hit(&world));
+    assert!(world
+        .items()
+        .unwrap()
+        .events
+        .iter()
+        .any(|e| e.item == Item::Emp
+            && e.owner == 2
+            && e.target == 0
+            && e.outcome == Outcome::Hit));
+    for batch in &driving[1..] {
+        world.advance(batch)?;
+    }
+    let rescued = speed_squared(&world);
+    assert!(rescued > slowed, "rescued={rescued} slowed={slowed}");
+    Ok(())
+}
