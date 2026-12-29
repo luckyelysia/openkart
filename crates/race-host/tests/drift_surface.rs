@@ -112,35 +112,11 @@ fn grip_and_jump_follow_the_previous_wheel_contact() -> Result<(), String> {
         assert_eq!(session.last.phase, 2);
         let grid = session.last.position;
 
-        // Resolve a driveable triangle through the live collision and road tables.
-        let mut read = |domain, kind, offset, count| {
-            session
-                .engine
-                .simulation_read(session.session, domain, kind, 0, offset, count)
-                .unwrap()
-        };
-        let standard = read(1, 0, 72, 2);
-        let count = read(2, 0, 40, 1)[0] as u32;
-        let descriptors = read(2, 1, 0, count * 4);
-        let last = descriptors.iter().step_by(4).copied().fold(0., f64::max) as u32;
-        let roads = read(2, 2, 0, (last + 1) * 12);
-        let road_offset = |triangle: usize| descriptors[triangle * 4] as usize * 12;
-        let mut contact = None;
-        for triangle in 0..count {
-            let offset = road_offset(triangle as usize);
-            if roads[offset] != kind {
-                continue;
-            }
-            assert_eq!(roads[offset + 11], f64::from(mode == RaceMode::TimeAttack));
-            let tri = read(0, 0, triangle * 12, 12);
-            if tri[10] > 0.9 {
-                contact = Some(std::array::from_fn(|i| {
-                    (tri[i] + tri[i + 3] + tri[i + 6]) / 3.
-                }));
-                break;
-            }
-        }
-        let special = contact.ok_or("missing driveable surface")?;
+        let standard = session
+            .engine
+            .simulation_read(session.session, 1, 0, 0, 72, 2)
+            .unwrap();
+        let (special, kinds) = surface_center(&mut session, kind, mode == RaceMode::TimeAttack)?;
         let mut grip = [0.; 4];
         let mut speed = [0.; 4];
         let throttle = [InputEdge {
@@ -165,11 +141,8 @@ fn grip_and_jump_follow_the_previous_wheel_contact() -> Result<(), String> {
                 .engine
                 .simulation_read(session.session, 2, 0, 0, 16, 1)
                 .unwrap()[0];
-            assert!(primary >= 0. && primary < f64::from(count));
-            assert_eq!(
-                roads[road_offset(primary as usize)],
-                if i < 2 { kind } else { 0. }
-            );
+            assert!(primary >= 0. && primary < kinds.len() as f64);
+            assert_eq!(kinds[primary as usize], if i < 2 { kind } else { 0. });
             grip[i] = session
                 .engine
                 .simulation_read(session.session, 1, 0, 0, 294, 1)
@@ -196,5 +169,125 @@ fn grip_and_jump_follow_the_previous_wheel_contact() -> Result<(), String> {
     let (_, control) = run("village_I01", 13., RaceMode::InfiniteBoost)?;
     assert_eq!(jump[0], control[0]);
     assert!(jump[1] > control[1]);
+    Ok(())
+}
+
+fn surface_center(
+    session: &mut openkart_race_host::HeadlessSession,
+    kind: f64,
+    frame_grip: bool,
+) -> Result<([f64; 3], Vec<f64>), String> {
+    // Resolve a driveable triangle through the live collision and road tables.
+    let mut read = |domain, kind, offset, count| {
+        session
+            .engine
+            .simulation_read(session.session, domain, kind, 0, offset, count)
+            .unwrap()
+    };
+
+    let count = read(2, 0, 40, 1)[0] as u32;
+    let descriptors = read(2, 1, 0, count * 4);
+    let last = descriptors.iter().step_by(4).copied().fold(0., f64::max) as u32;
+    let roads = read(2, 2, 0, (last + 1) * 12);
+    let road_offset = |triangle: usize| descriptors[triangle * 4] as usize * 12;
+    let kinds = (0..count as usize).map(|t| roads[road_offset(t)]).collect();
+    for triangle in 0..count {
+        let offset = road_offset(triangle as usize);
+        if roads[offset] != kind {
+            continue;
+        }
+        assert_eq!(roads[offset + 11], f64::from(frame_grip));
+        let tri = session
+            .engine
+            .simulation_read(session.session, 0, 0, 0, triangle * 12, 12)
+            .unwrap();
+        if tri[10] > 0.9 {
+            return Ok((
+                std::array::from_fn(|i| (tri[i] + tri[i + 3] + tri[i + 6]) / 3.),
+                kinds,
+            ));
+        }
+    }
+    Err("missing driveable surface".into())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn slip_boost_requires_a_fresh_forward_press_and_lateral_speed() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut race = PreparedRace::load(
+        data.as_ref(),
+        "factory_I07",
+        "whiteKnightXUN",
+        "bazzi",
+        RaceOptions::new(1),
+        Region::Cn,
+    )?;
+    // With forward speed 40, a lateral component of 30 gives the 0.6 threshold.
+    for (slip, next_slip, held, side, expected) in [
+        (true, true, false, 31., 2),
+        (true, true, true, 31., 0),
+        (true, true, false, 29., 0),
+        (false, false, false, 31., 0),
+        (true, true, false, -31., 2),
+        // The previous contact controls both the burst and the alignment.
+        (true, false, false, 31., 2),
+        (false, true, false, 31., 0),
+    ] {
+        let mut s = race.session()?;
+        s.begin()?;
+        for now in (0..=3200).step_by(20) {
+            s.advance(now as f64, &[])?;
+        }
+        let grid = s.last.position;
+        let (pos, kinds) = surface_center(&mut s, 9., true)?;
+        if slip {
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &pos)
+                .unwrap();
+        }
+        let press = [edge(action::FORWARD, true)];
+        let frame = s.advance(3220., if held { &press } else { &[] })?;
+        let velocity: [f64; 3] =
+            std::array::from_fn(|i| frame.forward[i] * 40. + frame.right[i] * side);
+        if slip != next_slip {
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, if next_slip { &pos } else { &grid })
+                .unwrap();
+        }
+        s.engine
+            .simulation_write(s.session, 1, 0, 0, 3, &velocity)
+            .unwrap();
+        let frame = s.advance(3240., if held { &[] } else { &press })?;
+        let state = frame.booster_state;
+        assert!(frame.wheel_contact && !frame.reset_kart_action);
+        let lateral = frame
+            .velocity
+            .iter()
+            .zip(frame.right)
+            .map(|(v, r)| v * r)
+            .sum::<f64>()
+            .abs();
+        let timer = s.engine.simulation_read(s.session, 1, 0, 0, 65, 1).unwrap()[0];
+        let grip = s
+            .engine
+            .simulation_read(s.session, 1, 0, 0, 294, 1)
+            .unwrap()[0];
+        let primary = s.engine.simulation_read(s.session, 2, 0, 0, 16, 1).unwrap()[0];
+        assert!(primary >= 0.);
+        assert_eq!(kinds[primary as usize], if next_slip { 9. } else { 0. });
+        assert_eq!(grip, if slip { 2. } else { 0. });
+        assert_eq!(state, expected, "slip={slip}, held={held}, side={side}");
+        if expected == 2 {
+            assert!((0.48..=0.5).contains(&timer));
+            // A successful press also realigns velocity once before this frame ends.
+            assert!(lateral < side.abs() * 0.65, "{lateral}");
+        } else {
+            assert_eq!(timer, 0.);
+            assert!(lateral > side.abs() * 0.65, "{lateral}");
+        }
+        s.try_end()?;
+    }
     Ok(())
 }
