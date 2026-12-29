@@ -103,8 +103,18 @@ fn time_attack_freezes_the_clock_then_restarts_on_a_fresh_grid() {
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn time_attack_resets_only_below_the_height_boundary() {
-    let mut session = race_session(RaceMode::TimeAttack);
+fn ordinary_races_reset_only_below_the_height_boundary() {
+    for mode in [
+        RaceMode::TimeAttack,
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+    ] {
+        height_boundary(mode);
+    }
+}
+
+fn height_boundary(mode: RaceMode) {
+    let mut session = race_session(mode);
     for now in (0..=3200).step_by(20) {
         session.advance(now as f64, &[]).unwrap();
     }
@@ -125,7 +135,7 @@ fn time_attack_resets_only_below_the_height_boundary() {
         assert_eq!(
             frame.reset_kart_action,
             height < -5.,
-            "height {height}, actual position {:?}",
+            "{mode:?} height {height}, actual position {:?}",
             frame.position
         );
         if height < -5. {
