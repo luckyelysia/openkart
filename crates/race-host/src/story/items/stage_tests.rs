@@ -349,20 +349,39 @@ fn story_prizes_require_an_exact_shield_token() -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "requires CN packs P872, P1141, P1243, P1616, P2626 and P3563"]
+#[ignore = "requires CN packs P872, P1141, P1243, P1616 and P2626"]
 fn story_cloud_crossings_follow_the_cast_variant() -> Result<(), String> {
-    use game::test_fixtures::racer;
-    for (version, white, dark) in [
+    check_cloud_crossings([
         (872, Cloud, DarkCloud),
         (1141, Cloud, DarkCloud),
         (1243, Cloud, DarkCloud),
         (1616, Cloud, DarkCloud),
         (2626, Cloud2, Cloud2),
-        (3563, Cloud2, DarkCloud2),
-    ] {
+    ])
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_cloud_crossings_follow_the_cast_variant() -> Result<(), String> {
+    check_cloud_crossings([(3563, Cloud2, DarkCloud2)])
+}
+
+fn check_cloud_crossings(
+    cases: impl IntoIterator<Item = (u32, game::Item, game::Item)>,
+) -> Result<(), String> {
+    use game::test_fixtures::racer;
+    for (version, white, dark) in cases {
         let path = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
-        for (id, expected) in [("chapter_nymph:6:0", white), ("extra1:19:0", dark)] {
+        let mut missions = vec![("chapter_nymph:6:0", white), ("extra1:19:0", dark)];
+        if version == 3563 {
+            missions.extend([
+                ("extra1:20:0", dark),
+                ("mecha_2:9:0", dark),
+                ("mecha_3:9:0", dark),
+            ]);
+        }
+        for (id, expected) in missions {
             let mut items = pack.story_mission(id)?.items.unwrap();
             let rules = &mut items.bank.rules;
             rules.cubes.fill([1e6; 3]);
