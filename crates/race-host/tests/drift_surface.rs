@@ -291,3 +291,79 @@ fn slip_boost_requires_a_fresh_forward_press_and_lateral_speed() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn motorcycle_lean_changes_the_slip_boost_threshold() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut race = PreparedRace::load(
+        data.as_ref(),
+        "factory_I07",
+        "protoBikeV1",
+        "bazzi",
+        RaceOptions::new(1),
+        Region::Cn,
+    )?;
+    // The upright bike needs more sideways speed than the four-wheeler.
+    // A sustained drift raises that threshold in either steering direction.
+    for (turn, side, expected) in [
+        (None, 31., 0),
+        (None, 40., 2),
+        (Some(action::LEFT), 40., 0),
+        (Some(action::RIGHT), 40., 0),
+        (Some(action::LEFT), 55., 2),
+        (Some(action::RIGHT), 55., 2),
+    ] {
+        let mut s = race.session()?;
+        s.begin()?;
+        for now in (0..=3200).step_by(20) {
+            s.advance(now as f64, &[])?;
+        }
+        let (pos, _) = surface_center(&mut s, 9., true)?;
+        for step in 1..=6 {
+            // Set only the approach and test velocities; steering produces the lean.
+            if step == 1 || step == 6 {
+                let velocity: [f64; 3] = std::array::from_fn(|i| {
+                    s.last.forward[i] * 40. + s.last.right[i] * if step == 6 { side } else { 0. }
+                });
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 0, &pos)
+                    .unwrap();
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 3, &velocity)
+                    .unwrap();
+            }
+            let keys = match (step, turn) {
+                (2, Some(key)) => vec![edge(key, true), edge(action::DRIFT, true)],
+                (6, _) => vec![edge(action::FORWARD, true)],
+                _ => vec![],
+            };
+            let f = s.advance(3200. + step as f64 * 20., &keys)?;
+            let state = f.booster_state;
+            assert!(f.wheel_contact && !f.reset_kart_action);
+            assert_eq!(
+                state,
+                if step == 6 { expected } else { 0 },
+                "{turn:?} {side} step {step}"
+            );
+            let mut read = |i| s.engine.simulation_read(s.session, 1, 0, 0, i, 1).unwrap()[0];
+            if step == 5 {
+                assert_eq!(read(281), 1.);
+                assert_eq!(read(294), 2.);
+                let lean = read(57);
+                match turn {
+                    Some(action::LEFT) => assert!(lean > 0.07),
+                    Some(action::RIGHT) => assert!(lean < -0.07),
+                    _ => assert_eq!(lean, 0.),
+                }
+                assert!((read(224) + 3. * lean).abs() < 1e-6);
+            } else if step == 6 {
+                assert_eq!(read(294), 2.);
+                assert_eq!(read(65) > 0., expected == 2);
+            }
+        }
+        s.try_end()?;
+    }
+    Ok(())
+}
