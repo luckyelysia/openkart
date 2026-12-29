@@ -131,6 +131,18 @@ fn pack_fly_and_timer_driver_actions() -> Result<(), String> {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn room_water_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::WaterFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_rocket_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::Rocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for team in [false, true] {
@@ -148,36 +160,42 @@ fn room_water_fly_target_hears_launch_once_before_approach() -> Result<(), Strin
         let mut media = load(Purpose::Display)?.media;
         media.focus = 0;
         let mut cars = field();
+        if item == Item::Rocket {
+            cars[2].active = false;
+        }
         if team {
             for (car, id) in cars.iter_mut().zip([1, 2, 2]) {
                 car.team = Some(id);
             }
         }
         let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), 42);
-        state.cars[1].slot = Some(Item::WaterFly);
+        state.cars[1].slot = Some(item);
         let mut warned = false;
-        for step in 0..rules.defs[Item::WaterFly.name()].use_ms.div_ceil(16) {
+        for step in 0..release + rules.defs[item.name()].use_ms.div_ceil(16) {
             let now = step * 16;
             cars[1].pressed = step == 0;
+            cars[1].held = step < release;
             state.tick_on_course(&rules, &cars, now, step.into(), 0, &mut NoCourse)?;
             let view = state.presentation();
             let current = |phase| {
                 view.cues.iter().any(|cue| {
-                    cue.item == Some(Item::WaterFly)
+                    cue.item == Some(item)
                         && cue.owner == 1
                         && cue.target == 0
                         && cue.time == now
                         && cue.phase == phase
                 })
             };
-            assert_eq!(current("use"), step == 0);
+            assert_eq!(current("use"), step == release);
             warned |= current("warn");
             media.accept_view(view, now);
             let cues = std::mem::take(&mut media.cues);
-            if step == 0 {
-                assert_eq!(cues, ["waterFly"], "team={team}");
-                assert!(media.sounds["waterFly"].ends_with("/firing.ogg"));
-                assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+            if step == release {
+                assert_eq!(cues, [item.name()], "team={team}");
+                assert!(media.sounds[item.name()].ends_with(clip));
+                if item == Item::WaterFly {
+                    assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+                }
             } else {
                 assert!(cues.is_empty(), "team={team} now={now} cues={cues:?}");
             }
