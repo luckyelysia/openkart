@@ -22,6 +22,8 @@ pub(super) struct Source {
     pub parameters: Result<ItemParameters, &'static str>,
 }
 pub(super) struct Field {
+    #[cfg(test)]
+    pub progress_fixture: Option<Vec<f64>>,
     pub seed: u32,
     pub bank: openkart_rules::race_items::ItemRules,
     pub parameters: Vec<ItemParameters>,
@@ -82,6 +84,19 @@ pub(super) fn advance(
             }
         }
     }
+    // Supply exact progress at the physics boundary for room tests. Keep
+    // eligibility, contacts and the frame-to-racer mapping on the normal path.
+    #[cfg(test)]
+    let adjusted = field.progress_fixture.as_ref().map(|progress| {
+        assert_eq!(frames.len(), progress.len());
+        let mut adjusted = frames.to_vec();
+        for (frame, &distance) in adjusted.iter_mut().zip(progress) {
+            frame.continuous_distance = distance;
+        }
+        adjusted
+    });
+    #[cfg(test)]
+    let frames = adjusted.as_deref().unwrap_or(frames);
     let cars = frames
         .iter()
         .enumerate()
@@ -268,6 +283,8 @@ impl WorldSession {
             rules.seed,
         ));
         self.item_field = Some(Box::new(Field {
+            #[cfg(test)]
+            progress_fixture: None,
             seed: rules.seed,
             bank: bank.rules,
             parameters,

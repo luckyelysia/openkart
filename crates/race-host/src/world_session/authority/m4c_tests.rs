@@ -8,6 +8,8 @@ use crate::{session::Action, InputEdge};
 mod guard_order_tests;
 mod kart_rewards;
 mod keyboard_queue;
+mod rank_distance;
+mod rank_room;
 mod retired_objects;
 mod room_cube_admission;
 mod water_pet_overlap;
@@ -46,6 +48,7 @@ fn item_field(
         );
     }
     let field = super::super::items::Field {
+        progress_fixture: None,
         seed: 42,
         bank,
         parameters: cars.iter().map(|car| car.parameters).collect(),
