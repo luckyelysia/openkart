@@ -249,3 +249,6 @@ fn returning_from_a_mission_refreshes_progress_and_preserves_both_pages() {
     let log = String::from_utf8(log).unwrap();
     assert!(log.contains("ch12") && !log.contains("ch1  "), "{log}");
 }
+
+#[cfg(test)]
+mod progress_tests;

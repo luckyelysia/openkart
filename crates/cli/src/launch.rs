@@ -489,13 +489,7 @@ pub(super) fn launch_race(
         }
     }
     if let Some(report) = &summary.story {
-        if let Some(dir) = story_directory {
-            if let Err(error) =
-                crate::progress::Story::record(&dir, &report.mission, report.passed == Some(true))
-            {
-                eprintln!("{}: {error}", crate::player_text("save_error"));
-            }
-        }
+        record_story(story_directory.as_deref(), report);
         if let Some(pass) = report.passed {
             eprintln!(
                 "{} · {} ms",
@@ -508,4 +502,14 @@ pub(super) fn launch_race(
         outcome: summary.outcome,
         written: write_summary(std::io::stdout().lock(), &summary),
     }))
+}
+
+fn record_story(directory: Option<&Path>, report: &openkart_runtime::story::Report) {
+    if let Some(dir) = directory {
+        if let Err(error) =
+            crate::progress::Story::record(dir, &report.mission, report.passed == Some(true))
+        {
+            eprintln!("{}: {error}", crate::player_text("save_error"));
+        }
+    }
 }
