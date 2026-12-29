@@ -1,6 +1,19 @@
 use crate::*;
 
 impl BevyRenderer {
+    pub fn set_reset_target(
+        &mut self,
+        session: u32,
+        race: u32,
+        target: openkart_simulation::race_driver::ResetTarget,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(
+            &mut *self.main_world()?,
+            session,
+            race,
+            |driver| driver.set_reset_target(target),
+        )
+    }
     pub fn story_item_reaction(
         &mut self,
         session: u32,

@@ -458,6 +458,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             .pose_revision
             .checked_add(2)
             .ok_or("Pose revision exhausted")?;
+        self.driver.reset_target = None;
         self.driver.reset_phase = 0.;
         self.driver.reset_start = 0.;
         self.driver.interaction = true;

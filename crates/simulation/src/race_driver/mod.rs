@@ -239,6 +239,14 @@ pub struct GridVehicle {
     packet: DrivePacket,
     scale: f64,
 }
+/// Optional destination for one accepted reset. The mode owns selection and
+/// checkpoint history. Coordinates are in the simulation's position/forward/up order.
+#[derive(Clone, Copy, Debug)]
+pub enum ResetTarget {
+    StartingSlot,
+    SavedPose([f64; 9]),
+}
+
 #[derive(Clone)]
 pub struct Driver {
     packet: DrivePacket,
@@ -276,6 +284,7 @@ pub struct Driver {
     pub route_presentation: RoutePresentation,
     dynamic_affect: Option<(u32, [f64; 16])>,
     pending_warp_rail: bool,
+    reset_target: Option<ResetTarget>,
     wrong_way: wrong_way::WrongWay,
     wrong_way_enabled: bool,
     wrong_way_visible: bool,
@@ -394,6 +403,7 @@ impl Driver {
             route_presentation: RoutePresentation::default(),
             dynamic_affect: None,
             pending_warp_rail: false,
+            reset_target: None,
             wrong_way: Default::default(),
             wrong_way_enabled: true,
             wrong_way_visible: true,
