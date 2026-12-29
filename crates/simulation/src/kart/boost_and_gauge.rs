@@ -405,7 +405,7 @@ impl Kart {
             && self.n(RuntimeField::RoadTransient) <= 0.0
         {
             let speed = f(self.n(RuntimeField::BodySpeed) / 120.0);
-            self.set(RuntimeField::RoadTransient, f(10.0 * f(speed * speed)));
+            self.set(RuntimeField::RoadTransient, f(f(10.0 * speed) * speed));
         }
         self.flags[Flag::ActiveDrift as usize] = 0;
         self.flags[Flag::DelayedDriftRequest as usize] = 0;

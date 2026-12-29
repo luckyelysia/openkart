@@ -801,7 +801,7 @@ impl Step {
                 }
             }
         }
-        k.wheels(self.io[step_word::PRESS_MODE] == 1.0);
+        k.wheels(self.io[step_word::PRESS_MODE] == 1.0, self.full);
         if k.n(RuntimeField::MotionMode) == 0.0 && self.io[step_word::RAIL_WHEEL_TRIANGLE] >= 0.0 {
             k.enter_rail();
         }
@@ -1638,6 +1638,46 @@ mod contact_policy_tests {
                     .unwrap()
                     .triangle,
                 sound_id
+            );
+        }
+    }
+
+    #[test]
+    fn rail_wheel_recontact_does_not_publish_a_landing_motion() {
+        for mode in [0., 1., 2., 3., 5., 6.] {
+            let mut step = fresh_step();
+            step.configured = true;
+            step.triangles = Arc::new(vec![1., 0., 1., 0.]);
+            step.roads = Arc::new(vec![0.; 24]);
+            step.io[step_word::OBSTACLE_SNAPSHOT] = -1.;
+            step.io[step_word::MOVING_ROAD] = -1.;
+            let mut kart = fresh_kart();
+            kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+            kart.set(RuntimeField::MotionMode, mode);
+
+            // A wheel hit still counts as support during rail travel.
+            let mut road = Road::default();
+            step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+            assert!(kart.flag(Flag::ContactWorking));
+            let publish = !matches!(mode, 2. | 3.);
+            assert_eq!(kart.flag(Flag::ShockWaveRequest), publish, "mode={mode}");
+            assert_eq!(
+                kart.flag(Flag::LandingMotionTrigger),
+                publish,
+                "mode={mode}"
+            );
+            assert_eq!(kart.flag(Flag::ContactRisingEdge), publish, "mode={mode}");
+
+            // A subsequent rail substep must not erase a prior landing in this frame.
+            step.busy = false;
+            kart.set(RuntimeField::MotionMode, 2.);
+            step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+            assert!(!kart.flag(Flag::ContactRisingEdge));
+            assert_eq!(kart.flag(Flag::ShockWaveRequest), publish, "mode={mode}");
+            assert_eq!(
+                kart.flag(Flag::LandingMotionTrigger),
+                publish,
+                "mode={mode}"
             );
         }
     }

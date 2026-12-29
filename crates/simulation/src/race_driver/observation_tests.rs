@@ -80,6 +80,38 @@ fn driving_edges_preserve_grip_drift_direction_and_protected_release_states() {
 }
 
 #[test]
+fn drift_release_preserves_surface_timer_rounding_and_guards() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        driver.put(RuntimeField::BodySpeed.word(), &[48.])?;
+        for (surface, press, remaining, expected) in [
+            (0., true, 0., 0.),
+            (2., true, 0., 0.),
+            (1., false, 0., 0.),
+            (1., true, 0.25, 0.25),
+            (1., true, 0., f64::from(1.6_f32)),
+        ] {
+            driver.put(kart_word::SLIP_MODE_DRAG, &[surface])?;
+            driver.put(RuntimeField::RoadTransient.word(), &[remaining])?;
+            if press {
+                driver.driving_command(0, 1., &[0.; 8], false, false)?;
+            }
+            driver.driving_command(1, 0., &[0.; 8], false, false)?;
+            assert!(!driver.flag(Flag::ActiveDrift)?);
+            assert_eq!(
+                driver.values(RuntimeField::RoadTransient.word(), 1)?,
+                [expected],
+                "surface={surface}, pressed={press}, remaining={remaining}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn instant_acceleration_uses_its_own_key_and_inclusive_gauge_threshold() {
     let mut world = World::new();
     let mut raw = route_fixture(&mut world, 0.);

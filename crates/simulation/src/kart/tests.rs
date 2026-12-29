@@ -279,6 +279,56 @@ mod transform_slot_boost_blur {
     }
 
     #[test]
+    fn reverse_requires_more_than_two_tenths_of_a_second() {
+        let mut kart = boost_kart(0.);
+        kart.values[kart_word::THROTTLE] = 0.;
+        kart.values[kart_word::REVERSE] = 1.;
+        kart.values[kart_word::BACKWARD_ACCEL] = 1000.;
+        put(&mut kart.values, VELOCITY, [0.; 3]);
+        kart.set(RuntimeField::PhysicsState, 0.);
+        // Mixed integer-millisecond steps land exactly on the f32 threshold.
+        for (count, dt) in [(16, 0.002), (32, 0.001), (68, 0.002)] {
+            for _ in 0..count {
+                kart.longitudinal(f(dt));
+            }
+        }
+        assert_eq!(kart.n(RuntimeField::ReverseAccumulator), f(0.2));
+        assert_eq!(v(&kart.values, FORCE), [0.; 3]);
+        kart.longitudinal(f(0.002));
+        assert_eq!(v(&kart.values, FORCE), [0., 0., -1000.]);
+    }
+
+    #[test]
+    fn modern_speed_force_requires_an_active_boost_and_excludes_drift_boost_from_transform() {
+        for (state, slot, expected) in [
+            (0., 2., 2000.),
+            (1., 1., 3750.),
+            (1., 2., 5000.),
+            (2., 2., 4500.),
+            (3., 1., 3000.),
+            (3., 2., 4000.),
+            (4., 4., 4000.),
+            (10., 5., 5000.),
+            (11., 6., 4000.),
+            (12., 2., 2000.),
+        ] {
+            let mut kart = boost_kart(slot);
+            kart.values[kart_word::TRANSFORM_FORCE_FOLLOWS_ANIMATION] = 0.;
+            kart.values[kart_word::START_FORWARD_ACCEL_SPEED] = 2500.;
+            kart.values[kart_word::BOOST_ACCEL_FACTOR] = 1.5;
+            kart.values[kart_word::DRIFT_BOOST_MUL_ACCEL_FACTOR] = 1.5;
+            kart.values[kart_word::DUAL_MUL_ACCEL_FACTOR] = 1.25;
+            kart.set(RuntimeField::PhysicsState, state);
+            kart.longitudinal(f(0.002));
+            assert_eq!(
+                v(&kart.values, FORCE),
+                [0., 0., expected],
+                "state={state} slot={slot}"
+            );
+        }
+    }
+
+    #[test]
     fn transform_slot_two_crosses_150_kmh_and_activates_boost_blur_same_frame() {
         // The longitudinal force, velocity integration and display-speed update
         // feed the boost-blur transition within the same frame.

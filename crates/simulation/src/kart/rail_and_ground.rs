@@ -1,7 +1,7 @@
 use super::*;
 
 impl Kart {
-    pub(super) fn wheels(&mut self, flatten: bool) {
+    pub(super) fn wheels(&mut self, flatten: bool, on_rail: bool) {
         let previous = self.values[kart_word::PREVIOUS_CONTACT] != 0.0;
         self.flags[Flag::ContactWorking as usize] = 0;
         self.values[GROUNDED] = 0.0;
@@ -40,8 +40,10 @@ impl Kart {
             }
         }
         self.flags[Flag::ContactWorking as usize] = if hits > 0 { 1 } else { 0 };
-        self.flags[Flag::ContactRisingEdge as usize] = if hits > 0 && !previous { 1 } else { 0 };
-        if self.flags[Flag::ContactRisingEdge as usize] != 0 {
+        // Rails still support the wheels but do not generate a landing edge.
+        let landing = hits > 0 && !previous && !on_rail;
+        self.flags[Flag::ContactRisingEdge as usize] = u8::from(landing);
+        if landing {
             self.flags[Flag::LandingMotionTrigger as usize] = 1;
             self.flags[Flag::ShockWaveRequest as usize] = 1;
         }
@@ -849,7 +851,8 @@ impl Kart {
                 if forward_speed < -0.5 {
                     self.set(RuntimeField::ReverseAccumulator, 1.0);
                 }
-                if self.n(RuntimeField::ReverseAccumulator) > 0.2 && !locked {
+                let held = self.n(RuntimeField::ReverseAccumulator) > f(0.2);
+                if held && !locked {
                     let a = &self.values;
                     let reverse = scale(
                         scale(
@@ -863,9 +866,9 @@ impl Kart {
                     plus(&mut self.values, FORCE, reverse);
                     braking = false;
                 }
-                let held = self.n(RuntimeField::ReverseAccumulator) > 0.2;
                 if braking
-                    && (!held && right_speed.abs() < 0.2 || held && locked && forward_speed >= -0.5)
+                    && (!held && right_speed.abs() < f(0.2)
+                        || held && locked && forward_speed >= -0.5)
                 {
                     put(&mut self.values, VELOCITY, [0.0; 3]);
                     braking = false;
