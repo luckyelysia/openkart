@@ -1212,7 +1212,7 @@ fn nitro_plays_once_until_the_slot_is_released() {
 #[test]
 fn nitro_keeps_its_voice_through_variants_and_dual_boost() {
     let (mut output, _samples) = propulsion_mixer();
-    for (i, state) in [3, 4, 9, 10, 11, 3].into_iter().enumerate() {
+    for (i, state) in [3, 4, 5, 6, 7, 8, 9, 10, 11, 3].into_iter().enumerate() {
         output.update_propulsion(
             &AudioFrame {
                 boost_state: state,
@@ -1233,21 +1233,23 @@ fn nitro_keeps_its_voice_through_variants_and_dual_boost() {
 
 #[test]
 fn dual_boost_preserves_only_an_existing_nitro_slot() {
-    let (mut output, mut samples) = propulsion_mixer();
-    let mut frame = AudioFrame {
-        boost_state: 1,
-        ..Default::default()
-    };
-    output.update_propulsion(&frame, 1.);
-    assert!(samples.by_ref().take(1024).any(|s| s > 0.));
-    frame.boost_state = 10;
-    output.update_propulsion(&frame, 1.);
-    assert!(output.boost.is_none());
-    assert!(samples.by_ref().skip(160).take(8).all(|s| s == 0.));
-    frame.boost_state = 4;
-    frame.dual_boost = 4;
-    output.update_propulsion(&frame, 1.);
-    assert!(samples.take(1024).any(|s| s > 0.));
+    for state in [10, 11] {
+        let (mut output, mut samples) = propulsion_mixer();
+        let mut frame = AudioFrame {
+            boost_state: 1,
+            ..Default::default()
+        };
+        output.update_propulsion(&frame, 1.);
+        assert!(samples.by_ref().take(1024).any(|s| s > 0.));
+        frame.boost_state = state;
+        output.update_propulsion(&frame, 1.);
+        assert!(output.boost.is_none());
+        assert!(samples.by_ref().skip(160).take(8).all(|s| s == 0.));
+        frame.boost_state = 4;
+        frame.dual_boost = 4;
+        output.update_propulsion(&frame, 1.);
+        assert!(samples.take(1024).any(|s| s > 0.));
+    }
 }
 
 #[test]
