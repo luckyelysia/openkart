@@ -437,8 +437,6 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         assert!(app.draw_candidate(|| now)?.is_none());
         Ok(())
     };
-    let (observer, events) = Observer::lifecycle();
-    app.observer = Some(observer);
     draw(&mut app)?;
     let before = app.world.as_mut().unwrap().legacy()?.recording_distances();
     assert_eq!(
@@ -465,7 +463,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
             break;
         }
     }
-    // Let the desktop consume the published order, judge and notify in one draw.
+    // Let the desktop consume the published order, judge and start the result in one draw.
     let now = Instant::now();
     app.pacing = FramePacing::new(now - Duration::from_millis(16));
     assert!(app.draw_candidate(|| now)?.is_none());
@@ -476,16 +474,6 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     assert_eq!(mission.report.retired.len(), 3);
     assert!(!session.last.finished);
     let elapsed = session.last.elapsed_ms;
-    assert_eq!(app.state(), crate::session::remote::State::Settling);
-    drop(app.observer.take());
-    let terminal: Vec<_> = events
-        .filter_map(|event| match event {
-            crate::session::Event::Finished => Some("finished"),
-            crate::session::Event::Settled(_) => Some("settled"),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(terminal, ["finished", "settled"]);
     // A slow offscreen draw must not consume the result window under test.
     *app.story_result_at.as_mut().expect("result clock") = Instant::now();
     draw(&mut app)?;

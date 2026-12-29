@@ -1873,7 +1873,6 @@ impl Desktop {
 
         let race = self.race.as_mut().expect("loaded race");
         let following = race.feed.is_some();
-        let mut observed_edges = None;
         if draw_clock == FixedRaceDraw::Prime {
             let sim_ms = self.clock.sim_ms();
             if let Some(feed) = &mut race.feed {
@@ -2045,8 +2044,9 @@ impl Desktop {
                 }
             }
         } else {
-            observed_edges = live::drive(
+            live::drive(
                 session,
+                &mut self.observer,
                 &mut self.clock,
                 &mut self.input,
                 &mut self.ticks,
@@ -2058,15 +2058,6 @@ impl Desktop {
         }
 
         let (finished, passed) = crate::story::post_step(race.story.as_mut(), session)?;
-        if let (Some(observer), Some(edges)) = (&mut self.observer, observed_edges) {
-            observer.advance_after_step(
-                session,
-                self.clock.sim_ms(),
-                edges.iter().map(|edge| (edge.action, edge.down)),
-                false,
-                finished,
-            );
-        }
         use openkart_race_hud::finish::FinishOutcome;
         // A mission can end before a lap crossing. Advance the usual finish
         // presentation without changing the physical race clock or its records.

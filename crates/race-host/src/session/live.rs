@@ -199,14 +199,16 @@ pub(crate) fn race_pause(
 
 pub(crate) fn drive(
     session: &mut NativeSession<BevyRenderer>,
+    observer: &mut Option<Observer>,
     clock: &mut SimulationClock,
     input: &mut DrivingInput,
     ticks: &mut u32,
     elapsed_ms: f64,
-) -> Result<Option<Vec<TimedInputEdge>>, String> {
-    let sim_ms = if let Some(sim_ms) = clock.accumulate(elapsed_ms) {
+) -> Result<(), String> {
+    if let Some(sim_ms) = clock.accumulate(elapsed_ms) {
+        let edges = input.take_edges_through(sim_ms);
         *ticks += 1;
-        sim_ms
+        advance_observed(session, observer, sim_ms, &edges)?;
     } else if input.has_pending_edges()
         || session.has_pending_cancel()
         || session
@@ -214,14 +216,12 @@ pub(crate) fn drive(
             .iter()
             .any(DrivingInput::has_pending_edges)
     {
-        clock.sim_ms()
-    } else {
-        return Ok(None);
-    };
-    let edges = input.take_edges_through(sim_ms);
-    session.advance_timed(sim_ms, &edges)?;
-    // Publish only after the host has judged this same frame.
-    Ok(Some(edges))
+        let edges = input.take_edges_through(clock.sim_ms());
+        let sim_ms = clock.sim_ms();
+        advance_observed(session, observer, sim_ms, &edges)?;
+    }
+
+    Ok(())
 }
 
 pub(crate) fn settle(
