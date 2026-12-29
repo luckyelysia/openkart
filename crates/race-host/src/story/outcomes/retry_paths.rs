@@ -152,3 +152,106 @@ fn item_fleet_loss_releases_opponents_before_a_new_finish() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn drive_retirement_is_a_deferred_surface_event() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+
+    for id in [
+        "chapter_boomhill:4:0",
+        "chapter_boomhill:5:0",
+        "chapter_boomhill:6:0",
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        let roads = &s.story_track.as_ref().unwrap().road_surfaces;
+        let n = s.engine.simulation_read(s.session, 2, 0, 0, 40, 1).unwrap()[0] as u32;
+        let descriptors = s
+            .engine
+            .simulation_read(s.session, 2, 1, 0, 0, 4 * n)
+            .unwrap();
+        let triangles = s
+            .engine
+            .simulation_read(s.session, 0, 0, 0, 0, 12 * n)
+            .unwrap();
+        let ids: Vec<_> = descriptors
+            .chunks_exact(4)
+            .enumerate()
+            .filter_map(|(i, d)| (roads[d[0] as usize] == "retire").then_some(i))
+            .collect();
+        let mut candidates: Vec<_> = ids
+            .iter()
+            .map(|&i| &triangles[i * 12..][..12])
+            .filter(|t| t[10] > 0.1)
+            .collect();
+        let area =
+            |t: &[f64]| ((t[3] - t[0]) * (t[8] - t[2]) - (t[6] - t[0]) * (t[5] - t[2])).abs();
+        candidates.sort_by(|a, b| area(b).total_cmp(&area(a)));
+        for attempt in 0..4 {
+            if attempt != 0 {
+                restart(m, &mut s)?;
+            }
+            for tick in 0..210 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                assert!(!post_step(Some(m), &mut s)?.0);
+            }
+            let mut tick = 210;
+            let mut hit = false;
+            for t in candidates.iter().take(50) {
+                let mut body = [0.; 6];
+                for i in 0..3 {
+                    body[i] = (t[i] + t[i + 3] + t[i + 6]) / 3.;
+                }
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 0, &body)
+                    .unwrap();
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                tick += 1;
+                let tri = s.engine.simulation_read(s.session, 2, 0, 0, 16, 1).unwrap()[0];
+                hit = tri >= 0. && ids.contains(&(tri as usize));
+                if hit && attempt == 3 {
+                    s.last.lap = m.laps + 1;
+                    s.last.finished = true;
+                    assert_eq!(post_step(Some(m), &mut s)?, (true, Some(true)));
+                    assert_eq!(m.report.reason, Some("finishLine"));
+                    break;
+                }
+                assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+                if hit {
+                    assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+                    break;
+                }
+            }
+            assert!(hit, "{id}");
+            if attempt == 3 {
+                continue;
+            }
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            if attempt == 1 {
+                s.last.lap = m.laps + 1;
+                s.last.finished = true;
+            } else if attempt == 2 {
+                s.last.elapsed_ms = f64::from(m.initial_limit.unwrap()) + 1.;
+            }
+            assert_eq!(
+                post_step(Some(m), &mut s)?,
+                (true, Some(false)),
+                "{id} attempt {attempt}"
+            );
+            assert_eq!(
+                m.report.reason,
+                Some(if attempt == 2 { "timeout" } else { "retire" })
+            );
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+
+    Ok(())
+}

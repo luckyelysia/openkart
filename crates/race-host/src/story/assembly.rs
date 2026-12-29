@@ -382,6 +382,10 @@ impl RacePack {
             initial_limit: limit_ms,
             knockout,
             p3563_knockout,
+            pending_retirement: (c.is_p3563()
+                && attr(node, "type") == Some("30")
+                && kind == "TimeAttack")
+                .then_some(false),
             lap_crossing_wins: c.is_p3563()
                 && (path == "checkPoint" || matches!(kind, "ItemAttack" | "ItemAttackCheckPoint")),
             rivals,

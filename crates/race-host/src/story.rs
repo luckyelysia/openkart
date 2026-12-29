@@ -270,6 +270,7 @@ pub struct Mission {
     initial_limit: Option<u32>,
     knockout: Option<Knockout>,
     p3563_knockout: bool,
+    pending_retirement: Option<bool>,
     lap_crossing_wins: bool,
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
@@ -411,6 +412,9 @@ impl Mission {
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
+        if let Some(pending) = &mut self.pending_retirement {
+            *pending = false;
+        }
         #[cfg(feature = "desktop")]
         self.hud_drivers.fill(hud::Driver::default());
         self.rider_results.clear();
@@ -479,6 +483,18 @@ impl Mission {
             self.p3563_knockout && self.knockout.as_ref().is_some_and(Knockout::uses_rank);
         // GO publishes the first standings, even when elapsed time is still zero.
         let before_start = time <= 0. && !(route_rank && obs.phase == 2);
+        // Resolve the previous contact before accepting a later crossing.
+        // A first contact on the crossing itself does not cause retirement.
+        if let Some(pending) = &mut self.pending_retirement {
+            if *pending && !before_start {
+                self.report
+                    .resolve(time, obs.finished, false, Some((false, "retire")));
+                return Ok(!obs.finished);
+            }
+            if !*pending && !obs.finished && obs.lap <= self.laps {
+                *pending = on_retirement_surface(session)?;
+            }
+        }
         if before_start && (self.fleet.is_none() || session.story_fleet.is_some()) {
             return Ok(false);
         }
@@ -1033,6 +1049,31 @@ mod tests {
         sampler.reset().unwrap();
         assert_eq!(position, sampler.sample(0.).unwrap().position);
     }
+}
+
+// Off-course telemetry also includes low altitude and reset surfaces. Only
+// the primary wheel triangle identifies the road selected for this update.
+fn on_retirement_surface<E: RaceEngine>(session: &mut NativeSession<E>) -> Result<bool, String> {
+    let track = session.story_track.as_ref().ok_or("Missing story track")?;
+    if !track.road_surfaces.iter().any(|s| s == "retire") {
+        return Ok(false);
+    }
+    // Step IO words 16 and 40 are the primary triangle and the static count.
+    let io = session
+        .engine
+        .simulation_read(session.session, 2, 0, 0, 16, 25)
+        .map_err(|e| e.to_string())?;
+    if io[0] < 0. || io[0] >= io[24] {
+        return Ok(false);
+    }
+    let road = session
+        .engine
+        .simulation_read(session.session, 2, 1, 0, 4 * io[0] as u32, 1)
+        .map_err(|e| e.to_string())?;
+    Ok(track
+        .road_surfaces
+        .get(road[0] as usize)
+        .is_some_and(|name| name == "retire"))
 }
 
 fn ranking_keys<E: RaceEngine>(
