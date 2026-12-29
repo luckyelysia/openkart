@@ -7,6 +7,7 @@ use openkart_race_host::{
     },
     session::Action,
     EquipmentItem, InputEdge, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
+    SpeedGrade,
 };
 
 #[test]
@@ -93,21 +94,26 @@ fn scheduled_launch_distinguishes_press_and_release_across_retries() -> Result<(
     Ok(())
 }
 
-fn field(flying: [bool; 2]) -> Result<Authority, String> {
+fn field(
+    karts: [&str; 2],
+    grades: [SpeedGrade; 2],
+    flying: [bool; 2],
+) -> Result<Authority, String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-    let load = |enabled: bool| {
+    let load = |seat: usize| {
         PreparedRace::load_room_driver(
             data.as_ref(),
             "village_R01",
-            "waveX",
+            karts[seat],
             "brodi",
             RaceOptions {
                 mode: RaceMode::SpeedSolo,
+                speed: grades[seat],
                 ..RaceOptions::new(1)
             },
             Region::Cn,
             Some(RaceEquipmentSelection {
-                flying_pet_id: enabled.then_some(EquipmentItem::Id(1)),
+                flying_pet_id: flying[seat].then_some(EquipmentItem::Id(1)),
                 ..Default::default()
             }),
         )
@@ -123,7 +129,7 @@ fn field(flying: [bool; 2]) -> Result<Authority, String> {
             })
             .collect(),
     )?;
-    let mut a = load(flying[0])?.authority_with_peers(
+    let mut a = load(0)?.authority_with_peers(
         roster,
         Policy {
             ahead: 2,
@@ -135,7 +141,7 @@ fn field(flying: [bool; 2]) -> Result<Authority, String> {
             grace_steps: 4,
             finish_steps: 12,
         },
-        std::iter::once(load(flying[1])),
+        std::iter::once(load(1)),
     )?;
     let m = a.manifest().clone();
     a.begin_loading(0)?;
@@ -149,9 +155,49 @@ fn field(flying: [bool; 2]) -> Result<Authority, String> {
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn flying_pet_launch_follows_the_selected_seat_through_restore() -> Result<(), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
-    let mut stock = field([false, false])?;
-    let mut selected = field([true, true])?;
-    let mut mixed = field([false, true])?;
+    let grid = |pets| field(["waveX"; 2], [SpeedGrade::Standard; 2], pets);
+    compare_seats(
+        grid([false; 2])?,
+        grid([true; 2])?,
+        grid([false, true])?,
+        true,
+    )
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn mixed_karts_keep_their_own_launch_through_restore() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for speed in [SpeedGrade::S1, SpeedGrade::Standard] {
+        let grid = |karts| field(karts, [speed; 2], [false; 2]);
+        compare_seats(
+            grid(["dragonSaberX"; 2])?,
+            grid(["waveX"; 2])?,
+            grid(["dragonSaberX", "waveX"])?,
+            false,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn mixed_grades_are_rejected_even_for_the_same_kart() {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let invalid = field(
+        ["waveX"; 2],
+        [SpeedGrade::Standard, SpeedGrade::S4],
+        [false; 2],
+    );
+    assert_eq!(invalid.err().as_deref(), Some("Incompatible grid vehicle"));
+}
+
+fn compare_seats(
+    mut stock: Authority,
+    mut selected: Authority,
+    mut mixed: Authority,
+    with_pet: bool,
+) -> Result<(), String> {
     for grid in [&mut stock, &mut selected, &mut mixed] {
         grid.advance(RaceId(80), 1, &[])?;
     }
@@ -216,7 +262,13 @@ fn flying_pet_launch_follows_the_selected_seat_through_restore() -> Result<(), S
             }
             if tick == 200 {
                 assert_eq!(mixed.frames()[moving].booster_state, 1);
-                assert!(selected.frames()[moving].speed_kmh > stock.frames()[moving].speed_kmh);
+                assert_ne!(
+                    stock.frames()[moving].velocity,
+                    selected.frames()[moving].velocity
+                );
+                if with_pet {
+                    assert!(selected.frames()[moving].speed_kmh > stock.frames()[moving].speed_kmh);
+                }
             }
             if tick == 290 {
                 assert_eq!(mixed.frames()[moving].booster_state, 0);
@@ -360,6 +412,72 @@ fn stationary_reset_counts_continuous_drive_input_strictly_past_two_seconds() ->
             }
         }
         session.try_end()?;
+    }
+    Ok(())
+}
+
+fn load(k: &str, speed: SpeedGrade, mode: RaceMode) -> Result<PreparedRace, String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        k,
+        "bazzi",
+        RaceOptions {
+            speed,
+            mode,
+            ..RaceOptions::new(1)
+        },
+        Region::Cn,
+    )
+}
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn grades_keep_authored_and_missing_bodies_distinct() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for g in [
+        SpeedGrade::S1,
+        SpeedGrade::S2,
+        SpeedGrade::S3,
+        SpeedGrade::S4,
+        SpeedGrade::Standard,
+    ] {
+        let b = g.baseline_json();
+        for (k, delta, drag) in [
+            ("dragonSaberX", 150., -0.08f32),
+            ("waveX", 152., -0.08),
+            ("rudolf8", 154., -0.083),
+        ] {
+            let mut s = load(k, g, RaceMode::TimeAttack)?.session()?;
+            s.advance(0., &[])?;
+            let mut read = |word| {
+                s.engine
+                    .simulation_read(s.session, 1, 0, 0, word, 1)
+                    .unwrap()[0]
+            };
+            // Live force and drag are runtime words 40/41 after the 32-word header.
+            let forward = read(32 + 40);
+            let resistance = read(32 + 41);
+            let launch = read(267);
+            let gauge_capacity = read(292);
+            assert_eq!(
+                forward,
+                b["forwardAccel"].as_f64().unwrap() + delta,
+                "{k} {g:?}"
+            );
+            assert_eq!(
+                resistance,
+                f64::from(b["dragFactor"].as_f64().unwrap() as f32 + drag),
+                "{k} {g:?}"
+            );
+            assert_eq!(gauge_capacity == 1., matches!(g, SpeedGrade::S4));
+            if k == "waveX" {
+                assert_eq!(launch, forward);
+            } else {
+                assert!(launch > forward);
+            }
+            s.try_end()?;
+        }
     }
     Ok(())
 }
