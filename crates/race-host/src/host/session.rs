@@ -1037,6 +1037,87 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn time_attack_menu_freezes_driving_and_restart_discards_pause_time() -> Result<(), String> {
+        use crate::{Race, RaceMode, RaceOptions, RacePack, Records, Region};
+        use openkart_race_hud::presentation::{pause_command, PauseCommand, PauseIntent};
+
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let ids = ["village_R01", "dragonSaberX", "bazzi"];
+        let (pack, _) =
+            RacePack::discover_for_race(data.as_ref(), Region::Auto, Some(ids), &mut |_| {})?;
+        let [track, kart, rider] = ids;
+        let mut options = RaceOptions::new(1);
+        options.mode = RaceMode::TimeAttack;
+        let race = Race::load_from_pack(
+            pack.with_records(Records::Disabled),
+            track,
+            kart,
+            rider,
+            options,
+            None,
+            None,
+            &mut |_| {},
+        )?;
+        let mut session = race.into_headless_session()?;
+        let grid = session.advance(
+            0.,
+            &[InputEdge {
+                action: action::FORWARD,
+                down: true,
+            }],
+        )?;
+        assert_eq!(pause_command(grid.phase, PauseIntent::Escape), None);
+        for now in (20..=3400).step_by(20) {
+            session.advance(now as f64, &[])?;
+        }
+        assert_eq!((session.last.phase, session.last.elapsed_ms), (2, 400.));
+        assert_eq!(session.last.route_lap, 1);
+        let time = session.last.time_ms;
+        let position = session.last.position;
+        assert_eq!(
+            pause_command(session.last.phase, PauseIntent::Escape),
+            Some(PauseCommand::Pause)
+        );
+        session.toggle_menu_pause(3400.)?;
+        for now in [3400., 3420., 3580., 6000.] {
+            let paused = session.advance(now, &[])?;
+            assert_eq!((paused.phase, paused.elapsed_ms), (5, 400.));
+            assert_eq!((paused.time_ms, paused.position), (time, position));
+        }
+        assert_eq!(
+            pause_command(session.last.phase, PauseIntent::Resume),
+            Some(PauseCommand::Resume)
+        );
+        session.toggle_menu_pause(6400.)?;
+        for now in (6400..=6600).step_by(20) {
+            let driving = session.advance(now as f64, &[])?;
+            assert_eq!(
+                (driving.phase, driving.elapsed_ms),
+                (2, (now - 6000) as f64)
+            );
+        }
+        assert_ne!(session.last.position, position);
+        session.toggle_menu_pause(6600.)?;
+        session.advance(6600., &[])?;
+        let paused = session.advance(7800., &[])?;
+        assert_eq!((paused.phase, paused.elapsed_ms), (5, 600.));
+        assert_eq!(
+            pause_command(paused.phase, PauseIntent::Retry),
+            Some(PauseCommand::Retry)
+        );
+        // Desktop resets its simulation clock before dispatching the retry.
+        session.restart(0.)?;
+        for now in (0..=3200).step_by(20) {
+            let frame = session.advance(now as f64, &[])?;
+            assert_eq!(frame.route_lap, 0);
+            assert_eq!(frame.phase, if now < 3000 { 1 } else { 2 });
+            assert_eq!(frame.elapsed_ms, (now as f64 - 3000.).max(0.));
+        }
+        session.try_end()
+    }
+
+    #[test]
     fn zero_actions_start_the_projection_immediately_after_the_header() {
         let mut reply = [0.; 46 + 74];
         reply[46 + 2] = 7.;
