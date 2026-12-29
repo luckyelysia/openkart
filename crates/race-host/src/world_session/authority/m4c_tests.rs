@@ -3355,3 +3355,110 @@ fn room_devil_checks_each_opponents_own_pet_after_registration() -> Result<(), S
     }
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_full_cube_display_and_pickup_share_the_restored_deadline() -> Result<(), String> {
+    use crate::item_media::{Purpose, RaceItems};
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    for teams in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "cotton5",
+            "bazzi",
+            crate::RaceOptions {
+                mode: RaceMode::grid(true, teams),
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Region::Cn,
+            None,
+        )?;
+        let mut r = roster(2);
+        if teams {
+            r = r.with_teams(vec![1, 2])?;
+        }
+        let start = {
+            let mut probe = prepared.world_session(r.clone(), POLICY, None)?;
+            probe.enable_items(938, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                probe.advance(&[])?;
+            }
+            probe.grid.frames()[0].position
+        };
+        let mut fill = start;
+        fill[0] -= 10.;
+        let mut site = start;
+        site[0] += 10.;
+        let boxes = [fill, fill, fill, site];
+        let mut world = prepared.world_session(r, POLICY, None)?;
+        world.enable_items(938, boxes.to_vec())?;
+        let field = world.item_field.as_ref().unwrap();
+        let karts = field.bank.karts.clone();
+        let capacity = field.parameters[0].capacity;
+        assert_eq!(field.bank.cube_ms, 2000);
+        while world.steps() < 210 {
+            world.advance(&[])?;
+        }
+        // Consecutive contacts fill the queue, then consume boxes without awards.
+        for _ in 0..3 {
+            world.grid.contact_fixture(0, fill, [0.; 3])?;
+            world.advance(&[])?;
+        }
+        let full = world.items().unwrap();
+        assert_eq!(full.cars[0].names().count(), capacity);
+        let seed = full.rng;
+        world.grid.contact_fixture(0, site, [0.; 3])?;
+        world.advance(&[])?;
+        let state = world.items().unwrap();
+        assert!(state.events.is_empty());
+        assert_eq!(state.rng, seed);
+        let deadline = 338 * crate::TICK_MS;
+        assert_eq!(state.presentation().taken[3], deadline);
+        world.grid.contact_fixture(0, start, [0.; 3])?;
+        while world.steps() < 338 {
+            world.advance(&[])?;
+        }
+        let saved = world.checkpoint()?;
+        for collect in [false, true] {
+            world.restore(&saved)?;
+            let mut media = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                karts.clone(),
+                &boxes,
+                teams,
+                Purpose::Display,
+            )?
+            .media;
+            let view = world.items().unwrap().presentation();
+            assert_eq!(view.taken, [0, 0, 0, deadline]);
+            media.accept_view(view, deadline - 1);
+            assert!(media.placement("cube", 3, deadline - 1).is_none());
+            assert!(media.placement("cube", 3, deadline).is_some());
+            assert!(media.cues.is_empty());
+            if collect {
+                world.grid.contact_fixture(1, site, [0.; 3])?;
+            }
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            let view = state.presentation();
+            assert_eq!(view.now, deadline);
+            media.accept_view(view, deadline);
+            if collect {
+                assert_eq!(state.events.len(), 1);
+                assert_eq!(state.events[0].owner, 1);
+                assert_eq!(state.events[0].outcome, Outcome::Pickup(3));
+                assert_eq!(media.cubes[3].ready, deadline + 2000);
+            } else {
+                assert!(state.events.is_empty());
+                assert_eq!(state.rng, seed);
+                assert_eq!(media.cubes[3].ready, 0);
+            }
+        }
+    }
+    Ok(())
+}
