@@ -408,9 +408,10 @@ impl Mission {
         }
         Ok(())
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
+        #[cfg(feature = "desktop")]
         self.hud_drivers.fill(hud::Driver::default());
         self.rider_results.clear();
         if let Some(z) = &mut self.zone {
@@ -691,7 +692,7 @@ impl Mission {
 }
 
 impl Report {
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     fn reset_progress(&mut self, initial_limit: Option<u32>) {
         self.passed = None;
         self.reason = None;

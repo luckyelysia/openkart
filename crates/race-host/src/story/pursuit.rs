@@ -19,7 +19,7 @@ impl StoryPursuit {
         }
     }
 
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     pub(super) fn reset(&mut self) -> Result<(), String> {
         self.previous_rank = None;
         self.rules.reset();
