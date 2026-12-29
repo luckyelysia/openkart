@@ -807,3 +807,6 @@ fn converted_flies_switch_only_the_struck_riders_pet() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod bee_overlap_tests;
