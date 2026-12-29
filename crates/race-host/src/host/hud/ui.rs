@@ -624,14 +624,14 @@ fn build_ui_hud(
             groups.push((RoomPart::TeamBoost, windows.len()));
         }
     }
-    let mut compile = |end: usize, use_stage: bool, opponents: usize| {
+    let mut compile = |end: usize, use_stage: bool| {
         vehicle_document(
             &windows[..end],
             client,
             &pack,
             modern_layout,
             tachometer,
-            opponents,
+            participant_names.len(),
             vehicle.nine_faces,
             if use_stage {
                 art
@@ -641,25 +641,13 @@ fn build_ui_hud(
             &slot_item_ids,
         )
     };
-    let mut doc = compile(windows.len(), stage.is_some(), participant_names.len())
-        .or_else(|error| {
-            // A missing rank window must not block the mission's other controls.
-            if knockout && !participant_names.is_empty() && error.contains("Missing rank list") {
-                let without_board = compile(windows.len(), stage.is_some(), 0)?;
-                eprintln!("{error}. Continuing without knockout rankings.");
-                Ok(without_board)
-            } else {
-                Err(error)
-            }
-        })
-        .inspect_err(|_| {
-            if final_mode.is_some() {
-                *failed =
-                    room_document_failure(base, &groups, stage.is_some(), |end, use_stage| {
-                        compile(end, use_stage, participant_names.len()).is_ok()
-                    });
-            }
-        })?;
+    let mut doc = compile(windows.len(), stage.is_some()).inspect_err(|_| {
+        if final_mode.is_some() {
+            *failed = room_document_failure(base, &groups, stage.is_some(), |end, use_stage| {
+                compile(end, use_stage).is_ok()
+            });
+        }
+    })?;
     if standalone_team_boost {
         doc.roots.push(team_boost::ROOT.into());
     }
@@ -704,7 +692,7 @@ fn build_ui_hud(
         eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
     }
     let show_rows = doc.has_rank_rows;
-    let knockout_names = if knockout && show_rows {
+    let mut knockout_names = if knockout && show_rows {
         knockout_rank_names(client, participant_names).unwrap_or_else(|error| {
             eprintln!("{pack}: {error}. Keeping the original rank labels.");
             Vec::new()
@@ -786,14 +774,23 @@ fn build_ui_hud(
                 let index = slot
                     .parse::<usize>()
                     .map_err(|_| "Invalid rank tint slot")?;
-                rank_team_nodes
-                    .push((index, row["id"].as_u64().ok_or("Missing tint node")? as u32));
+                let node = row["id"].as_u64().ok_or("Missing tint node")? as u32;
+                rank_team_nodes.push((index, node));
                 if let Some(Some(color)) = vehicle.rank_colors.get(index) {
                     let [a, r, g, b] = color.to_be_bytes();
                     row["attrs"]
                         .as_array_mut()
                         .ok_or("Missing rank attributes")?
                         .push(json!(["hudTint", format!("{a} {r} {g} {b}")]));
+                }
+                if openkart_race_hud::document::row_attr(row, "name") == Some("spot") {
+                    if let Some(label) =
+                        index.checked_sub(1).and_then(|i| knockout_names.get_mut(i))
+                    {
+                        let tint = openkart_race_hud::document::row_attr(row, "hudTint")
+                            .unwrap_or("255 255 255 255");
+                        label.spot = Some((node, tint.to_owned()));
+                    }
                 }
                 continue;
             }
@@ -1199,6 +1196,7 @@ where
 
 pub(super) struct KnockoutName {
     omitted: String,
+    spot: Option<(u32, String)>,
     pub(super) retired: bool,
 }
 
@@ -1221,6 +1219,7 @@ fn knockout_rank_names(
         .iter()
         .map(|name| KnockoutName {
             omitted: pattern.replacen("%s", name, 1),
+            spot: None,
             retired: false,
         })
         .collect())
@@ -1228,6 +1227,15 @@ fn knockout_rank_names(
 
 #[cfg(test)]
 impl HudRenderer {
+    pub(crate) fn rank_spot_tint(&self, slot: usize) -> Option<&str> {
+        let ui = self.ui.as_ref()?;
+        let (node, _) = ui.knockout_names.get(slot.checked_sub(1)?)?.spot.as_ref()?;
+        ui.node_values
+            .attrs
+            .get(&(*node, "hudTint"))
+            .map(String::as_str)
+    }
+
     pub(crate) fn rank_name(&self, slot: usize) -> Option<&str> {
         let ui = self.ui.as_ref()?;
         let node = ui.rank_board.as_ref()?.rows.get(slot)?.name?;
@@ -1576,6 +1584,17 @@ impl UiHud {
             // Board rows keep their original names and move independently of slot order.
             if let Some(roster) = &self.rank_board {
                 for (row, label) in roster.rows.iter().skip(1).zip(&self.knockout_names) {
+                    if let Some((node, original)) = &label.spot {
+                        let tint = if label.retired {
+                            "255 128 128 128"
+                        } else {
+                            original.as_str()
+                        };
+                        let key = (*node, "hudTint");
+                        if self.node_values.attrs.get(&key).map(String::as_str) != Some(tint) {
+                            pending.insert(key, tint.to_owned());
+                        }
+                    }
                     if let (Some(node), Some(name)) = (row.name, &row.name_text) {
                         let text = if label.retired { &label.omitted } else { name };
                         if pending.contains_key(&(node, "text"))

@@ -544,6 +544,19 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
             })
             .collect()
     };
+    let spots = |app: &mut Desktop| -> Result<Vec<String>, String> {
+        let hud = &app.world.as_mut().unwrap().legacy()?.hud;
+        assert_eq!(hud.rank_spot_tint(0), None);
+        (1..=3)
+            .map(|slot| {
+                hud.rank_spot_tint(slot)
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("Missing rank spot {slot}"))
+            })
+            .collect()
+    };
+    let start_spots = spots(&mut app)?;
+    assert!(start_spots.iter().all(|tint| tint != "255 128 128 128"));
     let start_names = names(&mut app)?;
     let before = app.world.as_mut().unwrap().legacy()?.recording_distances();
     assert_eq!(
@@ -594,6 +607,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     draw(&mut app)?;
     app.story_result_at = Some(Instant::now() - Duration::from_millis(960));
     draw(&mut app)?;
+    assert_eq!(spots(&mut app)?, ["255 128 128 128"; 3]);
     let retired = names(&mut app)?;
     assert_eq!(retired[0], start_names[0]);
     for (label, original) in retired[1..].iter().zip(&start_names[1..]) {
@@ -649,6 +663,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         vec![true; 3]
     );
     assert_eq!(names(&mut app)?, start_names);
+    assert_eq!(spots(&mut app)?, start_spots);
     app.release_candidate();
     Ok(())
 }
