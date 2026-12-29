@@ -2504,3 +2504,95 @@ fn item_continuity_cell() -> Outcome<()> {
     println!("verified steps={steps} pickup={}", pickup.unwrap());
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn projected_dual_audio_survives_a_cold_seated_baseline() -> Outcome<()> {
+    use openkart_race_host::{AudioFrame, FrameObservation};
+    let race = RaceId(81);
+    let rules: Rules = serde_json::from_str(r#"{"rider":{"kart":"dragonSaberX"}}"#)?;
+    let (_, mut a) = prepare(
+        &rules,
+        Source::legacy(std::env::var("OPENKART_TEST_P3563_DATA")?),
+        "desert_I01",
+        2,
+        race,
+    )?;
+    let m = a.manifest().clone();
+    a.begin_loading(0)?;
+    let mut seats = vec![];
+    for entry in m.roster.entries() {
+        a.loaded(0, race, entry.participant, &m)?;
+        seats.push(Seat::new(&m.roster, entry.participant, POLICY)?);
+    }
+    let mut prior = Action::default();
+    let mut ready = false;
+    for tick in 0..1650 {
+        let mut action = Action::default();
+        if tick > 0 {
+            let o = a.observe(seats[0].id)?;
+            let x = o.ahead[1].or(o.ahead[0]).map_or(0., |p| p[0]);
+            let turn = o.ahead[2].map_or(0., |p| p[0]);
+            let f = a.frames()[0];
+            action = Action {
+                forward: tick >= 188,
+                left: x > 1.6,
+                right: x < -1.6,
+                drift: o.speed_kmh > 100. && turn.abs() > 7. && x.abs() > 1.5 && tick % 50 > 12,
+                boost: f.slots[0] == 6. && !f.slot_disabled[0] && tick % 8 == 0,
+                ..Default::default()
+            };
+        }
+        let inputs = [
+            Controls(action.mask(), vec![]).input(race, seats[0].id, tick, prior.mask())?,
+            Controls::default().input(race, seats[1].id, tick, 0)?,
+        ];
+        prior = action;
+        a.advance(race, u64::from(tick) + 1, &inputs)?;
+        let driver = &a.frames()[0];
+        if !driver.motion.is_some_and(|m| m.dual_ready) && driver.booster_state != 10 {
+            continue;
+        }
+        let mut baseline = NetworkSnapshot::capture(&a, &seats, 0, 0, true);
+        baseline.frames = a.frames().to_vec();
+        let bytes = encode(race, &Reliable::Baseline(Box::new(baseline)))?;
+        let Reliable::Baseline(snap) = decode::<Reliable>(race, &bytes)? else {
+            unreachable!()
+        };
+        let (tx, rx) = watch::channel(None);
+        let mut sink = FrameSink::new(tx, 2, None, None);
+        sink.baseline(&snap, 1)?;
+        sink.flush()?;
+        let view = rx.borrow();
+        let frames = &view.as_ref().unwrap().as_ref().unwrap().frames;
+        let obs = FrameObservation {
+            booster_state: frames[0].booster_state,
+            ..Default::default()
+        };
+        let audio = AudioFrame::from_room_driver(&obs, 1, Some(&frames[0]));
+        assert_ne!(
+            AudioFrame::from_room_driver(&FrameObservation::default(), 1, Some(&frames[1]))
+                .dual_boost,
+            6
+        );
+        if driver.booster_state == 10 {
+            assert!(ready);
+            assert_eq!(audio.boost_state, 10);
+            assert_ne!(audio.dual_boost, 6);
+            return Ok(());
+        }
+        assert_eq!(audio.dual_boost, 6);
+        // Pre-cue baselines carry motion but omit both new keys. They
+        // must not infer a ready sound from the visual mode alone.
+        let mut legacy = serde_json::to_value(frames[0])?;
+        let motion = legacy["motion"].as_object_mut().unwrap();
+        assert!(motion.remove("dual_ready").is_some());
+        assert!(!motion.contains_key("charger_active"));
+        let old = serde_json::from_value(legacy)?;
+        let fallback = AudioFrame::from_room_driver(&obs, 1, Some(&old));
+        assert_eq!(fallback.dual_boost, 0);
+        assert!(!fallback.charger);
+        ready = true;
+    }
+    Err("no dual burst on the presentation stream".into())
+}
