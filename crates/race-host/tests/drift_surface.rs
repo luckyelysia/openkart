@@ -367,3 +367,140 @@ fn motorcycle_lean_changes_the_slip_boost_threshold() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn high_speed_drag_tracks_the_current_contact() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for (track, factor) in [
+        ("factory_R01", 0.7_f32),
+        ("factory_I02", 2.),
+        ("factory_I07", 0.3),
+    ] {
+        let mut race = PreparedRace::load(
+            data.as_ref(),
+            track,
+            "whiteKnightXUN",
+            "bazzi",
+            RaceOptions::new(1),
+            Region::Cn,
+        )?;
+        let mut s = race.session()?;
+        s.begin()?;
+        for now in (0..=3200).step_by(20) {
+            s.advance(now as f64, &[])?;
+        }
+        let grid = s.last.position;
+        let (pos, kinds) = surface_center(&mut s, 12., true)?;
+        // Enter and leave at the same straight-line speed; only the current
+        // wheel contact should change the surface contribution to drag.
+        let mut speeds = [0.; 3];
+        for (t, center) in [grid, pos, grid].into_iter().enumerate() {
+            let vel = s.last.forward.map(|x| x * 90.);
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &center)
+                .unwrap();
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 3, &vel)
+                .unwrap();
+            let frame = s.advance(3220. + 20. * t as f64, &[])?;
+            assert!(frame.wheel_contact && !frame.reset_kart_action);
+            assert!(frame.speed_kmh > 300. && frame.speed_kmh < 324.);
+            speeds[t] = frame.speed_kmh;
+            let id = s.engine.simulation_read(s.session, 2, 0, 0, 16, 1).unwrap()[0];
+            let drag = s
+                .engine
+                .simulation_read(s.session, 1, 0, 0, 263, 1)
+                .unwrap()[0];
+            assert!(id >= 0.);
+            assert_eq!(kinds[id as usize], if t == 1 { 12. } else { 0. });
+            assert_eq!(drag, if t == 1 { f64::from(factor) } else { 1. });
+        }
+        let [before, on_surface, after] = speeds;
+        assert!((before - after).abs() < 0.1, "{track} {speeds:?}");
+        if factor < 1. {
+            assert!(on_surface > before.max(after) + 0.5, "{track} {speeds:?}");
+        } else {
+            assert!(on_surface < before.min(after) - 0.5, "{track} {speeds:?}");
+        }
+        s.try_end()?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn moving_road_redirects_high_speed_contact_to_the_authored_target() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut race = PreparedRace::load(
+        data.as_ref(),
+        "beach_R02",
+        "whiteKnightXUN",
+        "bazzi",
+        RaceOptions::new(1),
+        Region::Cn,
+    )?;
+    let mut s = race.session()?;
+    s.begin()?;
+    for now in (0..=3200).step_by(20) {
+        s.advance(now as f64, &[])?;
+    }
+    let grid = s.last.position;
+    let owner = s.engine.simulation_read(s.session, 2, 0, 0, 15, 1).unwrap()[0];
+    assert!(owner >= 0.);
+    let count = s.engine.simulation_read(s.session, 2, 0, 0, 40, 1).unwrap()[0] as u32;
+    let geom = s
+        .engine
+        .simulation_read(s.session, 5, 1, owner as u32, 0, 36)
+        .unwrap();
+    for (index, triangle) in geom.chunks_exact(18).enumerate() {
+        let center = &triangle[15..18];
+        assert!(triangle[14].abs() > 1.);
+        let descriptor = s
+            .engine
+            .simulation_read(s.session, 2, 1, 0, (count + index as u32) * 4, 1)
+            .unwrap()[0] as u32;
+        let row = s
+            .engine
+            .simulation_read(s.session, 2, 2, 0, descriptor * 12, 12)
+            .unwrap();
+        assert_eq!(&row[..3], &[6., f64::from(0.4_f32), 1.]);
+        assert_eq!(&row[6..9], &[447., 0., -820.]);
+        s.engine
+            .simulation_write(s.session, 1, 0, 0, 0, center)
+            .unwrap();
+        s.engine
+            .simulation_write(s.session, 1, 0, 0, 3, &[75., 0., 0.])
+            .unwrap();
+        let f = s.advance(3220. + 20. * index as f64, &[])?;
+        assert!(f.wheel_contact && !f.reset_kart_action);
+        assert_eq!(f.booster_state, 16);
+        // Both triangles reverse the approach. Their centers lie on opposite
+        // sides of the same target along Z, so the lateral sign must change.
+        assert!(f.velocity[0] < -75. && f.velocity[0] > -81.);
+        assert!(f.velocity[2] * (row[8] - center[2]) > 0.);
+        let primary = s.engine.simulation_read(s.session, 2, 0, 0, 16, 1).unwrap()[0];
+        let timer = s.engine.simulation_read(s.session, 1, 0, 0, 68, 1).unwrap()[0];
+        let updated = s
+            .engine
+            .simulation_read(s.session, 5, 1, owner as u32, index as u32 * 18 + 15, 3)
+            .unwrap();
+        assert!(updated[2] > center[2]);
+        assert_eq!(primary, f64::from(count + index as u32));
+        // Reapplying the direction on the next triangle must not rearm the timer.
+        assert_eq!(timer, [2982., 2962.][index]);
+    }
+    s.engine
+        .simulation_write(s.session, 1, 0, 0, 0, &grid)
+        .unwrap();
+    let f = s.advance(3260., &[])?;
+    assert!(f.wheel_contact && !f.reset_kart_action);
+    assert_eq!(f.booster_state, 16);
+    let primary = s.engine.simulation_read(s.session, 2, 0, 0, 16, 1).unwrap()[0];
+    assert!(primary >= 0. && primary < f64::from(count));
+    let timer = s.engine.simulation_read(s.session, 1, 0, 0, 68, 1).unwrap()[0];
+    assert_eq!(timer, 2942.);
+    s.try_end()
+}
