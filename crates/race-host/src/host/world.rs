@@ -898,6 +898,7 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
+    actor: u32,
     retired: bool,
     progress: ReplayProgress,
     name: String,
@@ -1085,16 +1086,44 @@ impl WorldScene {
             .collect()
     }
 
-    fn update_retired_recordings(&mut self, slots: &[usize]) {
+    #[cfg(test)]
+    pub(crate) fn recording_visibility(
+        &self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<Vec<bool>, String> {
+        self.ghost
+            .iter()
+            .map(|g| {
+                let nodes = renderer
+                    .map_actor_state(self.view, g.actor, 7)
+                    .map_err(msg)?;
+                assert!(!nodes.is_empty());
+                Ok(nodes.contains(&1.))
+            })
+            .collect()
+    }
+
+    fn update_retired_recordings(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        slots: &[usize],
+    ) -> Result<(), String> {
         let mut changed = false;
         for (index, ghost) in self.ghost.iter_mut().enumerate() {
             let retired = slots.contains(&(index + 1));
-            changed |= ghost.retired != retired;
-            ghost.retired = retired;
+            if ghost.retired != retired {
+                let arg = ghost.actor * 2 + u32::from(!retired);
+                renderer
+                    .map_command(self.view, 4, 0., f64::from(arg))
+                    .map_err(msg)?;
+                ghost.retired = retired;
+                changed = true;
+            }
         }
         if changed {
             self.hud.set_ghost_markers(recording_markers(&self.ghost));
         }
+        Ok(())
     }
 
     pub(crate) fn update_story(
@@ -1121,7 +1150,7 @@ impl WorldScene {
                     .map_err(msg)?;
             }
         }
-        self.update_retired_recordings(&mission.report.retired);
+        self.update_retired_recordings(renderer, &mission.report.retired)?;
         self.story_drivers.clone_from(&mission.hud_drivers);
         self.hud.update_story(mission, now, obs.finished);
         let Some(items) = mission.items.as_mut() else {
@@ -1394,7 +1423,7 @@ impl WorldScene {
         if let Some((split, _)) = &mut self.split {
             split.reset();
         }
-        self.update_retired_recordings(&[]);
+        self.update_retired_recordings(renderer, &[])?;
         self.story_drivers.fill(Default::default());
         self.hud.story_result_age_ms = None;
         self.hud.set_lesson_hint(None);
@@ -2263,6 +2292,7 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
+                        actor: ghost_actor,
                         retired: false,
                         progress,
                         name,

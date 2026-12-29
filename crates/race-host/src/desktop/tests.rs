@@ -539,6 +539,14 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
             .as_mut()
             .unwrap()
             .legacy()?
+            .recording_visibility(&mut app.session.as_mut().unwrap().engine)?,
+        vec![true; 3]
+    );
+    assert_eq!(
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
             .hud
             .ghost_marker_count(),
         3
@@ -577,6 +585,10 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     let session = app.session.as_mut().unwrap();
     let world = app.world.as_mut().unwrap().legacy()?;
     assert_eq!(world.hud.ghost_marker_count(), 0);
+    assert_eq!(
+        world.recording_visibility(&mut session.engine)?,
+        vec![false; 3]
+    );
     assert_eq!(world.recording_distances(), before);
     assert_eq!(world.rider_motion(&mut session.engine)?.0, 12);
     assert!(world.hud.story_result_age_ms.is_some_and(|ms| ms >= 960));
@@ -608,6 +620,16 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     let world = app.world.as_mut().unwrap().legacy()?;
     world.reset_race_presentation(&mut app.session.as_mut().unwrap().engine)?;
     assert_eq!(world.hud.ghost_marker_count(), 3);
+    app.restart_race()?;
+    draw(&mut app)?;
+    assert_eq!(
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .recording_visibility(&mut app.session.as_mut().unwrap().engine)?,
+        vec![true; 3]
+    );
     app.release_candidate();
     Ok(())
 }
