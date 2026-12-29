@@ -2071,7 +2071,7 @@ impl Desktop {
         let show_clear = if self.story_result_at.is_none() {
             race.story
                 .as_ref()
-                .is_some_and(|m| m.checkpoint_clear_before_loss(&session.last))
+                .is_some_and(crate::story::Mission::checkpoint_clear_before_loss)
         } else {
             self.checkpoint_clear_showing && !replace_clear
         };
@@ -2305,7 +2305,13 @@ impl Desktop {
             } else {
                 session.audio_frame(race.laps, obs.phase == 5, reset)
             };
-            if let Some(outcome) = story_result {
+            if race
+                .story
+                .as_ref()
+                .is_some_and(crate::story::Mission::awaiting_checkpoint_lap)
+            {
+                frame.finish_outcome = None;
+            } else if let Some(outcome) = story_result {
                 frame.story_result(outcome);
             } else if self.lesson.is_some()
                 && obs.finish_outcome == Some(FinishOutcome::MissedTarget)

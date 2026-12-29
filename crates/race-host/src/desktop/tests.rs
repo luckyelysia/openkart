@@ -759,3 +759,139 @@ fn checkpoint_dual_result_keeps_the_loss_through_both_presentations() -> Result<
     assert_eq!(audio.story_test_music(), (Some(MissedTarget), true));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    let mut app = story_desktop("chapter1:12:0", "village_S01")?;
+    let draw = |app: &mut Desktop, ms| -> Result<(), String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app
+            .draw_candidate(|| now + Duration::from_millis(ms))?
+            .is_none());
+        Ok(())
+    };
+    use openkart_race_hud::finish::FinishOutcome::{BeatTarget, MissedTarget};
+    let music = |app: &Desktop| {
+        let Some(Sound::Bank(audio)) = &app.audio else {
+            unreachable!()
+        };
+        audio.story_test_music().0
+    };
+    let mut route: Vec<[f64; 3]> = vec![];
+    for offset in [None, Some(0), Some(-16), Some(16)] {
+        draw(&mut app, 0)?;
+        let m = app.race.as_mut().unwrap().story.as_mut().unwrap();
+        let mix = AudioEngine::story_test_mixer(app.client.as_mut().unwrap(), m);
+        app.audio = Some(Sound::Bank(Box::new(mix)));
+        let s = app.session.as_mut().unwrap();
+        assert_eq!(m.report.limit_ms, Some(15000));
+        while s.last.elapsed_ms <= 0. {
+            s.advance(app.clock.step_fixed(16.), &[])?;
+            crate::story::post_step(Some(m), s)?;
+        }
+        if let Some(offset) = offset {
+            let (end, positions) = route.split_last().unwrap();
+            for p in positions {
+                s.engine.simulation_write(s.session, 1, 0, 0, 0, p).unwrap();
+                s.advance(app.clock.step_fixed(16.), &[])?;
+                crate::story::post_step(Some(m), s)?;
+                assert!(m.report.passed.is_none());
+            }
+            assert_eq!(m.report.limit_ms, Some(110000));
+            let target = 110000. + f64::from(offset);
+            let mut hold = [0.; 6];
+            hold[..3].copy_from_slice(&s.last.position);
+            while target - s.last.elapsed_ms > 16. {
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 0, &hold)
+                    .unwrap();
+                s.advance(
+                    app.clock
+                        .step_fixed((target - s.last.elapsed_ms - 16.).min(250.)),
+                    &[],
+                )?;
+                crate::story::post_step(Some(m), s)?;
+                assert!(m.report.passed.is_none());
+            }
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, end)
+                .unwrap();
+            draw(&mut app, 16)?;
+            let s = app.session.as_ref().unwrap();
+            assert!(s.last.finished);
+            assert_eq!(s.last.elapsed_ms, target);
+            let clock = s.last.time_ms;
+            if offset <= 0 {
+                assert!(app.story_result_at.is_none());
+                assert!(!app.personal_settled);
+                assert_eq!(music(&app), None);
+                assert_eq!(
+                    app.build_summary(Outcome::Finished).story.unwrap().passed,
+                    None
+                );
+            }
+            draw(&mut app, 16)?;
+            let next = &app.session.as_ref().unwrap().last;
+            assert_eq!(next.elapsed_ms, target);
+            let summary = app.build_summary(Outcome::Finished).story.unwrap();
+            if offset <= 0 {
+                assert_eq!(next.time_ms - clock, 16.);
+            }
+            let (reason, passed, decision) = match offset {
+                -16 => ("finishLine", true, 110000),
+                0 | 16 => ("timeout", false, 110016),
+                _ => unreachable!(),
+            };
+            assert_eq!(summary.passed, Some(passed));
+            assert_eq!(summary.reason, Some(reason));
+            assert_eq!(summary.finish_ms, Some(decision));
+            assert!(app.personal_settled);
+            if offset == 0 {
+                assert_eq!(music(&app), Some(BeatTarget));
+            }
+            assert!(app.story_result_at.is_some());
+            draw(&mut app, 16)?;
+            assert_eq!(
+                music(&app),
+                Some(if passed { BeatTarget } else { MissedTarget })
+            );
+            let report = app.build_summary(Outcome::Finished).story.unwrap();
+            assert_eq!(
+                (report.passed, report.finish_ms),
+                (summary.passed, summary.finish_ms)
+            );
+        } else {
+            // Collect only route positions. Each retry derives the gate events,
+            // bonuses and physical finish from those inputs again.
+            while !s.last.finished && route.len() < 1600 {
+                let p = s.engine.sample_ahead(s.session, [6.]).unwrap()[0].unwrap();
+                route.push(p);
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 0, &p)
+                    .unwrap();
+                s.advance(app.clock.step_fixed(16.), &[])?;
+                crate::story::post_step(Some(m), s)?;
+            }
+            assert!(s.last.finished);
+            assert_eq!(m.report.checkpoints, 6);
+            draw(&mut app, 16)?;
+            assert_eq!(
+                app.build_summary(Outcome::Finished).story.unwrap().passed,
+                Some(true)
+            );
+        }
+        *app.story_result_at.as_mut().expect("story result") =
+            Instant::now() - Duration::from_millis(5001);
+        assert!(matches!(
+            app.draw_candidate(Instant::now)?,
+            Some(Outcome::Finished)
+        ));
+        app.restart_race()?;
+    }
+    Ok(())
+}

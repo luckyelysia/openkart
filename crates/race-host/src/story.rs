@@ -271,6 +271,7 @@ pub struct Mission {
     knockout: Option<Knockout>,
     p3563_knockout: bool,
     p3563_checkpoint: bool,
+    checkpoint_crossing: Option<(u32, f64)>,
     pending_retirement: Option<bool>,
     lap_crossing_wins: bool,
     rivals: Vec<GhostSampler>,
@@ -307,16 +308,21 @@ pub(super) fn post_step<E: RaceEngine>(
     let Some(mission) = mission else {
         return Ok((session.last.finished, None));
     };
-    let finished = mission.update(session)? || session.last.finished;
+    let finished =
+        mission.update(session)? || (session.last.finished && !mission.awaiting_checkpoint_lap());
     Ok((finished, mission.report.passed))
 }
 
 impl Mission {
+    pub(crate) fn awaiting_checkpoint_lap(&self) -> bool {
+        self.checkpoint_crossing.is_some() && self.report.passed.is_none()
+    }
+
     #[cfg(feature = "desktop")]
-    pub(crate) fn checkpoint_clear_before_loss(&self, obs: &crate::FrameObservation) -> bool {
+    pub(crate) fn checkpoint_clear_before_loss(&self) -> bool {
         self.p3563_checkpoint
             && self.report.reason == Some("timeout")
-            && ((obs.finished && obs.lap > self.laps)
+            && (self.checkpoint_crossing.is_some()
                 || self.checkpoint.as_ref().is_some_and(|cp| cp.complete()))
     }
 
@@ -421,6 +427,7 @@ impl Mission {
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
+        self.checkpoint_crossing = None;
         if let Some(pending) = &mut self.pending_retirement {
             *pending = false;
         }
@@ -487,6 +494,14 @@ impl Mission {
         let time = obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms);
         if self.report.passed.is_some() {
             return Ok(false);
+        }
+        if let Some((at, elapsed)) = self.checkpoint_crossing {
+            // The race time freezes on crossing. Read the committed lap on the
+            // next update using the effective clock, without replaying the gate.
+            let now = elapsed + f64::from((obs.time_ms as u32).wrapping_sub(at));
+            self.report
+                .resolve(now, true, false, Some((true, "finishLine")));
+            return Ok(true);
         }
         if let Some(pursuit) = &mut self.pursuit {
             return pursuit.update(session, &mut self.report, time);
@@ -710,6 +725,10 @@ impl Mission {
         // verdict once the lap counter has accepted the crossing. Preserve
         // a failed speed check, a timeout or any earlier mission decision.
         if self.lap_crossing_wins && obs.finished && obs.lap > self.laps && end.is_none() {
+            if self.p3563_checkpoint && self.report.passed.is_none() {
+                self.checkpoint_crossing = Some((obs.time_ms as u32, time));
+                return Ok(false);
+            }
             end = Some((true, "finishLine"));
         }
         let missing_gate = self.checkpoint.as_ref().is_some_and(|cp| !cp.all_passed());

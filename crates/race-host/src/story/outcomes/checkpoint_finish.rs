@@ -41,6 +41,9 @@ fn checkpoint_lap_crossing_does_not_require_every_bonus_gate() -> Result<(), Str
         session.last.lap = m.laps + 1;
         session.last.finished = true;
         frame(m, &mut session, 16)?;
+        assert!(m.report.passed.is_none());
+        assert_eq!(post_step(Some(m), &mut session)?, (false, None));
+        frame(m, &mut session, 16)?;
         assert_eq!(m.report.reason, Some("finishLine"), "{id}");
         assert_eq!(m.report.passed, Some(true));
         session.try_end()?;
@@ -148,4 +151,33 @@ fn checkpoint_deadline_frame_keeps_the_gate_event() -> Result<(), String> {
         pack = l.pack;
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn checkpoint_lap_uses_the_next_observation_not_a_fixed_penalty() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(root.as_ref(), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter1:12:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    for (advance, pass) in [(None, false), (Some(0), true), (Some(1), false)] {
+        m.restart()?;
+        s.restart(0.)?;
+        let limit = m.report.limit_ms.unwrap();
+        s.last.lap = m.laps + 1;
+        s.last.finished = true;
+        s.last.elapsed_ms = f64::from(limit);
+        s.last.time_ms = 30000.;
+        assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+        assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+        // The first attempt is abandoned before the lap can be read.
+        let Some(delta) = advance else { continue };
+        s.last.time_ms += f64::from(delta);
+        s.last.revision.simulation += 1;
+        assert_eq!(post_step(Some(m), &mut s)?, (true, Some(pass)));
+        assert_eq!(m.report.finish_ms, Some(limit + delta));
+        assert_eq!(s.last.elapsed_ms, f64::from(limit));
+    }
+    s.try_end()
 }

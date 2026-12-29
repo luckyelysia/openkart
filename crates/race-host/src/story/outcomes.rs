@@ -399,6 +399,10 @@ fn challenge(
         s.last.lap = m.laps + 1;
         s.last.finished = true;
         frame(m, s, 16)?;
+        if kind == "CheckpointTimeAttack" {
+            assert!(m.report.passed.is_none());
+            frame(m, s, 16)?;
+        }
     }
     if m.report.passed != Some(true) || m.report.reason != Some(reason) {
         return Err(format!("{:?}", m.report));
@@ -1010,7 +1014,7 @@ fn drive_attempt(m: &mut Mission, s: &mut HeadlessSession, drive: bool) -> Resul
             boost = now + 1000;
         }
         s.advance(f64::from(tick * TICK_MS), &edges)?;
-        if m.update(s)? || s.last.finished {
+        if post_step(Some(m), s)?.0 {
             return Ok(());
         }
     }
