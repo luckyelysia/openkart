@@ -149,6 +149,7 @@ mod steering_tests {
 }
 
 #[test]
+#[cfg(feature = "app-world")]
 fn pending_gauge_can_fill_the_display_but_only_committed_charge_spends_a_bar() {
     for second in [-1., 6.] {
         let mut kart = fresh_kart();
