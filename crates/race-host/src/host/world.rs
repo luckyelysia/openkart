@@ -819,6 +819,7 @@ pub(crate) struct ReplayProgress {
     sampler: GhostSampler,
     recorded_finish_ms: Option<f64>,
     observed_finish_ms: Option<f64>,
+    last_distance: f64,
 }
 
 impl ReplayProgress {
@@ -854,10 +855,12 @@ impl ReplayProgress {
             sampler,
             recorded_finish_ms,
             observed_finish_ms: None,
+            last_distance: 0.,
         })
     }
     pub(crate) fn reset(&mut self, g: &mut BevyRenderer) -> Result<(), String> {
         self.observed_finish_ms = None;
+        self.last_distance = 0.;
         self.sampler.reset()?;
         g.ghost_owner_sample(self.owner, self.sampler.effective_time_ms(0.))
             .map_err(msg)
@@ -885,7 +888,8 @@ impl ReplayProgress {
             .filter(|&time| elapsed_ms >= time)
             .or(self.observed_finish_ms);
 
-        progress.replay(route[4], finish);
+        self.last_distance = route[4];
+        progress.replay(self.last_distance, finish);
         Ok(sample)
     }
     pub(crate) fn dispose(self, g: &mut BevyRenderer) {
@@ -894,9 +898,18 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
+    retired: bool,
     progress: ReplayProgress,
     name: String,
     tint: Option<u32>,
+}
+
+fn recording_markers(ghosts: &[WorldGhost]) -> Vec<(u32, Option<u32>)> {
+    ghosts
+        .iter()
+        .filter(|ghost| !ghost.retired)
+        .map(|ghost| (ghost.progress.owner, ghost.tint))
+        .collect()
 }
 
 // Everyone starts on the same race clock. Each driver's elapsed time stops
@@ -1064,6 +1077,26 @@ impl WorldScene {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn recording_distances(&self) -> Vec<f64> {
+        self.ghost
+            .iter()
+            .map(|g| g.progress.last_distance)
+            .collect()
+    }
+
+    fn update_retired_recordings(&mut self, slots: &[usize]) {
+        let mut changed = false;
+        for (index, ghost) in self.ghost.iter_mut().enumerate() {
+            let retired = slots.contains(&(index + 1));
+            changed |= ghost.retired != retired;
+            ghost.retired = retired;
+        }
+        if changed {
+            self.hud.set_ghost_markers(recording_markers(&self.ghost));
+        }
+    }
+
     pub(crate) fn update_story(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -1088,6 +1121,7 @@ impl WorldScene {
                     .map_err(msg)?;
             }
         }
+        self.update_retired_recordings(&mission.report.retired);
         self.story_drivers.clone_from(&mission.hud_drivers);
         self.hud.update_story(mission, now, obs.finished);
         let Some(items) = mission.items.as_mut() else {
@@ -1360,6 +1394,7 @@ impl WorldScene {
         if let Some((split, _)) = &mut self.split {
             split.reset();
         }
+        self.update_retired_recordings(&[]);
         self.story_drivers.fill(Default::default());
         self.hud.story_result_age_ms = None;
         self.hud.set_lesson_hint(None);
@@ -2213,6 +2248,7 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
+                        retired: false,
                         progress,
                         name,
                         tint,
@@ -2421,12 +2457,7 @@ impl WorldScene {
                 )
                 .collect::<Vec<_>>(),
         )?;
-        hud.set_ghost_markers(
-            world_ghost
-                .iter()
-                .map(|ghost| (ghost.progress.owner, ghost.tint))
-                .collect(),
-        );
+        hud.set_ghost_markers(recording_markers(&world_ghost));
         if hud.has_classic_rider() {
             match renderer.create_classic_rider_portrait(
                 boot.session,
@@ -2749,6 +2780,11 @@ impl WorldScene {
         let peers = drivers.get(1..).unwrap_or_default();
         let elapsed_ms = replay_elapsed_ms(obs.elapsed_ms, peers);
         for ghost in &mut self.ghost {
+            if ghost.retired {
+                // Keep the board slot stable without advancing either replay owner.
+                progress.replay(ghost.progress.last_distance, None);
+                continue;
+            }
             ghost
                 .progress
                 .sample(renderer, elapsed_ms, total_laps, &mut progress)?;

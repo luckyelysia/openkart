@@ -828,6 +828,10 @@ impl HudRenderer {
         Ok(hud)
     }
 
+    #[cfg(test)]
+    pub(crate) fn ghost_marker_count(&self) -> usize {
+        self.ghost_markers.len()
+    }
     pub(crate) fn set_ghost_markers(&mut self, markers: Vec<(u32, Option<u32>)>) {
         self.ghost_markers = markers;
     }

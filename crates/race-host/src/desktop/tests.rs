@@ -438,21 +438,39 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         Ok(())
     };
     draw(&mut app)?;
+    let before = app.world.as_mut().unwrap().legacy()?.recording_distances();
+    assert_eq!(
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .hud
+            .ghost_marker_count(),
+        3
+    );
     let mission = app.race.as_mut().unwrap().story.as_mut().unwrap();
     let session = app.session.as_mut().unwrap();
-    // Replay the measured local progress at the overtake. The real KSV
-    // samplers and mission judge decide whether that beats all three rivals.
+    // The field publishes the overtake at the end of a tick. Give the
+    // local driver a lead for only that tick, against the distance order.
     for _ in 0..1200 {
-        let dt = (27506. - session.last.elapsed_ms).min(32.);
+        let remaining = 27506. - session.last.elapsed_ms;
+        let dt = if remaining > 0. {
+            remaining.min(32.)
+        } else {
+            16.
+        };
         session.advance(app.clock.step_fixed(dt), &[])?;
-        if session.last.elapsed_ms >= 27506. {
-            session.last.continuous_distance = 1676.853271484375;
-        }
+        session.last.route_lap = if session.last.elapsed_ms == 27506. {
+            2
+        } else {
+            -1
+        };
+        session.last.continuous_distance = -10000.;
         if mission.update(session)? {
             break;
         }
     }
-    assert_eq!(mission.report.finish_ms, Some(27506));
+    assert_eq!(mission.report.finish_ms, Some(27522));
     assert_eq!(mission.report.reason, Some("survived"));
     assert_eq!(mission.report.retired.len(), 3);
     assert!(!session.last.finished);
@@ -462,6 +480,8 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     draw(&mut app)?;
     let session = app.session.as_mut().unwrap();
     let world = app.world.as_mut().unwrap().legacy()?;
+    assert_eq!(world.hud.ghost_marker_count(), 0);
+    assert_eq!(world.recording_distances(), before);
     assert!(world.hud.story_result_age_ms.is_some_and(|ms| ms >= 960));
     assert!(!session.last.finished);
     assert_eq!(session.last.elapsed_ms, elapsed);
@@ -483,6 +503,9 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
             .save_png(&mut session.engine, &path)
             .map_err(|e| e.to_string())?;
     }
+    let world = app.world.as_mut().unwrap().legacy()?;
+    world.reset_race_presentation(&mut app.session.as_mut().unwrap().engine)?;
+    assert_eq!(world.hud.ghost_marker_count(), 3);
     app.release_candidate();
     Ok(())
 }
