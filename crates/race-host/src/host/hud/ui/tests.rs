@@ -2753,3 +2753,13 @@ fn projected_team_conversion_alternates_mounted_slot_faces() -> Result<(), Strin
     }
     Ok(())
 }
+
+impl super::HudRenderer {
+    pub(crate) fn pickup_for_image(&self, image: u32) -> Option<u8> {
+        self.ui
+            .as_ref()?
+            .pickup_images
+            .iter()
+            .find_map(|(&icon, &id)| (id == image).then_some(icon))
+    }
+}

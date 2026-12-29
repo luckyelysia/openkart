@@ -673,7 +673,7 @@ fn mount_item_room(
     data: &std::path::Path,
     options: &RaceOptions,
     seat: Option<usize>,
-    feed: Feed,
+    feed: impl RaceFeed + 'static,
 ) -> Result<Desktop, String> {
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
     let (pack, _) = RacePack::discover_for_race(
@@ -705,3 +705,4 @@ fn mount_item_room(
 }
 
 mod clouds;
+mod overlap;

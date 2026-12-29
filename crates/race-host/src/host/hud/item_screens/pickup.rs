@@ -1,13 +1,17 @@
-//! One local pickup panel, sampled from the accepted race snapshot.
+//! Local pickup panels, sampled from the accepted race snapshot.
 use super::*;
 
-fn panel(layout: &DisplayLayout) -> [f64; 4] {
-    // The 800 x 600 panel spans (368, 200)..(432, 264). Keep it centered
-    // horizontally when the HUD canvas expands on wide screens.
+fn panel(layout: &DisplayLayout, offset: f64) -> [f64; 4] {
+    // Shift each icon from the canvas center in 800 x 600 HUD units.
     let unit = layout.canvas_height / 600.;
     let side = 64. * unit;
     layout.project_rect(
-        Rect::new((layout.canvas_width - side) / 2., 200. * unit, side, side),
+        Rect::new(
+            (layout.canvas_width - side) / 2. + offset * unit,
+            200. * unit,
+            side,
+            side,
+        ),
         0.,
     )
 }
@@ -20,13 +24,24 @@ impl ItemScreens {
         commands: &mut Vec<u32>,
         bytes: &mut Vec<u8>,
     ) {
-        let (Some(icon), Some(ui)) = (self.pickup, &hud.ui) else {
-            return;
-        };
-        let Some(&image) = ui.pickup_images.get(&icon) else {
-            return;
-        };
-        submit(&ui.layout, target, image, commands, bytes);
+        let Some(ui) = &hud.ui else { return };
+        // Keep every pending position in the centered row, even when a
+        // panel is dark or the selected kart has no matching artwork.
+        let icons = self.pickup_prefix.iter().chain([&self.pickup]);
+        const SPACING: f64 = 84.;
+        let left = -0.5 * SPACING * self.pickup_prefix.len() as f64;
+        for (index, icon) in icons.enumerate() {
+            if let Some(image) = icon.and_then(|id| ui.pickup_images.get(&id)) {
+                submit(
+                    &ui.layout,
+                    target,
+                    *image,
+                    left + index as f64 * SPACING,
+                    commands,
+                    bytes,
+                );
+            }
+        }
     }
 }
 
@@ -34,11 +49,12 @@ fn submit(
     layout: &DisplayLayout,
     target: u32,
     image: u32,
+    offset: f64,
     commands: &mut Vec<u32>,
     bytes: &mut Vec<u8>,
 ) {
     let identity = [1., 0., 0., 1., 0., 0.];
-    let rect = panel(layout);
+    let rect = panel(layout, offset);
     let size = layout.physical;
     sprite(target, image, rect, identity, size, commands, bytes);
 }
@@ -79,7 +95,7 @@ fn pickup_notice_scales_with_the_hud() {
         ([800, 800], 1., [800., 600.], [368., 300., 64., 64.]),
     ] {
         let layout = DisplayLayout::from_metrics(screen, dpi, logical, true);
-        for (a, b) in panel(&layout).into_iter().zip(expected) {
+        for (a, b) in panel(&layout, 0.).into_iter().zip(expected) {
             assert!((a - b).abs() < 1e-6, "{screen:?}: {a} != {b}");
         }
     }
@@ -103,7 +119,7 @@ fn partial_talisman_then_pickup_preserves_rows_offsets_and_geometry() {
     screens.emit_talisman(9, layout.physical, &mut commands, &mut bytes);
     screens.reset();
     screens.emit_talisman(9, layout.physical, &mut commands, &mut bytes);
-    submit(&layout, 9, 5, &mut commands, &mut bytes);
+    submit(&layout, 9, 5, 0., &mut commands, &mut bytes);
     let small = [-52., -80., 104., 160.];
     let big = [-81., -124., 162., 248.];
     let arrow = |x| [1.5625, 0., 0., 1.5625, x, 342.1875];

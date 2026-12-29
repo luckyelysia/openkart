@@ -88,12 +88,14 @@ fn room_pickup_art_keeps_the_reserve_deadline_when_the_shield_is_used() -> Resul
             }
             cars[0].pressed = now == 528;
             state.tick_on_course(&rules, &cars, now, u64::from(now / 16), 0, &mut NoCourse)?;
-            let (front, image) = match now {
-                112 => (-1., Some(shield)),
-                256 | 640 => (-1., None),
-                512 => (10., Some(banana)),
-                528 | 768 | 880 => (-1., Some(banana)),
-                896 => (8., None),
+            let (front, images): (f64, &[u32]) = match now {
+                112 => (-1., &[shield]),
+                256 | 640 => (-1., &[]),
+                384 => (-1., &[shield]),
+                400 | 496 => (-1., &[shield, banana]),
+                512 => (10., &[banana]),
+                528 | 768 | 880 => (-1., &[banana]),
+                896 => (8., &[]),
                 _ => continue,
             };
             let wire = serde_json::to_vec(&state.presentation()).unwrap();
@@ -107,18 +109,41 @@ fn room_pickup_art_keeps_the_reserve_deadline_when_the_shield_is_used() -> Resul
             let mut commands = FramePass::Clear.port_row(target, 0, size).unwrap().to_vec();
             let mut bytes = vec![0; 256];
             screens.emit_pickup(&hud, target, &mut commands, &mut bytes);
-            if let Some(image) = image {
-                assert_eq!(commands.len(), 80, "team={team} at {now}");
-                assert_eq!(&commands[40..44], &[12, target, image, 1]);
-            } else {
-                assert_eq!(commands.len(), 40, "team={team} at {now}");
-            }
+            let drawn: Vec<_> = commands[40..]
+                .chunks_exact(40)
+                .map(|row| {
+                    assert_eq!((row[0], row[1], row[3]), (12, target, 1));
+                    row[2]
+                })
+                .collect();
+            assert_eq!(drawn, images, "team={team} at {now}");
             gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
                 .map_err(msg)?;
             let (actual, pixels) = gpu.read_presented_rgba(target).map_err(msg)?;
             assert_eq!(actual, size);
             let lit = pixels.chunks_exact(4).any(|p| p[..3] != [0; 3]);
-            assert_eq!(lit, image.is_some(), "team={team} at {now}");
+            assert_eq!(lit, !images.is_empty(), "team={team} at {now}");
+            if matches!(now, 384 | 400 | 496) {
+                // The second notice still occupies the right half on its dark frame.
+                let mut halves = [false; 2];
+                for (i, p) in pixels.chunks_exact(4).enumerate() {
+                    if p[..3] != [0; 3] {
+                        halves[i % 800 / 400] = true;
+                    }
+                }
+                assert_eq!(halves, [true, now != 384], "team={team} at {now}");
+            }
+            if now == 400 {
+                media.focus = 1;
+                screens.observe(&media, &FrameObservation::default());
+                assert!(screens.pickup_prefix.is_empty() && screens.pickup.is_none());
+                media.focus = 0;
+                screens.observe(&media, &FrameObservation::default());
+                assert_eq!(screens.pickup_prefix, [Some(10)]);
+                assert_eq!(screens.pickup, Some(8));
+                screens.reset();
+                assert!(screens.pickup_prefix.is_empty() && screens.pickup.is_none());
+            }
             if now == 512 {
                 reserve_pixels = Some(pixels);
             } else if now == 528 {

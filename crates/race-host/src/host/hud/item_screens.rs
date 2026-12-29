@@ -14,6 +14,7 @@ pub(crate) struct ItemScreens {
     opening: opening::Opening,
     reset_sample: Option<(u32, u32, u32)>,
     pickup: Option<u8>,
+    pickup_prefix: Vec<Option<u8>>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     panels: [Option<u32>; 3],
     single_cloud: bool,
@@ -84,6 +85,16 @@ impl ItemScreens {
         self.now = view.now;
         self.opening.elapsed = items.opening_elapsed(obs);
         self.pickup = view.pickups.get(items.focus).copied().flatten();
+        self.pickup_prefix.clear();
+        if items.ordinary_p3563_room_display {
+            if let Some(row) = view
+                .pickup_prefix
+                .as_ref()
+                .and_then(|rows| rows.get(items.focus))
+            {
+                self.pickup_prefix.extend_from_slice(row);
+            }
+        }
         self.slot_lock = view
             .slot_locks
             .get(items.focus)
@@ -120,6 +131,7 @@ impl ItemScreens {
         self.reset_sample = None;
         self.opening.elapsed = None;
         self.pickup = None;
+        self.pickup_prefix.clear();
         self.slot_lock = None;
         self.cloud_crop = None;
         self.active = [None; 3];

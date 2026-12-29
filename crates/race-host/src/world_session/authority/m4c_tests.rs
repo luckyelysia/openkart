@@ -3495,3 +3495,13 @@ fn room_full_cube_display_and_pickup_share_the_restored_deadline() -> Result<(),
     }
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+impl Authority {
+    pub(crate) fn place_for_pickup(&mut self, at: [f64; 3], item: Item) -> Result<(), String> {
+        self.world.item_field.as_mut().unwrap().bank.draws =
+            openkart_rules::race_items::Draws::list(&[item.name().into()]);
+        self.world.grid.contact_fixture(0, at, [0.; 3])?;
+        Ok(())
+    }
+}

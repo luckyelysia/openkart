@@ -52,22 +52,29 @@ impl Inventory {
         let stunned = self.hit_until > step && !(self.talisman.is_some() && item == Item::Angel);
         stunned || self.slot_locks.blocks(item)
     }
-    pub(super) fn hud(&self, step: u64, now: u32) -> ([f64; 3], [bool; 3], Option<u8>) {
+    pub(super) fn hud(
+        &self,
+        step: u64,
+        now: u32,
+        earlier: &mut Vec<Option<u8>>,
+    ) -> ([f64; 3], [bool; 3], Option<u8>) {
         let items = [self.slot, self.reserve[0], self.reserve[1]];
         let mut slots = items.map(|s| s.map_or(-1., |i| f64::from(i.slot_id())));
         let mut notice = None;
         for (icon, deadline) in slots.iter_mut().zip(self.usable_at) {
-            // At equality a press is accepted, but the normal icon still waits.
-            if deadline != 0 && now <= deadline {
-                // Pending slots share one panel. Even the off phase replaces
-                // the previous slot's notice. Cloud (icon 0) is a valid item.
-                notice = (*icon >= 0. && (deadline - now) % 300 < 200).then_some(*icon as u8);
+            if deadline > now && *icon >= 0. {
+                // A dark flash still occupies a panel. Keep the final panel
+                // in the original wire field, and retain any preceding ones.
+                let visible = ((deadline - now) % 300 < 200).then_some(*icon as u8);
+                if let Some(previous) = notice.replace(visible) {
+                    earlier.push(previous);
+                }
                 *icon = -1.;
             }
         }
         let disabled = std::array::from_fn(|i| {
             slots[i] >= 0. && items[i].is_some_and(|item| self.blocks_use(step, item))
         });
-        (slots, disabled, notice)
+        (slots, disabled, notice.flatten())
     }
 }

@@ -116,9 +116,12 @@ pub struct ItemView {
     pub slots: Vec<([f64; 3], [bool; 3])>,
     #[serde(default, skip_serializing_if = "no_locks")]
     pub slot_locks: SeatRows<Option<SlotLockView>>,
-    /// One visible acquisition icon per driver, sampled at the snapshot time.
+    /// Last pending panel per driver, retained for single-panel readers.
     #[serde(default, skip_serializing_if = "no_pickups")]
     pub pickups: SeatRows<Option<u8>>,
+    /// Earlier pending panels in inventory order, including dark positions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup_prefix: Option<SeatRows<Vec<Option<u8>>>>,
 }
 fn no_secondary_aims(aims: &SeatRows<Aim>) -> bool {
     aims.len() == GRID_SEATS && aims.iter().all(Aim::idle)
@@ -227,6 +230,12 @@ impl ItemView {
             && self.slots.len() == count
             && self.slot_locks[count..].iter().all(Option::is_none)
             && self.pickups[count..].iter().all(Option::is_none)
+            && self.pickup_prefix.as_ref().is_none_or(|rows| {
+                rows.len() == width
+                    && rows.iter().enumerate().all(|(i, row)| {
+                        row.is_empty() || i < count && row.len() < usize::from(self.capacity[i])
+                    })
+            })
             && self.slots.iter().all(|s| {
                 s.0.iter()
                     .all(|x| x.is_finite() && x.fract() == 0. && (-1.0..=255.0).contains(x))
@@ -294,12 +303,19 @@ impl ItemState {
             _ => 0,
         });
         let mut pickups = SeatRows::from_fn(self.cars.len(), |_| None);
+        let mut pickup_prefix = None;
         let slots = self
             .cars
             .iter()
             .enumerate()
             .map(|(i, car)| {
-                let (icons, disabled, notice) = car.hud(self.step, self.now);
+                let mut earlier = Vec::new();
+                let (icons, disabled, notice) = car.hud(self.step, self.now, &mut earlier);
+                if !earlier.is_empty() {
+                    let rows = pickup_prefix
+                        .get_or_insert_with(|| SeatRows::from_fn(self.cars.len(), |_| Vec::new()));
+                    rows[i] = earlier;
+                }
                 pickups[i] = notice;
                 (icons, disabled)
             })
@@ -386,6 +402,7 @@ impl ItemState {
                 .collect(),
             slots,
             pickups,
+            pickup_prefix,
         }
     }
 }
