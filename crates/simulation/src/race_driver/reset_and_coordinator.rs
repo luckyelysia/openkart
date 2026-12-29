@@ -216,7 +216,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                     None => self.checkpoint_pose()?,
                     Some(target) => {
                         let pose = match target {
-                            ResetTarget::StartingSlot => {
+                            ResetTarget::StartingSlot | ResetTarget::RestartRoute => {
                                 let values = &self.driver.initial.values;
                                 let mut pose = [0.; 9];
                                 pose[..3].copy_from_slice(&self.driver.initial_position());
@@ -230,8 +230,12 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                         self.complete_checkpoint_pose(&pose, true)?;
                         let actor = self.driver.actor;
                         let position = self.driver.previous;
-                        self.kernel
-                            .route(|track| track.rebind_checkpoint(actor, position))?;
+                        // Starting behind the line with the old lap would count the
+                        // next start crossing as a completed lap.
+                        self.kernel.route(|track| match target {
+                            ResetTarget::RestartRoute => track.initialize(actor, position),
+                            _ => track.rebind_checkpoint(actor, position),
+                        })?;
                     }
                 },
                 3 => self.set_flag(Flag::FullPhysicsBypass, false)?,

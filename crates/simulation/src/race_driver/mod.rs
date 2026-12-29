@@ -254,6 +254,8 @@ pub struct GridVehicle {
 #[derive(Clone, Copy, Debug)]
 pub enum ResetTarget {
     StartingSlot,
+    /// Return to the grid with the same route state as at the initial spawn.
+    RestartRoute,
     SavedPose([f64; 9]),
 }
 

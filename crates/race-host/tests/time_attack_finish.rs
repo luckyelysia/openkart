@@ -332,7 +332,7 @@ fn accepted_reset_uses_the_selected_pose_only_at_relocation() {
     use openkart_race_host::host::RaceEngine;
     use openkart_simulation::race_driver::ResetTarget;
 
-    for grid in [true, false] {
+    for (grid, restart_route) in [(true, false), (true, true), (false, false)] {
         let mut session = race_session(RaceMode::TimeAttack, 2);
         let start = session.advance(0., &[]).unwrap().clone();
         let (first, _) = cross_start_line(&mut session);
@@ -341,7 +341,9 @@ fn accepted_reset_uses_the_selected_pose_only_at_relocation() {
         pose[..3].copy_from_slice(&saved.position);
         pose[3..6].copy_from_slice(&saved.forward);
         pose[6..].copy_from_slice(&saved.up);
-        let target = if grid {
+        let target = if restart_route {
+            ResetTarget::RestartRoute
+        } else if grid {
             ResetTarget::StartingSlot
         } else {
             ResetTarget::SavedPose(pose)
@@ -376,7 +378,14 @@ fn accepted_reset_uses_the_selected_pose_only_at_relocation() {
         assert_eq!(session.last.up, expected.up);
         assert_eq!(session.last.velocity, [0.; 3]);
         assert_eq!(session.last.section, expected.section);
-        assert_eq!(session.last.route_lap, 1);
+        assert_eq!(
+            session.last.route_lap,
+            if restart_route {
+                start.route_lap
+            } else {
+                saved.route_lap
+            }
+        );
         assert!(select(&mut session, target).is_err());
         session.try_end().unwrap();
     }
