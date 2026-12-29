@@ -3183,8 +3183,7 @@ fn item_room_retirement_and_first_finish_timeout_clear_inventory_on_rematch() ->
 fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     for teams in [false, true] {
-        let mut samples = [vec![], vec![]];
-        for pet in [None, Some(1), Some(178)] {
+        let run = |pet: Option<u16>, seed| -> Result<_, String> {
             let mut prepared = PreparedRace::load_room_driver(
                 data.as_ref(),
                 "village_R01",
@@ -3205,7 +3204,7 @@ fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String
                 r = r.with_teams(vec![1, 2])?;
             }
             let mut world = prepared.world_session(r, POLICY, None)?;
-            world.enable_items(48, vec![[1e5; 3]])?;
+            world.enable_items(seed, vec![[1e5; 3]])?;
             for _ in 0..210 {
                 world.advance(&[])?;
             }
@@ -3226,6 +3225,7 @@ fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String
                 world.advance(&[])?;
             }
             let saved = world.checkpoint()?;
+            let mut samples = vec![];
             for protected in [false, true] {
                 if protected {
                     world.restore(&saved)?;
@@ -3239,17 +3239,40 @@ fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String
                 let before = world.items().unwrap().rng;
                 world.advance(&[])?;
                 let state = world.items().unwrap();
-                let outcome = if protected {
-                    Outcome::Blocked
-                } else {
-                    Outcome::Hit
-                };
-                assert!(state
+                let outcome = state
                     .events
                     .iter()
-                    .any(|e| e.item == Item::SnowBomb && e.target == 0 && e.outcome == outcome));
+                    .find(|e| e.item == Item::SnowBomb && e.target == 0)
+                    .ok_or("missing snow bomb contact")?
+                    .outcome;
                 assert_eq!(state.cars[0].shield_until, 0);
-                samples[usize::from(protected)].push((before, state.rng));
+                samples.push((before, state.rng, outcome));
+            }
+            Ok(samples)
+        };
+        // Align the pre-contact random state with and without a shield.
+        // The exposed pet blocks on this draw. A shield must be consumed
+        // first and must not suppress the same successful pet check.
+        let guarded = run(Some(178), 8)?;
+        let exposed = run(Some(178), 1_027_220_423)?;
+        let bare = run(None, 1_027_220_423)?;
+        assert_eq!(exposed[0].0, bare[0].0);
+        assert_eq!(bare[0].2, Outcome::Hit);
+        assert_eq!(exposed[0].2, Outcome::Blocked);
+        assert_ne!(exposed[0].0, exposed[0].1);
+        assert_eq!(guarded[1], exposed[0]);
+        let mut samples = [vec![], vec![]];
+        for pet in [None, Some(1), Some(178)] {
+            for (i, (before, after, outcome)) in run(pet, 48)?.into_iter().enumerate() {
+                assert_eq!(
+                    outcome,
+                    if i == 0 {
+                        Outcome::Hit
+                    } else {
+                        Outcome::Blocked
+                    }
+                );
+                samples[i].push((before, after));
             }
         }
         // The declared chance misses with this seed. Snow bombs check
