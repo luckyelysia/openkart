@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 pub const PHYSICS_REVISION: u16 = 5;
 /// Revision 3 clears the nonclassic drift tail even on separating overlaps.
 pub const CONTACT_REVISION: u16 = 3;
-/// Explicit driver requests for ordinary fly and timer throws.
-pub const ITEM_REVISION: u16 = 49;
+/// Releasing Forward cannot trigger a start boost in ordinary P3563 item rooms.
+pub const ITEM_REVISION: u16 = 50;
 /// Revision 2 separates team item victories from the speed points table.
 pub const TEAM_REVISION: u16 = 2;
 pub const TEAM_POINTS: [u8; 8] = [10, 8, 6, 5, 4, 3, 2, 1];
@@ -235,7 +235,7 @@ pub(crate) fn sample(policy: Policy) -> MatchRules {
 
 #[test]
 fn published_component_revisions() {
-    assert_eq!(ITEM_REVISION, 49);
+    assert_eq!(ITEM_REVISION, 50);
     assert_eq!(PHYSICS_REVISION, 5);
     assert_eq!(CONTACT_REVISION, 3);
     assert_eq!(TEAM_REVISION, 2);

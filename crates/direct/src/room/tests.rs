@@ -765,8 +765,8 @@ pub(super) async fn reconnect_at_step(
             let Some(items) = &mut peer.rules.items else {
                 continue;
             };
-            assert_eq!(items.revision, 49);
-            items.revision = 48;
+            assert_eq!(items.revision, 50);
+            items.revision = 49;
         }
         let hello = Hello {
             seat,

@@ -276,7 +276,7 @@ fn m4c_unique_pickup_respawn() -> Result<(), String> {
             w.grid.contact_fixture(i.into(), pos, [0.; 3])?;
         }
         let saved = w.checkpoint()?;
-        assert_eq!(saved.header.rules.items.as_ref().unwrap().revision, 49);
+        assert_eq!(saved.header.rules.items.as_ref().unwrap().revision, 50);
         let mut old = saved.clone();
         for revision in 0..crate::match_rules::ITEM_REVISION {
             old.header.rules.items.as_mut().unwrap().revision = revision;

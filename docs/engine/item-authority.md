@@ -2,6 +2,11 @@
 
 中文完整说明 · [Match agreement](multiplayer.md#match-agreement)
 
+Item revision 50 changes the start window in ordinary P3563 individual
+and team item rooms. Pressing Forward can trigger a start boost. Releasing
+it cannot start or restart that boost. All rooms with item rules use the
+same revision, including rooms whose start behavior is unchanged.
+
 Item revision 49 separates driver requests from projectile sounds in ordinary
 P3563 CN individual and team item races. Using Water Fly (4) requests throw
 motion 15 even when there is no target. Using Time Bomb (13) also requests

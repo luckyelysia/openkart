@@ -238,7 +238,11 @@ impl WorldSession {
         motion.install(&mut self.grid)?;
         // Item rooms already selected their vehicle policy before admission.
         // Apply only the launch pair covered by the item digest here.
-        self.grid.configure_item_starts(&starts)?;
+        let press_only_start = self.header.rules.mode.is_item()
+            && client.is_p3563()
+            && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
+        self.grid
+            .configure_item_room_starts(&starts, press_only_start)?;
         // The simulation and the retained field use the published seed.
         let rules = crate::match_rules::ItemRules {
             revision: crate::match_rules::ITEM_REVISION,
