@@ -1949,11 +1949,12 @@ impl Race {
             session.advance(sim_ms, &edges)?;
             let (finished, _) = story::post_step(self.story.as_mut(), &mut session)?;
             if let Some(observer) = &mut observer {
-                observer.advance(
+                observer.advance_after_step(
                     &mut session,
                     sim_ms,
                     edges.iter().map(|edge| (edge.action, edge.down)),
                     step + 1 == ticks,
+                    finished,
                 );
             }
             completed_ticks = step + 1;

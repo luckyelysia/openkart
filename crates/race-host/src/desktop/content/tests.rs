@@ -514,7 +514,6 @@ fn check_live_feedback(gpu: Gpu) -> Result<(), String> {
         }
         live::drive(
             s,
-            &mut None,
             &mut app.clock,
             &mut app.input,
             &mut app.ticks,

@@ -543,6 +543,17 @@ impl Observer {
         edges: impl Iterator<Item = (u32, bool)>,
         limit: bool,
     ) {
+        self.advance_after_step(session, now, edges, limit, session.last.finished);
+    }
+
+    pub(crate) fn advance_after_step<E: Source>(
+        &mut self,
+        session: &mut NativeSession<E>,
+        now: f64,
+        edges: impl Iterator<Item = (u32, bool)>,
+        limit: bool,
+        finished: bool,
+    ) {
         self.terminal.progress.call(now);
         if self.episode.status.done() || Arc::strong_count(&self.flow) == 1 {
             return;
@@ -561,15 +572,20 @@ impl Observer {
             });
         }
         if !self.drive {
-            self.lifecycle_frame(now, session.last.finished, limit);
+            self.lifecycle_frame(now, finished, limit);
             return;
         }
         let Ok((drifting, crashes)) = session.engine.counters(session.session) else {
             self.stop("engineRead");
-            self.lifecycle_frame(now, session.last.finished, limit);
+            self.lifecycle_frame(now, finished, limit);
             return;
         };
         let mut frame = session.last.driving_frame(drifting, crashes);
+        // A story verdict terminates the observed episode without forging
+        // a physical crossing, a lap time or a saveable record.
+        if finished {
+            frame.finish_ms.get_or_insert(frame.elapsed_ms);
+        }
         frame.reset_kart_action =
             std::mem::take(&mut self.episode.manual_reset) || session.advanced_reset;
         let id = session.session;
