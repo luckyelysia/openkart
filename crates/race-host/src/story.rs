@@ -238,6 +238,14 @@ fn npc_appearances(
         .collect()
 }
 
+#[derive(Default, PartialEq)]
+enum StoryReset {
+    #[default]
+    Course,
+    StartingSlot,
+    LastGate,
+}
+
 #[cfg_attr(test, derive(Default))]
 pub struct Mission {
     #[cfg(feature = "desktop")]
@@ -253,6 +261,7 @@ pub struct Mission {
     pub(crate) screen_image: bool,
     #[cfg(feature = "desktop")]
     screen_result_ms: Option<u32>,
+    reset: StoryReset,
     check_wrong_way: bool,
     devil: Option<(u32, u32)>,
     zone: Option<zone::Zone>,
@@ -444,6 +453,10 @@ impl Mission {
             return Ok(false);
         }
         let obs = &session.last.clone();
+        if self.reset != StoryReset::Course && session.story_reset_target.is_none() {
+            session.story_reset_target =
+                Some(openkart_simulation::race_driver::ResetTarget::StartingSlot);
+        }
         if let Some(items) = self.items.as_ref().filter(|i| i.attack) {
             if obs.elapsed_ms <= 0.
                 || self.report.passed.is_some()
@@ -585,6 +598,15 @@ impl Mission {
                     elapsed: Some(time.trunc()),
                 })?;
                 if cp.passed() > self.report.checkpoints {
+                    if self.reset == StoryReset::LastGate && !cp.failed() {
+                        let mut pose = [0.; 9];
+                        pose[..3].copy_from_slice(&obs.position);
+                        pose[3..6].copy_from_slice(&obs.forward);
+                        pose[6..].copy_from_slice(&obs.up);
+                        session.story_reset_target = Some(
+                            openkart_simulation::race_driver::ResetTarget::SavedPose(pose),
+                        );
+                    }
                     // The success sound belongs to the gate crossing, never the timer.
                     #[cfg(feature = "desktop")]
                     if !cp.failed() {

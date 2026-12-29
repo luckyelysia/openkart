@@ -355,6 +355,21 @@ impl RacePack {
             } else {
                 None
             },
+            reset: match rows(&drive, "BaseParam").next().filter(|_| c.is_p3563()) {
+                Some(base)
+                    if kind == "Delivery"
+                        && attr(base, "returnToPolePosOnReset") == Some("true") =>
+                {
+                    StoryReset::StartingSlot
+                }
+                Some(base)
+                    if kind == "ItemAttackCheckPoint"
+                        && attr(base, "setResetPosToLastCheckPoint") == Some("true") =>
+                {
+                    StoryReset::LastGate
+                }
+                _ => StoryReset::Course,
+            },
             check_wrong_way,
             devil,
             test_drive: false,

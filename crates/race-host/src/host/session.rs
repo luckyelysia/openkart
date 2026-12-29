@@ -354,6 +354,7 @@ pub struct NativeSession<E: RaceEngine> {
     // A legacy speed-only spec may omit item data. Require it when binding items.
     pub(crate) item_start: openkart_simulation::race_driver::StartBoost,
     pub(crate) item_parameters: Result<ItemParameters, &'static str>,
+    pub(crate) story_reset_target: Option<openkart_simulation::race_driver::ResetTarget>,
     pub(crate) story_track: Option<crate::story::StoryTrack>,
     pub(crate) story_routes: Vec<(u32, u32)>,
     pub(crate) story_fleet: Option<u32>,
@@ -415,6 +416,7 @@ impl<E: RaceEngine> NativeSession<E> {
             engine,
             item_start: Default::default(),
             item_parameters: Err("Missing kart item parameters"),
+            story_reset_target: None,
             story_track: None,
             story_routes: vec![],
             story_fleet: None,
@@ -506,6 +508,14 @@ impl<E: RaceEngine> NativeSession<E> {
         let v = delivery.observation.revision;
         let result = (|| -> Result<(), String> {
             if matches!(delivery.stage, DeliveryStage::Velocity) {
+                // Bind only a fresh reset receipt, before carrying over unconsumed HUD cues.
+                if delivery.observation.reset_kart_action {
+                    if let Some(target) = self.story_reset_target {
+                        self.engine
+                            .set_reset_target(self.session, self.race, target)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
                 let values = self
                     .engine
                     .simulation_read(self.session, 1, 0, 0, 3, 3)
@@ -983,6 +993,7 @@ impl<E: RaceEngine> NativeSession<E> {
         }
         self.story_items_active = false;
         self.story_directions.clear();
+        self.story_reset_target = None;
         self.story_use = false;
         self.story_held = 0;
         self.story_cancel = false;
