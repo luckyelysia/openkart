@@ -191,6 +191,10 @@ pub(super) fn bind(
                 name,
                 "waterFly"
                     | "rocket"
+                    | "goldRocket"
+                    | "candyRocket"
+                    | "dinoEggRocket"
+                    | "foxTailRocket"
                     | "snowWaterFly"
                     | "infectedWaterFly"
                     | "waterbombFly"

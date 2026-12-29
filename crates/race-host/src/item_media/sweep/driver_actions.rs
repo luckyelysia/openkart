@@ -170,11 +170,49 @@ fn room_bee_target_hears_launch_once_before_approach() -> Result<(), String> {
 }
 
 #[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_gold_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::GoldRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_candy_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::CandyRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_fox_tail_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::FoxTailRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_dino_egg_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::DinoEggRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
 fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for team in [false, true] {
+        let converted_rocket = release != 0 && item != Item::Rocket;
         let sender = match item {
+            _ if converted_rocket => {
+                let mode = if team { "ItemTeam" } else { "ItemIndi" };
+                ItemTables::load(&mut client, "village_R01", mode, None)?
+                    .bonuses
+                    .into_iter()
+                    .find(|(_, bonus)| bonus.convert("rocket", 0) == item.name())
+                    .map(|(kart, _)| kart)
+                    .ok_or_else(|| format!("missing rocket conversion to {item:?}"))?
+            }
             Item::Rocket | Item::WaterFly => 1,
             _ => ItemTables::water_fly_sender(&mut client, team, item)?,
         };
@@ -193,7 +231,7 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
         let rules = load(Purpose::Grid)?.rules;
         let mut media = load(Purpose::Display)?.media;
         media.focus = 0;
-        if matches!(item, Item::Rocket | Item::WaterbombFly) {
+        if release != 0 || item == Item::WaterbombFly {
             cars[2].active = false;
         }
         if team {
@@ -201,23 +239,36 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
                 car.team = Some(id);
             }
         }
-        let seed = if sender == 1 {
-            42
-        } else {
-            (1..10000)
-                .find(|&candidate| {
-                    let mut rng = candidate;
-                    rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "waterFly"
-                })
-                .ok_or("missing water fly draw")?
-        };
-        let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), seed);
-        if sender == 1 {
+        let mut state = if sender == 1 {
+            let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), 42);
             state.cars[1].slot = Some(item);
+            state
         } else {
-            state.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
-            assert_eq!(state.cars[1].slot, Some(item));
-        }
+            // Let the pack choose the draw and roll the conversion, including
+            // vehicles with less than a guaranteed chance of upgrading.
+            let mut picked = None;
+            let base = if converted_rocket {
+                "rocket"
+            } else {
+                "waterFly"
+            };
+            for seed in 1..10000 {
+                let mut rng = seed;
+                if rules.draws.choose(&mut rng, &cars, &cars[1]).0 != base {
+                    continue;
+                }
+                let mut candidate = ItemState::for_grid([1, 2, 3], rules.cubes.len(), seed);
+                candidate.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+                if !converted_rocket {
+                    assert_eq!(candidate.cars[1].slot, Some(item));
+                }
+                if candidate.cars[1].slot == Some(item) {
+                    picked = Some(candidate);
+                    break;
+                }
+            }
+            picked.ok_or_else(|| format!("missing pickup for {item:?}"))?
+        };
         let first = if sender == 1 { 0 } else { 500u32.div_ceil(16) };
         for step in 1..first {
             state.tick_on_course(&rules, &cars, step * 16, step.into(), 0, &mut NoCourse)?;
@@ -252,7 +303,7 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
             if step == release {
                 assert_eq!(cues, [item.name()], "team={team}");
                 assert!(media.sounds[item.name()].ends_with(clip));
-                if item == Item::WaterFly {
+                if item == Item::WaterFly || converted_rocket {
                     assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
                 }
             } else {
