@@ -281,16 +281,26 @@ fn compare_seats(
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn legacy_engine_and_support_launch_times_stack_once_across_retry() -> Result<(), String> {
+    check_legacy_launch(RaceMode::SpeedSolo, 7, 105)
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn legacy_time_attack_slot_override_preserves_launch_bonus_on_retry() -> Result<(), String> {
+    check_legacy_launch(RaceMode::TimeAttack, 12, 0)
+}
+
+fn check_legacy_launch(mode: RaceMode, support_id: u16, support_ms: i32) -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
-    // Two distinct slots add 15 and 105 ms to the same launch duration.
+    // The engine adds 15 ms. The support kit affects duration or capacity.
     // A five-millisecond sample step resolves both deltas exactly.
     let mut stock_end = None;
     for (engine, support, extra_ms) in [
         (false, false, 0),
         (true, false, 15),
-        (false, true, 105),
-        (true, true, 120),
+        (false, true, support_ms),
+        (true, true, 15 + support_ms),
     ] {
         let mut selection = RaceEquipmentSelection {
             kart_item_id: Some(232),
@@ -299,7 +309,7 @@ fn legacy_engine_and_support_launch_times_stack_once_across_retry() -> Result<()
         if engine || support {
             let parts = selection.plant_parts.get_or_insert_with(Default::default);
             parts.engine = engine.then_some(EquipmentItem::Id(3));
-            parts.booster = support.then_some(EquipmentItem::Id(7));
+            parts.booster = support.then_some(EquipmentItem::Id(support_id));
         }
         let mut prepared = PreparedRace::load_with_equipment(
             data.as_ref(),
@@ -307,7 +317,7 @@ fn legacy_engine_and_support_launch_times_stack_once_across_retry() -> Result<()
             "practiceR4",
             "bazzi",
             RaceOptions {
-                mode: RaceMode::SpeedSolo,
+                mode,
                 ..RaceOptions::new(1)
             },
             Region::Cn,
@@ -340,6 +350,42 @@ fn legacy_engine_and_support_launch_times_stack_once_across_retry() -> Result<()
                 assert_eq!(frame.booster_state, 1);
             }
             let end = end.ok_or("launch never expired")?;
+            if mode == RaceMode::TimeAttack {
+                let capacity = if support { 3 } else { 2 };
+                assert_eq!(session.last.slot_count, capacity);
+                assert!(session.last.slots[..capacity as usize]
+                    .iter()
+                    .all(|&v| v == -1.));
+                // Supply full gauge events, leaving inventory and overflow to the race.
+                let maximum = session
+                    .engine
+                    .simulation_read(session.session, 1, 0, 0, 292, 1)
+                    .unwrap();
+                assert!(maximum[0] > 0.);
+                for grant in 1..=4 {
+                    session
+                        .engine
+                        .simulation_write(session.session, 1, 0, 0, 35, &maximum)
+                        .unwrap();
+                    let frame = session.advance(f64::from(end + 20 * grant), &[])?;
+                    assert_eq!(
+                        frame.slots.iter().filter(|&&v| v == 6.).count(),
+                        (grant as usize).min(capacity as usize)
+                    );
+                }
+                let frame = session.advance(
+                    f64::from(end + 100),
+                    &[InputEdge {
+                        action: action::BOOST,
+                        down: true,
+                    }],
+                )?;
+                assert_eq!(frame.booster_state, 3);
+                assert_eq!(
+                    frame.slots.iter().filter(|&&v| v == 6.).count(),
+                    capacity as usize - 1
+                );
+            }
             let stock = *stock_end.get_or_insert(end);
             assert!((3995..=4000).contains(&stock), "stock expiry {stock}");
             assert_eq!(
@@ -533,4 +579,90 @@ fn projected_instant_audio_follows_the_active_seat_until_depletion() -> Result<(
         }
     }
     Err("projected instant acceleration did not expire".into())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn sparse_launch_preserves_authored_slots_through_countdown() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for mode in [RaceMode::SpeedSolo, RaceMode::SpeedTeam] {
+        let mut pack = PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            RaceOptions {
+                mode,
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+        )?;
+        let mut sample = |slots: &[u8]| -> Result<Vec<_>, String> {
+            let id = RaceId(101);
+            let roster = Roster::new(
+                id,
+                slots
+                    .iter()
+                    .map(|&slot| Entry {
+                        slot,
+                        participant: ParticipantId(100 - u64::from(slot)),
+                        vehicle: VehicleId(10 + u64::from(slot)),
+                    })
+                    .collect(),
+            )?;
+            let roster = if mode == RaceMode::SpeedTeam {
+                roster.with_teams(slots.iter().map(|s| 1 + s % 2).collect())?
+            } else {
+                roster
+            };
+            let mut race = pack.authority(
+                roster,
+                Policy {
+                    ahead: 2,
+                    hold_steps: 1,
+                },
+                Limits {
+                    loading_steps: 10,
+                    first_finish_steps: None,
+                    grace_steps: 4,
+                    finish_steps: 12,
+                },
+            )?;
+            let manifest = race.manifest().clone();
+            race.begin_loading(0)?;
+            for seat in manifest.roster.entries() {
+                race.loaded(0, id, seat.participant, &manifest)?;
+            }
+            let mut positions = Vec::new();
+            for tick in 1..=192 {
+                race.advance(id, tick, &[])?;
+                if tick == 1 && slots.len() == 8 {
+                    let first = race.frames()[0];
+                    for (slot, expected) in [(2, 2.), (4, 4.), (7, -8.)] {
+                        let pos = race.frames()[slot].position;
+                        let offset = (0..3)
+                            .map(|i| (pos[i] - first.position[i]) * first.right[i])
+                            .sum::<f64>();
+                        assert!(
+                            (offset - expected).abs() < 1e-3,
+                            "{mode:?} slot={slot} offset={offset}"
+                        );
+                    }
+                }
+                if matches!(tick, 1 | 192) {
+                    positions.push(race.frames().iter().map(|f| f.position).collect::<Vec<_>>());
+                }
+            }
+            Ok(positions)
+        };
+        let full = sample(&[0, 1, 2, 3, 4, 5, 6, 7])?;
+        let sparse = sample(&[2, 4, 7])?;
+        for (all, three) in full.iter().zip(sparse) {
+            assert_eq!(all.len(), 8);
+            assert_ne!(all[0], all[2]);
+            assert_ne!(all[4], all[7]);
+            assert_eq!(three, [all[2], all[4], all[7]], "{mode:?}");
+        }
+    }
+    Ok(())
 }
