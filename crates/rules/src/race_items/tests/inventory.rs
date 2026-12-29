@@ -239,6 +239,43 @@ mod slot_timing {
     }
 
     #[test]
+    fn respawning_cube_fills_three_slots_with_independent_use_deadlines() -> Result<(), String> {
+        let (mut rules, mut cars, mut game) = setup();
+        rules.cube_ms = 160;
+        cars[1].parameters.capacity = 3;
+        for now in [0, 160, 320] {
+            tick(true, &mut game, &rules, &cars, now)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Pickup(0));
+            let seed = game.rng;
+            tick(true, &mut game, &rules, &cars, now + 144)?;
+            assert!(game.events.is_empty());
+            assert_eq!(game.rng, seed);
+        }
+        assert_eq!(game.cars[1].usable_at, [500, 660, 820]);
+
+        // A fourth contact consumes the box without restarting any slot timer.
+        let seed = game.rng;
+        tick(true, &mut game, &rules, &cars, 480)?;
+        assert_eq!(game.ready, [40]);
+        assert_eq!(game.rng, seed);
+        assert!(game.events.is_empty());
+        cars[1].pos[2] += 2.;
+        cars[1].pressed = true;
+        for (before, remaining) in [(496, 2), (656, 1), (816, 0)] {
+            tick(true, &mut game, &rules, &cars, before)?;
+            assert!(game.events.is_empty());
+            assert_eq!(game.cars[1].count(), remaining + 1);
+            tick(true, &mut game, &rules, &cars, before + 16)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Cast);
+            assert_eq!(game.cars[1].count(), remaining);
+        }
+        assert_eq!(game.cars[1].usable_at, [0; 3]);
+        Ok(())
+    }
+
+    #[test]
     fn promoted_reserve_keeps_its_pickup_time() -> Result<(), String> {
         let (rules, mut cars, mut game) = setup();
         game.cars[1].slot = Some(Item::Booster);
