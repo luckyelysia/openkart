@@ -55,6 +55,18 @@ impl AudioFrame {
         self.finish_outcome = Some(outcome);
     }
 
+    /// Project the seated driver's audio without consuming local simulation edges.
+    pub fn from_room_driver(
+        obs: &FrameObservation,
+        total_laps: u32,
+        driver: Option<&crate::RolloutFrame>,
+    ) -> Self {
+        let mut frame = Self::from_observation(obs, total_laps);
+        frame.boost_state = obs.booster_state;
+        frame.exceed = driver.is_some_and(crate::RolloutFrame::instant_acceleration_active);
+        frame
+    }
+
     pub fn from_observation(obs: &FrameObservation, total_laps: u32) -> Self {
         Self {
             speed: obs.speed_kmh.max(0.0),

@@ -2251,21 +2251,24 @@ impl Desktop {
             }
         } else if self.audio.as_ref().is_some_and(Sound::has_output) {
             let mut frame = if let Some(feed) = &race.feed {
-                let room = world.room();
                 let mut frame = if let Some(seat) = feed.slot {
-                    let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                    // The feed moves the seated driver to the primary row.
+                    let driver = match world {
+                        Scene::Legacy(scene) => scene.projected_driver(0),
+                        Scene::Content(_) => None,
+                    };
+                    let mut frame = crate::AudioFrame::from_room_driver(&obs, race.laps, driver);
                     if self.settlement_complete && !obs.finished {
                         frame.retire();
                     }
                     frame.focus = seat;
                     frame.slipstream_charging = feed.status.draft.charging;
                     frame.draft_active = feed.status.draft.hud_active;
-                    frame.room_first_crossing = room.crossing_cue();
+                    frame.room_first_crossing = world.room().crossing_cue();
                     frame.drifting = feed.drifting;
-                    frame.boost_state = obs.booster_state;
                     frame
                 } else {
-                    let view = room.observer.as_ref().map_or_else(
+                    let view = world.room().observer.as_ref().map_or_else(
                         || openkart_race_hud::presentation::ObserverView {
                             settled: self.settlement_complete,
                             ..Default::default()

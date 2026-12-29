@@ -39,6 +39,7 @@ const MOTION_VALUES: [usize; 19] = [
     266,
     348, // camera
 ];
+// The first packed flag carries instant acceleration for both FX and audio.
 const MOTION_FLAGS: [usize; 5] = [6, 18, 19, 22, 25];
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -203,6 +204,11 @@ impl HeadlessRaceHost {
 }
 
 impl RolloutFrame {
+    /// Older projections without motion cannot drive an instant acceleration cue.
+    pub fn instant_acceleration_active(&self) -> bool {
+        self.motion.is_some_and(|motion| motion.flags[0] != 0)
+    }
+
     /// Item resolution and the live board sample the same progress.
     pub fn grid_progress(&self) -> openkart_rules::race_items::ProgressKeys {
         openkart_rules::race_items::GridStanding::distance_progress(self.continuous_distance)
@@ -248,7 +254,7 @@ impl RolloutFrame {
             DriftTimeline {
                 state,
                 mode: v[426] as u32,
-                exceed: flags[6] != 0,
+                exceed: self.instant_acceleration_active(),
                 team: state == 4 || (state == 10 && surface.dual_team),
             },
             (pose, surface),

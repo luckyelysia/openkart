@@ -481,3 +481,46 @@ fn grades_keep_authored_and_missing_bodies_distinct() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_instant_audio_follows_the_active_seat_until_depletion() -> Result<(), String> {
+    use openkart_race_host::{AudioFrame, FrameObservation};
+    let mut grid = field(["whiteKnightXUN"; 2], [SpeedGrade::Standard; 2], [false; 2])?;
+    grid.advance(RaceId(80), 1, &[])?;
+    let mut prev = Action::default();
+    let obs = FrameObservation::default();
+    for tick in 1..=1100 {
+        let next = Action {
+            forward: (187..600).contains(&tick),
+            instant_boost: tick == 600,
+            ..Default::default()
+        };
+        let mut buf = [InputEdge::default(); 8];
+        let input = StepInput::from_edges(
+            RaceId(80),
+            ParticipantId(2),
+            tick,
+            tick,
+            next,
+            next.edges(prev, &mut buf),
+        )?;
+        prev = next;
+        grid.advance(RaceId(80), tick + 1, &[input])?;
+        let audio = |driver| AudioFrame::from_room_driver(&obs, 1, Some(driver));
+        assert!(!audio(&grid.frames()[0]).exceed);
+        let driver = &grid.frames()[1];
+        let active = audio(driver).exceed;
+        if tick < 600 {
+            assert!(!active);
+        } else if tick <= 601 {
+            assert!(active, "tick {tick}");
+            let mut legacy = driver.clone();
+            legacy.motion = None;
+            assert!(!audio(&legacy).exceed);
+        } else if !active {
+            return Ok(());
+        }
+    }
+    Err("projected instant acceleration did not expire".into())
+}
