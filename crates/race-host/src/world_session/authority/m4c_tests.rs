@@ -6,6 +6,7 @@ use super::super::{
 use super::*;
 use crate::{session::Action, InputEdge};
 mod guard_order_tests;
+mod kart_rewards;
 mod keyboard_queue;
 mod retired_objects;
 mod room_cube_admission;
