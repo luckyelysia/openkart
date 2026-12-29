@@ -2444,3 +2444,89 @@ fn item_continuity_breakpoints() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut options = crate::RaceOptions::new(1);
+    options.mode = crate::RaceMode::ItemSolo;
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "cotton5",
+        "bazzi",
+        options,
+        crate::Region::Cn,
+    )?;
+    for action in [crate::action::BOOST, crate::action::SWAP_SLOT] {
+        let mut world = prepared.world_session(roster(2), POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for _ in 0..210 {
+            world.advance(&[])?;
+        }
+        let origin = world.grid.frames()[0];
+        assert_eq!(origin.phase, 2);
+        let edge = |step: u64, down| {
+            let mut held = Action::default();
+            held.apply_edge(action, down);
+            StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                step,
+                step,
+                held,
+                &[InputEdge { action, down }],
+            )
+        };
+        // Keep the target in range so a mistaken key-up would actually fire.
+        for explicit in [true, false] {
+            let step = u64::from(world.steps());
+            for (slot, ahead) in [0., 16.].into_iter().enumerate() {
+                let pos = std::array::from_fn(|j| origin.position[j] + ahead * origin.forward[j]);
+                world.grid.contact_fixture(slot, pos, [0.; 3])?;
+            }
+            world.items.as_mut().unwrap().cars[0].slot = Some(Item::Rocket);
+            world.advance(&[edge(step, true)?])?;
+            for _ in 0..POLICY.hold_steps {
+                world.advance(&[])?;
+            }
+            assert_eq!(world.items().unwrap().presentation().aim(0), Some(Some(1)));
+            if explicit {
+                let now = u64::from(world.steps());
+                let packet = [now as f64 * f64::from(crate::TICK_MS), 1., 0.];
+                world.advance(&[StepInput::decode(
+                    RACE,
+                    ParticipantId(1),
+                    now,
+                    now,
+                    0,
+                    &packet,
+                )?])?;
+            } else {
+                world.advance(&[])?;
+            }
+            assert_eq!(world.items().unwrap().presentation().aim(0), None);
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            assert_eq!(state.presentation().aim(0), None);
+            assert!(state.cars[0].slot.is_none());
+            assert!(state.casts.is_empty());
+        }
+        // A new press and a real key-up must still launch exactly once.
+        let step = u64::from(world.steps());
+        world.items.as_mut().unwrap().cars[0].slot = Some(Item::Rocket);
+        world.advance(&[edge(step, true)?])?;
+        world.advance(&[])?;
+        world.advance(&[edge(step + 2, false)?])?;
+        let state = world.items().unwrap();
+        assert_eq!(state.presentation().aim(0), None);
+        assert_eq!(state.casts.len(), 1);
+        let rocket = &state.casts[0];
+        assert_eq!(
+            (rocket.item, rocket.owner, rocket.target),
+            (Item::Rocket, 0, 1)
+        );
+    }
+    Ok(())
+}
