@@ -498,3 +498,103 @@ fn delivery_crash_at_the_limit_preempts_a_simultaneous_crossing() -> Result<(), 
     }
     s.try_end()
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pursuit_crossing_still_checks_the_current_distance_before_the_lap() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, tracing) in [("chapter_god2:8:0", true), ("chapter_northeu:1:0", false)] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.laps, 1);
+        let limit = m.report.limit_ms.unwrap();
+        assert!(limit > 1500);
+        let rules = &m.pursuit.as_ref().unwrap().rules;
+        assert_eq!(rules.max_distance_m(), 20.);
+        let offset = rules.start_offset_ms();
+        // Sample the actual recording, scripting only the player's position,
+        // progress and observation clock. Abandon a pending lap on retry.
+        for (far, margin, next) in [
+            (false, 16, None),
+            (true, 16, Some(16)),
+            (false, 0, Some(16)),
+            (false, 16, Some(16)),
+            (false, limit - 2000, Some(16)),
+        ] {
+            restart(m, &mut s)?;
+            for tick in 0..225 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                if s.last.phase == 2 {
+                    break;
+                }
+                assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+            }
+            assert_eq!(s.last.phase, 2);
+            let [x, y, z] = m.pursuit.as_mut().unwrap().sampler.sample(0.)?.position;
+            s.last.elapsed_ms = 0.;
+            s.last.position = [x, z, -y];
+            s.last.local_distance = if tracing { -1000. } else { 1000. };
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+            let crossing = limit - margin;
+            let at = f64::from(crossing);
+            let [x, y, z] = m.pursuit.as_mut().unwrap().sampler.sample(at)?.position;
+            s.last.revision.simulation += 1;
+            s.last.elapsed_ms = at;
+            s.last.time_ms += at;
+            s.last.position = [x, z, -y];
+            if far {
+                s.last.position[0] += 21. * 8.;
+            }
+            s.last.route_lap = 1;
+            s.last.lap = 2;
+            s.last.finished = true;
+            let result = post_step(Some(m), &mut s)?;
+            assert_eq!(m.report.distance_m.unwrap() > 20., far, "{id}");
+            if far && !tracing {
+                assert_eq!(result, (true, Some(true)));
+                assert_eq!(m.report.reason, Some("escaped"));
+                assert_eq!(m.report.finish_ms, Some(crossing));
+                assert_eq!(
+                    m.report.finish_since_base_ms,
+                    Some(i64::from(crossing) + i64::from(offset))
+                );
+                continue;
+            }
+            assert_eq!(result, (false, None), "{id}");
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+            let Some(delta) = next else { continue };
+            s.last.revision.simulation += 1;
+            s.last.time_ms += f64::from(delta);
+            let decision = crossing + delta;
+            let result = post_step(Some(m), &mut s)?;
+            if far {
+                assert_eq!(result, (true, Some(false)));
+                assert_eq!(m.report.reason, Some("lostContact"));
+            } else if margin == 0 {
+                assert_eq!(result, (true, Some(false)));
+                assert_eq!(m.report.reason, Some("timeout"));
+            } else if !tracing && margin == 16 {
+                // The recording is already ahead at this point. The same
+                // loss of position at the deadline lost to timeout above.
+                assert_eq!(result, (true, Some(false)));
+                assert_eq!(m.report.reason, Some("caught"));
+            } else {
+                assert_eq!(result, (true, Some(true)), "{id} {:?}", m.report.reason);
+                assert_eq!(
+                    m.report.finish_since_base_ms,
+                    Some(i64::from(decision) + i64::from(offset))
+                );
+            }
+            assert_eq!(m.report.finish_ms, Some(decision));
+            assert_eq!(s.last.elapsed_ms, at);
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}

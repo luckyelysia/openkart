@@ -386,8 +386,10 @@ impl RacePack {
                 && limit_ms.is_some_and(|ms| ms > 0)
                 && matches!(
                     (attr(node, "type"), kind),
-                    (Some("30"), "TimeAttack" | "Delivery" | "Shadow")
-                        | (Some("36"), "ItemAttack" | "ItemAttackCheckPoint")
+                    (
+                        Some("30"),
+                        "TimeAttack" | "Delivery" | "Shadow" | "Tracing" | "Escape"
+                    ) | (Some("36"), "ItemAttack" | "ItemAttackCheckPoint")
                 ),
             lap_crossing_clock: None,
             p3563_checkpoint: c.is_p3563()

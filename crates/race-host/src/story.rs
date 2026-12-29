@@ -509,12 +509,21 @@ impl Mission {
             // The race time freezes on crossing. Read the committed lap on the
             // next update using the effective clock, without replaying the gate.
             let now = elapsed + f64::from((obs.time_ms as u32).wrapping_sub(at));
+            if let Some(pursuit) = &mut self.pursuit {
+                return pursuit.commit_lap(&mut self.report, now as u32);
+            }
             self.report
                 .resolve(now, true, false, Some((true, "finishLine")));
             return Ok(true);
         }
         if let Some(pursuit) = &mut self.pursuit {
-            return pursuit.update(session, &mut self.report, time);
+            // A new crossing may still trigger a distance event this frame.
+            let crossing = self.timed_lap && obs.finished && obs.lap > self.laps;
+            let stop = pursuit.update(session, &mut self.report, time, crossing)?;
+            if crossing && self.report.passed.is_none() {
+                self.lap_crossing_clock = Some((obs.time_ms as u32, time));
+            }
+            return Ok(stop);
         }
         let route_rank =
             self.p3563_knockout && self.knockout.as_ref().is_some_and(Knockout::uses_rank);
