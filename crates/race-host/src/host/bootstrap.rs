@@ -2624,7 +2624,26 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     route_io[120] = first_section as f64; // FINISH_SECTION
     route_io[121] = last_section as f64; // START_SECTION
     route_io[122] = laps as f64;
-    route_io[123] = 0.0;
+    let course_mode = {
+        use openkart_simulation::race_driver::CourseMode;
+        if client.is_p3563()
+            && story.is_none()
+            && !ranked
+            && !cache.lesson_hints
+            && !cache.reverse_practice
+        {
+            match mode {
+                RaceMode::TimeAttack => CourseMode::TimeAttack,
+                RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseMode::SpeedRace,
+                _ => CourseMode::default(),
+            }
+        } else {
+            CourseMode::default()
+        }
+    };
+    if course_mode != openkart_simulation::race_driver::CourseMode::Default {
+        route_io[123] = f64::from(openkart_simulation::track::SIGNED_LAP_PROGRESS);
+    }
     route_io[124] = 1.0;
     engine
         .simulation_write(session, 3, 5, 0, 0, &route_io)
@@ -3184,23 +3203,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         &packet,
         slot_count,
         TrackCapabilities {
-            course_mode: {
-                use openkart_simulation::race_driver::CourseMode;
-                if client.is_p3563()
-                    && story.is_none()
-                    && !ranked
-                    && !cache.lesson_hints
-                    && !cache.reverse_practice
-                {
-                    match mode {
-                        RaceMode::TimeAttack => CourseMode::TimeAttack,
-                        RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseMode::SpeedRace,
-                        _ => CourseMode::default(),
-                    }
-                } else {
-                    CourseMode::default()
-                }
-            },
+            course_mode,
             surfaces: &surfaces,
             section_surfaces: &section_surfaces,
             moving_road_id,

@@ -60,9 +60,48 @@ fn cross_start_line(session: &mut openkart_race_host::HeadlessSession) -> (i32, 
     (now, grid)
 }
 
+fn next_gate(
+    session: &mut openkart_race_host::HeadlessSession,
+    old: u32,
+) -> (u32, [f64; 3], [f64; 3]) {
+    let mut read = |kind, offset, count| {
+        session
+            .engine
+            .simulation_read(session.session, 3, kind, 0, offset, count)
+            .unwrap()
+    };
+    let section = read(0, old * 8, 8);
+    assert!(section[4] > 0.);
+    let edge = read(3, section[3] as u32 * 2, 2);
+    let gate = read(2, edge[1] as u32 * 22, 22);
+    let mut center = [0.; 3];
+    for i in 0..3 {
+        center[i] = (gate[i] + gate[i + 3] + gate[i + 6]) / 3.;
+    }
+    (edge[0] as u32, center, gate[18..21].try_into().unwrap())
+}
+
+fn gate_pose(center: [f64; 3], normal: [f64; 3], side: f64) -> [f64; 9] {
+    let mut coords = [0.; 9];
+    for i in 0..3 {
+        coords[i] = center[i] + side * normal[i];
+    }
+    coords
+}
+
 // Follow the first outgoing edge of each section. Place the kart just
 // beyond the gate, without changing the route, timer or lap counter.
-fn cross_lap(session: &mut openkart_race_host::HeadlessSession, mut now: i32, step: i32) -> i32 {
+fn cross_lap(session: &mut openkart_race_host::HeadlessSession, now: i32, step: i32) -> i32 {
+    let start = session.last.section;
+    drive_to_section(session, now, step, start)
+}
+
+fn drive_to_section(
+    session: &mut openkart_race_host::HeadlessSession,
+    mut now: i32,
+    step: i32,
+    target: u32,
+) -> i32 {
     let start = session.last.section;
     let initial = session.last.route_lap;
     let cue = session.last.lap_action;
@@ -70,20 +109,8 @@ fn cross_lap(session: &mut openkart_race_host::HeadlessSession, mut now: i32, st
     loop {
         let old = session.last.section;
         assert!(visited.insert(old), "route loop before completing a lap");
-        let mut read = |kind, offset, count| {
-            session
-                .engine
-                .simulation_read(session.session, 3, kind, 0, offset, count)
-                .unwrap()
-        };
-        let section = read(0, old * 8, 8);
-        assert!(section[4] > 0.);
-        let edge = read(3, section[3] as u32 * 2, 2);
-        let gate = read(2, edge[1] as u32 * 22, 22);
-        let mut coords = [0.; 9];
-        for i in 0..3 {
-            coords[i] = (gate[i] + gate[i + 3] + gate[i + 6]) / 3. + gate[i + 18] * 0.5;
-        }
+        let (next, center, normal) = next_gate(session, old);
+        let coords = gate_pose(center, normal, 0.5);
         session
             .engine
             .simulation_write(session.session, 1, 0, 0, 0, &coords)
@@ -91,13 +118,13 @@ fn cross_lap(session: &mut openkart_race_host::HeadlessSession, mut now: i32, st
         now += step;
         let frame = session.advance(now as f64, &[]).unwrap();
         assert_eq!(
-            frame.section, edge[0] as u32,
+            frame.section, next,
             "section {old}, target {:?}, actual {:?}",
             coords, frame.position
         );
 
-        if frame.section == start {
-            assert_eq!(frame.route_lap, initial + 1);
+        if frame.section == target {
+            assert_eq!(frame.route_lap, initial + i32::from(target == start));
             return now;
         }
         assert_eq!(frame.route_lap, initial);
@@ -351,6 +378,158 @@ fn accepted_reset_uses_the_selected_pose_only_at_relocation() {
         assert_eq!(session.last.section, expected.section);
         assert_eq!(session.last.route_lap, 1);
         assert!(select(&mut session, target).is_err());
+        session.try_end().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn forward_lookahead_skips_only_one_gate_and_reverse_requires_contact() {
+    for mode in [
+        RaceMode::TimeAttack,
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+    ] {
+        let mut s = race_session(mode, 1);
+        let (first, _) = cross_start_line(&mut s);
+        let mut now = first;
+        let start = s.last.section;
+        let a = next_gate(&mut s, start);
+        let b = next_gate(&mut s, a.0);
+        let c = next_gate(&mut s, b.0);
+        // Clear the tops of the first two gates, then physically cross the third.
+        // Moving back to the second tests one missed gate in isolation.
+        for ((_, center, normal), side, height, section) in [
+            (a, -0.5, 50., start),
+            (c, -0.5, 50., start),
+            (c, -0.5, 0., start),
+            (c, 0.5, 0., start),
+            (b, -0.5, 0., start),
+            (b, 0.5, 0., b.0),
+            // Skip the second gate backwards. Only direct reverse hits count.
+            (b, 0.5, 50., b.0),
+            (a, 0.5, 50., b.0),
+            (a, 0.5, 0., b.0),
+            (a, -0.5, 0., b.0),
+            (b, 0.5, 0., b.0),
+            (b, -0.5, 0., a.0),
+            (a, -0.5, 0., start),
+            // The same displacement can intersect three gates in either direction.
+            (c, 0.5, 0., c.0),
+            (a, -0.5, 0., start),
+        ] {
+            let mut pose = gate_pose(center, normal, side);
+            pose[1] += height;
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &pose)
+                .unwrap();
+            now += 20;
+            let f = s.advance(now as f64, &[]).unwrap();
+            assert_eq!(f.section, section, "{mode:?} at {now}");
+            assert_eq!((f.route_lap, f.lap, f.best_lap_ms), (1, 1, 0.));
+            assert!(!f.finished && f.lap_action.is_none() && !f.reset_kart_action);
+        }
+        let end = cross_lap(&mut s, now, 20);
+        assert!(s.last.finished);
+        assert_eq!(s.last.best_lap_ms, (end - first) as f64);
+        s.try_end().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn reversing_a_full_lap_must_not_shorten_the_race() {
+    for mode in [
+        RaceMode::TimeAttack,
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+    ] {
+        check_reverse_lap(mode);
+    }
+}
+
+fn check_reverse_lap(mode: RaceMode) {
+    let mut session = race_session(mode, 1);
+    let (first, grid) = cross_start_line(&mut session);
+    let start = session.last.section;
+    let mut section = start;
+    let mut path = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        assert!(seen.insert(section));
+        let (next, center, normal) = next_gate(&mut session, section);
+        path.push((section, center, normal));
+        section = next;
+        if section == start {
+            break;
+        }
+    }
+    let line = path.last().copied().unwrap();
+    assert_eq!(line.0, grid);
+    let mut now = first;
+    // Reverse through the line, drive a whole lap backwards, and cross it again.
+    for (section, center, normal) in path.into_iter().rev().chain([line]) {
+        let pose = gate_pose(center, normal, -0.5);
+        session
+            .engine
+            .simulation_write(session.session, 1, 0, 0, 0, &pose)
+            .unwrap();
+        now += 20;
+        let frame = session.advance(now as f64, &[]).unwrap();
+        assert_eq!(frame.section, section);
+        assert_eq!((frame.lap, frame.best_lap_ms), (1, 0.));
+        assert!(!frame.finished && frame.lap_action.is_none() && !frame.reset_kart_action);
+    }
+    let backwards = session.last.route_lap;
+    let pose = gate_pose(line.1, line.2, 0.5);
+    session
+        .engine
+        .simulation_write(session.session, 1, 0, 0, 0, &pose)
+        .unwrap();
+    now += 20;
+    let frame = session.advance(now as f64, &[]).unwrap();
+    assert_eq!(frame.section, start);
+    let recross = frame.route_lap;
+    now = cross_lap(&mut session, now, 20);
+    assert!(
+        !session.last.finished,
+        "{mode:?}: returning to the original lap must not finish the race (reverse {backwards}, recross {recross}, current {})",session.last.route_lap
+    );
+    assert_eq!((backwards, recross, session.last.route_lap), (-1, 0, 1));
+    assert_eq!(session.last.best_lap_ms, 0.);
+    now = cross_lap(&mut session, now, 20);
+    assert!(session.last.finished);
+    assert_eq!(session.last.best_lap_ms, (now - first) as f64);
+    session.try_end().unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn crossing_the_finish_and_next_gate_together_records_one_finish() {
+    for mode in [
+        RaceMode::TimeAttack,
+        RaceMode::SpeedSolo,
+        RaceMode::SpeedTeam,
+    ] {
+        let mut session = race_session(mode, 1);
+        let (first, grid) = cross_start_line(&mut session);
+        let start = session.last.section;
+        let (after, center, normal) = next_gate(&mut session, start);
+        let before = drive_to_section(&mut session, first, 20, grid);
+        assert!(!session.last.finished);
+        let pose = gate_pose(center, normal, 0.5);
+        session
+            .engine
+            .simulation_write(session.session, 1, 0, 0, 0, &pose)
+            .unwrap();
+        let at = before + 20;
+        for now in [at, at, at + 20] {
+            let frame = session.advance(now as f64, &[]).unwrap();
+            assert_eq!((frame.section, frame.route_lap), (after, 2));
+            assert!(frame.finished && frame.lap_action.is_none());
+            assert_eq!(frame.elapsed_ms, (at - 3000) as f64);
+            assert_eq!(frame.best_lap_ms, (at - first) as f64);
+        }
         session.try_end().unwrap();
     }
 }

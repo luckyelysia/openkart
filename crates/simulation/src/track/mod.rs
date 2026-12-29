@@ -1,4 +1,8 @@
 //! Track ABI 1: immutable route IDs, bounded actors/jobs and event state.
+/// Keep reverse crossings below the grid in the raw course counter.
+/// Display and credited lap numbers are handled separately by the race clock.
+pub const SIGNED_LAP_PROGRESS: u32 = 8;
+
 mod actor;
 pub use actor::ActorRouteState;
 mod events_and_map;
@@ -815,7 +819,12 @@ fn route_step_with(w: &mut World, id: usize, mut accepted: impl FnMut(u32, f64, 
         let previous = j.section;
         let lap = if reverse {
             if previous == w.io[route_io::FINISH_SECTION] as usize {
-                super::kart::max(0.0, j.lap - 1.0)
+                let raw = j.lap - 1.;
+                if w.io[route_io::RULE_FLAGS] as u32 & SIGNED_LAP_PROGRESS != 0 {
+                    raw
+                } else {
+                    super::kart::max(0., raw)
+                }
             } else {
                 j.lap
             }
@@ -1551,6 +1560,18 @@ mod m1_gate {
         assert_eq!(w.actors.read(0).section(), 2);
         assert!(step(&mut w, 8., 0.).is_empty());
         assert_eq!(w.actors.read(0).section(), 0);
+    }
+    #[test]
+    fn reverse_progress_is_signed_only_for_courses_that_request_it() {
+        for (flags, expected) in [(0, 0.), (4, 0.), (SIGNED_LAP_PROGRESS, -1.)] {
+            let mut w = course();
+            w.io[route_io::RULE_FLAGS] = f64::from(flags);
+            w.actors.write(0).set_progress(2, 0., 0., 0., 0.);
+            assert!(step(&mut w, 8., 4.).is_empty());
+            assert_eq!(w.actors.read(0).lap(), expected);
+            step(&mut w, 4., 8.);
+            assert_eq!(w.actors.read(0).lap(), expected + 1.);
+        }
     }
     #[test]
     fn content_gate_requires_direct_crossings() {
