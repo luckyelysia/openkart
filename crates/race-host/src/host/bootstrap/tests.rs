@@ -1559,3 +1559,99 @@ fn legacy_stock_selection_matches_time_attack_grade_channels() {
         None
     );
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn legacy_lamp_and_boost_share_one_support_part_across_retry() -> Result<(), String> {
+    use crate::{
+        action, EquipmentItem, InputEdge, PreparedRace, RaceEquipmentSelection, RaceMode,
+        RaceOptions, Region,
+    };
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut samples = Vec::new();
+    for support in [None, Some(13), Some(6), None] {
+        let mut gear = RaceEquipmentSelection {
+            kart_item_id: Some(232),
+            ..Default::default()
+        };
+        if let Some(id) = support {
+            gear.plant_parts
+                .get_or_insert_with(Default::default)
+                .booster = Some(EquipmentItem::Id(id));
+        }
+        let mut race = PreparedRace::load_with_equipment(
+            data.as_ref(),
+            "village_R01",
+            "practiceR4",
+            "bazzi",
+            RaceOptions {
+                mode: RaceMode::SpeedSolo,
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            Some(gear),
+        )?;
+        let mut session = race.session()?;
+        session.begin()?;
+        let mut expiry = Vec::new();
+        for retry in [false, true] {
+            if retry {
+                session.restart(0.)?;
+            }
+            for t in (0..=3200).step_by(20) {
+                let press = (t == 200).then_some(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+                session.advance(f64::from(t), press.as_slice())?;
+            }
+            let maximum = session
+                .engine
+                .simulation_read(session.session, 1, 0, 0, 292, 1)
+                .unwrap();
+            session
+                .engine
+                .simulation_write(session.session, 1, 0, 0, 35, &maximum)
+                .unwrap();
+            assert_eq!(session.advance(3220., &[])?.slots[0], 6.);
+            assert_eq!(
+                session
+                    .advance(
+                        3240.,
+                        &[InputEdge {
+                            action: action::BOOST,
+                            down: true
+                        }]
+                    )?
+                    .booster_state,
+                3
+            );
+            for t in (3260..=7000).step_by(20) {
+                if session.advance(f64::from(t), &[])?.booster_state != 3 {
+                    expiry.push(t);
+                    break;
+                }
+            }
+        }
+        assert_eq!(expiry.len(), 2);
+        assert_eq!(expiry[0], expiry[1]);
+        session.try_end()?;
+        race.0.gameplay_digests()?;
+        let display = peer_kart(&mut race.0)?.presentation;
+        let lamp = display["tailLampColorSource"].clone();
+        if support.is_some() {
+            assert!(lamp.is_string());
+            assert_eq!(display["teamTailLampColorSource"], lamp);
+            assert_eq!(display["shortTrailTailLampColorSource"], lamp);
+        }
+        samples.push((lamp, expiry[0]));
+    }
+    assert_eq!(samples[0], samples[3]);
+    assert_ne!(samples[1].0, samples[2].0);
+    assert_ne!(samples[0].0, samples[2].0);
+    assert_eq!(samples[0].1, samples[1].1);
+    assert_eq!(samples[2].1 - samples[0].1, 60);
+    Ok(())
+}
