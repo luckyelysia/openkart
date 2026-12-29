@@ -183,6 +183,7 @@ impl RacePack {
                 .collect::<Result<Vec<_>, String>>()?;
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
             if ex && c.is_p3563() {
+                ex_collision::bind(c, row, &mut drivers)?;
                 let mut cursor = None;
                 for (driver, entry) in drivers.iter_mut().zip(rows(row, "AiKart")) {
                     let authored = attr(entry, "aiPath")

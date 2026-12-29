@@ -11,6 +11,7 @@ mod assembly;
 mod audit;
 pub(crate) mod devil;
 pub(crate) mod errata;
+mod ex_collision;
 #[cfg(feature = "desktop")]
 pub(crate) mod hud;
 pub(crate) mod items;
