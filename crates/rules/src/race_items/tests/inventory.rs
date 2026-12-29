@@ -1034,11 +1034,14 @@ fn mission_player_contact_survives_a_closer_npc_only_on_the_story_path() -> Resu
     rules.cubes.push([0.; 3]);
     rules.cube_ms = 2000;
     for (room, mission, active, reserved) in [
-        (false, true, true, true),
-        (false, true, false, false),
-        (false, false, true, false),
-        (true, true, true, false),
+        (None, true, true, true),
+        (None, true, false, false),
+        (None, false, true, false),
+        (Some(ItemMode::Ordinary), true, true, false),
+        (Some(ItemMode::CrossoverIndi), true, true, false),
+        (Some(ItemMode::DeathMatchTeam), true, true, false),
     ] {
+        rules.mode = room.unwrap_or_default();
         let mut field = [racer(0, rules.radius), racer(1, 0.)];
         field[0].active = active;
         field[1].parameters = ItemParameters::STORY_NPC;
@@ -1049,7 +1052,7 @@ fn mission_player_contact_survives_a_closer_npc_only_on_the_story_path() -> Resu
             state.assign_fixed_prizes(&[Item::Shield])?;
         }
         let mut expected = state.rng;
-        if room {
+        if room.is_some() {
             state.tick_on_course(&rules, &field, 16, 1, 0, &mut NoCourse)?;
         } else {
             state.tick_story_course(&rules, &field, 16, 1, 0, &mut NoCourse)?;
