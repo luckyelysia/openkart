@@ -176,9 +176,13 @@ fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
             ..RaceOptions::new(1)
         };
         let feed = race_feed(&data, options.clone(), focus)?;
-        let (returned, motions) = draw_feed(&data, gpu, options, focus, feed, |_, _| {})?;
+        let (returned, motions) = draw_feed(&data, gpu, options, focus, feed, check_live_riders)?;
         gpu = returned;
         assert_eq!(motions.len(), 3);
+        assert!(motions[0].iter().all(|m| !matches!(m, 12 | 13)));
+        assert_eq!(motions[1][0], 12);
+        assert!(!matches!(motions[1][1], 12 | 13));
+        assert_eq!(motions[2][1], 13);
         for (count, motion) in motions.into_iter().enumerate() {
             let motion = motion[focus];
             match (focus, count) {
@@ -224,6 +228,30 @@ fn draw_feed(
     while let Some(mut update) = feed.poll(&mut app.input, scene.room().observer.as_mut())? {
         let ranks = update.receipt.as_deref();
         let outcome = scene.room().accept(&mut update.frames, ranks, feed, &names);
+        if let Some(ranks) = ranks {
+            use openkart_race_hud::finish::FinishOutcome;
+            let results = scene.room();
+            assert_eq!(results.slot, Some(focus));
+            assert_eq!(results.rows.len(), 2);
+            for row in &results.rows {
+                assert_eq!(row.rank, ranks[row.slot]);
+                assert_eq!(row.finish.is_some(), row.rank.is_some());
+            }
+            if ranks.iter().all(Option::is_none) {
+                assert_eq!(outcome, Some(FinishOutcome::MissedTarget));
+                assert!(!results.on_podium(0) && !results.on_podium(1));
+            } else {
+                assert_eq!(
+                    outcome,
+                    Some(if focus == 0 {
+                        FinishOutcome::BeatTarget
+                    } else {
+                        FinishOutcome::MissedTarget
+                    })
+                );
+                assert!(results.on_podium(0) && !results.on_podium(1));
+            }
+        }
         let g = &mut session.engine;
         scene.project_drivers(
             g,
@@ -494,5 +522,114 @@ fn projected_transform_completes_on_the_fast_peer_only() -> Result<(), String> {
         assert_eq!(states[1][0], expected, "step={step}");
     })?;
     assert_eq!(drawn.len(), 4);
+    Ok(())
+}
+
+fn check_live_riders(g: &mut BevyRenderer, step: u32) {
+    let info: serde_json::Value = serde_json::from_str(&g.scene_resource_stats().unwrap()).unwrap();
+    let view = info["preparedViews"][0]["view"].as_u64().unwrap() as u32;
+    for actor in [0, 1] {
+        let mask = g.map_actor_state(view, actor, 7).unwrap();
+        assert!(mask.contains(&1.), "step {step}, actor {actor}");
+        assert!(!g.map_actor_state(view, actor, 9).unwrap().is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and P3563"]
+fn projected_speed_retirements_keep_both_riders_visible() -> Result<(), String> {
+    if run_in_child() {
+        return Ok(());
+    }
+    let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut gpu =
+        pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
+    for (mode, focus) in [(RaceMode::SpeedSolo, 0), (RaceMode::SpeedTeam, 1)] {
+        let options = RaceOptions {
+            mode,
+            ..RaceOptions::new(1)
+        };
+        let (id, mut room) = two_seat_room(&data, &options)?;
+        let manifest = room.manifest().clone();
+        room.begin_loading(0)?;
+        for seat in manifest.roster.entries() {
+            room.loaded(0, id, seat.participant, &manifest)?;
+        }
+        let mut updates = Vec::new();
+        // Drop the two input streams separately. The first retirement alone
+        // must not publish a result or remove either mounted live driver.
+        for tick in 1..=264 {
+            let mut batch = Vec::new();
+            for (driver, stop) in [(1, 250), (2, 260)] {
+                if tick < stop {
+                    batch.push(StepInput::from_edges(
+                        id,
+                        ParticipantId(driver),
+                        tick - 1,
+                        tick - 1,
+                        Action::default(),
+                        &[],
+                    )?);
+                }
+            }
+            room.advance(id, tick, &batch)?;
+            if !matches!(tick, 253 | 254 | 264) {
+                continue;
+            }
+            let mut status = FieldStatus {
+                team: manifest.roster.teams().map(|teams| teams[focus]),
+                scores: room.team_scores()?,
+                ..Default::default()
+            };
+            for entry in manifest.roster.entries() {
+                status.dnf[entry.slot as usize] = room.is_dnf(entry.participant)?;
+            }
+            assert_eq!(status.dnf[..2], [tick >= 254, tick == 264]);
+            let receipt = if let Some(results) = room.pending() {
+                let receipt = MemoryResults::default().commit(results)?;
+                let result = room.acknowledge(receipt)?.results();
+                assert_eq!(result.dnf, [ParticipantId(1), ParticipantId(2)]);
+                assert!(result.finishers.is_empty());
+                assert_eq!(crate::TeamScore::winner(&result.teams), None);
+                Some(
+                    manifest
+                        .roster
+                        .entries()
+                        .iter()
+                        .map(|seat| {
+                            result
+                                .finishers
+                                .iter()
+                                .find(|f| f.slot == seat.slot)
+                                .and_then(|f| f.rank)
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+            assert_eq!(receipt.is_some(), tick == 264);
+            updates.push(FieldUpdate {
+                step: room.steps(),
+                frames: room.frames().to_vec(),
+                receipt,
+                status,
+            });
+        }
+        let feed = Feed {
+            manifest,
+            updates: updates.into_iter(),
+        };
+        let (returned, motions) = draw_feed(&data, gpu, options, focus, feed, check_live_riders)?;
+        gpu = returned;
+        assert_eq!(motions.len(), 3);
+        for m in &motions[..2] {
+            assert!(
+                m.iter().all(|value| !matches!(value, 12 | 13)),
+                "{motions:?}"
+            );
+        }
+        assert_eq!(motions[2], [13, 13]);
+    }
     Ok(())
 }
