@@ -1140,9 +1140,7 @@ impl WorldScene {
             rider.hits.clear();
             rider
                 .hits
-                .extend(items.view.active.iter().filter_map(|row| {
-                    super::race_pet::flying_hit(row, rider.slot).then_some(row.cast)
-                }));
+                .extend(super::race_pet::flying_hits(items, rider.slot));
             renderer
                 .observe_driver_flying_hits(
                     self.view,

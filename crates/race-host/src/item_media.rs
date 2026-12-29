@@ -83,6 +83,8 @@ pub(crate) struct ItemMedia {
     pub teams: bool,
     story: bool,
     explicit_fly_actions: bool,
+    #[cfg(feature = "desktop")]
+    pub(crate) fly_variant_pet_hits: bool,
     last_action: [u64; STORY_SEATS],
     balloon_state: [Option<u32>; STORY_SEATS],
     released: [Vec<u32>; STORY_SEATS],
@@ -284,6 +286,14 @@ impl RaceItems {
         purpose: Purpose,
     ) -> Result<Self, String> {
         let mut bank = Self::for_field(c, track, karts, teams, purpose)?;
+        // Lesson displays also use from_tables, but only a room display
+        // consumes the ordinary grid's receiver events here.
+        #[cfg(feature = "desktop")]
+        {
+            bank.media.fly_variant_pet_hits = purpose == Purpose::Display
+                && c.is_p3563()
+                && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
+        }
         if boxes.is_empty() {
             let asset = c.read_track(track)?;
             bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
