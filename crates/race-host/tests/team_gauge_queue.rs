@@ -33,9 +33,18 @@ fn field_with_kart(
     mode: RaceMode,
     kart: &str,
 ) -> Result<(RaceId, Authority), String> {
+    configured_field(speed, mode, kart, None)
+}
+
+fn configured_field(
+    speed: SpeedGrade,
+    mode: RaceMode,
+    kart: &str,
+    equipment: Option<openkart_race_host::RaceEquipmentSelection>,
+) -> Result<(RaceId, Authority), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-    let mut pack = PreparedRace::load(
+    let mut pack = PreparedRace::load_with_equipment(
         data.as_ref(),
         "desert_I01",
         kart,
@@ -46,6 +55,7 @@ fn field_with_kart(
             ..RaceOptions::new(3)
         },
         Region::Cn,
+        equipment,
     )?;
     let id = RaceId(42);
     let entries = (0..3)
@@ -250,6 +260,78 @@ fn check_durations(kart: &str, normal: u64, team: u64) -> Result<(), String> {
             }
         }
         assert!(reused, "{kart} {mode:?} did not consume both earned boosts");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn factory_durations_apply_only_to_the_consumed_booster_kind() -> Result<(), String> {
+    // On this kart the stock durations are 2930 and 4300 ms. Group 4 adds
+    // 250 ms to team nitro, group 5 adds 190 ms to ordinary nitro.
+    for speed in [SpeedGrade::S4, SpeedGrade::Infinite] {
+        for (mode, item, state, enchants, duration_ms) in [
+            (RaceMode::SpeedSolo, 6., 3, &[][..], 2930_u64),
+            (RaceMode::SpeedTeam, 14., 4, &[][..], 4300),
+            (RaceMode::SpeedSolo, 6., 3, &[503][..], 3120),
+            (RaceMode::SpeedTeam, 14., 4, &[403][..], 4550),
+            (RaceMode::SpeedSolo, 6., 3, &[403][..], 2930_u64),
+            (RaceMode::SpeedTeam, 14., 4, &[503][..], 4300),
+            (RaceMode::SpeedSolo, 6., 3, &[403, 503][..], 3120),
+            (RaceMode::SpeedTeam, 14., 4, &[403, 503][..], 4550),
+        ] {
+            let (id, mut race) = configured_field(
+                speed,
+                mode,
+                "cotton15",
+                Some(openkart_race_host::RaceEquipmentSelection {
+                    kart_item_id: Some(473),
+                    factory_abilities: Some(enchants.to_vec()),
+                    ..Default::default()
+                }),
+            )?;
+            let infinite = speed == SpeedGrade::Infinite;
+            let ticks = duration_ms.div_ceil(TICK_MS as u64) + if infinite { 5 } else { 0 };
+            let mut previous = Action::default();
+            let mut ready = None;
+            let mut reached = false;
+            for step in 0..700_u64 {
+                let age = ready.map_or(0, |origin| step - origin);
+                let action = Action {
+                    forward: step > 0,
+                    left: (250..290).contains(&step),
+                    drift: (250..275).contains(&step),
+                    right: (290..314).contains(&step),
+                    ..Action::default()
+                };
+                drive(&mut race, id, step, &mut previous, action, age == 1)?;
+                let car = race.frames()[0];
+                if ready.is_none() {
+                    if car.slots[0] == item && !car.slot_disabled[0] && car.booster_state == 0 {
+                        ready = Some(step);
+                    }
+                    continue;
+                }
+                assert_eq!(car.result_booster_count, 1);
+                if age == ticks {
+                    assert_eq!(
+                        car.booster_state,
+                        if infinite { state } else { 0 },
+                        "{speed:?} {mode:?} {enchants:?} boundary"
+                    );
+                    reached = true;
+                    break;
+                }
+                assert_eq!(
+                    car.booster_state, state,
+                    "{speed:?} {mode:?} {enchants:?} tick {age}"
+                );
+            }
+            assert!(
+                reached,
+                "{speed:?} {mode:?} {enchants:?} did not earn and consume nitro"
+            );
+        }
     }
     Ok(())
 }
