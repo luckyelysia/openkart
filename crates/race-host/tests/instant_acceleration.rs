@@ -1,18 +1,27 @@
-use openkart_race_host::{action, HeadlessSession, InputEdge, PreparedRace, RaceOptions, Region};
+use openkart_race_host::{
+    action, HeadlessSession, InputEdge, PreparedRace, RaceOptions, Region, SpeedGrade,
+};
 
 fn edge(action: u32, down: bool) -> InputEdge {
     InputEdge { action, down }
 }
 
 fn session() -> Result<HeadlessSession, String> {
+    instant_session("whiteKnightXUN", RaceOptions::new(1).speed)
+}
+
+fn instant_session(kart: &str, speed: SpeedGrade) -> Result<HeadlessSession, String> {
     let directory = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let mut race = PreparedRace::load(
         directory.as_ref(),
         "village_R01",
-        "whiteKnightXUN",
+        kart,
         "bazzi",
-        RaceOptions::new(1),
+        RaceOptions {
+            speed,
+            ..RaceOptions::new(1)
+        },
         Region::Cn,
     )?;
     let mut session = race.session()?;
@@ -121,7 +130,6 @@ fn dual_boost_policy_reaches_both_explicit_prototype_ids_and_a_stock_x_kart() ->
 }
 
 fn check_dual(kart: &str, id: Option<u16>, manual_press: bool, dual: bool) -> Result<(), String> {
-    use openkart_race_host::SpeedGrade;
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let mut options = RaceOptions::new(1);
@@ -178,4 +186,111 @@ fn check_dual(kart: &str, id: Option<u16>, manual_press: bool, dual: bool) -> Re
     assert_eq!(tapped, manual_press);
     assert_eq!(active, dual, "{kart} second tap={manual_press}");
     s.try_end()
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn instant_acceleration_rechecks_the_speed_threshold_after_crossing() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for grade in [
+        SpeedGrade::S1,
+        SpeedGrade::S2,
+        SpeedGrade::S3,
+        SpeedGrade::S4,
+        SpeedGrade::Standard,
+    ] {
+        let mut trial = instant_session("whiteKnightXUN", grade)?;
+        let mut control = instant_session("whiteKnightXUN", grade)?;
+        let read = |i| {
+            trial
+                .engine
+                .simulation_read(trial.session, 1, 0, 0, i, 1)
+                .unwrap()[0]
+        };
+        let [factor, bound, length, usable, charge_bound] = [275, 276, 301, 314, 319].map(read);
+        assert_eq!(
+            [factor, bound, length, usable, charge_bound],
+            [f64::from(1.29_f32), 200., 1040., 208., 0.]
+        );
+        let mut checked = false;
+        for step in 1..=900 {
+            let now = f64::from(step) * 20.;
+            let input = if step == 300 {
+                vec![edge(action::FORWARD, true)]
+            } else {
+                vec![]
+            };
+            let frame = trial.advance(now, &input)?;
+            let reference = control.advance(now, &input)?;
+            assert_eq!(frame.speed_kmh, reference.speed_kmh);
+            if step <= 300 || !frame.dashboard.exceed.usable {
+                continue;
+            }
+            let before = frame.speed_kmh;
+            assert!(!frame.dashboard.exceed.active);
+            let mut gaps = [0.; 2];
+            let mut speeds = [0.; 2];
+            for i in 0..2 {
+                let tick = now + 20. * (i + 1) as f64;
+                let pressed = trial.advance(tick, &[edge(action::INSTANT_BOOST, i == 0)])?;
+                let idle = control.advance(tick, &[])?;
+                assert!(pressed.dashboard.exceed.active);
+                assert!(!idle.dashboard.exceed.active);
+                speeds[i] = pressed.speed_kmh;
+                gaps[i] = pressed.speed_kmh - idle.speed_kmh;
+            }
+            assert!(gaps[0] > 0. && gaps[1] > gaps[0]);
+            // S2 naturally crosses the threshold on the press. Compare the
+            // extra speed per step against a simultaneous no-press run.
+            let second = gaps[1] - gaps[0];
+            if grade == SpeedGrade::S2 {
+                assert!(before < bound && speeds[0] > bound);
+                assert!(second < gaps[0] * 0.5);
+            } else {
+                assert_eq!(before >= bound, grade == SpeedGrade::S3);
+                assert_eq!(before >= bound, speeds[0] >= bound);
+                assert!(second > gaps[0] * 0.5);
+            }
+            checked = true;
+            break;
+        }
+        assert!(
+            checked,
+            "{grade:?} never reached the instant acceleration threshold"
+        );
+        trial.try_end()?;
+        control.try_end()?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn zero_length_gauge_meets_display_threshold_but_cannot_fire() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut trial = instant_session("dragonSaberX", SpeedGrade::Standard)?;
+    for field in [301, 314] {
+        assert_eq!(
+            trial
+                .engine
+                .simulation_read(trial.session, 1, 0, 0, field, 1)
+                .unwrap()[0],
+            0.
+        );
+    }
+    for step in 1..=303 {
+        let input = match step {
+            300 => vec![edge(action::FORWARD, true)],
+            302 => vec![edge(action::INSTANT_BOOST, true)],
+            303 => vec![edge(action::INSTANT_BOOST, false)],
+            _ => vec![],
+        };
+        let frame = trial.advance(f64::from(step) * 20., &input)?;
+        if step > 300 {
+            assert_eq!(frame.phase, 2);
+            assert!(frame.dashboard.exceed.usable);
+            assert!(!frame.dashboard.exceed.active);
+        }
+    }
+    trial.try_end()
 }

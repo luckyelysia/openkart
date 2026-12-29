@@ -3,7 +3,8 @@ use openkart_race_host::{
     authority::{Authority, Limits},
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
     session::Action,
-    InputEdge, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
+    GridPack, InputEdge, PreparedRace, RaceEquipmentSelection, RaceMode, RaceOptions, Region,
+    SpeedGrade, TICK_MS,
 };
 
 #[test]
@@ -331,6 +332,61 @@ fn factory_durations_apply_only_to_the_consumed_booster_kind() -> Result<(), Str
                 reached,
                 "{speed:?} {mode:?} {enchants:?} did not earn and consume nitro"
             );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn cached_grid_keeps_factory_times_local_to_each_driver() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    // Exercise the host resolver directly. Direct-room JSON only accepts stock
+    // tuning, so the explicit builds below apply to the host API alone.
+    let times = |prepared: PreparedRace| -> Result<_, String> {
+        let mut driver = prepared.into_headless_session()?;
+        driver.begin()?;
+        driver.advance(0., &[])?;
+        let words = driver
+            .engine
+            .simulation_read(driver.session, 1, 0, 0, 0, 311)
+            .map_err(|err| err.to_string())?;
+        let pair = (words[309], words[310]);
+        driver.try_end()?;
+        Ok(pair)
+    };
+    for mode in [RaceMode::SpeedSolo, RaceMode::SpeedTeam] {
+        let options = RaceOptions {
+            mode,
+            speed: SpeedGrade::S4,
+            ..RaceOptions::new(3)
+        };
+        let mut grid = GridPack::new(data.as_ref(), Region::Cn, "desert_I01", options.clone());
+        for (codes, expected) in [
+            (&[][..], (2930., 4300.)),
+            (&[403][..], (2930., 4550.)),
+            (&[503][..], (3120., 4300.)),
+            (&[503, 403][..], (3120., 4550.)),
+            (&[][..], (2930., 4300.)),
+        ] {
+            let gear = (!codes.is_empty()).then(|| RaceEquipmentSelection {
+                kart_item_id: Some(473),
+                factory_abilities: Some(codes.to_vec()),
+                ..Default::default()
+            });
+            let local = PreparedRace::load_with_equipment(
+                data.as_ref(),
+                "desert_I01",
+                "cotton15",
+                "bazzi",
+                options.clone(),
+                Region::Cn,
+                gear.clone(),
+            )?;
+            let seat = grid.driver("cotton15", "bazzi", gear)?;
+            assert_eq!(times(local)?, expected, "local {mode:?} {codes:?}");
+            assert_eq!(times(seat)?, expected, "grid {mode:?} {codes:?}");
         }
     }
     Ok(())
