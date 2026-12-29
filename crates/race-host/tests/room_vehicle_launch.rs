@@ -2,26 +2,23 @@ use openkart_race_host::{
     authority::Limits,
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
     session::Action,
-    InputEdge, PreparedRace, RaceMode, RaceOptions, Region,
+    GridPack, InputEdge, RaceMode, RaceOptions, Region,
 };
 use std::path::Path;
 
 fn launch(data: &Path, items: bool, teams: bool, karts: [&str; 2]) -> Result<[f64; 2], String> {
     let mode = RaceMode::grid(items, teams);
-    let load = |kart| {
-        PreparedRace::load_room_driver(
-            data,
-            "village_R01",
-            kart,
-            "bazzi",
-            RaceOptions {
-                mode,
-                ..RaceOptions::new(1)
-            },
-            Region::Cn,
-            None,
-        )
-    };
+    // Match the ordered, shared course reader used in multi-driver admission.
+    let mut grid = GridPack::new(
+        data,
+        Region::Cn,
+        "village_R01",
+        RaceOptions {
+            mode,
+            ..RaceOptions::new(1)
+        },
+    );
+    let mut local = grid.driver(karts[0], "bazzi", None)?;
     let race = RaceId(42);
     let mut roster = Roster::new(
         race,
@@ -36,7 +33,7 @@ fn launch(data: &Path, items: bool, teams: bool, karts: [&str; 2]) -> Result<[f6
     if teams {
         roster = roster.with_teams(vec![1, 2])?;
     }
-    let mut room = load(karts[0])?.authority_with_peers(
+    let mut room = local.authority_with_peers(
         roster,
         Policy {
             ahead: 2,
@@ -48,7 +45,7 @@ fn launch(data: &Path, items: bool, teams: bool, karts: [&str; 2]) -> Result<[f6
             grace_steps: 4,
             finish_steps: 12,
         },
-        std::iter::once(load(karts[1])),
+        std::iter::once_with(|| grid.driver(karts[1], "bazzi", None)),
     )?;
     if items {
         // Keep pickups outside the launch corridor.
