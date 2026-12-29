@@ -1735,3 +1735,62 @@ fn delivery_without_a_crash_limit_still_runs_to_its_deadline() -> Result<(), Str
     s.try_end()?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn knockout_recordings_cross_the_lap_after_a_jump() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    // The first two races share a jump. The third has continuous recordings.
+    for (id, expected) in [
+        ("chapter_penguin:15:0", &[2., 2.][..]),
+        ("chapter_penguin:8:0", &[3.][..]),
+        ("chapter_olympos2:8:0", &[2., 2.][..]),
+    ] {
+        let rivals = expected.len();
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.rivals.len(), rivals);
+        for attempt in 0..2 {
+            if attempt == 1 {
+                m.restart()?;
+                s.restart(0.)?;
+                assert!(s.story_routes.is_empty());
+                assert!(m.report.reason.is_none());
+            }
+            for tick in 0..14000 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                if post_step(Some(m), &mut s)?.0 {
+                    break;
+                }
+            }
+            assert_eq!(s.story_routes.len(), rivals);
+            let mut laps = Vec::new();
+            for (i, r) in m.rivals.iter().enumerate() {
+                let clock = r.effective_time_ms(s.last.elapsed_ms);
+                let route = s
+                    .engine
+                    .ghost_route_owner_sample(s.story_routes[i].1, clock)
+                    .map_err(|e| e.to_string())?;
+                laps.push(route[1]);
+            }
+            eprintln!(
+                "{id} {attempt} {:?} {} {laps:?}",
+                m.report.reason, s.last.elapsed_ms
+            );
+            assert_eq!(
+                m.report.reason,
+                Some("eliminated"),
+                "{id} attempt {attempt}"
+            );
+            assert_eq!(laps, expected, "{id} attempt {attempt}");
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}

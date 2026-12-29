@@ -1,5 +1,11 @@
 //! Recorded-route consumers of the existing track table and transition solver.
 use super::*;
+/// Compare consecutive live poses in track coordinates. Exactly 100 still
+/// runs the gate solver, independently of the replay interpolation cutoff.
+pub fn is_live_jump(from: V, to: V) -> bool {
+    rlength(sub(to, from)) > 100.
+}
+
 fn valid(w: &World, actor: usize, surfaces: &[String]) -> Result<(), &'static str> {
     if !w.configured
         || !(8..ACTORS).contains(&actor)
@@ -219,6 +225,15 @@ impl super::native::TrackPhase<'_> {
         surfaces: &[String],
     ) -> Result<Vec<String>, &'static str> {
         advance_in(self.state, actor, from, to, surfaces)
+    }
+    pub fn replay_rebind(
+        &mut self,
+        actor: u32,
+        position: V,
+        surfaces: &[String],
+    ) -> Result<(), &'static str> {
+        valid(self.state, actor as usize, surfaces)?;
+        self.rebind_checkpoint(actor, position)
     }
     pub fn replay_advance_plain(
         &mut self,
