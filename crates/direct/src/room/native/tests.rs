@@ -1,6 +1,7 @@
 use super::*;
 
 mod reconnect;
+mod seated;
 
 #[test]
 fn result_awards_follow_rank_but_guilds_stay_with_the_original_seat() -> Outcome<()> {
