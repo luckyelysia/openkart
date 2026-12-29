@@ -4,7 +4,7 @@ use crate::session::remote::{InputEvent, Op, State};
 use serde_json::json;
 
 impl Desktop {
-    fn state(&self) -> State {
+    pub(super) fn state(&self) -> State {
         if self.window.is_none() && self.preview.as_ref().is_some_and(|p| !p.confirmed()) {
             return State::Loading;
         }
@@ -14,7 +14,7 @@ impl Desktop {
         let Some(s) = self.session.as_ref() else {
             return State::Loading;
         };
-        if s.last.finished {
+        if s.last.finished || self.story_result_at.is_some() {
             return State::Settling;
         }
         if !self.display.plan().input_active
@@ -280,7 +280,8 @@ impl Desktop {
         if let Some(seq) = through {
             let now = self.clock.sim_ms();
             if let Some(session) = &mut self.session {
-                if !session.last.finished
+                if self.story_result_at.is_none()
+                    && !session.last.finished
                     && (self.input.has_pending_edges() || session.has_pending_cancel())
                 {
                     let edges = self.input.take_edges_through(now);

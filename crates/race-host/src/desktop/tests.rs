@@ -437,6 +437,8 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         assert!(app.draw_candidate(|| now)?.is_none());
         Ok(())
     };
+    let (observer, events) = Observer::lifecycle();
+    app.observer = Some(observer);
     draw(&mut app)?;
     let before = app.world.as_mut().unwrap().legacy()?.recording_distances();
     assert_eq!(
@@ -453,28 +455,37 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     // The field publishes the overtake at the end of a tick. Give the
     // local driver a lead for only that tick, against the distance order.
     for _ in 0..1200 {
-        let remaining = 27506. - session.last.elapsed_ms;
-        let dt = if remaining > 0. {
-            remaining.min(32.)
-        } else {
-            16.
-        };
+        let dt = (27506. - session.last.elapsed_ms).min(32.);
         session.advance(app.clock.step_fixed(dt), &[])?;
-        session.last.route_lap = if session.last.elapsed_ms == 27506. {
-            2
-        } else {
-            -1
-        };
+        let overtake = session.last.elapsed_ms == 27506.;
+        session.last.route_lap = if overtake { 2 } else { -1 };
         session.last.continuous_distance = -10000.;
-        if mission.update(session)? {
+        assert!(!mission.update(session)?);
+        if overtake {
             break;
         }
     }
+    // Let the desktop consume the published order, judge and notify in one draw.
+    let now = Instant::now();
+    app.pacing = FramePacing::new(now - Duration::from_millis(16));
+    assert!(app.draw_candidate(|| now)?.is_none());
+    let mission = app.race.as_ref().unwrap().story.as_ref().unwrap();
+    let session = app.session.as_ref().unwrap();
     assert_eq!(mission.report.finish_ms, Some(27522));
     assert_eq!(mission.report.reason, Some("survived"));
     assert_eq!(mission.report.retired.len(), 3);
     assert!(!session.last.finished);
     let elapsed = session.last.elapsed_ms;
+    assert_eq!(app.state(), crate::session::remote::State::Settling);
+    drop(app.observer.take());
+    let terminal: Vec<_> = events
+        .filter_map(|event| match event {
+            crate::session::Event::Finished => Some("finished"),
+            crate::session::Event::Settled(_) => Some("settled"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(terminal, ["finished", "settled"]);
     draw(&mut app)?;
     app.story_result_at = Some(Instant::now() - Duration::from_millis(960));
     draw(&mut app)?;
