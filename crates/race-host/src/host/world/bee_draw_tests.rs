@@ -186,6 +186,17 @@ fn room_bee_hits_reach_each_mounted_flying_pet_and_recover() -> Result<(), Strin
         } else {
             step % 30 == 0
         };
+        if now == 4800 + 3024 {
+            // Lose the device while two distinct casts affect one remote rider.
+            let g = &mut session.engine;
+            g.force_device_loss().map_err(msg)?;
+            g.gpu_retire_lost().map_err(msg)?;
+            let gpu = pollster::block_on(openkart_race_engine::BevyGpuReplacement::offscreen(
+                size, true,
+            ))
+            .map_err(msg)?;
+            g.restore_gpu(gpu).map_err(msg)?;
+        }
         if draw {
             world
                 .draw(
