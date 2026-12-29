@@ -806,6 +806,7 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
         110000,
         6,
         16,
+        |_| 6.,
     )
 }
 
@@ -821,6 +822,7 @@ fn drive_two_lap_finish_clock() -> Result<(), String> {
         136000,
         0,
         16,
+        |_| 6.,
     )
 }
 
@@ -836,6 +838,7 @@ fn checkpoint_two_laps_and_slow_frame_after_crossing() -> Result<(), String> {
         124000,
         8,
         96,
+        |_| 6.,
     )
 }
 
@@ -851,6 +854,41 @@ fn drive_slow_frame_after_crossing() -> Result<(), String> {
         137000,
         0,
         96,
+        |_| 6.,
+    )
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn attack_slow_frame_after_crossing() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    finish_clock(
+        story_desktop("chapter_fengshen2:12:0", "fengshen_S06")?,
+        115000,
+        115000,
+        0,
+        96,
+        |_| 18.,
+    )
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn attack_targets_slow_frame_after_crossing() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    finish_clock(
+        story_desktop("chapter_black2:9:0", "china_R02_sn11")?,
+        120000,
+        120000,
+        0,
+        96,
+        // The short lookahead stalls near a target. Continue sampling the
+        // same route farther ahead if the section has not changed.
+        |steps| 6. * f64::from(1 + steps / 12),
     )
 }
 
@@ -860,6 +898,7 @@ fn finish_clock(
     limit: u32,
     gates: u32,
     read_ms: u32,
+    lookahead: impl Fn(u32) -> f64,
 ) -> Result<(), String> {
     let draw = |app: &mut Desktop, ms| -> Result<(), String> {
         let now = Instant::now();
@@ -966,8 +1005,16 @@ fn finish_clock(
         } else {
             // Collect only route positions. Each retry derives the gate events,
             // bonuses and physical finish from those inputs again.
+            let mut section = s.last.section;
+            let mut count = 0;
             while !s.last.finished && route.len() < 3000 {
-                let p = s.engine.sample_ahead(s.session, [6.]).unwrap()[0].unwrap();
+                if s.last.section != section {
+                    section = s.last.section;
+                    count = 0;
+                }
+                let distance = lookahead(count);
+                let p = s.engine.sample_ahead(s.session, [distance]).unwrap()[0].unwrap();
+                count += 1;
                 route.push(p);
                 s.engine
                     .simulation_write(s.session, 1, 0, 0, 0, &p)
