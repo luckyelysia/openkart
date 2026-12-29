@@ -322,6 +322,7 @@ impl Results {
 
 #[cfg(test)]
 mod tests {
+    mod finish_motion;
     use super::*;
 
     #[test]
