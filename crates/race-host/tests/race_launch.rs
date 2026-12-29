@@ -377,38 +377,46 @@ fn stationary_reset_counts_continuous_drive_input_strictly_past_two_seconds() ->
         )?;
         let mut session = race.session()?;
         session.begin()?;
-        for interrupt in [false, true] {
-            if interrupt {
-                session.restart(0.)?;
+        for check_direction in [true, false] {
+            if !check_direction {
+                session
+                    .engine
+                    .configure_wrong_way(session.session, session.race, false, false)
+                    .map_err(|e| e.to_string())?;
             }
-            for t in (0..3200).step_by(20) {
-                let frame = session.advance(f64::from(t), &[])?;
-                assert!(!frame.reset_kart_action);
-            }
-            let mut prior = Action::default();
-            let origin = if interrupt { 1010 } else { 0 };
-            for elapsed in (0..=origin + 2010).step_by(10) {
-                // Short forward pulses keep braking from entering reverse.
-                // One drive input remains active except at the interruption.
-                let mut action = Action::default();
-                if !interrupt || elapsed != 1000 {
-                    action.forward = elapsed % 60 == 0;
-                    action.brake = !action.forward;
+            for interrupt in [false, true] {
+                if interrupt || !check_direction {
+                    session.restart(0.)?;
                 }
-                let mut buffer = [InputEdge::default(); 8];
-                let frame =
-                    session.advance(f64::from(3200 + elapsed), action.edges(prior, &mut buffer))?;
-                prior = action;
-                assert!(
-                    frame.speed_kmh <= 3.6,
-                    "{mode:?} {elapsed} {}",
-                    frame.speed_kmh
-                );
-                assert_eq!(
-                    frame.reset_kart_action,
-                    elapsed == origin + 2010,
-                    "{mode:?} interrupt={interrupt} t={elapsed}"
-                );
+                for t in (0..3200).step_by(20) {
+                    let frame = session.advance(f64::from(t), &[])?;
+                    assert!(!frame.reset_kart_action);
+                }
+                let mut prior = Action::default();
+                let origin = if interrupt { 1010 } else { 0 };
+                for elapsed in (0..=origin + 2010).step_by(10) {
+                    // Short forward pulses keep braking from entering reverse.
+                    // One drive input remains active except at the interruption.
+                    let mut action = Action::default();
+                    if !interrupt || elapsed != 1000 {
+                        action.forward = elapsed % 60 == 0;
+                        action.brake = !action.forward;
+                    }
+                    let mut buffer = [InputEdge::default(); 8];
+                    let frame = session
+                        .advance(f64::from(3200 + elapsed), action.edges(prior, &mut buffer))?;
+                    prior = action;
+                    assert!(
+                        frame.speed_kmh <= 3.6,
+                        "{mode:?} {elapsed} {}",
+                        frame.speed_kmh
+                    );
+                    assert_eq!(
+                        frame.reset_kart_action,
+                        elapsed == origin + 2010,
+                        "{mode:?} interrupt={interrupt} t={elapsed}"
+                    );
+                }
             }
         }
         session.try_end()?;

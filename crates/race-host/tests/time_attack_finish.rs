@@ -260,6 +260,32 @@ fn speed_grids_reset_only_after_five_seconds_of_warning() {
 
 fn wrong_way_run(mode: RaceMode, reset_at: Option<i32>) {
     let mut session = race_session(mode, 1);
+    check_reverse(&mut session, reset_at, true);
+    session.try_end().unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn wrong_way_disabled_survives_retry_and_differs_from_hidden_warning() {
+    let mut session = race_session(RaceMode::SpeedSolo, 1);
+    for (enabled, reset) in [(false, None), (true, Some(9260))] {
+        session
+            .engine
+            .configure_wrong_way(session.session, session.race, enabled, false)
+            .unwrap();
+        check_reverse(&mut session, reset, false);
+        session.restart(0.).unwrap();
+        check_reverse(&mut session, reset, false);
+        session.restart(0.).unwrap();
+    }
+    session.try_end().unwrap();
+}
+
+fn check_reverse(
+    session: &mut openkart_race_host::HeadlessSession,
+    reset_at: Option<i32>,
+    visible: bool,
+) {
     for now in (0..=3200).step_by(20) {
         session.advance(now as f64, &[]).unwrap();
     }
@@ -281,7 +307,7 @@ fn wrong_way_run(mode: RaceMode, reset_at: Option<i32>) {
             .unwrap();
         let frame = session.advance(now as f64, &[]).unwrap();
         if reset_at == Some(now) {
-            assert!(frame.reset_kart_action, "missing reset in {mode:?}");
+            assert!(frame.reset_kart_action, "missing reset at {now}");
             assert!(frame.wrong_way_since.is_none());
             break;
         }
@@ -289,14 +315,13 @@ fn wrong_way_run(mode: RaceMode, reset_at: Option<i32>) {
             !frame.reset_kart_action,
             "reset at {now}, first warning at {warning:?}"
         );
-        if now <= 4220 {
+        if !visible || now <= 4220 {
             assert!(frame.wrong_way_since.is_none());
         } else {
             let since = frame.wrong_way_since.expect("missing wrong-way warning");
             assert_eq!(*warning.get_or_insert(since), since);
         }
     }
-    session.try_end().unwrap();
 }
 
 #[test]
