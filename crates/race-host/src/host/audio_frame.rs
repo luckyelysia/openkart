@@ -135,6 +135,7 @@ impl AudioFrame {
             frame.slipstream_charging = driver.draft.charging;
             frame.draft_active = driver.draft.hud_active;
             frame.boost_state = driver.booster_state;
+            frame.exceed = driver.instant_acceleration_active();
         }
         frame
     }

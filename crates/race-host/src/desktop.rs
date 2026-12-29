@@ -1202,12 +1202,24 @@ impl Desktop {
                 .and_then(|race| race.feed.as_ref())
                 .filter(|feed| feed.slot.is_none())
             {
-                audio.load_observed_motors(
+                audio.load_observed_vehicles(
                     &mut client,
-                    feed.peers.iter().map(|peer| {
-                        peer.display.presentation["engineSound"]
+                    (
+                        boot.vehicle_presentation["engineSound"]
                             .as_str()
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        boot.engine_grade,
+                        boot.kart_item_id,
+                    ),
+                    feed.count,
+                    feed.peers.iter().map(|peer| {
+                        (
+                            peer.display.presentation["engineSound"]
+                                .as_str()
+                                .unwrap_or_default(),
+                            peer.display.engine_grade,
+                            peer.kart,
+                        )
                     }),
                 );
             }

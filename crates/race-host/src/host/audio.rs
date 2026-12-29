@@ -439,10 +439,12 @@ impl AudioEngine {
         }
     }
 
-    pub(crate) fn load_observed_motors<'a>(
+    pub(crate) fn load_observed_vehicles<'a>(
         &mut self,
         client: &mut Client<'_>,
-        peer_engines: impl IntoIterator<Item = &'a str>,
+        primary: (&'a str, u16, Option<u16>),
+        count: usize,
+        peers: impl ExactSizeIterator<Item = (&'a str, u16, Option<u16>)>,
     ) {
         let Some(output) = &mut self.output else {
             return;
@@ -453,20 +455,43 @@ impl AudioEngine {
                 output
                     .bank
                     .issues
-                    .push(format!("Observed motor sounds: {error}"));
+                    .push(format!("Observed vehicle sounds: {error}"));
                 return;
             }
         };
         let mut clips = BTreeMap::new();
-        for (index, engine) in peer_engines.into_iter().enumerate() {
-            let Some(path) = find_engine_motor(&entries, engine) else {
-                continue;
+        let modern = client.is_p3563();
+        // In a shared grid the feed omits duplicate vehicle descriptors.
+        let copies = if modern && peers.len() == 0 { count } else { 1 };
+        let vehicles = std::iter::repeat_n(primary, copies).chain(peers);
+        for (seat, (engine, grade, id)) in vehicles.enumerate() {
+            let mut load = |path: String| {
+                clips
+                    .entry(path)
+                    .or_insert_with_key(|path| load_clip(client, path, &mut output.bank.issues))
+                    .clone()
             };
-            let clip = clips
-                .entry(path)
-                .or_insert_with_key(|path| load_clip(client, path, &mut output.bank.issues));
-            if let Some(clip) = clip {
-                output.observed_motors.insert(index + 1, clip.clone());
+            if seat > 0 {
+                if let Some(clip) = find_engine_motor(&entries, engine).and_then(&mut load) {
+                    output.observed_motors.insert(seat, clip);
+                }
+            }
+            if modern {
+                // An empty entry prevents a lower-grade car or missing clip
+                // from falling back to the primary car's special sounds.
+                let bank = output.observed_propulsion.entry(seat).or_default();
+                if grade > 6 || id == Some(0) {
+                    for (kind, name) in [
+                        (ClipKind::DualBoost, "dualBooster"),
+                        (ClipKind::Exceed, "exceed"),
+                    ] {
+                        if let Some(clip) =
+                            engine_effect(&entries, engine, name).and_then(&mut load)
+                        {
+                            bank.insert(kind, clip);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1245,6 +1270,7 @@ struct AudioOutput {
     playing_result_music: bool,
     motor: Option<Player>,
     observed_motors: BTreeMap<usize, SamplesBuffer>,
+    observed_propulsion: BTreeMap<usize, BTreeMap<ClipKind, SamplesBuffer>>,
     observed_motor_slot: Option<usize>,
     drift: Option<Player>,
     road: Option<Player>,
@@ -1282,6 +1308,7 @@ impl AudioOutput {
             playing_result_music: false,
             motor,
             observed_motors: BTreeMap::new(),
+            observed_propulsion: BTreeMap::new(),
             observed_motor_slot: None,
             drift: None,
             road: None,
@@ -1373,6 +1400,13 @@ impl AudioOutput {
             // Clear the previous car's sustained boost and pending state transitions.
             stop_player(&mut self.boost);
             self.boost_state = 0;
+            if !self.observed_propulsion.is_empty() {
+                stop_player(&mut self.dual);
+                self.dual_mode = 0;
+                self.dual_state = 0;
+                stop_player(&mut self.exceed);
+                self.exceed_active = false;
+            }
         }
         if self.motor.is_none() {
             let clip = match observed {
@@ -1660,9 +1694,15 @@ impl AudioOutput {
         if gain <= 0.0 {
             return None;
         }
-        self.bank
-            .clip(kind)
-            .map(|clip| new_clip_player(&self.mixer, clip, gain))
+        let observed = self
+            .observed_motor_slot
+            .and_then(|seat| self.observed_propulsion.get(&seat));
+        let clip = match (kind, observed) {
+            (ClipKind::DualBoost | ClipKind::Exceed, Some(bank)) => bank.get(&kind),
+            (ClipKind::Exceed, None) if self.observed_motor_slot.is_some() => None,
+            _ => self.bank.clip(kind),
+        };
+        clip.map(|clip| new_clip_player(&self.mixer, clip, gain))
     }
 
     fn play_pet_cues(&mut self, cues: &[u32], gain: f32) {

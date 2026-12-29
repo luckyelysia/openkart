@@ -930,6 +930,7 @@ pub(super) fn ghost_driver(
 }
 #[cfg(feature = "desktop")]
 pub(crate) struct PeerKart {
+    pub engine_grade: u16,
     pub options: DriverActorOptions,
     pub presentation: Value,
     pub driving_grade: u16,
@@ -953,6 +954,7 @@ pub(crate) fn peer_kart(race: &mut crate::Race) -> Result<PeerKart, String> {
         options: config.driver_options,
         presentation: config.presentation,
         driving_grade: config.driving_grade,
+        engine_grade: config.engine_grade,
         linked: config.linked,
     })
 }
@@ -1623,6 +1625,8 @@ fn prepared<T>(
 #[derive(Clone)]
 struct KartConfiguration {
     #[cfg(feature = "desktop")]
+    engine_grade: u16,
+    #[cfg(feature = "desktop")]
     driving_grade: u16,
     #[cfg(feature = "desktop")]
     linked: Option<crate::assets::KartLinkedCharacter>,
@@ -1868,6 +1872,8 @@ fn configure_race_kart(
     );
 
     Ok(KartConfiguration {
+        #[cfg(feature = "desktop")]
+        engine_grade: grade as u16,
         #[cfg(feature = "desktop")]
         driving_grade: driving_grade as u16,
         #[cfg(feature = "desktop")]

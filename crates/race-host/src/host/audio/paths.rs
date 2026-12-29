@@ -266,6 +266,16 @@ pub(super) fn state_audio_paths(
     ]
 }
 
+pub(super) fn engine_effect(entries: &[String], engine: &str, name: &str) -> Option<String> {
+    find_fixed(
+        entries,
+        &[
+            &format!("sound_/fx/kart/engine_{engine}/{name}.ogg"),
+            &format!("sound_/fx/kart/engine_common/{name}.ogg"),
+        ],
+    )
+}
+
 pub(super) fn vehicle_audio_paths<'a>(
     entries: &'a [String],
     engine: &'a str,
@@ -273,8 +283,6 @@ pub(super) fn vehicle_audio_paths<'a>(
     booster_delivery: bool,
     boost_fallback: Option<&'a str>,
 ) -> impl Iterator<Item = (ClipKind, &'static str, Option<String>)> + use<'a> {
-    let engine_path = move |name: &str| format!("sound_/fx/kart/engine_{engine}/{name}.ogg");
-    let common_path = |name: &str| format!("sound_/fx/kart/engine_common/{name}.ogg");
     let effects = [
         (ClipKind::Boost(1), "boosterStart", true),
         (ClipKind::Boost(2), "boosterDrift", true),
@@ -292,12 +300,11 @@ pub(super) fn vehicle_audio_paths<'a>(
         .into_iter()
         .filter(|(_, _, enabled)| *enabled)
         .map(move |(kind, name, _)| {
-            let selected =
-                find_fixed(entries, &[&engine_path(name), &common_path(name)]).or_else(|| {
-                    (kind == ClipKind::Boost(1))
-                        .then(|| boost_fallback.map(str::to_owned))
-                        .flatten()
-                });
+            let selected = engine_effect(entries, engine, name).or_else(|| {
+                (kind == ClipKind::Boost(1))
+                    .then(|| boost_fallback.map(str::to_owned))
+                    .flatten()
+            });
             (kind, name, selected)
         })
 }
