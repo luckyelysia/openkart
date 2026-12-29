@@ -1252,6 +1252,101 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_water_fly_draws_for_equipped_pets_even_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let load = |kart: &str, pet: Option<u16>| {
+            PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                kart,
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut owner = load("chariotX", None)?;
+        let mut samples = vec![];
+        // No pet, a pet without water-fly defense, and an explicit zero.
+        for pet in [None, Some(1), Some(178)] {
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut a = owner.authority_with_peers(
+                r,
+                POLICY,
+                Limits {
+                    loading_steps: 20,
+                    first_finish_steps: None,
+                    grace_steps: 4,
+                    finish_steps: 50,
+                },
+                std::iter::once(load("waveX", pet)),
+            )?;
+            a.enable_items(
+                if teams { 841 } else { 553 },
+                vec![
+                    [146.5, 27., -529.],
+                    [146.5, 27., -533.],
+                    [142.5, 27., -539.],
+                    [142.5, 27., -543.],
+                ],
+            )?;
+            let gear = &a.world.item_field.as_ref().unwrap().bank.gear;
+            assert_eq!(gear[0].pet_water_fly, None);
+            assert_eq!(gear[1].pet_devil.is_some(), pet.is_some());
+            super::m2_authority::start(&mut a)?;
+            // The leader keeps both shields in inventory. Fire only the first fly.
+            let mut cast = None;
+            let mut contact = None;
+            for t in 0..520 {
+                let before = a.items().unwrap().rng;
+                advance_pair(&mut a, t, |id, n| Action {
+                    forward: n >= if id == 1 { 204 } else { 195 },
+                    swap: id == 1 && n == 313,
+                    ..Default::default()
+                })?;
+                let state = a.items().unwrap();
+                for event in &state.events {
+                    if event.item != Item::WaterFly || event.owner != 0 || event.target != 1 {
+                        continue;
+                    }
+                    match event.outcome {
+                        Outcome::Cast => cast = Some(event.id),
+                        Outcome::Hit => {
+                            assert!(cast.is_some());
+                            assert_eq!(event.cast, cast);
+                            contact = Some((t, before, state.rng));
+                        }
+                        _ => (),
+                    }
+                }
+                if contact.is_some() {
+                    break;
+                }
+            }
+            samples.push(contact.ok_or("Expected a water-fly hit on the peer")?);
+        }
+        let [bare, missing, zero] = samples[..] else {
+            unreachable!()
+        };
+        assert_eq!((bare.0, bare.1), (zero.0, zero.1));
+        assert_ne!(bare.2, zero.2, "teams={teams}");
+        assert_eq!(missing, zero, "teams={teams}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let track = "village_R01";

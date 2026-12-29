@@ -229,6 +229,18 @@ impl WorldSession {
         for (i, row) in rows.iter().enumerate().skip(1) {
             row.rider.apply_to_slot(&mut bank.rules, i)?;
         }
+        let ordinary_p3563 = self.header.rules.mode.is_item()
+            && client.is_p3563()
+            && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
+        if ordinary_p3563 {
+            // A pet without a Water Fly entry still takes its defense draw.
+            // Resolve each seat before hashing the effective room rules.
+            for (gear, row) in bank.rules.gear.iter_mut().zip(&rows) {
+                if row.rider.has_ordinary_pet {
+                    gear.pet_water_fly.get_or_insert(0);
+                }
+            }
+        }
         let mut digest =
             item_digest::digest(&bank.rules, &bank.motion, parameters[0], source.start)?;
         if !self.peer_sources.is_empty() {
@@ -238,11 +250,8 @@ impl WorldSession {
         motion.install(&mut self.grid)?;
         // Item rooms already selected their vehicle policy before admission.
         // Apply only the launch pair covered by the item digest here.
-        let press_only_start = self.header.rules.mode.is_item()
-            && client.is_p3563()
-            && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
         self.grid
-            .configure_item_room_starts(&starts, press_only_start)?;
+            .configure_item_room_starts(&starts, ordinary_p3563)?;
         // The simulation and the retained field use the published seed.
         let rules = crate::match_rules::ItemRules {
             revision: crate::match_rules::ITEM_REVISION,
