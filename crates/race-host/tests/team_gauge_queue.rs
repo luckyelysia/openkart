@@ -1,6 +1,6 @@
 //! Exercise queue delivery through a committed field, without injecting gauge state.
 use openkart_race_host::{
-    authority::Limits,
+    authority::{Authority, Limits},
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
     session::Action,
     InputEdge, PreparedRace, RaceMode, RaceOptions, Region, SpeedGrade, TICK_MS,
@@ -24,7 +24,7 @@ fn infinite_speed_upgrades_locally_without_contributing_to_the_team_pool() -> Re
     exercise_gauge(SpeedGrade::Infinite, true)
 }
 
-fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
+fn loaded_field(speed: SpeedGrade, mode: RaceMode) -> Result<(RaceId, Authority), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut pack = PreparedRace::load(
@@ -34,7 +34,7 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
         "bazzi",
         RaceOptions {
             speed,
-            mode: RaceMode::SpeedTeam,
+            mode,
             ..RaceOptions::new(3)
         },
         Region::Cn,
@@ -47,7 +47,10 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
             vehicle: VehicleId(20 - u64::from(slot)),
         })
         .collect();
-    let roster = Roster::new(id, entries)?.with_teams(vec![2, 1, 2])?;
+    let mut roster = Roster::new(id, entries)?;
+    if mode == RaceMode::SpeedTeam {
+        roster = roster.with_teams(vec![2, 1, 2])?;
+    }
     let mut race = pack.authority(
         roster,
         Policy {
@@ -67,44 +70,68 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
         race.loaded(0, id, seat.participant, &manifest)?;
     }
 
+    Ok((id, race))
+}
+
+fn drive(
+    race: &mut Authority,
+    id: RaceId,
+    step: u64,
+    previous: &mut Action,
+    action: Action,
+    tap: bool,
+) -> Result<(), String> {
+    let mut buffer = [InputEdge::default(); 8];
+    let mut edges = action.edges(*previous, &mut buffer).to_vec();
+    if tap {
+        edges.extend([true, false].map(|down| InputEdge {
+            action: openkart_race_host::action::BOOST,
+            down,
+        }));
+    }
+    let mut batch = vec![StepInput::from_edges(
+        id,
+        ParticipantId(1),
+        step,
+        step,
+        action,
+        &edges,
+    )?];
+    for participant in [2, 3] {
+        batch.push(StepInput::from_edges(
+            id,
+            ParticipantId(participant),
+            step,
+            step,
+            Action::default(),
+            &[],
+        )?);
+    }
+    *previous = action;
+    race.advance(id, step + 1, &batch)
+}
+
+fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
+    let (id, mut race) = loaded_field(speed, RaceMode::SpeedTeam)?;
     // Publication happens after physics. The next frame sets the queue clock,
     // then increments accumulate from that same origin at +16, +32 and +48 ms.
     assert_eq!(TICK_MS, 16);
     let expected = [0., 0., 0.0016000001_f32, 0.0048000002, 0.0096000005];
     let mut published = None;
     let mut conversion = Vec::new();
-    let mut previous = [Action::default(); 3];
+    let mut previous = Action::default();
     for step in 0..400 {
-        let mut batch = Vec::new();
-        for (slot, prior) in previous.iter_mut().enumerate() {
-            let action = Action {
-                forward: slot == 0 && step > 0,
-                left: slot == 0 && (250..290).contains(&step),
-                drift: slot == 0 && (250..275).contains(&step),
-                right: slot == 0 && (290..314).contains(&step),
-                ..Action::default()
-            };
-            let mut edges = [InputEdge::default(); 8];
-            let mut edges = action.edges(*prior, &mut edges).to_vec();
-            // Tap immediately after the first grant, then tap again the next
-            // frame. Only the second press can consume the upgraded slot.
-            if slot == 0 && matches!(conversion.len(), 1 | 2) {
-                edges.extend([true, false].map(|down| InputEdge {
-                    action: openkart_race_host::action::BOOST,
-                    down,
-                }));
-            }
-            batch.push(StepInput::from_edges(
-                id,
-                ParticipantId(slot as u64 + 1),
-                step,
-                step,
-                action,
-                &edges,
-            )?);
-            *prior = action;
-        }
-        race.advance(id, step + 1, &batch)?;
+        let action = Action {
+            forward: step > 0,
+            left: (250..290).contains(&step),
+            drift: (250..275).contains(&step),
+            right: (290..314).contains(&step),
+            ..Action::default()
+        };
+        // Tap immediately after the first grant, then tap again the next
+        // frame. Only the second press can consume the upgraded slot.
+        let tap = matches!(conversion.len(), 1 | 2);
+        drive(&mut race, id, step, &mut previous, action, tap)?;
         let pools = race.team_nitro_pools().unwrap();
         let frames = race.frames();
         assert_eq!(pools[0], 0.);
@@ -142,4 +169,66 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
     Err(format!(
         "No team gauge sequence after the drift for {speed:?}"
     ))
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn ordinary_and_team_boosts_block_reuse_through_the_expiring_tick() -> Result<(), String> {
+    // The selected CN kart adds 65 ms to ordinary boosts and subtracts
+    // 100 ms from team boosts. Only the latter ends on a tick boundary.
+    for (mode, item, state, duration_ms) in [
+        (RaceMode::SpeedSolo, 6., 3, 3065_u64),
+        (RaceMode::SpeedTeam, 14., 4, 4400),
+    ] {
+        let (id, mut race) = loaded_field(SpeedGrade::S4, mode)?;
+        let ticks = duration_ms.div_ceil(TICK_MS as u64);
+        let mut previous = Action::default();
+        let mut ready = None;
+        let mut reused = false;
+        for step in 0..750_u64 {
+            let age = ready.map_or(0, |origin| step - origin);
+            let tap = age == 1 || age == 2 || age == ticks || age == ticks + 1;
+            // Two short drifts fill both slots through the race gauge.
+            let steer = (250..410).contains(&step) && ready.is_none();
+            let phase = step.saturating_sub(250) % 80;
+            let action = Action {
+                forward: step > 0,
+                left: steer && phase < 15,
+                drift: steer && phase < 11,
+                right: steer && (15..35).contains(&phase),
+                ..Action::default()
+            };
+            drive(&mut race, id, step, &mut previous, action, tap)?;
+            let car = race.frames()[0];
+            if ready.is_none() {
+                if car.slots[..2] == [item, item]
+                    && car.slot_disabled[..2] == [false, false]
+                    && car.booster_state == 0
+                {
+                    ready = Some(step);
+                }
+                continue;
+            }
+            if age <= ticks {
+                assert_eq!(car.result_booster_count, 1, "{mode:?} tick {age}");
+                assert_eq!(car.slots[..2], [item, -1.], "{mode:?} tick {age}");
+                if age == ticks {
+                    assert_eq!(car.booster_state, 0, "{mode:?} expiry");
+                } else if age == 1 {
+                    assert_eq!(car.booster_state, state);
+                } else {
+                    // A secondary burst can temporarily replace the base state.
+                    assert_ne!(car.booster_state, 0, "{mode:?} tick {age}");
+                }
+            } else {
+                assert_eq!(car.slots[..2], [-1., -1.]);
+                assert_eq!(car.result_booster_count, 2);
+                assert_eq!(car.booster_state, state);
+                reused = true;
+                break;
+            }
+        }
+        assert!(reused, "{mode:?} did not consume both earned boosts");
+    }
+    Ok(())
 }
