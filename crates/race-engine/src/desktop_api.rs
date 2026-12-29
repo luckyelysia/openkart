@@ -607,7 +607,8 @@ impl HeadlessRaceHost {
         race_lifecycle::closed::configure(&mut self.world, session, id, values)
     }
 
-    /// Set the direction check independently of the warning and stationary recovery.
+    /// Keep direction tracking, warning events and the five-second penalty separate.
+    /// The penalty remains disabled on time trials regardless of this setting.
     /// Configure once when mounting the race, since this resets its direction timer.
     pub fn configure_wrong_way(
         &mut self,
@@ -615,9 +616,10 @@ impl HeadlessRaceHost {
         race: u32,
         enabled: bool,
         visible: bool,
+        penalize: bool,
     ) -> Result<(), RuntimeError> {
         crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
-            driver.configure_wrong_way(enabled, visible);
+            driver.configure_wrong_way(enabled, visible, penalize);
             Ok(())
         })
     }

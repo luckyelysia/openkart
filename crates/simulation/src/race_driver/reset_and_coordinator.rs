@@ -566,7 +566,8 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             })
         })?;
         let previous = self.driver.wrong_way.state;
-        let penalize = self.driver.course_mode != CourseMode::TimeAttack;
+        let penalize =
+            self.driver.wrong_way_penalty && self.driver.course_mode != CourseMode::TimeAttack;
         let warning = self.driver.wrong_way.update_with_penalty(
             wrong,
             crate::app_runtime::number_word(time),

@@ -271,12 +271,29 @@ fn wrong_way_disabled_survives_retry_and_differs_from_hidden_warning() {
     for (enabled, reset) in [(false, None), (true, Some(9260))] {
         session
             .engine
-            .configure_wrong_way(session.session, session.race, enabled, false)
+            .configure_wrong_way(session.session, session.race, enabled, false, true)
             .unwrap();
         check_reverse(&mut session, reset, false);
         session.restart(0.).unwrap();
         check_reverse(&mut session, reset, false);
         session.restart(0.).unwrap();
+    }
+    session.try_end().unwrap();
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn wrong_way_warning_and_penalty_are_independent_through_retry() {
+    let mut session = race_session(RaceMode::SpeedSolo, 1);
+    for (visible, penalize) in [(true, false), (false, false), (false, true), (true, true)] {
+        session
+            .engine
+            .configure_wrong_way(session.session, session.race, true, visible, penalize)
+            .unwrap();
+        for _ in 0..2 {
+            check_reverse(&mut session, penalize.then_some(9260), visible);
+            session.restart(0.).unwrap();
+        }
     }
     session.try_end().unwrap();
 }

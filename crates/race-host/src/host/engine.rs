@@ -274,6 +274,7 @@ race_engine! {
         race: u32,
         enabled: bool,
         visible: bool,
+        penalize: bool,
     ) -> Result<(), RuntimeError>;
     fn race_capabilities_configure(
         &mut self,

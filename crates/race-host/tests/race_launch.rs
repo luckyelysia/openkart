@@ -377,17 +377,19 @@ fn stationary_reset_counts_continuous_drive_input_strictly_past_two_seconds() ->
         )?;
         let mut session = race.session()?;
         session.begin()?;
-        for check_direction in [true, false] {
-            if !check_direction {
-                session
-                    .engine
-                    .configure_wrong_way(session.session, session.race, false, false)
-                    .map_err(|e| e.to_string())?;
-            }
+        for (enabled, visible, penalize) in [
+            (true, true, true),
+            (true, false, true),
+            (true, true, false),
+            (true, false, false),
+            (false, false, false),
+        ] {
+            session
+                .engine
+                .configure_wrong_way(session.session, session.race, enabled, visible, penalize)
+                .map_err(|e| e.to_string())?;
             for interrupt in [false, true] {
-                if interrupt || !check_direction {
-                    session.restart(0.)?;
-                }
+                session.restart(0.)?;
                 for t in (0..3200).step_by(20) {
                     let frame = session.advance(f64::from(t), &[])?;
                     assert!(!frame.reset_kart_action);

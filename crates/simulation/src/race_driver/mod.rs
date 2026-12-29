@@ -301,6 +301,7 @@ pub struct Driver {
     wrong_way: wrong_way::WrongWay,
     wrong_way_enabled: bool,
     wrong_way_visible: bool,
+    wrong_way_penalty: bool,
 }
 impl Driver {
     pub fn begin_gate_step(&mut self) {
@@ -421,6 +422,7 @@ impl Driver {
             wrong_way: Default::default(),
             wrong_way_enabled: true,
             wrong_way_visible: true,
+            wrong_way_penalty: true,
         })
     }
     /// Fork the unadvanced, ordinary grid. The caller owns the returned
@@ -506,7 +508,11 @@ impl Driver {
                         driver.rail_capture = self.rail_capture;
                         driver.moving_road = self.moving_road;
                         driver.course_mode = self.course_mode;
-                        driver.configure_wrong_way(self.wrong_way_enabled, self.wrong_way_visible);
+                        driver.configure_wrong_way(
+                            self.wrong_way_enabled,
+                            self.wrong_way_visible,
+                            self.wrong_way_penalty,
+                        );
                         driver.with_kernel(kernel).capability_io()?;
                         Ok(driver)
                     })
@@ -534,9 +540,10 @@ impl Driver {
     }
     /// Free-direction modes disable the circuit penalty. License wrongWayOff
     /// hides only the warning while retaining the native reset rule.
-    pub fn configure_wrong_way(&mut self, enabled: bool, visible: bool) {
+    pub fn configure_wrong_way(&mut self, enabled: bool, visible: bool, penalize: bool) {
         self.wrong_way_enabled = enabled;
         self.wrong_way_visible = visible;
+        self.wrong_way_penalty = penalize;
         self.wrong_way.reset();
     }
 }
