@@ -1144,12 +1144,13 @@ fn advance_pair(
     t: u64,
     held: impl Fn(u64, u64) -> Action,
 ) -> Result<(), String> {
+    let race = a.manifest().roster.race();
     let inputs = [1, 2].map(|id| {
         let current = held(id, t);
         let previous = held(id, t.saturating_sub(1));
         let mut edges = [InputEdge::default(); 8];
         StepInput::from_edges(
-            RACE,
+            race,
             ParticipantId(id),
             t,
             t,
@@ -1158,7 +1159,7 @@ fn advance_pair(
         )
         .unwrap()
     });
-    a.advance(RACE, t + 3, &inputs)
+    a.advance(race, t + 3, &inputs)
 }
 
 #[test]
@@ -3031,6 +3032,88 @@ fn room_rocket_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
         assert_eq!(bare.0, zero.0);
         assert_ne!(bare.1, zero.1);
         assert_eq!(missing, zero, "teams={teams}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_retirement_and_first_finish_timeout_clear_inventory_on_rematch() -> Result<(), String>
+{
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "cotton5",
+            "bazzi",
+            crate::RaceOptions {
+                mode: RaceMode::grid(true, teams),
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Region::Cn,
+            None,
+        )?;
+        let mut drivers = roster(2);
+        if teams {
+            drivers = drivers.with_teams(vec![1, 2])?;
+        }
+        for timeout in [false, true] {
+            let mut a = prepared.authority(
+                drivers.clone(),
+                POLICY,
+                Limits {
+                    loading_steps: 20,
+                    first_finish_steps: timeout.then_some(300),
+                    grace_steps: 4,
+                    finish_steps: 50,
+                },
+            )?;
+            a.enable_items(88, vec![[142.5, 27., -527.5]])?;
+            let fresh = a.items().unwrap().clone();
+            let drive = |id, t| Action {
+                forward: t > if id == 1 { 204 } else { 195 },
+                ..Default::default()
+            };
+            super::m2_authority::start(&mut a)?;
+            for t in 0..283 {
+                advance_pair(&mut a, t, drive)?;
+            }
+            let acquired = a.items().unwrap().clone();
+            assert!(acquired.cars[0].slot.is_some());
+            assert!(acquired.ready[0] > 283);
+            let end = if timeout { 300 } else { 288 };
+            for t in 283..end {
+                assert_eq!(a.phase(), Phase::Racing);
+                assert!(a.pending().is_none());
+                if timeout {
+                    advance_pair(&mut a, t, drive)?;
+                } else {
+                    a.advance(RACE, t + 3, &[])?;
+                }
+            }
+            assert_eq!(a.phase(), Phase::Settling);
+            let pending = a.pending().unwrap();
+            assert_eq!(u64::from(pending.steps), end);
+            assert_eq!(pending.dnf, [ParticipantId(1), ParticipantId(2)]);
+            assert!(pending.finishers.is_empty());
+            assert_eq!(TeamScore::winner(&pending.teams), None);
+            assert!(a.advance(RACE, end + 3, &[]).is_err());
+            let next = RaceId(43);
+            assert!(a.rematch(&mut prepared, next).is_err());
+            let receipt = MemoryResults::default().commit(pending)?;
+            a.acknowledge(receipt)?;
+            a.rematch(&mut prepared, next)?;
+            assert_eq!(a.phase(), Phase::Preparing);
+            assert!(a.receipt().is_none() && a.pending().is_none());
+            assert_eq!(a.items(), Some(&fresh));
+            super::m2_authority::start(&mut a)?;
+            assert!(a.advance(RACE, 3, &[]).is_err());
+            for t in 0..283 {
+                advance_pair(&mut a, t, drive)?;
+            }
+            assert_eq!(a.items(), Some(&acquired));
+        }
     }
     Ok(())
 }
