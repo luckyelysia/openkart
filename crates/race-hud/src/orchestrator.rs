@@ -971,7 +971,17 @@ impl RaceHud {
             let disabled = input.slot_lock.is_none()
                 && input.slot_disabled.get(index).copied().unwrap_or(false);
             let icon = if self.style == HudStyle::Modern && disabled && matches!(item, 6. | 14.) {
-                SlotIcon::Item(if blink { 14 } else { 6 })
+                // A converted team booster alternates on the shared HUD clock.
+                // Its lock window controls eligibility, not the blink phase.
+                let highlight = if item == 14.
+                    && input.slot_window_start_ms.is_finite()
+                    && input.slot_window_start_ms >= 0.
+                {
+                    disabled_blink_highlight(input.time_ms, 0.)
+                } else {
+                    blink
+                };
+                SlotIcon::Item(if highlight { 14 } else { 6 })
             } else {
                 slot_icon_asset(item, disabled, blink)
             };

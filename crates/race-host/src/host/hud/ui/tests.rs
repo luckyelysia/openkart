@@ -2584,3 +2584,116 @@ fn projected_speed_selects_the_authored_dashboard_digits() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn projected_team_conversion_alternates_mounted_slot_faces() -> Result<(), String> {
+    use openkart_race_hud::{document::row_attr, presentation::HudTiming, AttributeKind};
+
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(std::path::Path::new(&dir), crate::Region::Cn)?;
+    let pack = client.resource_version()?.to_owned();
+    let path = Some("gui_/tachometer/v1/tacho.bml");
+    let doc = vehicle_document(
+        &[],
+        &mut client,
+        &pack,
+        true,
+        path,
+        1,
+        None,
+        VehicleHudArt::modern(path, "", "")
+            .with_room_stage(room_hud_stage(crate::RaceMode::SpeedTeam))
+            .with_race_roster(true),
+        &[],
+    )?;
+    assert_eq!(doc.stage_path, "stage_/speedTeamGame/mq_window@zz.bml");
+    let rows = doc.source["nodes"].as_array().unwrap();
+    let named = |name: &str| {
+        rows.iter()
+            .find(|row| row_attr(row, "name") == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let group = named("openkartSlotsGroup");
+    assert!(named("ScreenUI")["children"]
+        .as_array()
+        .unwrap()
+        .contains(&group["id"]));
+    let mut faces = Vec::new();
+    for (index, slot) in doc.overlay_nodes.slot_icons.iter().take(2).enumerate() {
+        for (suffix, id) in [
+            ("6", slot.item6),
+            ("14", slot.item14),
+            ("d6", slot.item_disabled6),
+            ("d14", slot.item_disabled14),
+        ] {
+            let node = named(&format!("openkartSlot{index}Item{suffix}"));
+            assert!(group["children"].as_array().unwrap().contains(&node["id"]));
+            assert_eq!(node["id"].as_u64(), id.map(u64::from));
+            assert_eq!(
+                row_attr(node, "texture"),
+                Some(format!("openkart_item{suffix}").as_str())
+            );
+            faces.push(id.unwrap());
+        }
+    }
+    assert_eq!(faces.len(), 8);
+    let mut hud = RaceHud::new(HudStyle::Modern, doc.pack_nodes, doc.overlay_nodes, vec![]);
+    let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
+    let mut obs = FrameObservation::default();
+    let mut visible = HashMap::new();
+    // Start between blink edges. The next display update follows the HUD
+    // clock even though only the first slot has just converted.
+    for (step, (time_ms, disabled, active)) in [
+        (4180., true, 0),
+        (4200., true, 1),
+        (4299., true, 1),
+        (4300., true, 0),
+        (4399., true, 0),
+        (4400., true, 1),
+        (5149., true, 0),
+        (5166., false, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = crate::RolloutFrame {
+            time_ms,
+            slot_count: 2,
+            slots: [14., 14., -1.],
+            slot_disabled: [disabled, false, false],
+            slot_window_start_ms: if disabled { 4150. } else { -1. },
+            ..Default::default()
+        };
+        obs.project(&frame, step as u32, false);
+        let presentation = HudPresentation::new(
+            HudTiming {
+                time_ms,
+                ..Default::default()
+            },
+            true,
+            Default::default(),
+        );
+        let plan = hud.plan_solo_sampled(
+            obs.hud_input(presentation, 3),
+            Some(&obs.dashboard),
+            &layout,
+            presentation,
+            Default::default(),
+            true,
+        )?;
+        for patch in plan.patches {
+            if patch.kind == AttributeKind::Visible {
+                visible.insert(patch.node, patch.value);
+            }
+        }
+        for (i, id) in faces.iter().enumerate() {
+            assert_eq!(
+                visible[id],
+                (i == active || i == 5).to_string(),
+                "face={i} t={time_ms}"
+            );
+        }
+    }
+    Ok(())
+}
