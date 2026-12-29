@@ -48,13 +48,20 @@ fn story_assigned_prizes_survive_kart_conversions_respawn_and_reset() -> Result<
         assert_eq!(items.bank.rules.karts[0], kart);
         assert_eq!(items.bank.rules.cube_ms, 2000);
         assert!(!others.is_empty());
-        // Keep the authored box indices. Only the player touches the selected box.
+        // Preserve the authored prize across solo pickups and a contested restart.
         items.bank.rules.cubes.fill([1e6; 3]);
         s.last.position = [1e4; 3];
         items.bank.rules.cubes[cube] = s.last.position;
-        for attempt in 0..2 {
+        for attempt in 0..3 {
             if attempt != 0 {
                 items.reset();
+            }
+            if attempt == 2 {
+                let [x, y, z] = others[0].position.values();
+                let radius = items.bank.rules.radius;
+                assert!(radius > 0.);
+                items.bank.rules.cubes[cube] = [x, z, -y];
+                s.last.position = [x + radius / 2., z, -y];
             }
             assert!(items.game.cars[0].slot.is_none());
             assert_eq!(items.game.ready[cube], 0);
@@ -80,6 +87,23 @@ fn story_assigned_prizes_survive_kart_conversions_respawn_and_reset() -> Result<
                     .map(|e| e.item);
                 assert_eq!(event, (now != 1992).then_some(expected));
             }
+            // A fresh contact at capacity consumes a draw but grants no item.
+            let extra = (cube + 1) % items.bank.rules.cubes.len();
+            assert_ne!(extra, cube);
+            items.bank.rules.cubes[extra] = s.last.position;
+            let rng = items.game.rng;
+            let held = items.game.cars[0];
+            s.last.elapsed_ms = 2024.;
+            items.step(&mut s, id, &others, true, &mut stats)?;
+            assert!(items.game.ready[extra] > items.game.step);
+            assert_ne!(items.game.rng, rng, "{level} attempt={attempt}");
+            assert_eq!(items.game.cars[0], held);
+            assert!(!items
+                .game
+                .events
+                .iter()
+                .any(|e| matches!(e.outcome, Outcome::Pickup(_))));
+            items.bank.rules.cubes[extra] = [1e6; 3];
         }
     }
     Ok(())
