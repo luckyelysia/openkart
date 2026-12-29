@@ -1592,19 +1592,57 @@ fn story_ai_inventory_keeps_two_slots_across_retry() -> Result<(), String> {
                 m.restart()?;
                 s.restart(0.)?;
             }
-            for tick in 0..=191 {
+            // Contact reserves a cube immediately. The following update
+            // confirms it, even when the third request finds both slots full.
+            let mut full_inventory = None;
+            for tick in 0..=193 {
                 s.advance(f64::from(tick * TICK_MS), &[])?;
-                if tick >= 189 {
+                let items = m.items.as_ref().unwrap();
+                let before = items.game.rng;
+                if (189..=191).contains(&tick) {
                     let cube = (tick - 189) as usize;
-                    let items = m.items.as_ref().unwrap();
                     assert_eq!(items.game.ready[cube], 0);
                     s.last.position = items.bank.rules.cubes[cube];
                 }
                 assert!(!post_step(Some(m), &mut s)?.0);
                 assert_eq!(s.last.slot_count, 2, "{id} tick {tick}");
-                if tick >= 188 {
-                    let inventory = &m.report.items.as_ref().unwrap().inventory;
-                    assert_eq!(inventory.len(), (tick - 188).min(2) as usize, "{id} {tick}");
+                if tick < 188 {
+                    continue;
+                }
+                let game = &m.items.as_ref().unwrap().game;
+                let stats = m.report.items.as_ref().unwrap();
+                let expected = [0, 0, 1, 2, 2, 2][(tick - 188) as usize];
+                assert_eq!(stats.inventory.len(), expected, "{id} tick {tick}");
+                assert_eq!(stats.collected as usize, expected, "{id} tick {tick}");
+                if tick >= 189 {
+                    let latest = (tick.min(191) - 189) as usize;
+                    assert!(game.ready[latest] > game.step, "{id} tick {tick}");
+                    assert_eq!(
+                        game.rng != before,
+                        (190..=192).contains(&tick),
+                        "{id} tick {tick}"
+                    );
+                }
+                let pickups: Vec<_> = game
+                    .events
+                    .iter()
+                    .filter_map(|e| match e.outcome {
+                        openkart_rules::race_items::Outcome::Pickup(cube) if e.owner == 0 => {
+                            Some(cube)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let confirmed: &[u32] = match tick {
+                    190 => &[0],
+                    191 => &[1],
+                    _ => &[],
+                };
+                assert_eq!(pickups, confirmed, "{id} tick {tick}");
+                if tick == 191 {
+                    full_inventory = Some(stats.inventory.clone());
+                } else if tick >= 192 {
+                    assert_eq!(full_inventory.as_ref(), Some(&stats.inventory), "{id}");
                 }
             }
             assert_eq!(s.item_parameters?.capacity, 3);
