@@ -1,0 +1,154 @@
+use super::*;
+
+fn restart(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
+    let generation = s.last.revision.generation;
+    m.restart()?;
+    s.restart(0.)?;
+    assert_eq!(s.last.revision.generation, generation + 1);
+    assert!(s.story_fleet.is_none());
+    assert!(m.report.reason.is_none() && m.report.finish_ms.is_none());
+    assert_eq!(m.report.checkpoints, 0);
+    assert_eq!(m.report.limit_ms, m.initial_limit);
+    assert!(m.report.checkpoint_speed.is_none());
+    assert!(m.rider_results.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn last_lap_speed_failure_clears_before_retry() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter_camelot:11:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    assert_eq!(m.laps, 3);
+    let sections = &s.story_track.as_ref().unwrap().sections;
+    let gates: Vec<_> = (1..=5)
+        .map(|n| {
+            sections
+                .iter()
+                .position(|v| *v == format!("checkPoint{n}"))
+                .unwrap() as u32
+        })
+        .collect();
+    for lap in 1..=3 {
+        s.last.lap = lap;
+        for &gate in &gates {
+            s.last.section = gate;
+            let goal = m.checkpoint.as_ref().unwrap().next_speed().unwrap();
+            s.last.speed_kmh = if m.report.checkpoints == 14 {
+                goal - 0.01
+            } else {
+                goal
+            };
+            frame(m, &mut s, 16)?;
+        }
+        if lap < 3 {
+            frame(m, &mut s, 16)?;
+            assert_eq!(m.report.checkpoints, lap * 5);
+            assert!(m.report.reason.is_none());
+        }
+    }
+    assert_eq!(m.report.reason, Some("speedBelowTarget"));
+    assert_eq!(m.report.checkpoint_speed, Some([249., 250.]));
+    assert!(!s.last.finished);
+    restart(m, &mut s)?;
+    assert_eq!(m.checkpoint.as_ref().unwrap().next_speed(), Some(185.));
+    challenge(m, &mut s, "CheckpointMaxSpeed", "allSpeedGates")?;
+    assert_eq!(m.report.checkpoints, 15);
+    assert!(!s.last.finished);
+    s.try_end()
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn retry_clears_bonus_and_replays_fractional_and_zero_gates() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, first_limit, final_limit, count) in [
+        ("chapter2:6:0", 19000, 130000, 12),
+        ("chapter_jurassic:16:0", 18500, 81500, 10),
+        // Seven physical gates. The unused trailing zero grants no eighth bonus.
+        ("chapter_world:8:0", 27000, 95500, 7),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        let sections = &s.story_track.as_ref().unwrap().sections;
+        if id == "chapter_world:8:0" {
+            assert!(sections.iter().any(|s| s == "checkPoint7"));
+            assert!(!sections.iter().any(|s| s == "checkPoint8"));
+        }
+        let at = |name: &str| sections.iter().position(|v| v == name).unwrap() as u32;
+        let (a, b) = (at("checkPoint1"), at("checkPoint2"));
+        s.last.lap = 1;
+        s.last.section = a;
+        let initial = m.initial_limit.unwrap();
+        frame(m, &mut s, initial)?;
+        assert_eq!(m.report.limit_ms, Some(first_limit));
+        s.last.section = b;
+        let delta = first_limit + 1 - initial;
+        frame(m, &mut s, delta)?;
+        assert_eq!(m.report.reason, Some("timeout"));
+        assert_eq!(m.report.checkpoints, 1);
+        restart(m, &mut s)?;
+        assert_eq!(m.checkpoint.as_ref().unwrap().bonus_ms(), 0);
+        challenge(m, &mut s, "CheckpointTimeAttack", "finishLine")?;
+        assert_eq!(m.report.checkpoints, count, "{id}");
+        assert_eq!(m.report.limit_ms, Some(final_limit), "{id}");
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn item_fleet_loss_releases_opponents_before_a_new_finish() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, laps, cars) in [
+        ("Castle_Episode1:5:0", 1, 1),
+        ("chapter_god:17:0", 2, 3),
+        ("chapter_mabinogi:14:0", 2, 1),
+        ("chapter_olympos:5:0", 2, 5),
+        ("extra1:20:0", 3, 1),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!((m.laps, m.report.opponents), (laps, cars), "{id}");
+        for tick in 0..20000 {
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            if post_step(Some(m), &mut s)?.0 {
+                break;
+            }
+        }
+        eprintln!("{id} {:?} {:?}", m.report.reason, m.report.finish_ms);
+        assert_eq!(m.report.reason, Some("opponentFinished"), "{id}");
+        assert!(!s.last.finished && !m.rider_results.is_empty());
+        let owner = s.story_fleet.unwrap();
+        restart(m, &mut s)?;
+        assert!(s
+            .engine
+            .story_fleet_command(owner, ScenarioRequest::observe())
+            .is_err());
+        assert!(m.report.lead_m.is_none());
+        challenge(m, &mut s, "AiKart", "finishLine")?;
+        assert_eq!(m.rider_results.len(), cars);
+        assert!(m
+            .rider_results
+            .iter()
+            .all(|(_, result)| *result == FinishOutcome::MissedTarget));
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
