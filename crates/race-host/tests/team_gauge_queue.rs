@@ -25,12 +25,20 @@ fn infinite_speed_upgrades_locally_without_contributing_to_the_team_pool() -> Re
 }
 
 fn loaded_field(speed: SpeedGrade, mode: RaceMode) -> Result<(RaceId, Authority), String> {
+    field_with_kart(speed, mode, "dragonSaberX")
+}
+
+fn field_with_kart(
+    speed: SpeedGrade,
+    mode: RaceMode,
+    kart: &str,
+) -> Result<(RaceId, Authority), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut pack = PreparedRace::load(
         data.as_ref(),
         "desert_I01",
-        "dragonSaberX",
+        kart,
         "bazzi",
         RaceOptions {
             speed,
@@ -176,11 +184,24 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
 fn ordinary_and_team_boosts_block_reuse_through_the_expiring_tick() -> Result<(), String> {
     // The selected CN kart adds 65 ms to ordinary boosts and subtracts
     // 100 ms from team boosts. Only the latter ends on a tick boundary.
+    check_durations("dragonSaberX", 3065, 4400)
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn explicit_zero_duration_adjustments_keep_distinct_team_and_solo_times() -> Result<(), String> {
+    for kart in ["monster12", "monster13", "monster15"] {
+        check_durations(kart, 3000, 4500)?;
+    }
+    Ok(())
+}
+
+fn check_durations(kart: &str, normal: u64, team: u64) -> Result<(), String> {
     for (mode, item, state, duration_ms) in [
-        (RaceMode::SpeedSolo, 6., 3, 3065_u64),
-        (RaceMode::SpeedTeam, 14., 4, 4400),
+        (RaceMode::SpeedSolo, 6., 3, normal),
+        (RaceMode::SpeedTeam, 14., 4, team),
     ] {
-        let (id, mut race) = loaded_field(SpeedGrade::S4, mode)?;
+        let (id, mut race) = field_with_kart(SpeedGrade::S4, mode, kart)?;
         let ticks = duration_ms.div_ceil(TICK_MS as u64);
         let mut previous = Action::default();
         let mut ready = None;
@@ -210,15 +231,15 @@ fn ordinary_and_team_boosts_block_reuse_through_the_expiring_tick() -> Result<()
                 continue;
             }
             if age <= ticks {
-                assert_eq!(car.result_booster_count, 1, "{mode:?} tick {age}");
-                assert_eq!(car.slots[..2], [item, -1.], "{mode:?} tick {age}");
+                assert_eq!(car.result_booster_count, 1, "{kart} {mode:?} tick {age}");
+                assert_eq!(car.slots[..2], [item, -1.], "{kart} {mode:?} tick {age}");
                 if age == ticks {
                     assert_eq!(car.booster_state, 0, "{mode:?} expiry");
                 } else if age == 1 {
                     assert_eq!(car.booster_state, state);
                 } else {
                     // A secondary burst can temporarily replace the base state.
-                    assert_ne!(car.booster_state, 0, "{mode:?} tick {age}");
+                    assert_ne!(car.booster_state, 0, "{kart} {mode:?} tick {age}");
                 }
             } else {
                 assert_eq!(car.slots[..2], [-1., -1.]);
@@ -228,7 +249,7 @@ fn ordinary_and_team_boosts_block_reuse_through_the_expiring_tick() -> Result<()
                 break;
             }
         }
-        assert!(reused, "{mode:?} did not consume both earned boosts");
+        assert!(reused, "{kart} {mode:?} did not consume both earned boosts");
     }
     Ok(())
 }

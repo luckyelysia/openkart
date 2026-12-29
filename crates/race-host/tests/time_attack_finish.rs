@@ -3,16 +3,27 @@ use openkart_race_host::{Race, RaceMode, RaceOptions, RacePack, Records, Region,
 use std::path::PathBuf;
 
 fn race_session(mode: RaceMode, laps: u32) -> openkart_race_host::HeadlessSession {
+    session_with_records(mode, laps, Records::Disabled)
+}
+
+fn session_with_records(
+    mode: RaceMode,
+    laps: u32,
+    records: Records,
+) -> openkart_race_host::HeadlessSession {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let mut opts = RaceOptions::new(laps);
     opts.mode = mode;
+    if records != Records::Disabled {
+        opts.ghost = openkart_race_host::GhostMode::Best;
+    }
     opts.speed = SpeedGrade::Standard;
     let ids = ["village_R01", "dragonSaberX", "bazzi"];
     let (pack, _) =
         RacePack::discover_for_race(&data, Region::Auto, Some(ids), &mut |_| {}).unwrap();
     let [track, kart, rider] = ids;
     let race = Race::load_from_pack(
-        pack.with_records(Records::Disabled),
+        pack.with_records(records),
         track,
         kart,
         rider,
@@ -541,4 +552,105 @@ fn crossing_the_finish_and_next_gate_together_records_one_finish() {
         }
         session.try_end().unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn personal_best_ties_misses_retries_and_early_exit() -> Result<(), String> {
+    use openkart_race_host::host::ghost::{BestRecorder, CompetitionIdentity};
+    use std::cmp::Ordering;
+    // Isolate the recorder without changing another test thread's environment.
+    const CHILD: &str = "OPENKART_TEST_BEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--ignored",
+                "personal_best_ties_misses_retries_and_early_exit",
+            ])
+            .env(CHILD, "1")
+            .env("OPENKART_GHOST_DIR", temp.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert!(temp.path().read_dir().unwrap().next().is_some());
+        return Ok(());
+    }
+    let load_best = || session_with_records(RaceMode::TimeAttack, 1, Records::ReadWrite(None));
+    let opt = RaceOptions::new(1);
+    let id = CompetitionIdentity::new(
+        "p3553",
+        "village_R01",
+        SpeedGrade::Standard,
+        1,
+        RaceMode::TimeAttack,
+    )
+    .with_driving_rules(opt.era);
+    assert!(id.load_best()?.is_none());
+    let mut s = load_best();
+    let mut rec = BestRecorder::new(id.clone(), "village_R01");
+    let obs = s.advance(0., &[])?.clone();
+    rec.arm_before_start(&mut s, &obs)?;
+    assert!(rec.is_recording());
+    let (t, _) = cross_start_line(&mut s);
+    cross_lap(&mut s, t, 20);
+    let target = s.last.elapsed_ms;
+    assert_eq!(s.last.finish_outcome.unwrap().rider_motion(), 12);
+    let best = rec.finish_and_save(&mut s)?.ok_or("failed to persist")?;
+    assert_eq!(best.best_time_ms, target as i64);
+    s.try_end()?;
+    assert!(s.advance(0., &[]).is_err());
+    let mut s = load_best();
+    let mut fastest = target;
+    for (step, order, motion) in [
+        (20, Ordering::Equal, 13),
+        (40, Ordering::Greater, 13),
+        (16, Ordering::Less, 12),
+    ] {
+        let grid = s.advance(0., &[])?.clone();
+        rec.arm_before_start(&mut s, &grid)?;
+        assert!(rec.is_recording());
+        let (t, _) = cross_start_line(&mut s);
+        let end = cross_lap(&mut s, t, step);
+        let elapsed = s.last.elapsed_ms;
+        assert_eq!(elapsed.total_cmp(&target), order);
+        assert_eq!(s.last.finish_outcome.unwrap().rider_motion(), motion);
+        let stored = rec
+            .finish_and_save(&mut s)?
+            .ok_or("missing completed recording")?;
+        fastest = fastest.min(elapsed);
+        assert_eq!(stored.best_time_ms, fastest as i64);
+        assert_eq!(id.load_best()?.unwrap().best_time_ms(), fastest as i64);
+        for now in (end + 20..=end + 3020).step_by(20) {
+            s.advance(now as f64, &[])?;
+        }
+        let result = s.last.results.unwrap();
+        assert_eq!(result.finish_ms, elapsed);
+        assert_eq!(result.whole_race_best_ms, elapsed.min(target));
+        s.restart(0.)?;
+        let f = s.advance(0., &[])?;
+        assert_eq!((f.phase, f.route_lap, f.elapsed_ms), (1, 0, 0.));
+        assert!(f.finish_outcome.is_none() && f.results.is_none() && !f.finished);
+    }
+    s.try_end()?;
+    assert!(s.restart(0.).is_err());
+    let mut s = load_best();
+    let grid = s.advance(0., &[])?.clone();
+    rec.arm_before_start(&mut s, &grid)?;
+    assert!(rec.is_recording());
+    let (t, _) = cross_start_line(&mut s);
+    s.advance((t + 20) as f64, &[])?;
+    rec.cancel(&mut s);
+    assert!(!rec.is_recording());
+    s.try_end()?;
+    assert!(s.advance((t + 40) as f64, &[]).is_err());
+    assert_eq!(id.load_best()?.unwrap().best_time_ms(), fastest as i64);
+    let mut s = load_best();
+    let (t, _) = cross_start_line(&mut s);
+    cross_lap(&mut s, t, 16);
+    assert_eq!(s.last.elapsed_ms, fastest);
+    assert_eq!(s.last.finish_outcome.unwrap().rider_motion(), 13);
+    s.try_end()?;
+    Ok(())
 }

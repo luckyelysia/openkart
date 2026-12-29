@@ -246,3 +246,48 @@ fn m4b_contact_on_accepted_finish() -> Result<(), String> {
     }
     Err("Expected an accepted finish".into())
 }
+
+#[test]
+#[ignore = "P3563"]
+fn m4b_contact_response_survives_the_next_step_and_restore() -> Result<(), String> {
+    let mut ghost = start("village_R01", 2, false)?;
+    let mut solid = start("village_R01", 2, true)?;
+    let lead = solid.grid.frames()[0];
+    let separation = |w: &WorldSession| {
+        let cars = w.grid.frames();
+        (0..3)
+            .map(|i| (cars[1].position[i] - cars[0].position[i]) * lead.forward[i])
+            .sum::<f64>()
+    };
+    for w in [&mut ghost, &mut solid] {
+        for (seat, speed) in [10., -10.].into_iter().enumerate() {
+            w.grid.contact_fixture(
+                seat,
+                std::array::from_fn(|i| lead.position[i] + lead.forward[i] * seat as f64 * 2.1),
+                lead.forward.map(|v| v * speed),
+            )?;
+        }
+        w.advance(&script(210, 2))?;
+    }
+    assert_eq!(solid.contact_events().len(), 1);
+    assert!(ghost.contact_events().is_empty());
+    let hit_gap = separation(&solid);
+    assert_eq!(separation(&ghost), hit_gap);
+    let checkpoint = solid.checkpoint()?;
+    let after_hit = bits(&solid);
+    // No second fixture. Both cars are still inside each other's boxes,
+    // but their integrated velocities now carry them apart.
+    for w in [&mut ghost, &mut solid] {
+        w.advance(&script(211, 2))?;
+        assert!(w.contact_events().is_empty());
+    }
+    assert!(separation(&solid) > hit_gap);
+    assert!(separation(&ghost) < hit_gap);
+    let replay = bits(&solid);
+    solid.restore(&checkpoint)?;
+    assert_eq!(bits(&solid), after_hit);
+    solid.advance(&script(211, 2))?;
+    assert!(solid.contact_events().is_empty());
+    assert_eq!(bits(&solid), replay);
+    Ok(())
+}
