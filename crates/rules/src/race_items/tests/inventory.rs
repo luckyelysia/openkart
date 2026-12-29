@@ -987,3 +987,43 @@ fn grid_full_contact_restarts_the_entire_cube_cooldown_for_other_drivers() -> Re
     }
     Ok(())
 }
+
+#[test]
+fn grid_full_contact_keeps_box_deadlines_across_skipped_steps() -> Result<(), String> {
+    let mut rules = test_rules(Item::Booster);
+    rules.draws = Draws::list(&["booster".into()]);
+    rules.cubes = vec![[0.; 3], [0., 0., 10.]];
+    rules.cube_ms = 2000;
+    let mut cars = field();
+    cars[1].parameters.capacity = 1;
+    let mut game = ItemState::for_grid([1, 2, 3], 2, 90);
+    let tick = |state: &mut ItemState, field: &[Racer], step: u32| {
+        state.tick_on_course(&rules, field, step * 16, step.into(), 0, &mut NoCourse)
+    };
+
+    tick(&mut game, &cars, 10)?;
+    assert_eq!(game.cars[1].slot, Some(Item::Booster));
+    assert_eq!(game.presentation().taken, [2160, 0]);
+    let seed = game.rng;
+    cars[1].pos = rules.cubes[1];
+    tick(&mut game, &cars, 20)?;
+    assert!(game.events.is_empty());
+    assert_eq!(game.presentation().taken, [2160, 2320]);
+
+    // Resume after the first deadline while another driver waits at box two.
+    cars[1].active = false;
+    cars[0].pos = rules.cubes[1];
+    for step in [140, 144] {
+        tick(&mut game, &cars, step)?;
+        assert_eq!(game.presentation().taken, [0, 2320]);
+        assert_eq!(game.cars[0].slot, None);
+        assert_eq!(game.rng, seed);
+    }
+    tick(&mut game, &cars, 145)?;
+    assert_eq!(game.events.len(), 1);
+    assert_eq!(game.events[0].owner, 0);
+    assert_eq!(game.events[0].outcome, Outcome::Pickup(1));
+    assert_eq!(game.presentation().taken, [0, 4320]);
+    assert_eq!(game.cars[0].usable_at[0], 2820);
+    Ok(())
+}
