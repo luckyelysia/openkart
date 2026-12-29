@@ -2947,3 +2947,90 @@ fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
     assert!(rescued > slowed, "rescued={rescued} slowed={slowed}");
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_rocket_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut samples = vec![];
+        for pet in [None, Some(1), Some(114)] {
+            let mut prepared = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "cotton5",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )?;
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut world = prepared.world_session(r, POLICY, None)?;
+            world.enable_items(48, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                world.advance(&[])?;
+            }
+
+            // The second driver fires a staged rocket at the equipped leader.
+            let origin = world.grid.frames()[1];
+            world.items.as_mut().unwrap().cars[1].slot = Some(Item::Rocket);
+            for step in 210..=212 {
+                let held = step < 212;
+                let position =
+                    std::array::from_fn(|j| origin.position[j] + origin.forward[j] * 10.);
+                world.grid.contact_fixture(0, position, [0.; 3])?;
+                world.grid.contact_fixture(1, origin.position, [0.; 3])?;
+                let action = Action {
+                    swap: held,
+                    ..Default::default()
+                };
+                let prior = Action {
+                    swap: step != 210,
+                    ..Default::default()
+                };
+                let mut buf = [InputEdge::default(); 8];
+                world.advance(&[StepInput::from_edges(
+                    RACE,
+                    ParticipantId(2),
+                    step,
+                    step,
+                    action,
+                    action.edges(prior, &mut buf),
+                )?])?;
+                if held {
+                    assert_eq!(world.items().unwrap().presentation().aim(1), Some(Some(0)));
+                }
+            }
+            let impact = world.items().unwrap().casts[0]
+                .impact
+                .div_ceil(crate::TICK_MS);
+            while world.steps() < impact {
+                world.advance(&[])?;
+            }
+            let before = world.items().unwrap().rng;
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            assert!(state
+                .events
+                .iter()
+                .any(|e| e.item == Item::Rocket && e.target == 0 && e.outcome == Outcome::Hit));
+            samples.push((before, state.rng));
+        }
+        let [bare, missing, zero] = samples[..] else {
+            unreachable!()
+        };
+        assert_eq!(bare.0, zero.0);
+        assert_ne!(bare.1, zero.1);
+        assert_eq!(missing, zero, "teams={teams}");
+    }
+    Ok(())
+}
