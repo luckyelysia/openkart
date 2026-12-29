@@ -766,7 +766,29 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
     if ran_in_fresh_process() {
         return Ok(());
     }
-    let mut app = story_desktop("chapter1:12:0", "village_S01")?;
+    finish_clock(
+        story_desktop("chapter1:12:0", "village_S01")?,
+        15000,
+        110000,
+        6,
+    )
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn drive_two_lap_finish_clock() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    finish_clock(
+        story_desktop("chapter1:10:0", "village_R01")?,
+        136000,
+        136000,
+        0,
+    )
+}
+
+fn finish_clock(mut app: Desktop, initial: u32, limit: u32, gates: u32) -> Result<(), String> {
     let draw = |app: &mut Desktop, ms| -> Result<(), String> {
         let now = Instant::now();
         app.pacing = FramePacing::new(now);
@@ -789,7 +811,7 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
         let mix = AudioEngine::story_test_mixer(app.client.as_mut().unwrap(), m);
         app.audio = Some(Sound::Bank(Box::new(mix)));
         let s = app.session.as_mut().unwrap();
-        assert_eq!(m.report.limit_ms, Some(15000));
+        assert_eq!(m.report.limit_ms, Some(initial));
         while s.last.elapsed_ms <= 0. {
             s.advance(app.clock.step_fixed(16.), &[])?;
             crate::story::post_step(Some(m), s)?;
@@ -802,8 +824,8 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
                 crate::story::post_step(Some(m), s)?;
                 assert!(m.report.passed.is_none());
             }
-            assert_eq!(m.report.limit_ms, Some(110000));
-            let target = 110000. + f64::from(offset);
+            assert_eq!(m.report.limit_ms, Some(limit));
+            let target = f64::from(limit) + f64::from(offset);
             let mut hold = [0.; 6];
             hold[..3].copy_from_slice(&s.last.position);
             while target - s.last.elapsed_ms > 16. {
@@ -843,8 +865,8 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
                 assert_eq!(next.time_ms - clock, 16.);
             }
             let (reason, passed, decision) = match offset {
-                -16 => ("finishLine", true, 110000),
-                0 | 16 => ("timeout", false, 110016),
+                -16 => ("finishLine", true, limit),
+                0 | 16 => ("timeout", false, limit + 16),
                 _ => unreachable!(),
             };
             assert_eq!(summary.passed, Some(passed));
@@ -852,7 +874,10 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
             assert_eq!(summary.finish_ms, Some(decision));
             assert!(app.personal_settled);
             if offset == 0 {
-                assert_eq!(music(&app), Some(BeatTarget));
+                assert_eq!(
+                    music(&app),
+                    Some(if gates > 0 { BeatTarget } else { MissedTarget })
+                );
             }
             assert!(app.story_result_at.is_some());
             draw(&mut app, 16)?;
@@ -868,7 +893,7 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
         } else {
             // Collect only route positions. Each retry derives the gate events,
             // bonuses and physical finish from those inputs again.
-            while !s.last.finished && route.len() < 1600 {
+            while !s.last.finished && route.len() < 3000 {
                 let p = s.engine.sample_ahead(s.session, [6.]).unwrap()[0].unwrap();
                 route.push(p);
                 s.engine
@@ -878,7 +903,7 @@ fn checkpoint_finish_clock_after_bonus() -> Result<(), String> {
                 crate::story::post_step(Some(m), s)?;
             }
             assert!(s.last.finished);
-            assert_eq!(m.report.checkpoints, 6);
+            assert_eq!(m.report.checkpoints, gates);
             draw(&mut app, 16)?;
             assert_eq!(
                 app.build_summary(Outcome::Finished).story.unwrap().passed,

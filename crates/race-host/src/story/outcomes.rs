@@ -399,7 +399,7 @@ fn challenge(
         s.last.lap = m.laps + 1;
         s.last.finished = true;
         frame(m, s, 16)?;
-        if kind == "CheckpointTimeAttack" {
+        if kind == "CheckpointTimeAttack" || m.timed_drive {
             assert!(m.report.passed.is_none());
             frame(m, s, 16)?;
         }
@@ -1662,6 +1662,10 @@ fn drive_deadline_from_pack_controls_timer_and_late_crossing() -> Result<(), Str
             session.last.lap = m.laps + 1;
             session.last.finished = true;
             frame(m, &mut session, u32::from(late))?;
+            if limit.is_some() && !late {
+                assert!(m.report.passed.is_none());
+                frame(m, &mut session, 0)?;
+            }
             let reason = match (limit, late) {
                 (Some(_), true) => "timeout",
                 _ => "finishLine",
@@ -1724,6 +1728,8 @@ fn delivery_without_a_crash_limit_still_runs_to_its_deadline() -> Result<(), Str
                 // Model the crossing only. The mission still decides the outcome.
                 s.last.lap = mission.laps + 1;
                 s.last.finished = true;
+                frame(mission, &mut s, 16)?;
+                assert!(mission.report.passed.is_none());
                 frame(mission, &mut s, 16)?;
                 break;
             }

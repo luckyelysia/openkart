@@ -218,6 +218,11 @@ fn drive_retirement_is_a_deferred_surface_event() -> Result<(), String> {
                 if hit && attempt == 3 {
                     s.last.lap = m.laps + 1;
                     s.last.finished = true;
+                    if m.report.limit_ms.is_some() {
+                        assert_eq!(post_step(Some(m), &mut s)?, (false, None));
+                        s.last.revision.simulation += 1;
+                        s.last.time_ms += 16.;
+                    }
                     assert_eq!(post_step(Some(m), &mut s)?, (true, Some(true)));
                     assert_eq!(m.report.reason, Some("finishLine"));
                     break;
@@ -256,5 +261,88 @@ fn drive_retirement_is_a_deferred_surface_event() -> Result<(), String> {
         pack = l.pack;
     }
 
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn drive_lap_deadline_uses_the_next_update_only_for_timed_runs() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, kind, laps) in [
+        ("chapter_tomb:9:0", "Shadow", 2),
+        ("chapter_tomb:6:0", "Delivery", 3),
+        ("chapter_tomb:2:0", "TimeAttack", 2),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.report.kind, kind);
+        assert_eq!(m.laps, laps);
+        match kind {
+            "Delivery" => {
+                assert_eq!(m.report.collision_limit, Some(5));
+                assert_eq!(m.report.limit_ms, Some(100880));
+            }
+            "Shadow" => assert!(m.report.limit_ms.is_some_and(|t| t > 1)),
+            _ => assert_eq!(m.report.limit_ms, None),
+        }
+        let limit = m.report.limit_ms.unwrap_or(180000);
+        // Only the simulation revision advances on a same-millisecond update.
+        // The first timed crossing is abandoned before the next lap read.
+        for (crossing, next, expected) in [
+            (limit, None, None),
+            (limit - 1, Some(1), Some(true)),
+            (limit, Some(0), Some(true)),
+            (limit, Some(1), Some(false)),
+            (limit + 1, None, Some(false)),
+        ] {
+            restart(m, &mut s)?;
+            assert!(m.report.passed.is_none());
+            s.last.lap = m.laps;
+            s.last.elapsed_ms = f64::from(crossing - 1);
+            s.last.time_ms = s.last.elapsed_ms + 3000.;
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+            s.last.revision.simulation += 1;
+            s.last.elapsed_ms += 1.;
+            s.last.time_ms += 1.;
+            s.last.lap += 1;
+            s.last.finished = true;
+            let result = post_step(Some(m), &mut s)?;
+            if kind == "TimeAttack" {
+                assert_eq!(result, (true, Some(true)), "{id}");
+                assert_eq!(m.report.reason, Some("finishLine"));
+                assert_eq!(m.report.finish_ms, Some(crossing));
+                continue;
+            }
+            if crossing > limit {
+                assert_eq!(result, (true, Some(false)), "{id}");
+                assert_eq!(m.report.reason, Some("timeout"));
+                assert_eq!(m.report.finish_ms, Some(crossing));
+                continue;
+            }
+            assert_eq!(result, (false, None), "{id}");
+            assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+            assert!(m.report.finish_ms.is_none() && m.report.reason.is_none());
+            let Some(delta) = next else { continue };
+            s.last.revision.simulation += 1;
+            s.last.time_ms += f64::from(delta);
+            assert_eq!(post_step(Some(m), &mut s)?, (true, expected), "{id}");
+            assert_eq!(m.report.finish_ms, Some(crossing + delta));
+            let reason = if expected == Some(true) {
+                "finishLine"
+            } else {
+                "timeout"
+            };
+            assert_eq!(m.report.reason, Some(reason));
+            assert_eq!(s.last.elapsed_ms, f64::from(crossing));
+            assert_eq!(m.report.collisions, 0);
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
     Ok(())
 }

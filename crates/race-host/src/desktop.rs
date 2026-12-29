@@ -2308,7 +2308,7 @@ impl Desktop {
             if race
                 .story
                 .as_ref()
-                .is_some_and(crate::story::Mission::awaiting_checkpoint_lap)
+                .is_some_and(crate::story::Mission::awaiting_story_lap)
             {
                 frame.finish_outcome = None;
             } else if let Some(outcome) = story_result {

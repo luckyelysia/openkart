@@ -271,7 +271,8 @@ pub struct Mission {
     knockout: Option<Knockout>,
     p3563_knockout: bool,
     p3563_checkpoint: bool,
-    checkpoint_crossing: Option<(u32, f64)>,
+    timed_drive: bool,
+    lap_crossing_clock: Option<(u32, f64)>,
     pending_retirement: Option<bool>,
     lap_crossing_wins: bool,
     rivals: Vec<GhostSampler>,
@@ -309,20 +310,20 @@ pub(super) fn post_step<E: RaceEngine>(
         return Ok((session.last.finished, None));
     };
     let finished =
-        mission.update(session)? || (session.last.finished && !mission.awaiting_checkpoint_lap());
+        mission.update(session)? || (session.last.finished && !mission.awaiting_story_lap());
     Ok((finished, mission.report.passed))
 }
 
 impl Mission {
-    pub(crate) fn awaiting_checkpoint_lap(&self) -> bool {
-        self.checkpoint_crossing.is_some() && self.report.passed.is_none()
+    pub(crate) fn awaiting_story_lap(&self) -> bool {
+        self.lap_crossing_clock.is_some() && self.report.passed.is_none()
     }
 
     #[cfg(feature = "desktop")]
     pub(crate) fn checkpoint_clear_before_loss(&self) -> bool {
         self.p3563_checkpoint
             && self.report.reason == Some("timeout")
-            && (self.checkpoint_crossing.is_some()
+            && (self.lap_crossing_clock.is_some()
                 || self.checkpoint.as_ref().is_some_and(|cp| cp.complete()))
     }
 
@@ -427,7 +428,7 @@ impl Mission {
     #[cfg(any(feature = "desktop", test))]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
-        self.checkpoint_crossing = None;
+        self.lap_crossing_clock = None;
         if let Some(pending) = &mut self.pending_retirement {
             *pending = false;
         }
@@ -495,7 +496,7 @@ impl Mission {
         if self.report.passed.is_some() {
             return Ok(false);
         }
-        if let Some((at, elapsed)) = self.checkpoint_crossing {
+        if let Some((at, elapsed)) = self.lap_crossing_clock {
             // The race time freezes on crossing. Read the committed lap on the
             // next update using the effective clock, without replaying the gate.
             let now = elapsed + f64::from((obs.time_ms as u32).wrapping_sub(at));
@@ -724,9 +725,16 @@ impl Mission {
         // Bonus gates and breakable barriers affect the route, not the
         // verdict once the lap counter has accepted the crossing. Preserve
         // a failed speed check, a timeout or any earlier mission decision.
-        if self.lap_crossing_wins && obs.finished && obs.lap > self.laps && end.is_none() {
-            if self.p3563_checkpoint && self.report.passed.is_none() {
-                self.checkpoint_crossing = Some((obs.time_ms as u32, time));
+        if (self.lap_crossing_wins || self.timed_drive)
+            && obs.finished
+            && obs.lap > self.laps
+            && end.is_none()
+        {
+            if (self.p3563_checkpoint || self.timed_drive)
+                && self.report.passed.is_none()
+                && !self.report.collision_limit_reached()
+            {
+                self.lap_crossing_clock = Some((obs.time_ms as u32, time));
                 return Ok(false);
             }
             end = Some((true, "finishLine"));
@@ -760,6 +768,11 @@ impl Report {
         self.limit_ms.is_some_and(|limit| time > f64::from(limit))
     }
 
+    fn collision_limit_reached(&self) -> bool {
+        self.collision_limit
+            .is_some_and(|limit| limit > 0 && self.collisions >= limit)
+    }
+
     // The same crossing can end a lap and violate an objective. Evaluate the
     // objective before accepting an ordinary finish, then latch the verdict.
     fn resolve(
@@ -774,10 +787,7 @@ impl Report {
         }
         let result = if self.expired(time) {
             (false, "timeout")
-        } else if self
-            .collision_limit
-            .is_some_and(|limit| limit > 0 && self.collisions >= limit)
-        {
+        } else if self.collision_limit_reached() {
             (false, "collisionLimit")
         } else if let Some(result) = event {
             result
