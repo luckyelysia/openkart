@@ -2459,8 +2459,12 @@ fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), St
         options,
         crate::Region::Cn,
     )?;
+    let policy = crate::host::inputs::Policy {
+        hold_steps: 2,
+        ..POLICY
+    };
     for action in [crate::action::BOOST, crate::action::SWAP_SLOT] {
-        let mut world = prepared.world_session(roster(2), POLICY, None)?;
+        let mut world = prepared.world_session(roster(2), policy, None)?;
         world.enable_items(42, vec![[1e5; 3]])?;
         for _ in 0..210 {
             world.advance(&[])?;
@@ -2488,7 +2492,9 @@ fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), St
             }
             world.items.as_mut().unwrap().cars[0].slot = Some(Item::Rocket);
             world.advance(&[edge(step, true)?])?;
-            for _ in 0..POLICY.hold_steps {
+            // Compare cancellation and silence on the last grace step.
+            // On the following step both would clear the reticle automatically.
+            for _ in 1..policy.hold_steps {
                 world.advance(&[])?;
             }
             assert_eq!(world.items().unwrap().presentation().aim(0), Some(Some(1)));
@@ -2506,7 +2512,13 @@ fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), St
             } else {
                 world.advance(&[])?;
             }
-            assert_eq!(world.items().unwrap().presentation().aim(0), None);
+            let state = world.items().unwrap();
+            assert_eq!(
+                state.presentation().aim(0),
+                (!explicit).then_some(Some(1)),
+                "last grace step: action={action} explicit={explicit}"
+            );
+            assert!(state.casts.is_empty());
             world.advance(&[])?;
             let state = world.items().unwrap();
             assert_eq!(state.presentation().aim(0), None);

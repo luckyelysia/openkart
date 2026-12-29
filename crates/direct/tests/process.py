@@ -477,10 +477,28 @@ try:
             else:
                 # A scan applies immediately to its owner, without a projectile.
                 assert not any(w["items"]["flights"] for w in worlds)
-                scans = [view for view in views if view["scanned"]]
-                assert scans and all(len(view["scanned"]) == n for view in scans)
-                assert all(view["scan_mask"] == 1 << items[1]["owner"] for view in scans)
-                assert not views[-1]["scanned"] and views[-1]["scan_mask"] == 0
+                owner = items[1]["owner"]
+                starts = {
+                    cue["time"]
+                    for view in views
+                    for cue in view["cues"]
+                    if cue["item"] == "Scanning" and cue["phase"] == "use"
+                    and cue["cast"] == items[1]["id"] and cue["owner"] == owner
+                }
+                assert len(starts) == 1, starts
+                start = starts.pop()
+                end = start + 8000
+                # Check each received snapshot against the cast clock. Require
+                # samples near both edges even if a periodic snapshot is lost.
+                times = [view["now"] for view in views]
+                assert any(start <= t < start + 96 for t in times)
+                assert any(end - 96 <= t < end for t in times)
+                assert any(end <= t < end + 96 for t in times)
+                for view in views:
+                    now = view["now"]
+                    active = start <= now < end
+                    assert view["scan_mask"] == (1 << owner if active else 0), now
+                    assert len(view["scanned"]) == (n if active else 0), now
         if not mode:
             corrupt = root / "corrupt.wal"
             bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
