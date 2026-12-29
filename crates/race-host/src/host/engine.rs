@@ -164,6 +164,12 @@ race_engine! {
     ) -> Result<(), RuntimeError>;
     fn ghost_route_owner_sample(&mut self, route: u32, time: f64)
         -> Result<[f64; 9], RuntimeError>;
+    fn set_reset_target(
+        &mut self,
+        session: u32,
+        race: u32,
+        target: openkart_simulation::race_driver::ResetTarget,
+    ) -> Result<(), RuntimeError>;
     fn story_item_reaction(
         &mut self,
         session: u32,

@@ -176,6 +176,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.driver.reset_start = 0.;
         Ok(true)
     }
+    /// Select a destination after the reset receipt and before relocation.
+    /// Unselected requests retain ordinary course checkpoint handling.
+    pub fn set_reset_target(&mut self, target: ResetTarget) -> Result<()> {
+        if self.driver.reset_phase != 1. {
+            return Err("No reset awaiting relocation");
+        }
+        if let ResetTarget::SavedPose(pose) = target {
+            if pose.iter().any(|v| !v.is_finite()) {
+                return Err("Invalid native checkpoint pose");
+            }
+        }
+        self.driver.reset_target = Some(target);
+        Ok(())
+    }
+
     pub fn reset_tick(&mut self, time: f64) -> Result<()> {
         let timeline = self.kernel.route(|track| {
             track.reset_timeline(self.driver.reset_phase, self.driver.reset_start, time)
@@ -185,11 +200,33 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         for &action in timeline.actions() {
             match action as u32 {
                 0 => {
+                    self.driver.reset_target = None;
                     self.driver.interaction = true;
                     self.set_flag(Flag::InteractionActive, true)?;
                 }
                 1 => self.set_flag(Flag::FullPhysicsBypass, true)?,
-                2 => self.checkpoint_pose()?,
+                2 => match self.driver.reset_target.take() {
+                    None => self.checkpoint_pose()?,
+                    Some(target) => {
+                        let pose = match target {
+                            ResetTarget::StartingSlot => {
+                                let values = &self.driver.initial.values;
+                                let mut pose = [0.; 9];
+                                pose[..3].copy_from_slice(&self.driver.initial_position());
+                                pose[3..].copy_from_slice(
+                                    &values[kart_word::FORWARD..kart_word::UP + 3],
+                                );
+                                pose
+                            }
+                            ResetTarget::SavedPose(pose) => pose,
+                        };
+                        self.complete_checkpoint_pose(&pose, true)?;
+                        let actor = self.driver.actor;
+                        let position = self.driver.previous;
+                        self.kernel
+                            .route(|track| track.rebind_checkpoint(actor, position))?;
+                    }
+                },
                 3 => self.set_flag(Flag::FullPhysicsBypass, false)?,
                 _ => return Err("Invalid native reset action"),
             }
@@ -278,6 +315,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
     /// A golden restart reuses the frozen authored grid inside this same Driver.
     /// Do not recreate physics, inventory, map resources or the scene lease.
     pub fn restore_grid_pose(&mut self, pose: &[f64; 9], time: f64) -> Result<()> {
+        self.driver.reset_target = None;
         self.driver.reset_phase = 0.;
         self.driver.reset_start = 0.;
         if self.driver.wrong_way.state != 0 && self.driver.wrong_way_visible {

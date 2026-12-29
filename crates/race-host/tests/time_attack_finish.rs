@@ -298,3 +298,59 @@ fn returning_through_the_same_gate_does_not_credit_a_second_lap() {
         session.try_end().unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn accepted_reset_uses_the_selected_pose_only_at_relocation() {
+    use openkart_race_host::host::RaceEngine;
+    use openkart_simulation::race_driver::ResetTarget;
+
+    for grid in [true, false] {
+        let mut session = race_session(RaceMode::TimeAttack, 2);
+        let start = session.advance(0., &[]).unwrap().clone();
+        let (first, _) = cross_start_line(&mut session);
+        let saved = session.last.clone();
+        let mut pose = [0.; 9];
+        pose[..3].copy_from_slice(&saved.position);
+        pose[3..6].copy_from_slice(&saved.forward);
+        pose[6..].copy_from_slice(&saved.up);
+        let target = if grid {
+            ResetTarget::StartingSlot
+        } else {
+            ResetTarget::SavedPose(pose)
+        };
+        let expected = if grid { &start } else { &saved };
+        let select = |s: &mut openkart_race_host::HeadlessSession, dest| {
+            RaceEngine::set_reset_target(&mut s.engine, s.session, s.race, dest)
+        };
+        assert!(select(&mut session, target).is_err());
+        for now in (first + 20..=first + 400).step_by(20) {
+            session.advance(now as f64, &[]).unwrap();
+        }
+        let edge = |down| InputEdge {
+            action: action::RESET,
+            down,
+        };
+        let at = first + 420;
+        let frame = session.advance(at as f64, &[edge(true)]).unwrap();
+        assert!(frame.reset_kart_action);
+        assert_ne!(frame.position, expected.position);
+        select(&mut session, target).unwrap();
+        assert!(select(&mut session, ResetTarget::SavedPose([f64::NAN; 9])).is_err());
+        for dt in (20..=480).step_by(20) {
+            let frame = session.advance((at + dt) as f64, &[edge(false)]).unwrap();
+            assert_ne!(frame.position, expected.position);
+        }
+        for dt in (500..=560).step_by(20) {
+            session.advance((at + dt) as f64, &[]).unwrap();
+        }
+        assert_eq!(session.last.position, expected.position);
+        assert_eq!(session.last.forward, expected.forward);
+        assert_eq!(session.last.up, expected.up);
+        assert_eq!(session.last.velocity, [0.; 3]);
+        assert_eq!(session.last.section, expected.section);
+        assert_eq!(session.last.route_lap, 1);
+        assert!(select(&mut session, target).is_err());
+        session.try_end().unwrap();
+    }
+}

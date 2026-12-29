@@ -358,6 +358,16 @@ impl TrackPhase<'_> {
         })
     }
 
+    pub(crate) fn rebind_checkpoint(&mut self, actor: u32, position: V) -> Result<()> {
+        // Reproject a supplied pose without driving through intermediate gates.
+        // A miss retains the existing section, as with other route queries.
+        self.state.io.set_vector(route_io::POSITION, position);
+        if track_query_state(self.state, 3, actor) < 0 {
+            return Err("Native checkpoint projection rejected");
+        }
+        self.commit_checkpoint(actor)
+    }
+
     pub(crate) fn commit_checkpoint(&mut self, actor: u32) -> Result<()> {
         if track_query_state(self.state, 9, actor) < 0 {
             return Err("Native checkpoint commit rejected");
