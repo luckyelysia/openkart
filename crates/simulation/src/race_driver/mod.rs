@@ -233,12 +233,6 @@ struct InitialState {
     team_queue: Vec<f64>,
 }
 
-/// Fresh vehicle state only. Route bindings and course ownership stay in the host world.
-pub struct GridVehicle {
-    seed: crate::app_runtime::VehicleSeed,
-    packet: DrivePacket,
-    scale: f64,
-}
 /// Course rules selected by the race owner, independent of the kart's equipment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -249,6 +243,12 @@ pub enum CourseMode {
     SpeedRace,
 }
 
+/// Fresh vehicle state only. Route bindings and course ownership stay in the host world.
+pub struct GridVehicle {
+    seed: crate::app_runtime::VehicleSeed,
+    packet: DrivePacket,
+    scale: f64,
+}
 /// Optional destination for one accepted reset. The mode owns selection and
 /// checkpoint history. Coordinates are in the simulation's position/forward/up order.
 #[derive(Clone, Copy, Debug)]
@@ -285,6 +285,7 @@ pub struct Driver {
     team_queue: Vec<f64>,
     body_scale: f64,
     reactions: reactions::Reactions,
+    course_mode: CourseMode,
     shared_course: bool,
     track_events: event_sources::Events,
     moving_road: Option<(u32, u32)>,
@@ -294,7 +295,6 @@ pub struct Driver {
     pub route_presentation: RoutePresentation,
     dynamic_affect: Option<(u32, [f64; 16])>,
     pending_warp_rail: bool,
-    course_mode: CourseMode,
     reset_target: Option<ResetTarget>,
     wrong_way: wrong_way::WrongWay,
     wrong_way_enabled: bool,
@@ -406,6 +406,7 @@ impl Driver {
             body_scale: 1.,
             reactions: Default::default(),
             track_events: Default::default(),
+            course_mode: CourseMode::default(),
             shared_course: false,
             moving_road: None,
             rail_capture: None,
@@ -414,7 +415,6 @@ impl Driver {
             route_presentation: RoutePresentation::default(),
             dynamic_affect: None,
             pending_warp_rail: false,
-            course_mode: CourseMode::default(),
             reset_target: None,
             wrong_way: Default::default(),
             wrong_way_enabled: true,
