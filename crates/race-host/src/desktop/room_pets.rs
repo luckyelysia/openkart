@@ -15,6 +15,7 @@ use crate::{
 // Seat 1 reaches this box early enough for the 500 ms pickup delay to end before its shot.
 const BOXES: [[f64; 3]; 1] = [[142.5, 27., -527.5]];
 
+#[derive(Clone)]
 pub(super) struct Feed {
     pub(super) manifest: Manifest,
     pub(super) updates: std::vec::IntoIter<FieldUpdate>,
@@ -473,11 +474,11 @@ fn check_pets(
     Ok(gpu)
 }
 
-fn room_frames(
+fn pair(
     prepared: &mut PreparedRace,
     peers: impl Iterator<Item = Result<PreparedRace, String>>,
-    short_turn: bool,
-) -> Result<(Manifest, Vec<FieldUpdate>), String> {
+    first_finish_steps: Option<u32>,
+) -> Result<crate::authority::Authority, String> {
     let race_id = RaceId(42);
     let roster = Roster::new(
         race_id,
@@ -489,7 +490,7 @@ fn room_frames(
             })
             .collect(),
     )?;
-    let mut grid = prepared.authority_with_peers(
+    prepared.authority_with_peers(
         roster,
         Policy {
             ahead: 2,
@@ -498,18 +499,33 @@ fn room_frames(
         Limits {
             loading_steps: 10,
             grace_steps: 600,
-            first_finish_steps: None,
+            first_finish_steps,
             finish_steps: 100,
         },
         peers,
-    )?;
-    // The second driver leads. The first collects a rocket and fires at step 284.
-    grid.enable_items(88, BOXES.to_vec())?;
+    )
+}
+
+fn load_pair(grid: &mut crate::authority::Authority) -> Result<Manifest, String> {
+    let race_id = grid.manifest().roster.race();
     let manifest = grid.manifest().clone();
     grid.begin_loading(0)?;
     for car in manifest.roster.entries() {
         grid.loaded(0, race_id, car.participant, &manifest)?;
     }
+    Ok(manifest)
+}
+
+fn room_frames(
+    prepared: &mut PreparedRace,
+    peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    short_turn: bool,
+) -> Result<(Manifest, Vec<FieldUpdate>), String> {
+    let mut grid = pair(prepared, peers, None)?;
+    // The second driver leads. The first collects a rocket and fires at step 284.
+    grid.enable_items(88, BOXES.to_vec())?;
+    let manifest = load_pair(&mut grid)?;
+    let race_id = manifest.roster.race();
     let mut updates = Vec::new();
     let mut previous = [Action::default(); 2];
     for tick in 1..=if short_turn { 276 } else { 555 } {
@@ -598,44 +614,22 @@ fn check_rocket_audio() -> Result<(), String> {
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen([480, 270], true)).map_err(|e| e.to_string())?;
     for seat in [1, 0] {
-        let (pack, _) = RacePack::discover_for_race(
-            &data,
-            Region::Cn,
-            Some([track, kart, character]),
-            &mut |_| {},
-        )?;
-        let mut race = Race::load_room_from_pack(
-            pack.with_records(Records::Disabled),
-            track,
-            kart,
-            character,
-            options.clone(),
-            None,
-            &mut |_| {},
-        )?;
         let frames = updates
             .iter()
             .filter(|u| matches!(u.step, 282 | 284 | 285 | 288 | 300))
             .cloned()
             .collect::<Vec<_>>();
         assert_eq!(frames.len(), 5);
-        race.follow_field(
-            2,
+        let mut app = mount_item_room(
+            gpu,
+            &data,
+            &options,
             Some(seat),
             Feed {
                 manifest: manifest.clone(),
                 updates: frames.into_iter(),
             },
         )?;
-        let client = race.scene_client()?;
-        let mut app = Desktop::new(Some(race), DesktopOptions::new(480, 270), None, None)?;
-        app.send_display(RaceDisplayEvent::BeginEntry {
-            previous_owns_simulation: false,
-        });
-        app.mount_candidate(gpu, client)?;
-        app.audio = None;
-        app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
-        app.world.as_mut().unwrap().legacy()?.offscreen = true;
         let mut observed = vec![];
         // Prime, consume the snapshots and redraw the last frame once.
         for _ in 0..7 {
@@ -673,3 +667,41 @@ fn check_rocket_audio() -> Result<(), String> {
     }
     Ok(())
 }
+
+fn mount_item_room(
+    gpu: BevyRenderer,
+    data: &std::path::Path,
+    options: &RaceOptions,
+    seat: Option<usize>,
+    feed: Feed,
+) -> Result<Desktop, String> {
+    let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
+    let (pack, _) = RacePack::discover_for_race(
+        data,
+        Region::Cn,
+        Some([track, kart, character]),
+        &mut |_| {},
+    )?;
+    let mut race = Race::load_room_from_pack(
+        pack.with_records(Records::Disabled),
+        track,
+        kart,
+        character,
+        options.clone(),
+        None,
+        &mut |_| {},
+    )?;
+    race.follow_field(2, seat, feed)?;
+    let client = race.scene_client()?;
+    let mut app = Desktop::new(Some(race), DesktopOptions::new(480, 270), None, None)?;
+    app.send_display(RaceDisplayEvent::BeginEntry {
+        previous_owns_simulation: false,
+    });
+    app.mount_candidate(gpu, client)?;
+    app.audio = None;
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.world.as_mut().unwrap().legacy()?.offscreen = true;
+    Ok(app)
+}
+
+mod clouds;

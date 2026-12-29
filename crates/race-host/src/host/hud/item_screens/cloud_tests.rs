@@ -489,3 +489,9 @@ fn check_overlapping_clouds() -> Result<(), String> {
     gpu.simulation_end(session).map_err(msg)?;
     Ok(())
 }
+
+impl ItemScreens {
+    pub(crate) fn cloud_panels(&self) -> [Option<u32>; 3] {
+        self.panels
+    }
+}
