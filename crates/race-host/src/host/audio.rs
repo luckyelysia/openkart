@@ -483,6 +483,7 @@ impl AudioEngine {
                 if grade > 6 || id == Some(0) {
                     for (kind, name) in [
                         (ClipKind::DualBoost, "dualBooster"),
+                        (ClipKind::DualReady, "dualBoosterReady"),
                         (ClipKind::Exceed, "exceed"),
                     ] {
                         if let Some(clip) =
@@ -1259,6 +1260,7 @@ struct AudioOutput {
     boost: Option<Player>,
     boost_state: u32,
     dual: Option<Player>,
+    observed_ready: Option<Player>,
     dual_mode: u8,
     dual_state: u32,
     charger: Option<Player>,
@@ -1327,6 +1329,7 @@ impl AudioOutput {
             boost: None,
             boost_state: 0,
             dual: None,
+            observed_ready: None,
             dual_mode: 0,
             dual_state: 0,
             charger: None,
@@ -1373,6 +1376,7 @@ impl AudioOutput {
             .chain(&self.collision)
             .chain(&self.boost)
             .chain(&self.dual)
+            .chain(&self.observed_ready)
             .chain(&self.charger)
             .chain(&self.exceed)
     }
@@ -1397,6 +1401,7 @@ impl AudioOutput {
         if self.observed_motor_slot != observed {
             stop_player(&mut self.motor);
             self.observed_motor_slot = observed;
+            stop_player(&mut self.observed_ready);
             // Clear the previous car's sustained boost and pending state transitions.
             stop_player(&mut self.boost);
             self.boost_state = 0;
@@ -1506,6 +1511,14 @@ impl AudioOutput {
     fn update_propulsion(&mut self, frame: &AudioFrame, gain: f32) {
         let state = frame.boost_state;
         let dual = frame.dual_boost;
+        // The remote window owns its own voice, independent of the burst.
+        if frame.spectating && matches!(dual, 1 | 2) {
+            if self.observed_ready.is_none() {
+                self.observed_ready = self.voice(ClipKind::DualReady, gain * BOOST_MIX);
+            }
+        } else {
+            stop_player(&mut self.observed_ready);
+        }
         if state != self.boost_state || dual != self.dual_state {
             // Nitro variants share a single one-shot. A dual boost keeps an
             // existing nitro slot (even after EOF), but cannot start one.
@@ -1526,7 +1539,7 @@ impl AudioOutput {
                     stop_player(&mut self.dual);
                     self.dual_mode = 0;
                 }
-                if dual == 6 && self.dual_mode == 0 {
+                if !frame.spectating && dual == 6 && self.dual_mode == 0 {
                     self.dual = self.voice(ClipKind::DualReady, gain * BOOST_MIX);
                     self.dual_mode = u8::from(self.dual.is_some());
                 }
@@ -1558,6 +1571,7 @@ impl AudioOutput {
             &mut self.drift,
             &mut self.boost,
             &mut self.dual,
+            &mut self.observed_ready,
             &mut self.charger,
             &mut self.exceed,
             &mut self.shock,
@@ -1698,8 +1712,14 @@ impl AudioOutput {
             .observed_motor_slot
             .and_then(|seat| self.observed_propulsion.get(&seat));
         let clip = match (kind, observed) {
-            (ClipKind::DualBoost | ClipKind::Exceed, Some(bank)) => bank.get(&kind),
-            (ClipKind::Exceed, None) if self.observed_motor_slot.is_some() => None,
+            (ClipKind::DualBoost | ClipKind::DualReady | ClipKind::Exceed, Some(bank)) => {
+                bank.get(&kind)
+            }
+            (ClipKind::DualReady | ClipKind::Exceed, None)
+                if self.observed_motor_slot.is_some() =>
+            {
+                None
+            }
             _ => self.bank.clip(kind),
         };
         clip.map(|clip| new_clip_player(&self.mixer, clip, gain))

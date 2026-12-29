@@ -1279,6 +1279,47 @@ fn projected_propulsion(
     team: bool,
     uses: u32,
 ) -> Result<(Vec<crate::AudioFrame>, u32), String> {
+    sample_propulsion(kart, team, uses, |_| {})
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn observed_peer_propulsion_uses_the_projected_window_even_when_unarmed() -> Result<(), String> {
+    use openkart_race_hud::presentation::ObserverView;
+    for team in [false, true] {
+        let mut modes = Vec::new();
+        let (seated, _) = sample_propulsion("protoXM", team, 1, |car| {
+            let observe = |fixed_camera| {
+                crate::AudioFrame::from_observed_driver(
+                    &crate::FrameObservation::default(),
+                    ObserverView {
+                        fixed_camera,
+                        ..Default::default()
+                    },
+                    Some(car),
+                )
+                .dual_boost
+            };
+            assert_eq!(observe(true), 0);
+            modes.push(observe(false));
+        })?;
+        assert!(seated
+            .iter()
+            .all(|f| f.dual_boost == 0 && f.boost_state != 10));
+        assert_eq!(modes.first(), Some(&0));
+        assert!(modes.contains(&1), "missing unarmed window team={team}");
+        assert_eq!(modes.last(), Some(&0));
+    }
+    Ok(())
+}
+
+fn sample_propulsion(
+    kart: &str,
+    team: bool,
+    uses: u32,
+    mut sample: impl FnMut(&crate::RolloutFrame),
+) -> Result<(Vec<crate::AudioFrame>, u32), String> {
     use crate::{AudioFrame, FrameObservation, RaceMode};
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut pack = PreparedRace::load(
@@ -1352,6 +1393,7 @@ fn projected_propulsion(
         };
         let wire = serde_json::to_vec(car).unwrap();
         let decoded = serde_json::from_slice(&wire).unwrap();
+        sample(&decoded);
         let frame = AudioFrame::from_room_driver(&obs, 1, Some(&decoded));
         let peer =
             AudioFrame::from_room_driver(&FrameObservation::default(), 1, Some(&race.frames()[1]));

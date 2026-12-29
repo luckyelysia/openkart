@@ -19,6 +19,7 @@ pub struct AudioFrame {
     /// Other drivers' sirens, one (gain, pan) per variant.
     pub sirens: [Option<(f32, f32)>; 2],
     pub boost_state: u32,
+    /// Seated arm state (6) or observed display mode (1/2 ready, 3 burst).
     pub dual_boost: u32,
     pub charger: bool,
     pub exceed: bool,
@@ -135,6 +136,7 @@ impl AudioFrame {
             frame.slipstream_charging = driver.draft.charging;
             frame.draft_active = driver.draft.hud_active;
             frame.boost_state = driver.booster_state;
+            frame.dual_boost = driver.projected_dual_mode();
             frame.exceed = driver.instant_acceleration_active();
         }
         frame

@@ -2132,6 +2132,7 @@ fn observed_peer_propulsion_follows_the_vehicle_and_releases_on_focus_change() -
     let banks = &audio.output.as_ref().unwrap().observed_propulsion;
     assert!(banks[&0].is_empty());
     assert!(banks[&1].contains_key(&ClipKind::DualBoost));
+    assert!(banks[&1].contains_key(&ClipKind::DualReady));
     let race = RaceId(80);
     let roster = Roster::new(
         race,
@@ -2281,5 +2282,55 @@ fn observed_peer_propulsion_releases_burst_between_identical_states() {
         samples.by_ref().take(512).for_each(drop);
         audio.update(&frame);
         assert!(samples.by_ref().take(256).all(|v| v == 0.));
+    }
+}
+
+#[test]
+fn observed_peer_propulsion_ready_is_independent_of_burst_and_focus() {
+    let (mixer, mut samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+    let mut output = AudioOutput::new(mixer, None, AudioBank::default());
+    for (seat, value) in [(0, 0.25), (1, -0.25)] {
+        output.observed_propulsion.entry(seat).or_default().insert(
+            ClipKind::DualReady,
+            SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![value; 80]),
+        );
+    }
+    let mut audio = AudioEngine {
+        config: AudioConfig::default(),
+        director: AudioDirector::default(),
+        output: Some(output),
+        status: AudioStatus::Active,
+        missing_optional: vec![],
+        course: None,
+    };
+    for (focus, mode, boost_state, sign) in [
+        (0, 0, 3, 0),
+        (0, 1, 3, 1),
+        (0, 2, 3, 0),
+        (1, 2, 3, -1),
+        (1, 3, 10, 0),
+        (1, 1, 10, -1),
+        (1, 0, 3, 0),
+        (1, 1, 3, -1),
+        (usize::MAX, 0, 0, 0),
+        (1, 1, 3, -1),
+    ] {
+        audio.update(&AudioFrame {
+            phase: 2,
+            spectating: true,
+            focus,
+            dual_boost: mode,
+            boost_state,
+            ..Default::default()
+        });
+        let values: Vec<_> = samples.by_ref().take(512).collect();
+        if sign == 0 {
+            assert!(values.iter().all(|v| *v == 0.));
+        } else {
+            assert!(
+                values.iter().any(|v| *v * sign as f32 > 0.),
+                "seat={focus} mode={mode} state={boost_state}"
+            );
+        }
     }
 }

@@ -226,6 +226,14 @@ impl RolloutFrame {
         self.motion.is_some_and(|motion| motion.flags[0] != 0)
     }
 
+    /// Remote audio and exhaust FX share the displayed dual mode, even
+    /// when the driver has not armed the burst.
+    pub fn projected_dual_mode(&self) -> u32 {
+        const INDEX: usize = 13;
+        const { assert!(MOTION_VALUES[INDEX] == 426) };
+        self.motion.map_or(0, |motion| motion.values[INDEX] as u32)
+    }
+
     /// Item resolution and the live board sample the same progress.
     pub fn grid_progress(&self) -> openkart_rules::race_items::ProgressKeys {
         openkart_rules::race_items::GridStanding::distance_progress(self.continuous_distance)
@@ -270,7 +278,7 @@ impl RolloutFrame {
         (
             DriftTimeline {
                 state,
-                mode: v[426] as u32,
+                mode: self.projected_dual_mode(),
                 exceed: self.instant_acceleration_active(),
                 team: state == 4 || (state == 10 && surface.dual_team),
             },
