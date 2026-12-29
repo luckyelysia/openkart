@@ -16,6 +16,8 @@ impl Ring {
 #[derive(Default)]
 pub(super) struct Zone {
     use_portals: bool,
+    portal: Option<[f64; 3]>,
+    projected: bool,
     rings: Vec<Ring>,
     target: usize,
     rng: Option<SmallRng>,
@@ -40,7 +42,10 @@ impl Status {
 }
 // Numbering may have holes and is independent of placement order. Each
 // successful lookup supersedes the preceding destination.
-fn portal_target(graph: &openkart_resources::AssetGraph, rings: &[Ring]) -> Result<usize, String> {
+fn portal_target(
+    graph: &openkart_resources::AssetGraph,
+    rings: &[Ring],
+) -> Result<(usize, [f64; 3]), String> {
     let course = graph.root_course().ok_or("missing destination course")?;
     let mut portals = BTreeMap::new();
     let mut count = 0;
@@ -64,14 +69,12 @@ fn portal_target(graph: &openkart_resources::AssetGraph, rings: &[Ring]) -> Resu
         .ok_or("missing destination portal")?;
     let [x, y, z]: [f64; 3] = serde_json::from_value(portal["transform"]["position"].clone())
         .map_err(|_| "invalid destination portal")?;
-    // The dummy identifies the ring. Keep the existing playable center until
-    // the projected ground contact can be supplied by the course.
     let mut matches = rings
         .iter()
         .enumerate()
         .filter(|(_, ring)| ring.contains([x, z, -y]));
     match (matches.next(), matches.next()) {
-        (Some((target, _)), None) => Ok(target),
+        (Some((target, _)), None) => Ok((target, [x, z, -y])),
         _ => Err("destination portal does not identify one ring".into()),
     }
 }
@@ -114,7 +117,9 @@ impl Zone {
         }
         self.rings = rings.into_values().collect();
         if self.use_portals {
-            self.target = portal_target(graph, &self.rings)?;
+            let (target, point) = portal_target(graph, &self.rings)?;
+            self.target = target;
+            self.portal = Some(point);
         }
         self.reset();
         Ok(())
@@ -123,6 +128,7 @@ impl Zone {
         self.rng = Some(SmallRng::seed_from_u64(seed));
     }
     pub fn reset(&mut self) {
+        self.projected = false;
         self.anchor = 0;
         self.counting = false;
         if self.use_portals {
@@ -138,6 +144,72 @@ impl Zone {
         } else {
             0
         };
+    }
+    // A course marker identifies the destination. The mesh only identifies
+    // which ring it belongs to. Use the loaded road once per attempt.
+    pub(super) fn project<E: super::RaceEngine>(
+        &mut self,
+        session: &mut super::NativeSession<E>,
+    ) -> Result<(), String> {
+        let Some([x, y, z]) = self.portal else {
+            return Ok(());
+        };
+        if self.projected {
+            return Ok(());
+        }
+        let top = f64::from(y as f32 + 2.);
+        let ray = [x, top, z, 0., -4., 0., 1.];
+        let track = session
+            .story_track
+            .as_ref()
+            .ok_or("Missing destination track")?;
+        // Moving road geometry is queried before the static road.
+        for &handle in &track.moving_roads {
+            session
+                .engine
+                .simulation_write(session.session, 5, 2, handle, 0, &ray[..6])
+                .map_err(|e| e.to_string())?;
+            let op = crate::host::engine::sim_op("dynamic_ray")?;
+            let result = session
+                .engine
+                .simulation_batch(session.session, &[op], &[f64::from(handle), 1., 1.])
+                .map_err(|e| e.to_string())?;
+            match result.as_slice() {
+                [-1.] => continue,
+                [triangle] if *triangle >= 0. => {}
+                _ => return Err("Invalid moving destination road query".into()),
+            }
+            let hit = session
+                .engine
+                .simulation_read(session.session, 5, 2, handle, 6, 1)
+                .map_err(|e| e.to_string())?;
+            let [fraction] = hit[..] else {
+                return Err("Missing moving road contact".into());
+            };
+            self.rings[self.target].center = [x, f64::from(top as f32 - 4. * fraction as f32), z];
+            self.projected = true;
+            return Ok(());
+        }
+        session
+            .engine
+            .simulation_write(session.session, 0, 2, 0, 0, &ray)
+            .map_err(|e| e.to_string())?;
+        crate::host::engine::call_sim(&mut session.engine, session.session, "rays", &[1.])?;
+        let hit = session
+            .engine
+            .simulation_read(session.session, 0, 3, 0, 0, 2)
+            .map_err(|e| e.to_string())?;
+        let [triangle, fraction] = hit[..] else {
+            return Err("Invalid destination road query".into());
+        };
+        let height = if triangle < 0. {
+            y
+        } else {
+            f64::from(top as f32 - 4. * fraction as f32)
+        };
+        self.rings[self.target].center = [x, height, z];
+        self.projected = true;
+        Ok(())
     }
     pub fn update(&mut self, p: [f64; 3], ms: f64) -> Status {
         let inside = self.rings[self.target].contains(p);

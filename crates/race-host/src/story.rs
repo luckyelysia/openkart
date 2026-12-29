@@ -464,6 +464,9 @@ impl Mission {
             session.story_reset_target =
                 Some(openkart_simulation::race_driver::ResetTarget::RestartRoute);
         }
+        if let Some(zone) = &mut self.zone {
+            zone.project(session)?;
+        }
         if let Some(items) = self.items.as_ref().filter(|i| i.attack) {
             if obs.elapsed_ms <= 0.
                 || self.report.passed.is_some()

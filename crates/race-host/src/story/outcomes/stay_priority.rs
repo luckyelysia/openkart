@@ -114,3 +114,78 @@ fn story_p3563_stay_markers() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_stay_uses_grounded_portal_for_range() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(root.as_ref(), Region::Cn, &mut |_| {})?;
+    for (id, name) in [
+        ("chapter_camelot2:9:0", "portal1"),
+        ("chapter_maple:8:0", "portal7"),
+        ("chapter_camelot:15:0", "portal1"),
+        ("chapter_flowerBazzi:13:0", "portal1"),
+        ("chapter_black3:6:0", "portal1"),
+    ] {
+        let mission = pack.story_mission(id)?;
+        let read = pack.prepared.as_mut().unwrap().read_track(&mission.track)?;
+        let mut graph = openkart_resources::parse_track(&read.bytes)?;
+        let key = graph
+            .root_course()
+            .unwrap()
+            .placement_ids()
+            .find(|&key| graph.object(key).unwrap()["name"] == name)
+            .unwrap();
+        let marker = graph.object(key).unwrap();
+        let [x, y, z]: [f64; 3] =
+            serde_json::from_value(marker["transform"]["position"].clone()).unwrap();
+        let mut race = assemble(pack, &catalog, mission)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        // The floor here is just over half a unit below the authored marker.
+        // Probe both poles of the sphere, including a point beyond the reach
+        // of a sphere centred on the unprojected marker. Side probes also
+        // distinguish the marker from the decorative ring on offset courses.
+        for (attempt, (dy, dz, inside)) in [
+            (12.5, 0., false),
+            (-13.5, 0., true),
+            (-0.62, 12.999, true),
+            (-0.62, -13.01, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if attempt > 0 {
+                m.restart()?;
+                s.restart(0.)?;
+            }
+            for tick in 0..=200 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                assert!(!post_step(Some(m), &mut s)?.0);
+            }
+            s.last.position = [x, z + dy, -y + dz];
+            frame(m, &mut s, 1001)?;
+            let counting = m.report.zone.as_ref().unwrap().counting;
+            assert_eq!(counting, inside, "{id} at {dy}/{dz}");
+            if counting {
+                frame(m, &mut s, 3500)?;
+                assert_eq!(m.report.reason, Some("heldZone"));
+            }
+        }
+        // Raise the authored marker beyond the reach of the floor. A miss
+        // retains the marker and must not reuse the previous attempt's hit.
+        graph.object_mut(key).unwrap()["transform"]["position"][2] = json!(z + 3.);
+        m.prepare(&graph)?;
+        m.restart()?;
+        s.restart(0.)?;
+        s.advance(0., &[])?;
+        post_step(Some(m), &mut s)?;
+        assert_eq!(m.zone.as_ref().unwrap().test_centers().0, [x, z + 3., -y]);
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
