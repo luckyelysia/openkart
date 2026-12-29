@@ -148,6 +148,32 @@ mod steering_tests {
     }
 }
 
+#[test]
+fn pending_gauge_can_fill_the_display_but_only_committed_charge_spends_a_bar() {
+    for second in [-1., 6.] {
+        let mut kart = fresh_kart();
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1000.;
+        kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+        let first = kart_word::SPEED_SLOTS;
+        kart.values[first] = 6.;
+        kart.values[first + 1] = second;
+        kart.set(RuntimeField::PendingGauge, 600.);
+        kart.commit_gauge();
+        kart.set(RuntimeField::PendingGauge, 400.);
+        assert_eq!(kart.gauge_ratio(), 1.);
+        assert!(!kart.mode_inventory());
+        assert_eq!(kart.values[first + 1], second);
+        kart.commit_gauge();
+        assert!(kart.mode_inventory());
+        assert_eq!(&kart.values[first..first + 2], &[6., 6.]);
+        assert_eq!(kart.gauge_ratio(), 0.);
+        // Making room later must not restore a bar lost to a full inventory.
+        kart.remove_first_slot();
+        assert!(!kart.mode_inventory());
+        assert_eq!(&kart.values[first..first + 2], &[6., -1.]);
+    }
+}
+
 #[cfg(test)]
 mod team_gauge {
     use super::*;
@@ -381,5 +407,56 @@ mod transform_slot_boost_blur {
         slot2_blur.advance(1266, 3, f32::from_bits(150_f32.to_bits() - 1) as f64, true);
         assert!(!slot2_blur.enabled);
         assert_eq!(slot2_blur.opacity(1516), None);
+    }
+}
+
+#[test]
+fn drag_separates_air_friction_from_ground_and_full_motion_resistance() {
+    for (ground, full, friction, drag, surface, force) in [
+        (false, false, 3., 0.75, 1., [-9., 0., -12.]),
+        (true, false, 3., 0.75, 1., [-20.25, 0., -27.]),
+        (false, true, 3., 0.75, 1., [-20.25, 0., -27.]),
+        (true, false, 3., 0.75, 0., [-9., 0., -12.]),
+        (true, false, 3., 0., 1., [-9., 0., -12.]),
+        (true, false, 0., 0.75, 1., [-11.25, 0., -15.]),
+    ] {
+        let mut kart = fresh_kart();
+        put(&mut kart.values, VELOCITY, [3., 0., 4.]);
+        put(&mut kart.values, ANGULAR, [1., 0., -1.]);
+        kart.values[GROUNDED] = if ground { 1. } else { 0. };
+        kart.values[kart_word::AIR_FRICTION] = friction;
+        kart.values[kart_word::SURFACE_DRAG] = surface;
+        kart.set(RuntimeField::LiveDragFactor, drag);
+        kart.set(RuntimeField::DragScale, 1.);
+        kart.set(RuntimeField::CatchupDragScale, 1.);
+        kart.drag(full);
+        assert_eq!(v(&kart.values, FORCE), force);
+        assert_eq!(v(&kart.values, TORQUE), [-friction, 0., friction]);
+        kart.finish_frame(16.);
+        assert_eq!(kart.values[kart_word::FINAL_DISPLAY_SPEED], 18.);
+    }
+}
+
+#[test]
+fn ordinary_boost_requires_throttle_and_an_unlocked_slot_and_consumes_once() {
+    for (item, state, duration) in [(6., 3., 3100.), (14., 4., 4200.)] {
+        let mut kart = fresh_kart();
+        kart.values[kart_word::TEAM_BOOSTER] = 1.;
+        kart.values[kart_word::NORMAL_BOOSTER_TIME] = 3100.;
+        kart.values[kart_word::TEAM_BOOSTER_TIME] = 4200.;
+        kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+        let first = kart_word::SPEED_SLOTS;
+        kart.values[first..first + 2].fill(item);
+        assert_eq!(kart.normal_booster(false), 0);
+        kart.values[kart_word::THROTTLE] = 1.;
+        kart.values[kart_word::SLOT_DISABLED] = 1.;
+        assert_eq!(kart.normal_booster(false), 0);
+        assert_eq!(&kart.values[first..first + 2], &[item, item]);
+        kart.values[kart_word::SLOT_DISABLED] = 0.;
+        assert_eq!(kart.normal_booster(false), 1);
+        assert_eq!(kart.n(RuntimeField::PhysicsState), state);
+        assert_eq!(kart.n(RuntimeField::StateRemainingMs), duration);
+        assert_eq!(kart.normal_booster(false), 0);
+        assert_eq!(&kart.values[first..first + 2], &[item, -1.]);
     }
 }
