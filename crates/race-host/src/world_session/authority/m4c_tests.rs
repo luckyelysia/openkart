@@ -7,6 +7,7 @@ use super::*;
 use crate::{session::Action, InputEdge};
 mod guard_order_tests;
 mod kart_rewards;
+#[cfg(feature = "desktop")]
 mod keyboard_queue;
 mod rank_distance;
 mod rank_room;
