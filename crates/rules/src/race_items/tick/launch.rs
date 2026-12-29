@@ -5,6 +5,20 @@ pub(super) struct DeferredLaunches<'a> {
     first_team_devil: Option<usize>,
 }
 
+// The ordinary and gold rocket families request different failure clips.
+// Keep the existing shared gate for unclassified and legacy samples.
+fn distinct_miss_samples(previous: Option<Item>, current: Item) -> bool {
+    use Item::*;
+    let gold = |item| {
+        matches!(
+            item,
+            GoldRocket | CandyRocket | DinoEggRocket | FoxTailRocket
+        )
+    };
+    previous
+        .is_some_and(|last| (last == Rocket && gold(current)) || (gold(last) && current == Rocket))
+}
+
 impl ItemState {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn claim_and_launch<'a>(
@@ -106,11 +120,13 @@ impl ItemState {
                 }
                 targets.extend(aims[..count].iter().map(|aim| aim.release(field)));
                 if targets.contains(&None)
-                    && !self
-                        .history
-                        .events
-                        .iter()
-                        .any(|c| c.phase == "misfire" && c.owner == i)
+                    && !self.history.events.iter().any(|c| {
+                        c.phase == "misfire"
+                            && c.owner == i
+                            && !(ordinary_room
+                                && bank.explicit_fly_actions
+                                && distinct_miss_samples(c.item, item))
+                    })
                 {
                     self.signal(item, "misfire", i, i);
                 }

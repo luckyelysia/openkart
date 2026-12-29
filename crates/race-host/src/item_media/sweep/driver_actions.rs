@@ -703,3 +703,79 @@ fn opening_boost_and_earned_timer_bypass_pickup_conversions() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_missed_rockets_with_different_samples_keep_both_releases() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut load = |purpose| {
+            RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![123, 1],
+                &[[0.; 3], [0., 0., 10.]],
+                teams,
+                purpose,
+            )
+        };
+        let rules = load(Purpose::Grid)?.rules;
+        let mut screen = load(Purpose::Display)?.media;
+        screen.focus = 0;
+        let mut cars = [racer(0, 0.), racer(1, 30.)];
+        if teams {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+        }
+        let bonus = &rules.bonuses[&123];
+        for order in [
+            [Item::GoldRocket, Item::Rocket],
+            [Item::Rocket, Item::GoldRocket],
+        ] {
+            screen.reset();
+            let seed = (1..=100_000)
+                .find(|&seed| {
+                    let mut rng = seed;
+                    order.iter().all(|item| {
+                        let (name, roll) = rules.draws.choose(&mut rng, &cars, &cars[0]);
+                        name == "rocket" && bonus.convert(name, roll) == item.name()
+                    })
+                })
+                .ok_or("no alternating rocket pair")?;
+            let mut state = ItemState::for_grid([1, 2], 2, seed);
+            for step in 0..=56u32 {
+                let now = step * 16;
+                cars[0].pos[2] = if step == 0 { 0. } else { 10. };
+                cars[1].active = step < 32;
+                cars[0].pressed = matches!(step, 34 | 50);
+                cars[0].held = matches!(step,34..=35|50..=51);
+                state.tick_on_course(&rules, &cars, now, step.into(), 0, &mut NoCourse)?;
+                let view = state.presentation();
+                if step == 33 {
+                    assert_eq!(
+                        view.slots[0].0,
+                        [order[0].slot_id() as f64, order[1].slot_id() as f64, -1.]
+                    );
+                }
+                screen.accept_view(view, now);
+                let cues = std::mem::take(&mut screen.cues);
+                if matches!(step, 36 | 52) {
+                    let item = order[usize::from(step == 52)];
+                    assert!(state
+                        .events
+                        .iter()
+                        .any(|e| e.item == item && e.outcome == Outcome::Miss));
+                    let key = format!("{}-misfire", item.name());
+                    assert_eq!(cues, [key.clone()], "{teams} {step} {order:?}");
+                    assert!(screen.sounds[&key].ends_with(&format!("/{}/misfire.ogg", item.name())));
+                } else {
+                    assert!(!cues.iter().any(|key| key.ends_with("-misfire")));
+                }
+            }
+            cars[1].active = true;
+        }
+    }
+    Ok(())
+}
