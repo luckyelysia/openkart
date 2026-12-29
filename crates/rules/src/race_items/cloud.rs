@@ -41,14 +41,28 @@ impl Item {
 }
 
 impl ItemView {
+    /// Active curtain profiles in cue order, with start and remaining time in ms.
+    pub fn cloud_screens(
+        &self,
+        slot: usize,
+    ) -> impl DoubleEndedIterator<Item = (usize, u32, u32)> + '_ {
+        self.cues.iter().filter_map(move |cue| {
+            if cue.target != slot || cue.phase != "cloudScreen" {
+                return None;
+            }
+            let elapsed = self.now.checked_sub(cue.time)?;
+            let duration = cue.cloud_ms.unwrap_or(SCREEN_MS);
+            if elapsed >= duration {
+                return None;
+            }
+            Some((cue.item?.cloud_profile()?, cue.time, duration - elapsed))
+        })
+    }
+
     pub fn cloud_screen(&self, slot: usize) -> Option<(usize, u32)> {
-        let cue = self.cues.iter().rev().find(|e| {
-            e.target == slot
-                && e.phase == "cloudScreen"
-                && e.time <= self.now
-                && self.now - e.time < e.cloud_ms.unwrap_or(SCREEN_MS)
-        })?;
-        Some((cue.item?.cloud_profile()?, cue.time))
+        self.cloud_screens(slot)
+            .next_back()
+            .map(|(i, at, _)| (i, at))
     }
 }
 
