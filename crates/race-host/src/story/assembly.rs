@@ -26,6 +26,8 @@ impl RacePack {
         let stage = token(required(node, "readyStage")?)?;
         let folder = format!("{base}/{stage}");
         let drive = document(c, &format!("{folder}/{path}.bml"))?;
+        #[cfg(test)]
+        let drive = checks.drive_fixture.take().unwrap_or(drive);
         let mode = mission_mode(&drive)?;
         let kind = mode["name"].as_str().ok_or("invalid mission type")?;
         let row = rows(mode, "LevelContent")
@@ -48,7 +50,17 @@ impl RacePack {
             }
         };
         let track = token(get("track").ok_or("missing story track")?)?.to_owned();
-        let laps = num("laps")?;
+        let p3563_knockout = c.is_p3563() && path == "knockout" && kind == "KnockOut";
+        let laps = if p3563_knockout {
+            // A missing or unreadable level value inherits the parent. Zero
+            // remains explicit and is checked by Knockout::new.
+            [row, mode]
+                .into_iter()
+                .find_map(|node| attr(node, "laps")?.trim().parse::<u32>().ok())
+                .unwrap_or(1)
+        } else {
+            num("laps")?
+        };
         let mut opponent = None;
         let mut pursuit = None;
         let limit_ms = match kind {
@@ -174,9 +186,16 @@ impl RacePack {
             for (words, _) in g.drivers() {
                 rivals.push(GhostSampler::new(words, g.time_offset_ms())?)
             }
-            let mode = match get("type").unwrap_or("lap") {
-                "lap" => KnockoutMode::Lap,
-                "rank" => KnockoutMode::Rank,
+            // Unlike laps, the elimination rule belongs to the parent alone.
+            let selector = if p3563_knockout {
+                attr(mode, "type")
+            } else {
+                get("type")
+            };
+            let mode = match selector {
+                Some("rank") => KnockoutMode::Rank,
+                None | Some("lap") => KnockoutMode::Lap,
+                _ if p3563_knockout => KnockoutMode::Lap,
                 _ => return Err("Invalid knockout configuration".into()),
             };
             Some(Knockout::new(mode, rivals.len() + 1, laps)?)
@@ -315,6 +334,7 @@ impl RacePack {
             checkpoint,
             initial_limit: limit_ms,
             knockout,
+            p3563_knockout,
             rivals,
             #[cfg(feature = "desktop")]
             hud_drivers: vec![hud::Driver::default(); actors.len()],

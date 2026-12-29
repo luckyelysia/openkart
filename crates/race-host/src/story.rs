@@ -257,6 +257,7 @@ pub struct Mission {
     pub(crate) checkpoint: Option<Checkpoint>,
     initial_limit: Option<u32>,
     knockout: Option<Knockout>,
+    p3563_knockout: bool,
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
     #[cfg(feature = "desktop")]
@@ -456,7 +457,11 @@ impl Mission {
         if let Some(pursuit) = &mut self.pursuit {
             return pursuit.update(session, &mut self.report, time);
         }
-        if time <= 0. && (self.fleet.is_none() || session.story_fleet.is_some()) {
+        let route_rank =
+            self.p3563_knockout && self.knockout.as_ref().is_some_and(Knockout::uses_rank);
+        // GO publishes the first standings, even when elapsed time is still zero.
+        let before_start = time <= 0. && !(route_rank && obs.phase == 2);
+        if before_start && (self.fleet.is_none() || session.story_fleet.is_some()) {
             return Ok(false);
         }
         // Check the previous deadline before a gate can grant additional time.
@@ -547,7 +552,7 @@ impl Mission {
                     .reduce(f64::min);
             }
         }
-        if time <= 0. {
+        if before_start {
             return Ok(false);
         }
         if let Some(items) = self.items.as_mut().filter(|i| i.attack) {
@@ -594,13 +599,39 @@ impl Mission {
             }
         }
         if let Some(ko) = &mut self.knockout {
-            let mut progress = Vec::with_capacity(self.rivals.len() + 1);
-            progress.push((obs.lap as f64, obs.continuous_distance));
-            for (i, r) in self.rivals.iter_mut().enumerate() {
-                let route = route_progress(session, i, r, time)?;
-                progress.push((route[1], route[4]));
+            let count = self.rivals.len() + 1;
+            let active =
+                self.rivals.iter_mut().enumerate().filter(|(index, _)| {
+                    !self.p3563_knockout || !ko.retired().contains(&(index + 1))
+                });
+            if route_rank {
+                let mut progress = [(0., (0, 0, 0.)); 8];
+                progress[0] = (
+                    obs.lap as f64,
+                    ranking_keys(
+                        session,
+                        obs.route_lap,
+                        obs.section as usize,
+                        obs.local_distance,
+                    )?,
+                );
+                for (i, r) in active {
+                    let route = route_progress(session, i, r, time)?;
+                    progress[i + 1] = (
+                        route[1],
+                        ranking_keys(session, route[1] as i32, route[0] as usize, route[2])?,
+                    );
+                }
+                ko.update_from_routes(&progress[..count])?;
+            } else {
+                let mut progress = [(0., 0.); 8];
+                progress[0] = (obs.lap as f64, obs.continuous_distance);
+                for (i, r) in active {
+                    let route = route_progress(session, i, r, time)?;
+                    progress[i + 1] = (route[1], route[4]);
+                }
+                ko.update_from_progress(&progress[..count])?;
             }
-            ko.update_from_progress(&progress)?;
             self.report.retired.clear();
             self.report.retired.extend_from_slice(ko.retired());
             if ko.failed() {
@@ -969,6 +1000,22 @@ mod tests {
         sampler.reset().unwrap();
         assert_eq!(position, sampler.sample(0.).unwrap().position);
     }
+}
+
+fn ranking_keys<E: RaceEngine>(
+    session: &NativeSession<E>,
+    lap: i32,
+    section: usize,
+    local_distance: f64,
+) -> Result<openkart_rules::race_items::ProgressKeys, String> {
+    let sequence = session
+        .story_track
+        .as_ref()
+        .and_then(|track| track.sequences.get(section))
+        .copied()
+        .flatten()
+        .ok_or("missing knockout section sequence")?;
+    Ok((lap, sequence, local_distance as f32))
 }
 
 fn route_progress<E: RaceEngine>(

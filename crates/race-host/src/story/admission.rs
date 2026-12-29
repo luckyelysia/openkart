@@ -69,6 +69,8 @@ impl Mission {
 
 #[derive(Default)]
 pub(super) struct Checks {
+    #[cfg(test)]
+    pub drive_fixture: Option<Value>,
     #[cfg(all(test, feature = "desktop"))]
     pub nine_seat_pilot: bool,
     pub tracks: BTreeMap<String, bool>,
@@ -143,6 +145,9 @@ impl Checks {
     ) -> Result<(), String> {
         let id = row["mission"].as_str().ok_or("missing story selector")?;
         let mut m = pack.load_story(id, self)?;
+        if m.p3563_knockout {
+            row["laps"] = m.laps.to_string().into();
+        }
         row["runtime_kind"] = m.report.kind.clone().into();
         row["opponents"] = m.report.opponents.into();
         m.resolve_track(catalog)?;
@@ -386,3 +391,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "knockout_config_tests.rs"]
+mod knockout_config_tests;
