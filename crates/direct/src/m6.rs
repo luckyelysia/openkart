@@ -140,15 +140,32 @@ fn m6_agreement_and_team_journal() -> Outcome<()> {
 #[test]
 #[ignore = "P3563 TCP/UDP loopback and isolated ghost storage"]
 fn m7_m6_faults() -> Outcome<()> {
+    // Finish the receipt checks and both loss profiles even if a driver
+    // misses the finish window. Keep the two-finisher requirement.
+    let mut incomplete = Vec::new();
     for rtt in [50, 100, 200] {
         for loss in [0, 5] {
-            faults(rtt, loss)?;
+            let finish = faults(rtt, loss)?;
+            if (finish.ranked.len(), finish.teams.len()) != (2, 2) {
+                incomplete.push((
+                    rtt,
+                    loss,
+                    finish.steps,
+                    finish.ranked,
+                    finish.dnf,
+                    finish.teams,
+                ));
+            }
         }
     }
+    assert!(
+        incomplete.is_empty(),
+        "incomplete M6 finishes: {incomplete:?}"
+    );
     Ok(())
 }
 
-fn faults(rtt: u32, loss: u32) -> Outcome<()> {
+fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
     use crate::m3::{
         loopback::{pair, Delay},
         RACE,
@@ -353,7 +370,6 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
     );
     assert!(drift && contacts > 0);
     assert_eq!((taps, casts, hits, scanned), (1, 1, 1, true));
-    assert_eq!((expected.ranked.len(), expected.teams.len()), (2, 2));
     let receipt = MemoryResults::default().commit(results)?;
     a.acknowledge(receipt.clone())?;
     for (link, delay, _, _, _) in peers {
@@ -365,7 +381,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<()> {
         s.send(&Reliable::Receipt(Finish::from(receipt.results())))?;
         assert_eq!(c.read()?, Reliable::Receipt(expected.clone()));
     }
-    Ok(())
+    Ok(expected)
 }
 
 #[test]
