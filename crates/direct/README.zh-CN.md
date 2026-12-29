@@ -348,6 +348,11 @@ target/release/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P3
 保留原始文件，使用写入时的程序和配套资源。恢复时按模拟步检查名次，同一步内按冲线时间
 检查顺序，时间相同则保留已公布的名次。无效的过线区间不会补写提交标记。
 
+若提示 `Incompatible rules.items.revision`，请使用生成该记录的程序。恢复时会先校验全部记录，
+混合日志中一条旧道具记录也会阻止补写提交标记。可在仓库根目录设置上文的数据环境变量，
+用 `python3 crates/direct/tests/item_revision.py ROOM_50 ROOM_49` 检查已保存的两份 P3563 单局房间目录。
+脚本只在临时副本上验证和恢复。
+
 ## 隔离验收
 
 在具有本地 P3563 和 Python 3.11+ 依赖 `pygame-ce==2.5.6`、`numpy` 的 Linux 环境执行

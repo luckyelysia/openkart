@@ -349,6 +349,13 @@ target/debug/direct-server --verify /tmp/kart-room/race.okr "$OPENKART_TEST_P356
 target/debug/direct-server --recover /tmp/kart-room/results.wal
 ```
 
+If either command reports `Incompatible rules.items.revision`, use the build
+that wrote the file. Recovery checks all entries before adding any missing
+commit marker, so one older item record also blocks a mixed journal. For an
+isolated check with saved single-race P3563 rooms, run
+`python3 crates/direct/tests/item_revision.py ROOM_50 ROOM_49` from the repository
+root using the data environment variable above. It works on temporary copies.
+
 The second command recovers completed and pending settlement records,
 including writing valid missing commit markers. Recovery does not resume
 simulation or network connections. A crash may leave only the journal.
