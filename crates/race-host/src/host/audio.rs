@@ -196,7 +196,7 @@ pub struct AudioDirector {
     prev_countdown_step: u32,
     prev_lap: u32,
     prev_finished: bool,
-    result_played: bool,
+    result_played: Option<FinishOutcome>,
     last_finish_count: Option<u32>,
     prev_drifting: bool,
     wrong_way_since: Option<f64>,
@@ -262,9 +262,9 @@ impl AudioDirector {
             );
         }
         // Teams may settle several seconds after this car crossed the line.
-        if frame.finished && !self.result_played {
+        if frame.finished && self.result_played.is_none() {
             if let Some(outcome) = frame.finish_outcome {
-                self.result_played = true;
+                self.result_played = Some(outcome);
                 events.push(AudioEvent::ResultMusic(outcome));
             }
         }
@@ -477,8 +477,13 @@ impl AudioEngine {
         mission: &crate::story::Mission,
     ) {
         if let Some(output) = &mut self.output {
-            if client.is_p3563() && mission.report.kind == "KnockOut" {
-                // Knockout names both cues explicitly. A missing asset must
+            if client.is_p3563()
+                && matches!(
+                    mission.report.kind.as_str(),
+                    "KnockOut" | "CheckpointMaxSpeed" | "CheckpointTimeAttack"
+                )
+            {
+                // These stages name both cues explicitly. A missing asset must
                 // not leave the generic race cue selected for that outcome.
                 for (kind, path) in [
                     (ClipKind::Win, "sound_/bgm/main/clear.ogg"),
@@ -624,6 +629,19 @@ impl AudioEngine {
     /// True only when a real output device is open and ready.
     pub fn has_output(&self) -> bool {
         self.output.is_some()
+    }
+
+    // Only this transition may replace an already requested result cue.
+    // Keep the active music if the replacement could not be loaded.
+    pub(crate) fn replace_checkpoint_clear(&mut self) {
+        if self.director.result_played == Some(FinishOutcome::BeatTarget)
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|o| o.bank.clip(ClipKind::Lose).is_some())
+        {
+            self.director.result_played = None;
+        }
     }
 
     pub fn result_music_complete(&self) -> bool {

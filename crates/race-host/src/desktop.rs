@@ -295,6 +295,7 @@ struct Desktop {
     personal_settled: bool,
     settlement_complete: bool,
     story_result_at: Option<Instant>,
+    checkpoint_clear_showing: bool,
     released_observation: Option<crate::host::FrameObservation>,
     result: Option<Result<Summary, String>>,
 }
@@ -542,6 +543,7 @@ impl Desktop {
             personal_settled: false,
             settlement_complete: false,
             story_result_at: None,
+            checkpoint_clear_showing: false,
             released_observation: None,
             result: None,
         })
@@ -1543,6 +1545,7 @@ impl Desktop {
         self.personal_settled = false;
         self.settlement_complete = false;
         self.story_result_at = None;
+        self.checkpoint_clear_showing = false;
         self.episode += 1;
         self.clear_driver_inputs();
         self.focus.release();
@@ -1827,6 +1830,7 @@ impl Desktop {
 
     fn draw_candidate(&mut self, now: impl FnOnce() -> Instant) -> Result<Option<Outcome>, String> {
         if self.screenshot.is_none()
+            && !self.checkpoint_clear_showing
             && self
                 .story_result_at
                 .is_some_and(|at| story_result_over(at.elapsed()))
@@ -2061,18 +2065,35 @@ impl Desktop {
         use openkart_race_hud::finish::FinishOutcome;
         // A mission can end before a lap crossing. Advance the usual finish
         // presentation without changing the physical race clock or its records.
+        // A simultaneous checkpoint clear and timeout has two presentations.
+        // Keep the mission report and settlement on the loss throughout.
+        let replace_clear = self.checkpoint_clear_showing && advance_clock;
+        let show_clear = if self.story_result_at.is_none() {
+            race.story
+                .as_ref()
+                .is_some_and(|m| m.checkpoint_clear_before_loss(&session.last))
+        } else {
+            self.checkpoint_clear_showing && !replace_clear
+        };
         let story_result = match passed {
+            Some(false) if show_clear => Some(FinishOutcome::BeatTarget),
             Some(false) => Some(FinishOutcome::MissedTarget),
             Some(true) if !session.last.finished => Some(FinishOutcome::BeatTarget),
             _ => None,
         };
-        if passed.is_some() && self.story_result_at.is_none() {
+        if passed.is_some() && (self.story_result_at.is_none() || replace_clear) {
             if let Some(outcome) = story_result {
                 session
                     .engine
                     .begin_story_result(session.session, session.race, outcome)
                     .map_err(|e| e.to_string())?;
             }
+            if replace_clear {
+                if let Some(Sound::Bank(audio)) = self.audio.as_mut() {
+                    audio.replace_checkpoint_clear();
+                }
+            }
+            self.checkpoint_clear_showing = show_clear;
             self.story_result_at = Some(Instant::now());
         }
         dispatch_item_displays(&mut session.last, &mut self.audio_reset_pending, |last| {

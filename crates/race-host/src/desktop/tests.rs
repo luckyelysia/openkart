@@ -611,3 +611,129 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     app.release_candidate();
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn checkpoint_dual_result_keeps_the_loss_through_both_presentations() -> Result<(), String> {
+    use openkart_race_hud::finish::FinishOutcome::{BeatTarget, MissedTarget};
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    let mut app = story_desktop("chapter_nemoBlock:11:0", "nemo_S03")?;
+    let draw = |app: &mut Desktop| -> Result<(), String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app.draw_candidate(|| now)?.is_none());
+        Ok(())
+    };
+    draw(&mut app)?;
+    let m = app.race.as_mut().unwrap().story.as_mut().unwrap();
+    let mix = AudioEngine::story_test_mixer(app.client.as_mut().unwrap(), m);
+    app.audio = Some(Sound::Bank(Box::new(mix)));
+    let s = app.session.as_mut().unwrap();
+    let sections = s.story_track.as_ref().unwrap().sections.clone();
+    let limit = f64::from(m.report.limit_ms.unwrap());
+    for i in 1..=4 {
+        while s.last.elapsed_ms <= 0. || (i == 4 && s.last.elapsed_ms < limit - 100.) {
+            s.advance(app.clock.step_fixed(32.), &[])?;
+            assert!(!crate::story::post_step(Some(m), s)?.0);
+        }
+        let delta = if i == 4 {
+            limit + 2. - s.last.elapsed_ms
+        } else {
+            16.
+        };
+        s.advance(app.clock.step_fixed(delta), &[])?;
+        s.last.section = sections
+            .iter()
+            .position(|v| v == &format!("checkPoint{i}"))
+            .unwrap() as u32;
+        s.last.speed_kmh = 300.;
+        if i < 4 {
+            assert!(!crate::story::post_step(Some(m), s)?.0);
+        }
+    }
+    for (i, (motion, outcome)) in [(12, BeatTarget), (13, MissedTarget), (13, MissedTarget)]
+        .into_iter()
+        .enumerate()
+    {
+        draw(&mut app)?;
+        let race = app.race.as_ref().unwrap();
+        let report = &race.story.as_ref().unwrap().report;
+        assert_eq!(
+            app.build_summary(Outcome::Finished).story.unwrap().passed,
+            Some(false)
+        );
+        assert_eq!(report.passed, Some(false));
+        assert_eq!(report.reason, Some("timeout"));
+        assert_eq!(report.checkpoints, 4);
+        assert!(app.personal_settled && !race.new_record);
+        let session = app.session.as_mut().unwrap();
+        assert_eq!(session.last.elapsed_ms, limit + 2.);
+        assert!(!session.last.finished);
+        let world = app.world.as_mut().unwrap().legacy()?;
+        let rider = world.rider_motion(&mut session.engine)?;
+        let Some(Sound::Bank(audio)) = &app.audio else {
+            unreachable!()
+        };
+        let music = audio.story_test_music();
+        eprintln!(
+            "checkpoint draw {i}: {rider:?} {music:?} age {:?} verdict {:?}",
+            world.hud.story_result_age_ms, report.passed
+        );
+        assert_eq!(rider.0, motion);
+        assert_eq!(music, (Some(outcome), true));
+        if i == 0 {
+            // A slow first draw must not exhaust the following failure hold.
+            app.story_result_at = Some(Instant::now() - Duration::from_millis(5001));
+        }
+    }
+    app.story_result_at = Some(Instant::now() - Duration::from_millis(5001));
+    assert!(matches!(
+        app.draw_candidate(Instant::now)?,
+        Some(Outcome::Finished)
+    ));
+    assert!(app
+        .keyboard_input(
+            PhysicalKey::Code(KeyCode::Enter),
+            ElementState::Pressed,
+            false,
+            0.
+        )?
+        .is_none());
+    assert!(app.story_result_at.is_none());
+    assert!(app
+        .race
+        .as_ref()
+        .unwrap()
+        .story
+        .as_ref()
+        .unwrap()
+        .report
+        .passed
+        .is_none());
+    draw(&mut app)?;
+    // Retrying without touching a gate must go directly to the loss.
+    let s = app.session.as_mut().unwrap();
+    while s.last.elapsed_ms <= limit {
+        s.advance(app.clock.step_fixed(32.), &[])?;
+    }
+    draw(&mut app)?;
+    let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
+    assert_eq!((report.reason, report.checkpoints), (Some("timeout"), 0));
+    let s = app.session.as_mut().unwrap();
+    assert_eq!(
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .rider_motion(&mut s.engine)?
+            .0,
+        13
+    );
+    let Some(Sound::Bank(audio)) = &app.audio else {
+        unreachable!()
+    };
+    assert_eq!(audio.story_test_music(), (Some(MissedTarget), true));
+    Ok(())
+}

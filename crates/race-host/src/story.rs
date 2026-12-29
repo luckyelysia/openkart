@@ -312,6 +312,14 @@ pub(super) fn post_step<E: RaceEngine>(
 }
 
 impl Mission {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn checkpoint_clear_before_loss(&self, obs: &crate::FrameObservation) -> bool {
+        self.p3563_checkpoint
+            && self.report.reason == Some("timeout")
+            && ((obs.finished && obs.lap > self.laps)
+                || self.checkpoint.as_ref().is_some_and(|cp| cp.complete()))
+    }
+
     pub(crate) fn fleet_start_slot(&self) -> Option<u8> {
         self.fleet.as_ref().map(|fleet| fleet.player_slot)
     }
