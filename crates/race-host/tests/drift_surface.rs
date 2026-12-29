@@ -86,3 +86,95 @@ fn countersteer_release_restores_held_direction_during_grip_recovery() -> Result
     assert_ne!(held[306 - 269], neutral[306 - 269]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and isolated OPENKART_GHOST_DIR"]
+fn slip_grip_changes_one_outer_frame_after_the_wheels_cross_the_boundary() -> Result<(), String> {
+    use openkart_race_host::RaceMode;
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for (mode, policy, expected) in [
+        (RaceMode::TimeAttack, 1., [0., 2., 2., 0.]),
+        // Keep the existing substep policy in the separate infinite-boost mode.
+        (RaceMode::InfiniteBoost, 0., [2., 2., 0., 0.]),
+    ] {
+        let mut options = RaceOptions::new(1);
+        options.mode = mode;
+        let mut race = PreparedRace::load(
+            data.as_ref(),
+            "factory_I07",
+            "whiteKnightXUN",
+            "bazzi",
+            options,
+            Region::Cn,
+        )?;
+        let mut session = race.session()?;
+        session.begin()?;
+        for now in (0..=3200).step_by(20) {
+            session.advance(now as f64, &[])?;
+        }
+        assert_eq!(session.last.phase, 2);
+        let grid = session.last.position;
+
+        // Resolve a flat slip triangle through the live collision and road tables.
+        let mut read = |domain, kind, offset, count| {
+            session
+                .engine
+                .simulation_read(session.session, domain, kind, 0, offset, count)
+                .unwrap()
+        };
+        let count = read(2, 0, 40, 1)[0] as u32;
+        let descriptors = read(2, 1, 0, count * 4);
+        let last = descriptors.iter().step_by(4).copied().fold(0., f64::max) as u32;
+        let roads = read(2, 2, 0, (last + 1) * 12);
+        let road_offset = |triangle: usize| descriptors[triangle * 4] as usize * 12;
+        let mut contact = None;
+        for triangle in 0..count {
+            let offset = road_offset(triangle as usize);
+            if roads[offset] != 9. {
+                continue;
+            }
+            assert_eq!(roads[offset + 11], policy);
+            let tri = read(0, 0, triangle * 12, 12);
+            if tri[10] > 0.99 {
+                contact = Some(std::array::from_fn(|i| {
+                    (tri[i] + tri[i + 3] + tri[i + 6]) / 3.
+                }));
+                break;
+            }
+        }
+        let slip = contact.ok_or("missing flat slip surface")?;
+        let mut observed = Vec::new();
+        for (now, position, kind) in [
+            (3220., Some(slip), 9.),
+            (3240., None, 9.),
+            (3260., Some(grid), 0.),
+            (3280., None, 0.),
+        ] {
+            if let Some(position) = position {
+                session
+                    .engine
+                    .simulation_write(session.session, 1, 0, 0, 0, &position)
+                    .unwrap();
+            }
+            let frame = session.advance(now, &[])?;
+            assert!(frame.wheel_contact && !frame.reset_kart_action);
+            let primary = session
+                .engine
+                .simulation_read(session.session, 2, 0, 0, 16, 1)
+                .unwrap()[0];
+            assert!(primary >= 0. && primary < f64::from(count));
+            assert_eq!(roads[road_offset(primary as usize)], kind);
+            observed.push(
+                session
+                    .engine
+                    .simulation_read(session.session, 1, 0, 0, 294, 1)
+                    .unwrap()[0],
+            );
+        }
+        assert_eq!(observed, expected, "{mode:?}");
+        session.try_end()?;
+    }
+    Ok(())
+}

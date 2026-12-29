@@ -97,10 +97,20 @@ struct RoadDescriptor {
     target: V,
     drag: f64,
     off_course: bool,
+    frame_grip: bool,
+    pit: bool,
 }
 impl RoadDescriptor {
+    fn grip_mode(&self) -> f64 {
+        match self.kind {
+            9. => 2.,
+            10. => 1.,
+            _ => 0.,
+        }
+    }
+
     fn from_wire(row: [f64; 12]) -> Self {
-        let [kind, strength, special, rail, forward_only, valid, x, y, z, drag, off_course, _] =
+        let [kind, strength, special, rail, forward_only, valid, x, y, z, drag, off_course, grip] =
             row;
         Self {
             kind,
@@ -112,6 +122,8 @@ impl RoadDescriptor {
             target: [x, y, z],
             drag,
             off_course: off_course != 0.,
+            frame_grip: grip != 0.,
+            pit: grip == 2.,
         }
     }
 }
@@ -1361,6 +1373,105 @@ mod presentation_ray_tests {
 #[cfg(test)]
 mod contact_policy_tests {
     use super::*;
+
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
+    fn surface_transition(kind: f64) -> Vec<[f64; 5]> {
+        let (mut step, mut kart, mut road) = seamless_booster_fixture();
+        step.io[step_word::SEAMLESS_BOOST_REQUEST] = 0.;
+        step.io[step_word::PRIMARY_WHEEL_TRIANGLE] = -1.;
+        // Only the first wheel of the first frame lands on the special triangle.
+        step.triangles = Arc::new(vec![0., 0., 1., 0., 1., 0., 1., 0.]);
+        road.hazard_at = Some(2);
+        let roads = Arc::make_mut(&mut step.roads);
+        roads[9] = 1.;
+        roads[11] = 1.;
+        roads[23] = 1.;
+        roads[12] = kind;
+        roads[21] = if kind == 12. { 0.3 } else { 1. };
+        kart.values[kart_word::CLASSIC_PHYSICS] = 0.;
+        kart.values[kart_word::CLOCK_MS] = 100.;
+        kart.values[kart_word::MAX_ELAPSED_MS] = 16.;
+        kart.values[kart_word::RIGHT] = 1.;
+        kart.values[kart_word::FORWARD_Z] = 1.;
+        kart.values[kart_word::UP_Y] = 1.;
+        kart.values[kart_word::MASS] = 100.;
+        kart.values[kart_word::STEER_CONSTRAINT] = 1.;
+        kart.values[VELOCITY + 2] = 16.;
+        kart.values[GRAVITY + 1] = -9.8;
+        kart.set(RuntimeField::GravityDivisor, 1.);
+        kart.set(RuntimeField::LiveForwardAccel, 4100.);
+        kart.set(RuntimeField::LiveDragFactor, 0.75);
+        kart.set(RuntimeField::DragScale, 1.);
+        kart.set(RuntimeField::CatchupDragScale, 1.);
+        let mut packet = [0.; frame_word::HEADER_WORDS];
+        packet[frame_word::COLLISION_X..frame_word::WHEEL_POSITION].fill(1.);
+        let mut samples = Vec::new();
+        for time in [102., 106., 110., 112.] {
+            // Take off for two substeps, then land on ordinary road.
+            road.misses = if time == 106. { 0..usize::MAX } else { 0..0 };
+            packet[frame_word::TIME] = time;
+            outer_frame::advance_in(&mut step, &mut kart, &mut road, &packet, |frame| {
+                if frame.stage == 0 {
+                    samples.push([
+                        frame.values[GROUNDED],
+                        frame.values[kart_word::SLIP_MODE_DRAG],
+                        frame.values[RuntimeField::LiveForwardAccel.word()],
+                        frame.values[RuntimeField::LiveDragFactor.word()],
+                        frame.values[kart_word::SURFACE_DRAG],
+                    ]);
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(kart.n(RuntimeField::LiveForwardAccel), 4100.);
+            assert_eq!(kart.n(RuntimeField::LiveDragFactor), 0.75);
+        }
+        samples
+    }
+
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
+    #[test]
+    fn surface_grip_uses_prior_ground_contact_and_survives_airborne_frames() {
+        for (kind, mode) in [(9., 2.), (10., 1.)] {
+            let samples = surface_transition(kind);
+            assert_eq!(
+                samples
+                    .iter()
+                    .map(|row| [row[0], row[1]])
+                    .collect::<Vec<_>>(),
+                [
+                    [1., 0.],
+                    [0., mode],
+                    [0., mode],
+                    [1., mode],
+                    [1., mode],
+                    [1., 0.]
+                ],
+                "kind={kind}"
+            );
+        }
+    }
+
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
+    #[test]
+    fn jump_surface_overrides_one_outer_frame_but_drag_tags_apply_immediately() {
+        let normal = [4100., 0.75];
+        let jump = [6000., 0.5];
+        let samples = surface_transition(13.);
+        assert_eq!(
+            samples
+                .iter()
+                .map(|row| [row[2], row[3]])
+                .collect::<Vec<_>>(),
+            [normal, jump, jump, normal, normal, normal]
+        );
+        let samples = surface_transition(12.);
+        assert_eq!(
+            samples.iter().map(|row| row[4]).collect::<Vec<_>>(),
+            [0.3, 1., 1., 1., 1., 1.]
+        );
+    }
+
     #[derive(Clone, Default)]
     struct Road {
         misses: std::ops::Range<usize>,

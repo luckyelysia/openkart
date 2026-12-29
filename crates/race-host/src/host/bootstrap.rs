@@ -2334,11 +2334,34 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         tri_descriptors.extend_from_slice(&[*id as f64, aux[0], aux[1], aux[2]]);
     }
 
+    let course_mode = {
+        use openkart_simulation::race_driver::CourseMode;
+        if client.is_p3563()
+            && story.is_none()
+            && !ranked
+            && !cache.lesson_hints
+            && !cache.reverse_practice
+        {
+            match mode {
+                RaceMode::TimeAttack => CourseMode::TimeAttack,
+                RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseMode::SpeedRace,
+                _ => CourseMode::default(),
+            }
+        } else {
+            CourseMode::default()
+        }
+    };
     // Encode each road descriptor with openkart_resources::road::run("encodeRoad").
     let mut encoded_roads = Vec::with_capacity(road_keys.len() * 12);
     let mut rail_rows: Vec<[f64; 5]> = Vec::new();
     for (id, key) in road_keys.iter().enumerate() {
-        encoded_roads.extend_from_slice(&key.encode()?);
+        let mut road = key.encode()?;
+        if course_mode != openkart_simulation::race_driver::CourseMode::Default {
+            // Word 11 selects frame-based grip. Pit shares its generic road
+            // kind with other surfaces but preserves the existing grip mode.
+            road[11] = if key.surface == "pit" { 2. } else { 1. };
+        }
+        encoded_roads.extend_from_slice(&road);
         if !key.rail.is_empty() {
             let cfg = rail_row(&rail_config, key.rail)?;
             rail_rows.push([id as f64, cfg[0], cfg[1], cfg[2], cfg[3]]);
@@ -2624,23 +2647,6 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     route_io[120] = first_section as f64; // FINISH_SECTION
     route_io[121] = last_section as f64; // START_SECTION
     route_io[122] = laps as f64;
-    let course_mode = {
-        use openkart_simulation::race_driver::CourseMode;
-        if client.is_p3563()
-            && story.is_none()
-            && !ranked
-            && !cache.lesson_hints
-            && !cache.reverse_practice
-        {
-            match mode {
-                RaceMode::TimeAttack => CourseMode::TimeAttack,
-                RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseMode::SpeedRace,
-                _ => CourseMode::default(),
-            }
-        } else {
-            CourseMode::default()
-        }
-    };
     if course_mode != openkart_simulation::race_driver::CourseMode::Default {
         route_io[123] = f64::from(openkart_simulation::track::SIGNED_LAP_PROGRESS);
     }
