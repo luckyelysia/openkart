@@ -411,5 +411,59 @@ fn slot_lock_samples_only_the_focused_driver_and_clears_on_reset() {
     assert!(screens.slot_lock.is_none());
 }
 
+#[test]
+fn pickup_and_padlock_follow_the_receiving_driver_from_the_race_clock() -> Result<(), String> {
+    use openkart_rules::race_items::{
+        test_fixtures::{field, test_rules, NoCourse},
+        Draws, ItemState,
+    };
+
+    let mut cars = field();
+    let mut rules = test_rules(Item::SlotLock);
+    rules.defs.extend(test_rules(Item::Cloud).defs);
+    rules.defs.extend(test_rules(Item::Angel).defs);
+    rules.cubes.push(cars[1].pos);
+    rules.cube_ms = 5000;
+    rules.draws = Draws::list(&["cloud".into()]);
+    let mut game = ItemState::new(3, 1, 42);
+    game.cars[0].slot = Some(Item::SlotLock);
+    game.cars[1].slot = Some(Item::Angel);
+    let mut media = ItemMedia::default();
+    let mut screens = ItemScreens::default();
+    let obs = FrameObservation::default();
+
+    // The cloud lands behind an angel. The padlock exempts only the angel.
+    for now in (0..=528u32).step_by(16) {
+        cars[0].pressed = now == 16;
+        game.tick_on_course(&rules, &cars, now, u64::from(now / 16), 0, &mut NoCourse)?;
+        let wire = serde_json::to_vec(&game.presentation()).unwrap();
+        media.accept_view(serde_json::from_slice(&wire).unwrap(), now);
+        media.focus = 1;
+        screens.observe(&media, &obs);
+        match now {
+            112 | 352 => {
+                assert_eq!(screens.pickup, Some(0));
+                assert_eq!(media.view.slots[1].0[1], -1.);
+                assert!(screens.slot_lock.is_some());
+                media.focus = 0;
+                screens.observe(&media, &obs);
+                assert_eq!(screens.pickup, None);
+                assert!(screens.slot_lock.is_none());
+            }
+            256 => assert_eq!(screens.pickup, None),
+            528 => {
+                assert_eq!(screens.pickup, None);
+                assert_eq!(media.view.slots[1], ([11., 0., -1.], [false, true, false]));
+                let lock = screens.slot_lock.unwrap();
+                assert_eq!(lock.art, openkart_race_hud::slots::LockArt::Freeze);
+                assert_eq!(lock.covered, [false, true, true]);
+                assert_eq!(lock.opacity, 255);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod cloud_tests;
