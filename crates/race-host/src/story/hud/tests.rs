@@ -238,3 +238,36 @@ fn story_p3563_checkpoint_bonus() -> Result<(), String> {
     let fonts = crate::host::hud::load_pack_fonts(client, true)?;
     check_bonus(&mut assemble(client, &mission, &fonts)?, &mut mission)
 }
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_screen_image_expires_during_results_and_returns_on_retry() -> Result<(), String> {
+    let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
+    let (mut pack, _) = RacePack::discover(std::path::Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut mission = pack.story_mission("chapter_NewChina2:18:0")?;
+    let client = pack.prepared.as_mut().unwrap();
+    let fonts = crate::host::hud::load_pack_fonts(client, true)?;
+    let mut hud = assemble(client, &mission, &fonts)?;
+    let limit = mission.report.limit_ms.unwrap();
+    for crossing in [true, false] {
+        let at = if crossing { limit } else { limit + 1 };
+        mission.report.resolve(at.into(), crossing, false, None);
+        assert_eq!(mission.report.passed, Some(crossing));
+        for (age, visible) in [(0, true), (2999, true), (3000, false), (3001, false)] {
+            hud.update(&mission, at + age);
+            for (width, name) in [(1024, "screenImg_1600"), (1800, "screenImg_1920")] {
+                let layout = DisplayLayout::from_metrics([width, 768], 1., [1024., 768.], true);
+                let mut pending = HashMap::new();
+                hud.patch(&layout, &mut pending, &mut BTreeMap::new());
+                assert_eq!(pending[&(hud.nodes[name], "visible")], visible.to_string());
+            }
+        }
+        mission.restart()?;
+        hud.update(&mission, 0);
+        let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
+        let mut pending = HashMap::new();
+        hud.patch(&layout, &mut pending, &mut BTreeMap::new());
+        assert_eq!(pending[&(hud.nodes["screenImg_1600"], "visible")], "true");
+    }
+    Ok(())
+}

@@ -297,6 +297,14 @@ impl RacePack {
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
             screen_image: get("isShowScreenImg") == Some("true"),
+            #[cfg(feature = "desktop")]
+            screen_result_ms: if c.is_p3563() && attr(mode, "isShowScreenImg") == Some("true") {
+                attr(mode, "screenShowTime")
+                    .map(|value| value.parse().map_err(|_| "invalid screenShowTime"))
+                    .transpose()?
+            } else {
+                None
+            },
             check_wrong_way,
             devil,
             test_drive: false,

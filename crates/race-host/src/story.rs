@@ -249,6 +249,8 @@ pub struct Mission {
     pub(crate) hide_minimap: bool,
     #[cfg(feature = "desktop")]
     pub(crate) screen_image: bool,
+    #[cfg(feature = "desktop")]
+    screen_result_ms: Option<u32>,
     check_wrong_way: bool,
     devil: Option<(u32, u32)>,
     zone: Option<zone::Zone>,
