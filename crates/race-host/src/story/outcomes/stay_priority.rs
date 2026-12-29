@@ -189,3 +189,98 @@ fn story_p3563_stay_uses_grounded_portal_for_range() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_stay_moving_road() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(root.as_ref(), Region::Cn, &mut |_| {})?;
+    let mission = pack.story_mission("chapter_camelot2:9:0")?;
+    let read = pack.prepared.as_mut().unwrap().read_track(&mission.track)?;
+    let mut race = assemble(pack, &catalog, mission)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    let handle = s.story_track.as_ref().unwrap().moving_roads[0];
+    // The first moving triangle overlaps the fixed road. Move the marker
+    // and its decorative ring together, keeping the loaded collision intact.
+    let center = s
+        .engine
+        .simulation_read(s.session, 5, 1, handle, 15, 3)
+        .unwrap();
+    let (x, z) = (center[0], center[2]);
+    let marker = [x, -z, 127.5];
+    let mut bytes = read.bytes.to_vec();
+    let original = openkart_resources::parse_track(&bytes)?;
+    let ring = original
+        .object_ids()
+        .into_iter()
+        .filter_map(|id| original.track_node_view(id))
+        .find(|n| n.name().split('@').next() == Some("redzone"))
+        .unwrap();
+    // Track node views are read-only. Replace just the unique translation
+    // in this test's in-memory copy before parsing the fixture again.
+    let encode = |point: [f64; 3]| {
+        point
+            .into_iter()
+            .flat_map(|v| (v as f32).to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let old = encode(ring.transform().translation);
+    let mut matches = bytes
+        .windows(old.len())
+        .enumerate()
+        .filter(|(_, v)| *v == old);
+    let (offset, _) = matches.next().unwrap();
+    assert!(matches.next().is_none());
+    bytes[offset..offset + old.len()].copy_from_slice(&encode(marker));
+    let mut graph = openkart_resources::parse_track(&bytes)?;
+    let key = graph
+        .root_course()
+        .unwrap()
+        .placement_ids()
+        .find(|&id| graph.object(id).unwrap()["name"] == "portal1")
+        .unwrap();
+    graph.object_mut(key).unwrap()["transform"]["position"] = json!(marker);
+    m.prepare(&graph)?;
+    // Delay the first story observation on one retry until the platform has
+    // moved clear. A normal start must keep the original contact even after
+    // the same motion. A second retry must acquire the moving road again.
+    for (attempt, delayed) in [false, true, false].into_iter().enumerate() {
+        if attempt > 0 {
+            m.restart()?;
+            s.restart(0.)?;
+        }
+        for tick in 0..=200 {
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            if !delayed || tick == 200 {
+                assert!(!post_step(Some(m), &mut s)?.0);
+            }
+        }
+        let moved = s
+            .engine
+            .simulation_read(s.session, 5, 1, handle, 15, 1)
+            .unwrap();
+        assert!(moved[0] < x - 20.);
+        let [gx, height, gz] = m.zone.as_ref().unwrap().test_centers().0;
+        assert_eq!([gx, gz], [x, z]);
+        let expected = if delayed { 128. } else { center[1] };
+        assert!(
+            (height - expected).abs() < 0.01,
+            "attempt {attempt}: {height}"
+        );
+        // A point above the fixed road's reach only counts on the platform.
+        s.last.position = [x, 141.25, z];
+        frame(m, &mut s, 1001)?;
+        assert_eq!(m.report.zone.as_ref().unwrap().counting, !delayed);
+        s.last.position = [x, height + 13.01, z];
+        frame(m, &mut s, 1)?;
+        assert!(!m.report.zone.as_ref().unwrap().counting);
+        s.last.position = [x, height + 13., z];
+        frame(m, &mut s, 1001)?;
+        assert!(m.report.zone.as_ref().unwrap().counting);
+        frame(m, &mut s, 3500)?;
+        assert_eq!(m.report.reason, Some("heldZone"));
+    }
+    s.try_end()?;
+    Ok(())
+}
