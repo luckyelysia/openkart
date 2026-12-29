@@ -1,5 +1,5 @@
 use openkart_race_host::{
-    authority::Limits,
+    authority::{Limits, MemoryResults},
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
     session::Action,
     GridPack, InputEdge, RaceMode, RaceOptions, Region,
@@ -60,19 +60,52 @@ fn launch(data: &Path, items: bool, teams: bool, karts: [&str; 2]) -> Result<[f6
     let go = room
         .loaded(2, race, ParticipantId(2), &manifest)?
         .ok_or("missing GO")?;
-    let mut previous = Action::default();
-    for (step, now) in (0u64..).zip(3..go + 52) {
+    let drive = |now: u64| {
+        let step = now - 3;
         let action = Action {
             forward: now >= go + 2,
+            ..Default::default()
+        };
+        let previous = Action {
+            forward: now > go + 2,
             ..Default::default()
         };
         let mut storage = [InputEdge::default(); 8];
         let edges = action.edges(previous, &mut storage);
         let input = |id| StepInput::from_edges(race, ParticipantId(id), step, step, action, edges);
-        room.advance(race, now, &[input(1)?, input(2)?])?;
-        previous = action;
+        Ok::<_, String>([input(1)?, input(2)?])
+    };
+    for now in 3..go + 2 {
+        room.advance(race, now, &drive(now)?)?;
     }
-    Ok([0, 1].map(|slot| room.frames()[slot].speed_kmh))
+    let saved = room.checkpoint()?;
+    for now in go + 2..go + 52 {
+        room.advance(race, now, &drive(now)?)?;
+    }
+    let expected = room.frames().to_vec();
+    room.restore(&saved)?;
+    for now in go + 2..go + 52 {
+        room.advance(race, now, &drive(now)?)?;
+    }
+    assert_eq!(room.frames(), expected);
+
+    // Drop both streams. A failed single-driver rematch must preserve the
+    // committed two-driver result and the original room configuration.
+    for now in go + 52..go + 70 {
+        if room.pending().is_some() {
+            break;
+        }
+        room.advance(race, now, &[])?;
+    }
+    let result = room.pending().ok_or("no pending result")?;
+    assert_eq!(result.dnf.len(), 2);
+    let receipt = MemoryResults::default().commit(result)?;
+    room.acknowledge(receipt.clone())?;
+    let err = room.rematch(&mut local, RaceId(race.0 + 1)).unwrap_err();
+    assert!(err.contains("Independent vehicles"), "{err}");
+    assert_eq!(room.receipt(), Some(&receipt));
+    assert_eq!(room.manifest(), &manifest);
+    Ok([0, 1].map(|slot| expected[slot].speed_kmh))
 }
 
 #[test]
