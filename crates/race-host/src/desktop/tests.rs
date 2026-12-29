@@ -486,3 +486,167 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     app.release_candidate();
     Ok(())
 }
+
+#[test]
+#[ignore = "requires desktop GPU and P3563"]
+fn time_attack_results_gate_retry_and_release_after_a_missed_record() -> Result<(), String> {
+    use crate::{GhostMode, InputEdge, RaceMode, RaceOptions, RacePack, Records, Region};
+    const CHILD: &str = "OPENKART_TEST_TIMED_RESULT";
+    if std::env::var_os(CHILD).is_none() {
+        let saves = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .env("OPENKART_GHOST_DIR", saves.path())
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{result:?}"
+        );
+        return Ok(());
+    }
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let ids = ["village_R01", "dragonSaberX", "bazzi"];
+    let (pack, _) = RacePack::discover_for_race(&data, Region::Cn, Some(ids), &mut |_| {})?;
+    let mut race = Race::load_from_pack(
+        pack.with_records(Records::ReadWrite(None)),
+        ids[0],
+        ids[1],
+        ids[2],
+        RaceOptions {
+            mode: RaceMode::TimeAttack,
+            ghost: GhostMode::Off,
+            ..RaceOptions::new(1)
+        },
+        None,
+        None,
+        &mut |_| {},
+    )?;
+    let client = race.scene_client()?;
+    let size = [480, 270];
+    let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+    let mut app = Desktop::new(
+        Some(race),
+        DesktopOptions::new(size[0], size[1]),
+        None,
+        None,
+    )?;
+    app.send_display(RaceDisplayEvent::BeginEntry {
+        previous_owns_simulation: false,
+    });
+    app.mount_candidate(gpu, client)?;
+    app.audio = None;
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.world.as_mut().unwrap().legacy()?.offscreen = true;
+
+    let draw = |app: &mut Desktop, ms: u64| -> Result<(), String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app
+            .draw_candidate(|| now + Duration::from_millis(ms))?
+            .is_none());
+        Ok(())
+    };
+    let press = |app: &mut Desktop, key, repeat| {
+        app.keyboard_input(PhysicalKey::Code(key), ElementState::Pressed, repeat, 0.)
+    };
+    let mut first = None;
+    for step in [20u64, 40] {
+        draw(&mut app, 0)?;
+        assert!(!app.results_ready());
+        // A standalone desktop race includes the track introduction. Render
+        // the grid countdown so the normal recorder can arm before the start.
+        while app.session.as_ref().unwrap().last.phase == 0 && app.clock.sim_ms() < 20000. {
+            app.session
+                .as_mut()
+                .unwrap()
+                .advance(app.clock.step_fixed(20.), &[])?;
+        }
+        assert_eq!(app.session.as_ref().unwrap().last.phase, 1);
+        draw(&mut app, 0)?;
+        assert!(app.ghost_recorder.as_ref().unwrap().is_recording());
+        let s = app.session.as_mut().unwrap();
+        assert!(!s.last.finished && s.last.results.is_none());
+        s.advance(
+            app.clock.sim_ms(),
+            &[InputEdge {
+                action: action::FORWARD,
+                down: true,
+            }],
+        )?;
+        while s.last.route_lap == 0 && app.clock.sim_ms() < 30000. {
+            s.advance(app.clock.step_fixed(20.), &[])?;
+        }
+        assert_eq!(s.last.route_lap, 1);
+        // Move the chassis past each actual gate. The last one is consumed
+        // by live::drive in the desktop draw, including record settlement.
+        let start = s.last.section;
+        let mut visited = std::collections::HashSet::new();
+        loop {
+            let old = s.last.section;
+            assert!(visited.insert(old));
+            let mut read = |kind, offset, count| {
+                s.engine
+                    .simulation_read(s.session, 3, kind, 0, offset, count)
+                    .unwrap()
+            };
+            let section = read(0, old * 8, 8);
+            let edge = read(3, section[3] as u32 * 2, 2);
+            let gate = read(2, edge[1] as u32 * 22, 22);
+            let mut pose = [0.; 9];
+            for i in 0..3 {
+                pose[i] = (gate[i] + gate[i + 3] + gate[i + 6]) / 3. + gate[i + 18] * 0.5;
+            }
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &pose)
+                .unwrap();
+            if edge[0] as u32 == start {
+                break;
+            }
+            s.advance(app.clock.step_fixed(step as f64), &[])?;
+            assert_eq!(s.last.section, edge[0] as u32);
+        }
+        draw(&mut app, step)?;
+        let last = &app.session.as_ref().unwrap().last;
+        assert!(last.finished && app.settlement_complete);
+        let elapsed = last.elapsed_ms as u32;
+        assert_eq!(
+            last.finish_outcome.unwrap().rider_motion(),
+            if first.is_none() { 12 } else { 13 }
+        );
+        assert!(press(&mut app, KeyCode::Escape, false)?.is_none());
+        assert!(press(&mut app, KeyCode::Enter, false)?.is_none());
+        for i in 1..=401 {
+            let s = app.session.as_mut().unwrap();
+            s.advance(app.clock.step_fixed(20.), &[])?;
+            if i == 151 || i == 400 || i == 401 {
+                draw(&mut app, 0)?;
+                assert!(app.session.as_ref().unwrap().last.results.is_some());
+                assert_eq!(app.results_ready(), i == 401);
+            }
+        }
+        assert!(press(&mut app, KeyCode::Escape, true)?.is_none());
+        if first.is_none() {
+            assert_eq!(app.race.as_ref().unwrap().current_best_ms, Some(elapsed));
+            first = Some(elapsed);
+            assert!(press(&mut app, KeyCode::Enter, false)?.is_none());
+            assert!(!app.results_ready() && !app.settlement_complete);
+        } else {
+            assert!(elapsed > first.unwrap());
+            assert_eq!(
+                press(&mut app, KeyCode::Escape, false)?,
+                Some(Outcome::Finished)
+            );
+            app.send_display(RaceDisplayEvent::Exit);
+            assert_eq!(app.display.plan().action, RaceDisplayAction::Exit);
+            assert!(app.world.is_none() && app.session.is_none() && app.client.is_none());
+            assert!(app.ghost_recorder.is_none() && app.entry_renderer.is_some());
+            let summary = app.build_summary(Outcome::Finished);
+            assert_eq!(summary.elapsed_ms, elapsed);
+            assert_eq!(summary.best_ms, first);
+            assert!(!summary.new_record);
+        }
+    }
+    Ok(())
+}
