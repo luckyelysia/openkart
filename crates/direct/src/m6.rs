@@ -492,3 +492,131 @@ fn r0_no_winner_settles_once_at_room_limit() -> Outcome<()> {
     std::fs::remove_file(path)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn team_emp_resolves_by_committed_step_not_datagram_order() -> Outcome<()> {
+    use crate::m3::RACE;
+    let rules = Rules {
+        rider: Some(Rider {
+            kart: Some("cotton5".into()),
+            character: Some("bazzi".into()),
+            ..Default::default()
+        }),
+        teams: Some(vec![1, 2, 1, 2]),
+        items: Some(ItemRules {
+            seed: 1474,
+            boxes: vec![[140.6, 26.85, -532.], [146.9, 26.85, -535.]],
+        }),
+        ..Default::default()
+    };
+    for (order, late) in [
+        ([0, 1, 2, 3], false),
+        ([0, 2, 1, 3], false),
+        ([0, 1, 2, 3], true),
+    ] {
+        let (_p, mut a) = prepare(
+            &rules,
+            Source::legacy(std::env::var("OPENKART_TEST_P3563_DATA")?),
+            "village_R01",
+            4,
+            RACE,
+        )?;
+        let m = a.manifest().clone();
+        a.begin_loading(0)?;
+        let mut seats = vec![];
+        for entry in m.roster.entries() {
+            a.loaded(0, RACE, entry.participant, &m)?;
+            seats.push(Seat::new(&m.roster, entry.participant, POLICY)?);
+        }
+        let mut senders = [(); 4].map(|_| InputSender::default());
+        let mut prior = [Action::default(); 4];
+        let mut events = vec![];
+        for t in 0..=1305u32 {
+            // Seat 2 takes EMP first. Seat 0 passes it and becomes the
+            // target when seat 1 launches from the trailing draw pool.
+            let x = if t >= 300 {
+                let obs = a.observe(seats[0].id)?;
+                obs.ahead[1]
+                    .or(obs.ahead[0])
+                    .or(obs.ahead[2])
+                    .unwrap_or_default()[0]
+            } else {
+                0.
+            };
+            let mut delayed = None;
+            for i in order {
+                let held = Action {
+                    forward: match i {
+                        0 => t >= 300,
+                        1 => (1100..1180).contains(&t),
+                        2 => (210..270).contains(&t),
+                        _ => false,
+                    },
+                    left: i == 0 && x > 2.,
+                    right: i == 0 && x < -2.,
+                    ..Default::default()
+                };
+                let mut buf = [InputEdge::default(); 8];
+                let controls = if t == 1210 && matches!(i, 1 | 2) {
+                    Controls::from_edges(
+                        held,
+                        &[true, false].map(|down| InputEdge {
+                            action: action::SWAP_SLOT,
+                            down,
+                        }),
+                    )?
+                } else {
+                    Controls::from_edges(held, held.edges(prior[i], &mut buf))?
+                };
+                prior[i] = held;
+                senders[i].push(t, controls);
+                let packet = senders[i].packet(RACE, seats[i].id.0)?;
+                if late && i == 2 && t == 1210 {
+                    delayed = Some(packet);
+                } else {
+                    assert!(seats[i].receive(&packet));
+                    if t == 1210 {
+                        assert!(!seats[i].receive(&packet));
+                    }
+                }
+            }
+            let mut inputs = vec![];
+            for seat in &seats {
+                inputs.extend(seat.due()?);
+            }
+            a.advance_reconnecting(RACE, u64::from(t) + 1, &inputs, 0)?;
+            for seat in &mut seats {
+                seat.commit();
+            }
+            if let Some(packet) = delayed {
+                assert!(!seats[2].receive(&packet));
+            }
+            for e in &a.items().unwrap().events {
+                let wire = encode(RACE, &Reliable::from(e))?;
+                if let Reliable::Item {
+                    item,
+                    outcome,
+                    owner,
+                    target,
+                    ..
+                } = decode(RACE, &wire)?
+                {
+                    if matches!(outcome, Effect::Cast | Effect::Hit) {
+                        events.push((t, item, outcome, owner, target));
+                    }
+                }
+            }
+        }
+        assert!(events.contains(&(1210, Prize::Ufo, Effect::Cast, 1, 0)));
+        if late {
+            assert_eq!(events.len(), 2);
+            assert!(events.contains(&(1304, Prize::Ufo, Effect::Hit, 1, 0)));
+        } else {
+            assert_eq!(events.len(), 3);
+            assert!(events.contains(&(1210, Prize::Emp, Effect::Cast, 2, 2)));
+            assert!(events.contains(&(1210, Prize::Emp, Effect::Hit, 2, 0)));
+        }
+    }
+    Ok(())
+}
