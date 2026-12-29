@@ -233,11 +233,12 @@ impl WorldSession {
             && client.is_p3563()
             && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
         if ordinary_p3563 {
-            // A pet without a Water Fly entry still takes its defense draw.
+            // Missing Water Fly and Water Bomb entries still take a pet draw.
             // Resolve each seat before hashing the effective room rules.
             for (gear, row) in bank.rules.gear.iter_mut().zip(&rows) {
                 if row.rider.has_ordinary_pet {
                     gear.pet_water_fly.get_or_insert(0);
+                    gear.pet_water_bomb.get_or_insert(0);
                 }
             }
         }
