@@ -2215,7 +2215,7 @@ impl WorldScene {
                 let metadata = playback.recorded_metadata();
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
-                    let story_uniform = playback.story_opponent_uniform().filter(|_| index == 0);
+                    let story_uniform = playback.story_opponent_uniform_at(index);
                     // A missing optional NPC costume falls back to the authored
                     // rider, just like a live story driver.
                     let npc = story_uniform

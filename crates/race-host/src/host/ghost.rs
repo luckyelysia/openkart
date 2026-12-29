@@ -563,7 +563,17 @@ pub struct GhostPlayback {
     speed: Option<i64>,
     time_offset_ms: f64,
     samples: usize,
-    story_opponent_uniform: Option<u16>,
+    story_opponent_uniforms: Vec<Option<u16>>,
+}
+
+/// A scenario can replace equipment independently of the recorded grid and motion.
+pub(crate) struct StoryOpponentPreset<'a> {
+    pub kart: Option<u16>,
+    pub character: Option<u16>,
+    pub kart_paint: Option<u16>,
+    pub dye: Option<u16>,
+    pub uniform: u16,
+    pub name: Option<&'a str>,
 }
 
 impl GhostPlayback {
@@ -699,7 +709,7 @@ impl GhostPlayback {
             speed,
             time_offset_ms,
             samples,
-            story_opponent_uniform: None,
+            story_opponent_uniforms: Vec::new(),
         })
     }
 
@@ -841,6 +851,7 @@ impl GhostPlayback {
     }
     pub(crate) fn retain_first_story_driver(&mut self) {
         self.tracks.truncate(1);
+        self.story_opponent_uniforms.truncate(1);
         self.samples = self.tracks[0].len() / 9;
         for field in ["players", "records"] {
             self.info[field].as_array_mut().unwrap().truncate(1);
@@ -855,8 +866,34 @@ impl GhostPlayback {
         uniform: u16,
         name: Option<&str>,
     ) {
+        self.apply_story_opponent_preset_at(
+            0,
+            StoryOpponentPreset {
+                kart,
+                character,
+                kart_paint,
+                dye,
+                uniform,
+                name,
+            },
+        );
+    }
+
+    pub(crate) fn apply_story_opponent_preset_at(
+        &mut self,
+        index: usize,
+        preset: StoryOpponentPreset<'_>,
+    ) {
+        let StoryOpponentPreset {
+            kart,
+            character,
+            kart_paint,
+            dye,
+            uniform,
+            name,
+        } = preset;
         // Keep the recorded start slot and motion while applying the level's appearance.
-        let player = &mut self.info["players"][0];
+        let player = &mut self.info["players"][index];
         if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
             player["playerName"] = json!(name);
         }
@@ -873,11 +910,16 @@ impl GhostPlayback {
         if character.is_some() || dye.is_some() {
             equipment["characterColor"] = json!(dye);
         }
-        self.story_opponent_uniform = Some(uniform);
+        self.story_opponent_uniforms.resize(self.tracks.len(), None);
+        self.story_opponent_uniforms[index] = Some(uniform);
+    }
+    #[cfg(test)]
+    pub(crate) fn story_opponent_uniform(&self) -> Option<u16> {
+        self.story_opponent_uniform_at(0)
     }
     #[cfg(any(feature = "desktop", test))]
-    pub(crate) fn story_opponent_uniform(&self) -> Option<u16> {
-        self.story_opponent_uniform
+    pub(crate) fn story_opponent_uniform_at(&self, index: usize) -> Option<u16> {
+        self.story_opponent_uniforms.get(index).copied().flatten()
     }
     pub fn time_offset_ms(&self) -> f64 {
         self.time_offset_ms

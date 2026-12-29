@@ -1,8 +1,12 @@
 //! Assemble a playable mission from the selected scenario definition and assets.
 use super::*;
+use crate::host::ghost::StoryOpponentPreset;
 use openkart_rules::ai::{Point, V};
 use openkart_rules::lifecycle_rules::{checkpoint::CheckpointKind, knockout::KnockoutMode};
 
+#[cfg(test)]
+#[path = "knockout_rider_tests.rs"]
+mod knockout_rider_tests;
 #[cfg(all(test, feature = "desktop"))]
 #[path = "mini_replay_tests.rs"]
 mod mini_replay_tests;
@@ -98,14 +102,33 @@ impl RacePack {
                 }
                 let offset = story_start_offset(kind, get("startOffset"))?;
                 ghost.story_offset(offset);
-                // Single-opponent definitions own the appearance. KnockOut
-                // instead supplies an entire roster in the recording.
                 if matches!(kind, "Shadow" | "Tracing" | "Escape") && (c.is_p872() || c.is_p3563())
                 {
                     if c.is_p872() && matches!(kind, "Tracing" | "Escape") {
                         ghost.retain_first_story_driver();
                     }
-                    apply_opponent_preset(&mut ghost, get, c.is_p3563())?;
+                    if let Some(preset) = opponent_preset(get, c.is_p3563())? {
+                        ghost.apply_story_opponent_preset_at(0, preset);
+                    }
+                } else if p3563_knockout {
+                    // The KSV supplies the roster. Only matching seats have an authored override.
+                    let count = ghost.drivers().len();
+                    for (index, seat) in rows(row, "ShadowKart").take(count).enumerate() {
+                        let Some(mut preset) = opponent_preset(|key| attr(seat, key), true)? else {
+                            continue;
+                        };
+                        let names;
+                        if preset.name.is_none_or(str::is_empty) {
+                            let locales = crate::discovery::region_order(c.region(), true);
+                            names = crate::discovery::load_item_names(c, &locales);
+                            preset.name = preset.character.and_then(|id| {
+                                names
+                                    .get(&("1".to_owned(), id.to_string()))
+                                    .map(String::as_str)
+                            });
+                        }
+                        ghost.apply_story_opponent_preset_at(index, preset);
+                    }
                 }
                 let (limit, rules) = recording_objective(kind, &ghost, offset, || num("distance"))?;
                 pursuit = rules;
@@ -402,11 +425,10 @@ fn valid_deadline(time: i64) -> Result<u32, String> {
         .ok_or_else(|| "invalid opponent deadline".into())
 }
 
-fn apply_opponent_preset<'a>(
-    ghost: &mut GhostPlayback,
+fn opponent_preset<'a>(
     get: impl Fn(&str) -> Option<&'a str>,
     p3563: bool,
-) -> Result<(), String> {
+) -> Result<Option<StoryOpponentPreset<'a>>, String> {
     let id = |field| {
         get(field)
             // P3563 also uses an empty uniform selector for a stock rider.
@@ -427,16 +449,17 @@ fn apply_opponent_preset<'a>(
         .iter()
         .any(Option::is_some)
     {
-        ghost.apply_story_opponent_preset(
+        Ok(Some(StoryOpponentPreset {
             kart,
             character,
             kart_paint,
             dye,
-            uniform.unwrap_or(0),
+            uniform: uniform.unwrap_or(0),
             name,
-        );
+        }))
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 fn recording_objective(

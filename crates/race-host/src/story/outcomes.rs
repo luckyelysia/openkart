@@ -882,7 +882,7 @@ fn story_p3563_recording_keeps_motion_but_uses_the_scenario_rider() -> Result<()
     }
     let knockout = pack.story_mission("chapter_tomb:1:0")?.opponent.unwrap();
     assert_eq!(knockout.drivers().len(), 3);
-    assert_eq!(knockout.story_opponent_uniform(), None);
+    assert_eq!(knockout.story_opponent_uniform(), Some(0));
     Ok(())
 }
 
