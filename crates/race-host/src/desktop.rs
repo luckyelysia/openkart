@@ -53,6 +53,8 @@ pub(crate) mod notice;
 mod pacing;
 pub(crate) mod room;
 #[cfg(test)]
+mod room_focus;
+#[cfg(test)]
 mod room_pets;
 #[cfg(test)]
 use crate::host::{action, TimedInputEdge};
