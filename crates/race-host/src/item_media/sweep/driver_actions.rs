@@ -127,6 +127,66 @@ fn pack_fly_and_timer_driver_actions() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_water_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        let mut load = |purpose| {
+            RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1; 3],
+                &[[1e5; 3]],
+                team,
+                purpose,
+            )
+        };
+        let rules = load(Purpose::Grid)?.rules;
+        let mut media = load(Purpose::Display)?.media;
+        media.focus = 0;
+        let mut cars = field();
+        if team {
+            for (car, id) in cars.iter_mut().zip([1, 2, 2]) {
+                car.team = Some(id);
+            }
+        }
+        let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), 42);
+        state.cars[1].slot = Some(Item::WaterFly);
+        let mut warned = false;
+        for step in 0..rules.defs[Item::WaterFly.name()].use_ms.div_ceil(16) {
+            let now = step * 16;
+            cars[1].pressed = step == 0;
+            state.tick_on_course(&rules, &cars, now, step.into(), 0, &mut NoCourse)?;
+            let view = state.presentation();
+            let current = |phase| {
+                view.cues.iter().any(|cue| {
+                    cue.item == Some(Item::WaterFly)
+                        && cue.owner == 1
+                        && cue.target == 0
+                        && cue.time == now
+                        && cue.phase == phase
+                })
+            };
+            assert_eq!(current("use"), step == 0);
+            warned |= current("warn");
+            media.accept_view(view, now);
+            let cues = std::mem::take(&mut media.cues);
+            if step == 0 {
+                assert_eq!(cues, ["waterFly"], "team={team}");
+                assert!(media.sounds["waterFly"].ends_with("/firing.ogg"));
+                assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+            } else {
+                assert!(cues.is_empty(), "team={team} now={now} cues={cues:?}");
+            }
+        }
+        assert!(warned, "missing approach event, team={team}");
+    }
+    Ok(())
+}
+
 #[test]
 fn driver_actions_survive_gaps_focus_and_display_rebuild_until_retry() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterFly);

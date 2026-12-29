@@ -45,7 +45,7 @@ pub(super) fn flying_hits(
 ) -> impl Iterator<Item = u64> + '_ {
     media.view.active.iter().filter_map(move |row| {
         use openkart_rules::race_items::Item::{InfectedWaterFly, SnowWaterFly};
-        let variant_hit = media.fly_variant_pet_hits
+        let variant_hit = media.ordinary_p3563_room_display
             && matches!(row.item, SnowWaterFly | InfectedWaterFly)
             && row.phase == "hit"
             && row.target == focus;

@@ -82,6 +82,7 @@ pub(super) fn bind(
     sounds: &mut Sounds,
     name: &str,
     profile: &Profile<'_>,
+    ordinary_p3563_room_display: bool,
 ) {
     let root = profile.root;
     for &(state, row) in &profile.states {
@@ -181,10 +182,11 @@ pub(super) fn bind(
             sounds.insert(key(name, "guard") + ":target", path);
         }
     }
-    // The fly has no Warning row and the rocket's Alert is silent. On the
-    // receiving kart, play their flight clip on approach instead of at launch.
+    // Ordinary P3563 Water Fly plays at launch for both drivers. Keep
+    // the approach event for the HUD without aliasing the launch sound.
     if (rocket || root.ends_with("Fly") || matches!(root, "honeyBee" | "snowman"))
         && root != "lionMaskRocket"
+        && !(ordinary_p3563_room_display && name == "waterFly")
         && !has_phase(sounds, name, "warn")
     {
         if let Some(path) = sounds.get(name).cloned() {
