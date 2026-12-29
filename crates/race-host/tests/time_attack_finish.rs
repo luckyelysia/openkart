@@ -696,3 +696,125 @@ fn personal_best_ties_misses_retries_and_early_exit() -> Result<(), String> {
     s.try_end()?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn rail_recontact_restores_support_without_a_landing_sound() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut race = openkart_race_host::PreparedRace::load(
+        &data,
+        "god_I02",
+        "whiteKnightXUN",
+        "bazzi",
+        RaceOptions {
+            mode: RaceMode::TimeAttack,
+            ..RaceOptions::new(1)
+        },
+        Region::Cn,
+    )?;
+    let mut session = race.session()?;
+    session.begin()?;
+    for now in (0..=3200).step_by(20) {
+        session.advance(now as f64, &[])?;
+    }
+    let mut now = 3200;
+    // Move only the chassis. The live wheels and route choose support and rail mode.
+    fn place(
+        session: &mut openkart_race_host::HeadlessSession,
+        now: &mut i32,
+        p: [f64; 3],
+    ) -> Result<(f64, f64, bool), String> {
+        let mut pose = [0.; 9];
+        pose[..3].copy_from_slice(&p);
+        session
+            .engine
+            .simulation_write(session.session, 1, 0, 0, 0, &pose)
+            .unwrap();
+        *now += 20;
+        session.advance(*now as f64, &[])?;
+        let state = session
+            .engine
+            .simulation_read(session.session, 1, 0, 0, 95, 128)
+            .unwrap();
+        Ok((
+            state[0],
+            state[127],
+            session
+                .audio_frame(1, false, false)
+                .landing_strength
+                .is_some(),
+        ))
+    }
+    let grid = session.last.position;
+    let lifted = |[x, y, z]: [f64; 3]| [x, y + 2., z];
+    assert_eq!(
+        place(&mut session, &mut now, lifted(grid))?,
+        (0., 0., false)
+    );
+    assert_eq!(place(&mut session, &mut now, grid)?, (0., 1., true));
+
+    // Walk the actual gates to the long rail section, then follow its authored frames.
+    for _ in 0..16 {
+        let old = session.last.section;
+        let (next, center, normal) = next_gate(&mut session, old);
+        let pose = gate_pose(center, normal, 0.5);
+        place(&mut session, &mut now, pose[..3].try_into().unwrap())?;
+        assert_eq!(session.last.section, next);
+        if next == 14 {
+            break;
+        }
+    }
+    assert_eq!(session.last.section, 14);
+    let section = session
+        .engine
+        .simulation_read(session.session, 3, 0, 0, 14 * 8, 8)
+        .unwrap();
+    let frames = session
+        .engine
+        .simulation_read(
+            session.session,
+            3,
+            1,
+            0,
+            section[1] as u32 * 9,
+            section[2] as u32 * 9,
+        )
+        .unwrap();
+    for frame in frames.chunks_exact(9) {
+        for _ in 0..2 {
+            let (mode, _, _) = place(&mut session, &mut now, frame[..3].try_into().unwrap())?;
+            if mode == 2. {
+                let on_rail = session.last.position;
+                assert_eq!(
+                    place(&mut session, &mut now, lifted(on_rail))?,
+                    (2., 0., false)
+                );
+                assert_eq!(place(&mut session, &mut now, on_rail)?, (2., 1., false));
+                // Supply forward velocity until the normal rail timers switch mode.
+                for _ in 0..100 {
+                    let vel = session.last.forward.map(|x| x * 20.);
+                    session
+                        .engine
+                        .simulation_write(session.session, 1, 0, 0, 3, &vel)
+                        .unwrap();
+                    now += 20;
+                    session.advance(now as f64, &[])?;
+                    let m = session
+                        .engine
+                        .simulation_read(session.session, 1, 0, 0, 95, 1)
+                        .unwrap()[0];
+                    if m == 3. {
+                        let p = session.last.position;
+
+                        assert_eq!(place(&mut session, &mut now, lifted(p))?, (3., 0., false));
+                        assert_eq!(place(&mut session, &mut now, p)?, (3., 1., false));
+                        return session.try_end();
+                    }
+                }
+                return Err("mode 3 not reached".into());
+            }
+        }
+    }
+    Err("kart never captured the rail".into())
+}

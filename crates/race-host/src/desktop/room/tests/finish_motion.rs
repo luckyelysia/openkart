@@ -150,7 +150,12 @@ fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
     let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
-    for (mode, focus) in [(RaceMode::SpeedSolo, 0), (RaceMode::SpeedTeam, 1)] {
+    for (mode, focus) in [
+        (RaceMode::SpeedSolo, 0),
+        (RaceMode::SpeedSolo, 1),
+        (RaceMode::SpeedTeam, 0),
+        (RaceMode::SpeedTeam, 1),
+    ] {
         let options = RaceOptions {
             mode,
             ..RaceOptions::new(1)
