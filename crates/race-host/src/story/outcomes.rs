@@ -1611,3 +1611,64 @@ fn story_ai_inventory_keeps_two_slots_across_retry() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn drive_deadline_from_pack_controls_timer_and_late_crossing() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, limit) in [
+        ("chapter_tomb:2:0", None),    // explicit zero
+        ("Castle_Episode4:1:0", None), // omitted
+        ("chapter_tomb:4:0", Some(115_100)),
+    ] {
+        let mission = pack.story_mission(id)?;
+        assert_eq!(mission.report.limit_ms, limit, "{id}");
+        #[cfg(feature = "desktop")]
+        {
+            let windows = hud::windows(pack.prepared.as_mut().unwrap(), &mission)?;
+            let clock = windows
+                .iter()
+                .any(|w| attr(w, "name") == Some("storyClock"));
+            assert_eq!(clock, limit.is_some(), "{id}");
+        }
+        let mut race = assemble(pack, &catalog, mission)?;
+        let mut session = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for late in [false, true] {
+            if late {
+                m.restart()?;
+                session.restart(0.)?;
+            }
+            assert_eq!(m.report.limit_ms, limit);
+            for tick in 0..=200 {
+                session.advance(f64::from(tick * TICK_MS), &[])?;
+                assert!(!post_step(Some(m), &mut session)?.0);
+            }
+            // Match the timed control's deadline, then cross at equality or
+            // one millisecond later. Untimed drives can keep racing much longer.
+            let elapsed = session.last.elapsed_ms as u32;
+            frame(m, &mut session, 115_100 - elapsed)?;
+            assert_eq!(m.report.passed, None);
+            if late && limit.is_none() {
+                frame(m, &mut session, 600_000)?;
+                assert_eq!(m.report.passed, None);
+            }
+            session.last.lap = m.laps + 1;
+            session.last.finished = true;
+            frame(m, &mut session, u32::from(late))?;
+            let reason = match (limit, late) {
+                (Some(_), true) => "timeout",
+                _ => "finishLine",
+            };
+            assert_eq!(m.report.reason, Some(reason), "{id}");
+            assert_eq!(m.report.passed, Some(reason == "finishLine"));
+        }
+        session.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
