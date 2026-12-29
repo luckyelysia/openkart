@@ -477,7 +477,19 @@ impl AudioEngine {
         mission: &crate::story::Mission,
     ) {
         if let Some(output) = &mut self.output {
-            if client.is_p3563() && mission.report.kind == "AiKart" {
+            if client.is_p3563() && mission.report.kind == "KnockOut" {
+                // Knockout names both cues explicitly. A missing asset must
+                // not leave the generic race cue selected for that outcome.
+                for (kind, path) in [
+                    (ClipKind::Win, "sound_/bgm/main/clear.ogg"),
+                    (ClipKind::Lose, "sound_/bgm/main/game_lose.ogg"),
+                ] {
+                    output.bank.clips.remove(&kind);
+                    if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
+                        output.bank.clips.insert(kind, clip);
+                    }
+                }
+            } else if client.is_p3563() && mission.report.kind == "AiKart" {
                 // The scenario requests the named cue even in a numbered bank.
                 if let ResultMusic::Exact { path } = FinishOutcome::MissedTarget
                     .cue(ResultMusicBank::Classic)
@@ -1893,5 +1905,7 @@ pub(super) fn load_track_metadata(
     TrackAudioMetadata::default()
 }
 
+#[cfg(test)]
+mod story_result_tests;
 #[cfg(test)]
 mod tests;
