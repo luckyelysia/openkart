@@ -906,7 +906,7 @@ impl Kart {
         }
     }
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
-    pub(super) fn convert_team_slots(&mut self, time: f64, disable: bool) {
+    fn upgrade_team_slots(&mut self, disable: bool) -> bool {
         let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let mut converted = false;
         for i in 0..count {
@@ -921,8 +921,14 @@ impl Kart {
         if converted {
             self.recount_boosters();
         }
+        converted
+    }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
+    pub(super) fn convert_team_slots(&mut self, time: f64) {
+        let converted = self.upgrade_team_slots(true);
+        let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let legacy_duration = self.values[kart_word::LEGACY_TEAM_SLOT_LOCK_MS];
-        if disable && (converted || legacy_duration > 0. && count > 0) {
+        if converted || legacy_duration > 0. && count > 0 {
             let duration = if legacy_duration > 0. {
                 legacy_duration
             } else {
@@ -940,8 +946,8 @@ impl Kart {
         }
         let grip = self.values[kart_word::GRIP_MODE] != 0.0;
         let direct = self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.0;
-        if direct || grip {
-            self.convert_team_slots(time, false);
+        if grip && !direct {
+            self.upgrade_team_slots(false);
         }
         let mut commands = 0;
         let mut length = self.values[kart_word::TEAM_QUEUE_COUNT];
@@ -979,7 +985,7 @@ impl Kart {
         if target >= 1.0 {
             self.flags[Flag::TeamGaugeFullPending as usize] = 1;
             self.set(RuntimeField::TeamGaugeSettledAtMs, uint(time) as f64);
-            self.convert_team_slots(time, true);
+            self.convert_team_slots(time);
             self.set(RuntimeField::TeamGaugeValue, 0.0);
         }
         commands
@@ -1004,6 +1010,24 @@ impl Kart {
         self.set(RuntimeField::TeamSlotWindowEndMs, 0.0);
         for i in 0..self.values[kart_word::SPEED_SLOT_COUNT] as usize {
             self.values[kart_word::SLOT_DISABLED + i] = 0.0;
+        }
+    }
+    #[cfg(any(test, feature = "app-world"))]
+    pub(super) fn settle_direct_team_slots(&mut self) {
+        if self.values[kart_word::TEAM_BOOSTER] != 0.
+            && self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.
+        {
+            // Input has already sampled last frame's lock. A direct upgrade
+            // locks the new slot through the next input pass, without starting
+            // the shared pool's timed window or shortening an active one.
+            if self.n(RuntimeField::TeamSlotWindowEndMs) == 0. {
+                for i in 0..self.values[kart_word::SPEED_SLOT_COUNT] as usize {
+                    if self.values[kart_word::SPEED_SLOTS + i] == 14. {
+                        self.values[kart_word::SLOT_DISABLED + i] = 0.;
+                    }
+                }
+            }
+            self.upgrade_team_slots(true);
         }
     }
     #[cfg(feature = "app-world")]

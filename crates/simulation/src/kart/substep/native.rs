@@ -489,6 +489,7 @@ impl PhysicsPhase<'_> {
     pub fn refresh_inventory(&mut self) -> Result<bool> {
         self.inventory_mode()?;
         let full = self.kart.mode_inventory();
+        self.kart.settle_direct_team_slots();
         self.kart.publish_gauge();
         Ok(full)
     }

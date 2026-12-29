@@ -203,12 +203,44 @@ mod team_gauge {
         assert_eq!(kart.n(RuntimeField::CommittedGauge), 1.);
         assert_eq!(kart.n(RuntimeField::TeamGaugeCharge), 0.);
         assert_eq!(kart.finish_frame(1000.), 0);
+        assert_eq!(kart.values[kart_word::SPEED_SLOTS], 6.);
+        kart.settle_direct_team_slots();
+        assert_eq!(kart.values[kart_word::SLOT_DISABLED], 1.);
         assert_eq!(
             &kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2],
             &[14., 7.]
         );
         assert_eq!(kart.finish_frame(1100.), 0);
+        assert_eq!(kart.values[kart_word::SLOT_DISABLED], 1.);
+        kart.settle_direct_team_slots();
+        assert_eq!(kart.values[kart_word::SLOT_DISABLED], 0.);
         assert!(kart.n(RuntimeField::TeamGaugeValue) > 0.);
+    }
+
+    #[test]
+    fn a_direct_grant_does_not_shorten_an_active_team_window() {
+        let mut kart = team_kart(0.);
+        kart.values[kart_word::TEAM_BOOSTER_DIRECT] = 1.;
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1.;
+        kart.values[kart_word::SPEED_SLOTS + 1] = -1.;
+        kart.convert_team_slots(1000.);
+        kart.values[kart_word::SPEED_SLOTS + 1] = 6.;
+        kart.settle_direct_team_slots();
+        assert_eq!(
+            &kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2],
+            &[14., 14.]
+        );
+        kart.finish_frame(1999.);
+        kart.settle_direct_team_slots();
+        assert_eq!(
+            &kart.values[kart_word::SLOT_DISABLED..kart_word::SLOT_DISABLED + 2],
+            &[1., 1.]
+        );
+        kart.finish_frame(2000.);
+        assert_eq!(
+            &kart.values[kart_word::SLOT_DISABLED..kart_word::SLOT_DISABLED + 2],
+            &[0., 0.]
+        );
     }
 
     #[test]
@@ -266,17 +298,17 @@ mod team_gauge {
     fn classic_slot_clock_wraps_and_runs_with_nonempty_slot_rows() {
         let mut kart = team_kart(1333.);
         let at = f64::from(u32::MAX) - 333.;
-        kart.convert_team_slots(at, true);
+        kart.convert_team_slots(at);
         kart.team_slot_window(999.);
         assert_eq!(kart.values[kart_word::SLOT_DISABLED], 1.);
         kart.team_slot_window(1000.);
         assert_eq!(kart.values[kart_word::SLOT_DISABLED], 0.);
 
-        kart.convert_team_slots(3000., true);
+        kart.convert_team_slots(3000.);
         assert_eq!(kart.n(RuntimeField::TeamSlotWindowEndMs), 4333.);
         kart.team_slot_window(4334.);
         kart.values[kart_word::SPEED_SLOT_COUNT] = 0.;
-        kart.convert_team_slots(5000., true);
+        kart.convert_team_slots(5000.);
         assert_eq!(kart.n(RuntimeField::TeamSlotWindowEndMs), 0.);
     }
 }

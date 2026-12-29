@@ -72,7 +72,7 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
     assert_eq!(TICK_MS, 16);
     let expected = [0., 0., 0.0016000001_f32, 0.0048000002, 0.0096000005];
     let mut published = None;
-    let mut upgraded = false;
+    let mut conversion = Vec::new();
     let mut previous = [Action::default(); 3];
     for step in 0..400 {
         let mut batch = Vec::new();
@@ -85,13 +85,22 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
                 ..Action::default()
             };
             let mut edges = [InputEdge::default(); 8];
+            let mut edges = action.edges(*prior, &mut edges).to_vec();
+            // Tap immediately after the first grant, then tap again the next
+            // frame. Only the second press can consume the upgraded slot.
+            if slot == 0 && matches!(conversion.len(), 1 | 2) {
+                edges.extend([true, false].map(|down| InputEdge {
+                    action: openkart_race_host::action::BOOST,
+                    down,
+                }));
+            }
             batch.push(StepInput::from_edges(
                 id,
                 ParticipantId(slot as u64 + 1),
                 step,
                 step,
                 action,
-                action.edges(*prior, &mut edges),
+                &edges,
             )?);
             *prior = action;
         }
@@ -105,7 +114,10 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
         if direct {
             assert_eq!(pools[1], 0., "{speed:?} on step {step}");
             assert_eq!(ratio, 0.);
-            upgraded |= frames[0].slots.contains(&14.);
+            let car = frames[0];
+            if conversion.len() < 3 && (!conversion.is_empty() || car.slots[0] != -1.) {
+                conversion.push((car.slots[0], car.slot_disabled[0], car.booster_state));
+            }
             assert!(!frames[2].slots.contains(&14.));
             continue;
         }
@@ -119,7 +131,12 @@ fn exercise_gauge(speed: SpeedGrade, direct: bool) -> Result<(), String> {
             return Ok(());
         }
     }
-    if direct && upgraded {
+    if direct {
+        assert_eq!(
+            conversion,
+            [(14., true, 0), (14., false, 0), (-1., false, 4)],
+            "{speed:?} grant, locked tap, unlocked tap"
+        );
         return Ok(());
     }
     Err(format!(
