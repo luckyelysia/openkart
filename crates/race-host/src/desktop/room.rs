@@ -321,6 +321,9 @@ impl Results {
 }
 
 #[cfg(test)]
+mod retirement_receipt;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
