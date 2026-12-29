@@ -22,12 +22,9 @@ fn only_cleanly_ended_engines_are_reused_on_next_launch() {
     assert_eq!(fresh.simulation_begin().unwrap(), first);
 }
 
-#[test]
-#[ignore = "requires desktop GPU, P3563 data and isolated ghost storage"]
-fn repeated_split_screen_draws_preserve_dynamic_track_state() -> Result<(), String> {
-    use crate::{ControlBindings, RaceOptions, RacePack, Records, Region};
+fn ran_in_fresh_process() -> bool {
     // Disposing the Bevy app prevents other GPU tests from reusing this process.
-    const CHILD: &str = "OPENKART_TEST_TRACK_VIEW";
+    const CHILD: &str = "OPENKART_TEST_GPU_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", thread::current().name().unwrap()])
@@ -38,6 +35,16 @@ fn repeated_split_screen_draws_preserve_dynamic_track_state() -> Result<(), Stri
             result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
             "{result:?}"
         );
+        return true;
+    }
+    false
+}
+
+#[test]
+#[ignore = "requires desktop GPU, P3563 data and isolated ghost storage"]
+fn repeated_split_screen_draws_preserve_dynamic_track_state() -> Result<(), String> {
+    use crate::{ControlBindings, RaceOptions, RacePack, Records, Region};
+    if ran_in_fresh_process() {
         return Ok(());
     }
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
@@ -392,14 +399,12 @@ fn story_result_hold() {
     assert!(story_result_over(Duration::from_millis(5001)));
 }
 
-#[test]
-#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
-fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(), String> {
+fn story_desktop(selector: &str, track: &str) -> Result<Desktop, String> {
     use crate::{RaceOptions, RacePack, Records, Region};
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (mut pack, catalog) = RacePack::discover(&data, Region::Cn, &mut |_| {})?;
-    let mut mission = pack.story_mission("chapter_tomb:1:0")?;
-    assert_eq!(mission.resolve_track(&catalog)?, "village_R01");
+    let mut mission = pack.story_mission(selector)?;
+    assert_eq!(mission.resolve_track(&catalog)?, track);
     let mut equipment = crate::RaceEquipmentSelection::default();
     pack.prepare_story_loadout(&mut mission, "marathonXUN", &mut equipment)?;
     let options = RaceOptions {
@@ -431,6 +436,67 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     app.audio = None;
     app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
     app.world.as_mut().unwrap().legacy()?.offscreen = true;
+    Ok(app)
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn story_tracing_keyboard_retry_then_exit() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    let mut app = story_desktop("chapter_tomb:3:0", "tomb_R01")?;
+    let press = |app: &mut Desktop, key, repeat| {
+        app.keyboard_input(PhysicalKey::Code(key), ElementState::Pressed, repeat, 0.)
+    };
+    let mut finishes = Vec::new();
+    for attempt in 0..2 {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app.draw_candidate(|| now)?.is_none());
+        let mission = app.race.as_mut().unwrap().story.as_mut().unwrap();
+        let session = app.session.as_mut().unwrap();
+        assert!(mission.report.passed.is_none());
+        assert!(mission.report.finish_ms.is_none());
+        assert!(mission.report.reason.is_none());
+        // Advance the real pursuit without rendering every intermediate tick.
+        for _ in 0..3000 {
+            session.advance(app.clock.step_fixed(16.), &[])?;
+            if crate::story::post_step(Some(mission), session)?.0 {
+                break;
+            }
+        }
+        assert_eq!(mission.report.reason, Some("lostContact"));
+        assert_eq!(mission.report.passed, Some(false));
+        finishes.push(mission.report.finish_ms.unwrap());
+        assert!(!session.last.finished);
+        assert!(app.draw_candidate(Instant::now)?.is_none());
+        assert!(app.story_result_at.is_some());
+        assert!(press(&mut app, KeyCode::Enter, true)?.is_none());
+        assert!(app.story_result_at.is_some());
+        if attempt == 0 {
+            assert!(press(&mut app, KeyCode::Enter, false)?.is_none());
+            assert!(app.story_result_at.is_none());
+            assert_eq!(app.session.as_ref().unwrap().last.elapsed_ms, 0.);
+        } else {
+            assert!(matches!(
+                press(&mut app, KeyCode::Escape, false)?,
+                Some(Outcome::Finished)
+            ));
+        }
+    }
+    assert_eq!(finishes[0], finishes[1]);
+    app.release_candidate();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    let mut app = story_desktop("chapter_tomb:1:0", "village_R01")?;
     let draw = |app: &mut Desktop| -> Result<(), String> {
         let now = Instant::now();
         app.pacing = FramePacing::new(now);
