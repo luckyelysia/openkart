@@ -87,6 +87,7 @@ pub(crate) struct ItemMedia {
     balloon_state: [Option<u32>; STORY_SEATS],
     released: [Vec<u32>; STORY_SEATS],
     pub cubes: Vec<Cube>,
+    pub story_single_use_cubes: bool,
     pub targets: Vec<bool>,
     pub positions: Vec<Point>,
     pub view: ItemView,

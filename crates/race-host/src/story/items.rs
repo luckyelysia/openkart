@@ -399,6 +399,12 @@ impl StoryItems {
                 .collect::<Result<_, _>>()?;
         }
         story.attack = attack;
+        if attack && c.is_p3563() {
+            story.bank.media.story_single_use_cubes = attr(level, "isItemCubeOneTime")
+                .unwrap_or("true")
+                .parse()
+                .map_err(|_| "invalid isItemCubeOneTime")?;
+        }
         story.target_radius = target_radius;
         story.initial_ammo = ammo;
         story.attack_slot = attack_slot;
@@ -663,6 +669,9 @@ impl StoryItems {
         self.bank.media.cues.clear();
 
         for (index, &pos) in self.bank.rules.cubes.iter().enumerate() {
+            if self.bank.media.story_single_use_cubes && self.pickup_ms[index] != 0 {
+                continue;
+            }
             if self.pickup_ms[index] <= now && diff(p, pos) <= self.bank.rules.radius.powi(2) {
                 self.pickup_ms[index] = now + self.bank.rules.cube_ms;
                 self.bank.media.cubes[index].ready = self.pickup_ms[index];

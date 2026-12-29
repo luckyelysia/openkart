@@ -1556,6 +1556,7 @@ mod nine_seat {
     }
 }
 
+mod attack_pickup_tests;
 mod delivery_retry;
 mod grid;
 mod knockout_finish;
