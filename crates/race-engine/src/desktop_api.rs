@@ -244,20 +244,6 @@ impl HeadlessRaceHost {
         }
     }
 
-    /// Set the direction check independently of the warning and stationary recovery.
-    /// Configure once when mounting the race, since this resets its direction timer.
-    pub fn configure_wrong_way(
-        &mut self,
-        session: u32,
-        race: u32,
-        enabled: bool,
-        visible: bool,
-    ) -> Result<(), RuntimeError> {
-        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
-            driver.configure_wrong_way(enabled, visible);
-            Ok(())
-        })
-    }
     pub fn set_reset_target(
         &mut self,
         session: u32,
@@ -621,6 +607,20 @@ impl HeadlessRaceHost {
         race_lifecycle::closed::configure(&mut self.world, session, id, values)
     }
 
+    /// Set the direction check independently of the warning and stationary recovery.
+    /// Configure once when mounting the race, since this resets its direction timer.
+    pub fn configure_wrong_way(
+        &mut self,
+        session: u32,
+        race: u32,
+        enabled: bool,
+        visible: bool,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            driver.configure_wrong_way(enabled, visible);
+            Ok(())
+        })
+    }
     pub fn race_capabilities_configure(
         &mut self,
         session: u32,
