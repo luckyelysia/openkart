@@ -1,4 +1,5 @@
 use super::*;
+mod item_modes;
 
 // Start from the wire fixture, stripping optional reasons for requiring a
 // world so a static, shared grid without drafting or contact is sufficient.
