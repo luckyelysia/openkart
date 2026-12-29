@@ -1138,6 +1138,7 @@ impl WorldScene {
         }
         if changed {
             self.hud.set_ghost_markers(recording_markers(&self.ghost));
+            self.hud.set_retired_recordings(slots);
         }
         Ok(())
     }

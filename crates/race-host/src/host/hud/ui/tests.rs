@@ -2480,3 +2480,59 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the original P3563 Data directory"]
+fn p3563_knockout_rank_names_use_pack_glyphs() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let names = knockout_rank_names(&mut client, &["A%s".into(), "车手".into()])?;
+    let suffix = names[0]
+        .omitted
+        .strip_prefix("A%s")
+        .ok_or("Changed driver name")?;
+    assert!(!suffix.trim().is_empty() && !suffix.contains("%s"));
+    assert_eq!(names[1].omitted.strip_prefix("车手"), Some(suffix));
+    Ok(())
+}
+
+impl HudRenderer {
+    pub(crate) fn check_knockout_names(
+        client: &mut Client<'_>,
+        drivers: &[String],
+    ) -> Result<(), String> {
+        use openkart_race_hud::document::row_attr;
+        let names = knockout_rank_names(client, drivers)?;
+        let pack = client.resource_version()?.to_owned();
+        let bank = load_hud_fonts(client, true, true)?;
+        let mut doc = vehicle_document(
+            &[],
+            client,
+            &pack,
+            true,
+            Some("gui_/tachometer/dual/tacho.bml"),
+            1,
+            None,
+            VehicleHudArt::default()
+                .with_race_roster(true)
+                .with_story_actions(true),
+            &[],
+        )?;
+        assert!(doc.has_rank_rows);
+        let label = doc.source["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| row_attr(n, "name") == Some("openkartRiderName1"))
+            .ok_or("Missing recorded driver label")?;
+        for name in names {
+            let mut row = label.clone();
+            bind_rank_label(&mut row, &bank, &name.omitted, false)?;
+            let face = row_attr(label, "textRender").ok_or("Missing face")?;
+            assert!(bank
+                .rasterize_text(face, &name.omitted, [255; 4], [0; 4])?
+                .is_some());
+        }
+        Ok(())
+    }
+}

@@ -533,6 +533,18 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     assert!(report.passed.is_none() && report.reason.is_none() && report.finish_ms.is_none());
     assert!(report.retired.is_empty());
     draw(&mut app)?;
+    let names = |app: &mut Desktop| -> Result<Vec<String>, String> {
+        let hud = &app.world.as_mut().unwrap().legacy()?.hud;
+        (0..4)
+            .map(|slot| {
+                hud.rank_name(slot)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("Missing rank label {slot}"))
+            })
+            .collect()
+    };
+    let start_names = names(&mut app)?;
     let before = app.world.as_mut().unwrap().legacy()?.recording_distances();
     assert_eq!(
         app.world
@@ -582,6 +594,12 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     draw(&mut app)?;
     app.story_result_at = Some(Instant::now() - Duration::from_millis(960));
     draw(&mut app)?;
+    let retired = names(&mut app)?;
+    assert_eq!(retired[0], start_names[0]);
+    for (label, original) in retired[1..].iter().zip(&start_names[1..]) {
+        assert_ne!(label, original);
+        assert!(label.contains(original));
+    }
     let session = app.session.as_mut().unwrap();
     let world = app.world.as_mut().unwrap().legacy()?;
     assert_eq!(world.hud.ghost_marker_count(), 0);
@@ -630,6 +648,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
             .recording_visibility(&mut app.session.as_mut().unwrap().engine)?,
         vec![true; 3]
     );
+    assert_eq!(names(&mut app)?, start_names);
     app.release_candidate();
     Ok(())
 }

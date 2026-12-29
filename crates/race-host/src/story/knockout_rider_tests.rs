@@ -118,6 +118,8 @@ fn story_p3563_knockout_rider_defaults_and_individual_uniforms() -> Result<(), S
 fn story_p3563_knockout_riders_across_all_chapters() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let (mut pack, _) = RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
+    #[cfg(feature = "desktop")]
+    let mut names = Vec::new();
     let (mut missions, mut authored, mut assigned) = (0, 0, 0);
     for chapter in list(data.as_ref(), Region::Cn, None)? {
         let chapter = chapter["id"].as_str().unwrap();
@@ -167,6 +169,14 @@ fn story_p3563_knockout_riders_across_all_chapters() -> Result<(), String> {
                         Some(uniform),
                         "{id} rider {i}"
                     );
+                    #[cfg(feature = "desktop")]
+                    names.push(
+                        player["playerName"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .ok_or_else(|| format!("{id} missing name {i}"))?
+                            .to_owned(),
+                    );
                     assigned += 1;
                 }
                 assert_eq!(
@@ -179,5 +189,7 @@ fn story_p3563_knockout_riders_across_all_chapters() -> Result<(), String> {
     }
     // One authored rider has no recording. It must not create an extra racer.
     assert_eq!((missions, authored, assigned), (111, 323, 322));
+    #[cfg(feature = "desktop")]
+    crate::host::hud::HudRenderer::check_knockout_names(pack.prepared.as_mut().unwrap(), &names)?;
     Ok(())
 }
