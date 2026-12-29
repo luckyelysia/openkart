@@ -3117,3 +3117,91 @@ fn item_room_retirement_and_first_finish_timeout_clear_inventory_on_rematch() ->
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut samples = [vec![], vec![]];
+        for pet in [None, Some(1), Some(178)] {
+            let mut prepared = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "rudolf4",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )?;
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut world = prepared.world_session(r, POLICY, None)?;
+            world.enable_items(48, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                world.advance(&[])?;
+            }
+            // Supply the prize and the collision, leaving the blast, pet and
+            // vehicle checks to the ordinary room.
+            world.items.as_mut().unwrap().cars[1].slot = Some(Item::SnowBomb);
+            world.advance(&[tap(210, 2)])?;
+            let bomb = world
+                .items()
+                .unwrap()
+                .casts
+                .iter()
+                .find(|c| c.item == Item::SnowBomb)
+                .unwrap();
+            let blast = bomb.impact.div_ceil(crate::TICK_MS);
+            let center = bomb.from;
+            while world.steps() + 1 < blast {
+                world.advance(&[])?;
+            }
+            let saved = world.checkpoint()?;
+            for protected in [false, true] {
+                if protected {
+                    world.restore(&saved)?;
+                    world.items.as_mut().unwrap().cars[0].slot = Some(Item::Shield);
+                    world.advance(&[tap(u64::from(blast - 1), 1)])?;
+                } else {
+                    world.advance(&[])?;
+                }
+                let approach = world.grid.frames()[0].forward.map(|axis| axis * 4.);
+                world.grid.contact_fixture(0, center, approach)?;
+                let before = world.items().unwrap().rng;
+                world.advance(&[])?;
+                let state = world.items().unwrap();
+                let outcome = if protected {
+                    Outcome::Blocked
+                } else {
+                    Outcome::Hit
+                };
+                assert!(state
+                    .events
+                    .iter()
+                    .any(|e| e.item == Item::SnowBomb && e.target == 0 && e.outcome == outcome));
+                assert_eq!(state.cars[0].shield_until, 0);
+                samples[usize::from(protected)].push((before, state.rng));
+            }
+        }
+        // The declared chance misses with this seed. Snow bombs check
+        // the pet even if a real shield has already stopped the attack.
+        for group in samples {
+            let [bare, missing, declared] = group[..] else {
+                unreachable!()
+            };
+            assert_eq!(bare.0, declared.0);
+            assert_ne!(bare.1, declared.1);
+            assert_eq!(missing, declared, "teams={teams}");
+        }
+    }
+    Ok(())
+}

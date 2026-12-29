@@ -239,6 +239,7 @@ impl WorldSession {
                 if row.rider.has_ordinary_pet {
                     gear.pet_water_fly.get_or_insert(0);
                     gear.pet_water_bomb.get_or_insert(0);
+                    gear.pet_snow_bomb.get_or_insert(0);
                     gear.pet_rocket.get_or_insert(0);
                 }
             }
