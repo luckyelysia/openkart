@@ -152,6 +152,7 @@ pub(crate) struct StoryTrack {
 }
 
 struct StoryFleet {
+    player_slot: u8,
     drivers: Vec<ActorSource>,
     paths: Arc<[AiPath]>,
 }
@@ -293,6 +294,10 @@ pub(super) fn post_step<E: RaceEngine>(
 }
 
 impl Mission {
+    pub(crate) fn fleet_start_slot(&self) -> Option<u8> {
+        self.fleet.as_ref().map(|fleet| fleet.player_slot)
+    }
+
     /// Pin the initial route choices before the fixture creates its fleet.
     #[cfg(all(feature = "desktop", feature = "fixture-injection"))]
     pub(crate) fn set_fixture_paths(&mut self, paths: &[usize]) -> Result<(), String> {

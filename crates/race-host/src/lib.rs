@@ -1703,6 +1703,13 @@ impl Race {
     }
 
     fn start_slot(&self) -> u8 {
+        if let Some(slot) = self
+            .story
+            .as_ref()
+            .and_then(story::Mission::fleet_start_slot)
+        {
+            return slot;
+        }
         self.ghost_playback
             .as_ref()
             .map_or(0, host::ghost::GhostPlayback::vacant_start_slot)
@@ -1748,6 +1755,7 @@ impl Race {
                         .as_ref()
                         .filter(|items| !items.attack)
                         .map(|items| items.bank.rules.mode),
+                    m.fleet_start_slot().is_some(),
                 )
             }),
             legacy.preparation.as_deref(),

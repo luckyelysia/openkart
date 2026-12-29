@@ -2158,11 +2158,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
     restrict_race_records: bool,
-    story: Option<(&str, Option<ItemMode>)>,
+    story: Option<(&str, Option<ItemMode>, bool)>,
     preparation: Option<&TrainingPreparation>,
     extra_grid: &mut [(u8, [f64; 3])],
 ) -> Result<BootstrappedRace, String> {
-    let story_track = story.map(|(track, _)| track);
+    let story_track = story.map(|(track, _, _)| track);
+    let story_fleet = story.is_some_and(|(_, _, fleet)| fleet);
     let resource_version = client.resource_version()?;
     let modern_layout = client.modern_layout()?;
     let local = TrainingPreparation::default();
@@ -3088,7 +3089,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // 5. Populate authentic Kart physics values[0..512] and flags[0..36].
     let (mut a, flags) = kart_configuration_words(
         &spec,
-        boost::driving_mode(mode, ranked, story.and_then(|(_, items)| items)),
+        boost::driving_mode(mode, ranked, story.and_then(|(_, items, _)| items)),
         &mapped,
         driver_options.motorcycle,
         team_mode,
@@ -3296,7 +3297,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 moving_roads: moving_road_id.into_iter().collect(),
                 obstacles: configured_obstacles.map(|v| v.0).into_iter().collect(),
                 start: openkart_rules::scenario_ai::Start {
-                    position: V::read(&if ranked {
+                    // Fleet offsets are relative to slot zero, even if the
+                    // player starts at the other end of the roster.
+                    position: V::read(&if ranked || (start_slot != 0 && story_fleet) {
                         grid_position(0)
                     } else {
                         spawn_position

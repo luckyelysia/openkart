@@ -117,6 +117,9 @@ impl RacePack {
                 capacity
             };
             capacity?;
+            // Regular opponents fill the grid first. Ex keeps the player
+            // at the origin and assigns each rival the following slot.
+            let rivals_first = c.is_p3563() && attr(node, "type") == Some("34");
             let mut drivers = rows(row, "AiKart")
                 .enumerate()
                 .map(|(i, r)| {
@@ -131,7 +134,7 @@ impl RacePack {
                         speed: n("speed")?,
                         accel: n("accel")?,
                         start_tick: story_start_tick(attr(r, "startTick"))?,
-                        start_slot: Some(i + 1),
+                        start_slot: Some(if rivals_first { i } else { i + 1 }),
                         team: 0,
                         mass: 100.,
                         half_width: 0.8,
@@ -158,6 +161,7 @@ impl RacePack {
                 }
             }
             Some(StoryFleet {
+                player_slot: if rivals_first { count as u8 } else { 0 },
                 drivers,
                 paths: paths.into(),
             })
