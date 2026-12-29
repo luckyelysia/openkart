@@ -885,14 +885,10 @@ mod tests {
             let linear = [-0., 0.25, -2.];
             let angular = [1., -0., 3.];
             let strength = 7.;
-            // Verified against operation 77 before removing the dispatcher.
             let mut expected = before.clone();
-            let mut expected_flags = flags;
             expected[3..9].copy_from_slice(&[4., 5.25, 4., 8., 8., 12.]);
             expected[400..406].copy_from_slice(&[-0., 0.25, -2., 1., -0., 3.]);
-            expected[RuntimeField::CollisionMotionStrength.word()] = strength;
             expected[RuntimeField::CollisionAudioStrength.word()] = strength;
-            expected_flags[Flag::CollisionMotionHit as usize] = 1.;
             with_phase(|p| {
                 let body = p.body();
                 exact(&body.position, &before[..3]);
@@ -902,10 +898,7 @@ mod tests {
             })
             .unwrap();
             exact(&core::buffer(1, 0, 0, 0, 512, None).unwrap(), &expected);
-            exact(
-                &core::buffer(1, 1, 0, 0, 35, None).unwrap(),
-                &expected_flags,
-            );
+            exact(&core::buffer(1, 1, 0, 0, 35, None).unwrap(), &flags);
             assert_eq!(
                 with_phase::<()>(|p| {
                     p.set_velocity([11., 12., 13.]);

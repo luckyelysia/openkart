@@ -291,3 +291,90 @@ fn m4b_contact_response_survives_the_next_step_and_restore() -> Result<(), Strin
     assert_eq!(bits(&solid), replay);
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn m4b_native_contact_audio_consumes_the_impact_once() -> Result<(), String> {
+    for enabled in [false, true] {
+        let mut race = load("village_R01")?.native_race(roster(2), POLICY)?;
+        if enabled {
+            race.engine
+                .race_enable_car_contact(race.session, race.race)
+                .map_err(|e| e.to_string())?;
+        }
+        for tick in 0..210 {
+            race.advance_batch(&script(tick, 2))?;
+        }
+        let first = race.driver_frames()?[0];
+        assert_eq!(first.phase, 2);
+        race.audio_frame(1, false, false);
+        for (i, speed) in [10., -10.].into_iter().enumerate() {
+            let position =
+                std::array::from_fn(|k| first.position[k] + first.forward[k] * 2.1 * i as f64);
+            race.engine
+                .race_contact_fixture(
+                    race.session,
+                    race.race,
+                    i,
+                    position,
+                    first.forward.map(|v| v * speed),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        race.advance_batch(&script(210, 2))?;
+        let impact = race.audio_frame(1, false, false).collision;
+        assert_eq!(impact > 0., enabled, "impact={impact}");
+        assert_eq!(race.audio_frame(1, false, false).collision, 0.);
+        race.advance_batch(&script(211, 2))?;
+        assert_eq!(race.audio_frame(1, false, false).collision, 0.);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn m4b_native_contact_audio_peak_does_not_trigger_wall_motion() -> Result<(), String> {
+    let mut race = load("village_R01")?.native_race(roster(2), POLICY)?;
+    race.engine
+        .race_enable_car_contact(race.session, race.race)
+        .map_err(|e| e.to_string())?;
+    for tick in 0..210 {
+        race.advance_batch(&script(tick, 2))?;
+    }
+    let first = race.driver_frames()?[0];
+    let crashes = race
+        .engine
+        .simulation_read(race.session, 1, 0, 0, 32 + 17, 1)
+        .unwrap();
+    race.audio_frame(1, false, false);
+    for (i, speed) in [35., -35.].into_iter().enumerate() {
+        race.engine
+            .race_contact_fixture(
+                race.session,
+                race.race,
+                i,
+                std::array::from_fn(|k| first.position[k] + first.forward[k] * 2.1 * i as f64),
+                first.forward.map(|v| v * speed),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    race.advance_batch(&script(210, 2))?;
+    let impact = race.audio_frame(1, false, false).collision;
+    assert!(impact > 30., "impact={impact}");
+    assert_eq!(
+        race.engine
+            .simulation_read(race.session, 1, 0, 0, 32 + 17, 1)
+            .unwrap(),
+        crashes
+    );
+    let hit = race
+        .engine
+        .simulation_read(race.session, 1, 1, 0, 25, 1)
+        .unwrap();
+    let strength = race
+        .engine
+        .simulation_read(race.session, 1, 0, 0, 32 + 59, 1)
+        .unwrap();
+    assert_eq!([hit[0], strength[0]], [0., 0.]);
+    Ok(())
+}

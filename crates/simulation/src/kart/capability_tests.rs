@@ -861,3 +861,20 @@ fn wall_contact_retains_the_original_fraction_and_drift_window() {
     assert!(kart.flag(Flag::DriftGaugeWindow));
     assert!(kart.flag(Flag::DriftTailLatch));
 }
+
+#[cfg(feature = "app-world")]
+#[test]
+fn pair_impulse_keeps_wall_motion_separate_from_the_audio_peak() {
+    let mut kart = fresh_kart();
+    kart.values[kart_word::NORMAL] = 1.;
+    kart.values[kart_word::VELOCITY] = -20.;
+    assert_eq!(kart.collision(), 2);
+    assert!(kart.flag(Flag::CollisionMotionHit));
+    assert_eq!(kart.n(RuntimeField::CollisionMotionStrength), 20.);
+    for (impact, peak) in [(10., 20.), (40., 40.), (5., 40.)] {
+        kart.apply_pair_impulse(impact);
+        assert!(kart.flag(Flag::CollisionMotionHit));
+        assert_eq!(kart.n(RuntimeField::CollisionMotionStrength), 20.);
+        assert_eq!(kart.n(RuntimeField::CollisionAudioStrength), peak);
+    }
+}

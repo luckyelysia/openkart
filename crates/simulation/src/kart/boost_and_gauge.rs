@@ -1104,10 +1104,8 @@ impl Kart {
         plus(&mut self.values, VELOCITY, linear);
         let impulse = v(&self.values, kart_word::CONTACT_MOTION);
         plus(&mut self.values, ANGULAR, impulse);
-        self.flags[Flag::CollisionMotionHit as usize] = 1;
-        let motion = max(self.n(RuntimeField::CollisionMotionStrength), strength);
+        // Vehicle impacts share the sound peak but preserve any wall reaction this frame.
         let audio = max(self.n(RuntimeField::CollisionAudioStrength), strength);
-        self.set(RuntimeField::CollisionMotionStrength, motion);
         self.set(RuntimeField::CollisionAudioStrength, audio);
     }
 }

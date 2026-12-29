@@ -669,8 +669,7 @@ fn sparse_launch_preserves_authored_slots_through_countdown() -> Result<(), Stri
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
-fn manual_launch_keeps_held_input_and_idle_time_attack_distinct() -> Result<(), String>
-{
+fn manual_launch_keeps_held_input_and_idle_time_attack_distinct() -> Result<(), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     for mode in [
         RaceMode::TimeAttack,

@@ -2,6 +2,7 @@ use super::keyboard::{
     audio_hotkey, disconnect_key, failure_key, field_result_key, leave_key, FailureAction,
 };
 use super::*;
+mod contact_motion;
 
 #[test]
 fn only_cleanly_ended_engines_are_reused_on_next_launch() {
