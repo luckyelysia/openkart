@@ -2637,3 +2637,73 @@ fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_scan_filters_live_inventories_and_expires_after_restore() -> Result<(), String> {
+    use openkart_rules::race_items::ItemView;
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+
+    let mut options = crate::RaceOptions::new(1);
+    options.mode = crate::RaceMode::ItemTeam;
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "cotton5",
+        "bazzi",
+        options,
+        crate::Region::Cn,
+    )?;
+    let drivers = roster(4).with_teams(vec![1, 2, 1, 2])?;
+    let mut world = prepared.world_session(drivers, POLICY, None)?;
+    world.enable_items(42, vec![[1e5; 3]])?;
+    for _ in 0..210 {
+        world.advance(&[])?;
+    }
+    assert_eq!(world.grid.frames()[2].phase, 2);
+    let cars = &mut world.items.as_mut().unwrap().cars;
+    cars[0].slot = Some(Item::Rocket);
+    cars[1].slot = Some(Item::WaterFly);
+    cars[2].slot = Some(Item::Scanning);
+    cars[3].slot = Some(Item::Shield);
+    assert_eq!(world.items().unwrap().presentation().scan_mask, 0);
+    let start = world.steps();
+    world.advance(&[tap(start.into(), 3)])?;
+    assert!(world.items().unwrap().cars[2].slot.is_none());
+
+    // Slot 2 casts. In teams, slot 0 shares the scan but its rocket is hidden.
+    let check = |view: ItemView, age: u32| {
+        let wire = serde_json::to_vec(&view).unwrap();
+        let received: ItemView = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(received.now, start * crate::TICK_MS + age);
+        assert!(received.scanned(1).is_none());
+        assert!(received.scanned(3).is_none());
+        if age < 8000 {
+            let expected = vec![vec![], vec![4.], vec![], vec![10.]];
+            assert_eq!(received.scan_mask, 0b0101);
+            assert_eq!(received.scanned(2).as_ref(), Some(&expected));
+            assert_eq!(received.scanned(0), Some(expected));
+        } else {
+            assert_eq!(received.scan_mask, 0);
+            assert!(received.scanned.is_empty());
+            assert!(received.scanned(0).is_none());
+            assert!(received.scanned(2).is_none());
+        }
+    };
+    check(world.items().unwrap().presentation(), 0);
+    for _ in 0..498 {
+        world.advance(&[])?;
+    }
+    let saved = world.checkpoint()?;
+    for replay in [false, true] {
+        if replay {
+            world.restore(&saved)?;
+        }
+        for age in [7984, 8000, 8016] {
+            world.advance(&[])?;
+            check(world.items().unwrap().presentation(), age);
+        }
+    }
+    Ok(())
+}
