@@ -928,3 +928,66 @@ fn low_speed_expiry_and_fall_share_one_relocation() {
         s.try_end().unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn ordinary_time_attack_ignores_the_story_deadline_on_the_same_course() -> Result<(), String> {
+    // Same course and lap count as the timed drive. Only the story has a
+    // deadline or defers judgment until the next effective clock update.
+    let dir = tempfile::tempdir().unwrap();
+    for records in [
+        Records::Disabled,
+        Records::ReadWrite(Some(dir.path().to_path_buf())),
+    ] {
+        let eligible = records != Records::Disabled;
+        let mut s = session_with_records(RaceMode::TimeAttack, 2, records);
+        for offset in [-16, 0, 16] {
+            if offset != -16 {
+                s.restart(0.)?;
+            }
+            let (start, grid) = cross_start_line(&mut s);
+            let mid = cross_lap(&mut s, start, 16);
+            let mut now = drive_to_section(&mut s, mid, 16, grid);
+            let finish_ms = 136_000 + offset;
+            let crossing = 3000 + finish_ms;
+            let mut hold = [0.; 6];
+            hold[..3].copy_from_slice(&s.last.position);
+            while now < crossing - 16 {
+                now = (now + 250).min(crossing - 16);
+                s.engine
+                    .simulation_write(s.session, 1, 0, 0, 0, &hold)
+                    .unwrap();
+                let f = s.advance(f64::from(now), &[])?;
+                assert_eq!(
+                    (f.phase, f.route_lap, f.elapsed_ms),
+                    (2, 2, f64::from(now - 3000))
+                );
+                assert!(!f.finished && f.finish_outcome.is_none() && f.results.is_none());
+            }
+            let (_, center, normal) = next_gate(&mut s, grid);
+            s.engine
+                .simulation_write(s.session, 1, 0, 0, 0, &gate_pose(center, normal, 0.5))
+                .unwrap();
+            for delta in [0, 0, 16] {
+                let f = s.advance(f64::from(crossing + delta), &[])?;
+                assert!(f.finished && f.results.is_none());
+                assert_eq!(f.route_lap, 3);
+                assert_eq!(f.finish_outcome.unwrap().rider_motion(), 12);
+                assert_eq!(f.elapsed_ms, f64::from(finish_ms));
+                assert_eq!(f.best_lap_ms, f64::from(mid - start));
+            }
+            for delta in (32..=3024).step_by(16) {
+                s.advance(f64::from(crossing + delta), &[])?;
+            }
+            let result = s.last.results.unwrap();
+            assert_eq!(result.finish_ms, f64::from(finish_ms));
+            // With no stored best, a restricted session has a finish time but no record.
+            assert_eq!(
+                result.whole_race_best_ms,
+                if eligible { result.finish_ms } else { 0. }
+            );
+        }
+        s.try_end()?;
+    }
+    Ok(())
+}
