@@ -482,6 +482,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     let world = app.world.as_mut().unwrap().legacy()?;
     assert_eq!(world.hud.ghost_marker_count(), 0);
     assert_eq!(world.recording_distances(), before);
+    assert_eq!(world.rider_motion(&mut session.engine)?.0, 12);
     assert!(world.hud.story_result_age_ms.is_some_and(|ms| ms >= 960));
     assert!(!session.last.finished);
     assert_eq!(session.last.elapsed_ms, elapsed);
@@ -503,6 +504,11 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
             .save_png(&mut session.engine, &path)
             .map_err(|e| e.to_string())?;
     }
+    app.story_result_at = Some(Instant::now() - Duration::from_millis(5001));
+    assert!(matches!(
+        app.draw_candidate(Instant::now)?,
+        Some(Outcome::Finished)
+    ));
     let world = app.world.as_mut().unwrap().legacy()?;
     world.reset_race_presentation(&mut app.session.as_mut().unwrap().engine)?;
     assert_eq!(world.hud.ghost_marker_count(), 3);

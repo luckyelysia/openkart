@@ -15,6 +15,7 @@ impl Ring {
 }
 #[derive(Default)]
 pub(super) struct Zone {
+    use_portals: bool,
     rings: Vec<Ring>,
     target: usize,
     rng: Option<SmallRng>,
@@ -37,7 +38,51 @@ impl Status {
         self.held_ms.checked_sub(1500).filter(|_| self.counting)
     }
 }
+// Numbering may have holes and is independent of placement order. Each
+// successful lookup supersedes the preceding destination.
+fn portal_target(graph: &openkart_resources::AssetGraph, rings: &[Ring]) -> Result<usize, String> {
+    let course = graph.root_course().ok_or("missing destination course")?;
+    let mut portals = BTreeMap::new();
+    let mut count = 0;
+    for id in course.placement_ids() {
+        count += 1;
+        let row = graph.object(id).ok_or("missing destination placement")?;
+        if let Some(name) = row["name"]
+            .as_str()
+            .filter(|name| name.starts_with("portal"))
+        {
+            portals.entry(name).or_insert(row);
+        }
+    }
+    let portal = (0..count)
+        .rev()
+        .find_map(|index| {
+            portals
+                .get(format!("portal{index}").as_str())
+                .filter(|row| row["kind"] == "ToDummy")
+        })
+        .ok_or("missing destination portal")?;
+    let [x, y, z]: [f64; 3] = serde_json::from_value(portal["transform"]["position"].clone())
+        .map_err(|_| "invalid destination portal")?;
+    // The dummy identifies the ring. Keep the existing playable center until
+    // the projected ground contact can be supplied by the course.
+    let mut matches = rings
+        .iter()
+        .enumerate()
+        .filter(|(_, ring)| ring.contains([x, z, -y]));
+    match (matches.next(), matches.next()) {
+        (Some((target, _)), None) => Ok(target),
+        _ => Err("destination portal does not identify one ring".into()),
+    }
+}
+
 impl Zone {
+    pub(super) fn new(use_portals: bool) -> Self {
+        Self {
+            use_portals,
+            ..Default::default()
+        }
+    }
     pub fn bind(&mut self, graph: &openkart_resources::AssetGraph) -> Result<(), String> {
         let mut rings = BTreeMap::new();
         for n in graph
@@ -68,6 +113,9 @@ impl Zone {
             return Err("missing or incomplete destination rings".into());
         }
         self.rings = rings.into_values().collect();
+        if self.use_portals {
+            self.target = portal_target(graph, &self.rings)?;
+        }
         self.reset();
         Ok(())
     }
@@ -77,7 +125,10 @@ impl Zone {
     pub fn reset(&mut self) {
         self.anchor = 0;
         self.counting = false;
-        // Local approximation of the hidden choice. Never accept all eight.
+        if self.use_portals {
+            return;
+        }
+        // Packs without authored target selection retain the seeded fallback.
         self.target = if self.rings.len() > 1 {
             let range = 0..self.rings.len();
             match &mut self.rng {

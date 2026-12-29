@@ -1556,7 +1556,11 @@ mod nine_seat {
     }
 }
 
+mod attack_countdown;
+mod attack_finish;
 mod attack_pickup_tests;
+mod checkpoint_finish;
 mod delivery_retry;
 mod grid;
 mod knockout_finish;
+mod stay_priority;

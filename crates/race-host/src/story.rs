@@ -242,6 +242,8 @@ fn npc_appearances(
 pub struct Mission {
     #[cfg(feature = "desktop")]
     pub(crate) npc_appearances: Vec<NpcAppearance>,
+    #[cfg(feature = "desktop")]
+    pub(crate) mini_replay_riders: bool,
     pub test_drive: bool,
     pub test_idle: bool,
     pub(crate) pilot_cap: f64,
@@ -258,6 +260,7 @@ pub struct Mission {
     initial_limit: Option<u32>,
     knockout: Option<Knockout>,
     p3563_knockout: bool,
+    lap_crossing_wins: bool,
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
     #[cfg(feature = "desktop")]
@@ -361,7 +364,7 @@ impl Mission {
     }
 
     /// Set the StayZone target sequence before attaching the mission.
-    /// Each restart draws the next target. Other missions ignore this seed.
+    /// Fixed portal destinations and other missions ignore this seed.
     pub fn set_zone_seed(&mut self, seed: u64) {
         if let Some(zone) = &mut self.zone {
             zone.set_seed(seed);
@@ -646,6 +649,12 @@ impl Mission {
                 .driving_events(session.session)
                 .map_err(|e| e.to_string())?
                 .1;
+        }
+        // Bonus gates and breakable barriers affect the route, not the
+        // verdict once the lap counter has accepted the crossing. Preserve
+        // a failed speed check, a timeout or any earlier mission decision.
+        if self.lap_crossing_wins && obs.finished && obs.lap > self.laps && end.is_none() {
+            end = Some((true, "finishLine"));
         }
         let missing_gate = self.checkpoint.as_ref().is_some_and(|cp| !cp.all_passed());
         self.report.resolve(time, obs.finished, missing_gate, end);

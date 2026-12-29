@@ -2123,10 +2123,20 @@ impl WorldScene {
             driving_mounts = vec![(driver_actor, driving_root)];
             let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
                                 driver: Option<&LoadedDriver>,
-                                style: DriverStyle| {
+                                style: DriverStyle,
+                                mini: bool| {
                 let mount = match style {
                     DriverStyle::Racer => BevyRenderer::map_driver_actor,
                     DriverStyle::Ghost => BevyRenderer::map_ghost_driver_actor,
+                };
+                let source = driver.map_or(&options, |d| &d.actor.options);
+                let mut scaled;
+                let selected = if mini {
+                    scaled = source.clone();
+                    scaled.character_scale = f64::from(0.1_f32);
+                    &scaled
+                } else {
+                    source
                 };
                 // A missing optional appearance can change the model, never the material policy.
                 let Some(driver) = driver else {
@@ -2138,7 +2148,7 @@ impl WorldScene {
                         &clip_refs,
                         &motions,
                         [toon, kart_tex, suit_tex, face_tex],
-                        &options,
+                        selected,
                     )
                     .map_err(msg);
                 };
@@ -2153,7 +2163,7 @@ impl WorldScene {
                     &refs,
                     &actor.motions,
                     [toon, body, suit, face],
-                    &actor.options,
+                    selected,
                 )
                 .map_err(msg)
             };
@@ -2171,7 +2181,7 @@ impl WorldScene {
                             load_driver(&mut uploader, &Value::Null, None, None, None);
                         let driver = driver?.upload(&mut uploader)?;
                         (
-                            mount_driver(&mut uploader, Some(&driver), DriverStyle::Racer)?,
+                            mount_driver(&mut uploader, Some(&driver), DriverStyle::Racer, false)?,
                             driving_root,
                         )
                     }
@@ -2191,7 +2201,7 @@ impl WorldScene {
                         .ok_or("Missing scripted driver")?
                         .actor
                 } else {
-                    mount_driver(&mut uploader, Some(driver), DriverStyle::Racer)?
+                    mount_driver(&mut uploader, Some(driver), DriverStyle::Racer, false)?
                 };
                 bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
                 item_rivals.push(ItemRival {
@@ -2225,7 +2235,12 @@ impl WorldScene {
                     let ghost_actor =
                         install_ghost(index, appearance, required_layers || duel, |prepared| {
                             let driver = prepared.map(|p| p.upload(&mut uploader)).transpose()?;
-                            mount_driver(&mut uploader, driver.as_ref(), style)
+                            mount_driver(
+                                &mut uploader,
+                                driver.as_ref(),
+                                style,
+                                story.is_some_and(|m| m.mini_replay_riders),
+                            )
                         })?;
                     let progress = ReplayProgress::new(
                         uploader.renderer,
@@ -3031,7 +3046,7 @@ impl WorldScene {
         Ok(frame.hud.finish)
     }
 
-    #[cfg(feature = "capture")]
+    #[cfg(any(test, feature = "capture"))]
     pub(crate) fn rider_motion(&self, renderer: &mut BevyRenderer) -> Result<(u32, u32), String> {
         if self.diagnostics {
             let poses = renderer

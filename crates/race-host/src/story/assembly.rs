@@ -3,6 +3,10 @@ use super::*;
 use openkart_rules::ai::{Point, V};
 use openkart_rules::lifecycle_rules::{checkpoint::CheckpointKind, knockout::KnockoutMode};
 
+#[cfg(all(test, feature = "desktop"))]
+#[path = "mini_replay_tests.rs"]
+mod mini_replay_tests;
+
 impl RacePack {
     pub(super) fn load_story(
         &mut self,
@@ -315,6 +319,10 @@ impl RacePack {
             #[cfg(feature = "desktop")]
             npc_appearances: npc_appearances(NpcVisuals::for_client(c), node, mode, row),
             #[cfg(feature = "desktop")]
+            mini_replay_riders: c.is_p3563()
+                && opponent.is_some()
+                && attr(mode, "miniNpc") == Some("true"),
+            #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
             screen_image,
@@ -330,11 +338,13 @@ impl RacePack {
             test_idle: false,
             pilot_cap,
             pursuit,
-            zone: (attr(node, "type") == Some("37")).then(zone::Zone::default),
+            zone: (attr(node, "type") == Some("37")).then(|| zone::Zone::new(c.is_p3563())),
             checkpoint,
             initial_limit: limit_ms,
             knockout,
             p3563_knockout,
+            lap_crossing_wins: c.is_p3563()
+                && (path == "checkPoint" || matches!(kind, "ItemAttack" | "ItemAttackCheckPoint")),
             rivals,
             #[cfg(feature = "desktop")]
             hud_drivers: vec![hud::Driver::default(); actors.len()],

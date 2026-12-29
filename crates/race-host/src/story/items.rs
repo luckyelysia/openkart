@@ -217,6 +217,7 @@ pub(crate) struct StoryItems {
     initial_ai: Option<game::StoryAi>,
     cube_pool: Vec<game::Item>,
     pub attack: bool,
+    p3563_attack: bool,
     #[cfg(feature = "fixture-injection")]
     pub fixture_teams: Option<u8>,
     #[cfg(feature = "fixture-injection")]
@@ -399,7 +400,8 @@ impl StoryItems {
                 .collect::<Result<_, _>>()?;
         }
         story.attack = attack;
-        if attack && c.is_p3563() {
+        story.p3563_attack = attack && c.is_p3563();
+        if story.p3563_attack {
             // Missing and unrecognized tokens both keep the enabled default.
             story.bank.media.story_single_use_cubes =
                 attr(level, "isItemCubeOneTime").is_none_or(|value| {
@@ -422,6 +424,7 @@ impl StoryItems {
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
             bank,
             attack: false,
+            p3563_attack: false,
             #[cfg(feature = "fixture-injection")]
             fixture_teams: None,
             #[cfg(feature = "fixture-injection")]
@@ -818,6 +821,11 @@ impl StoryItems {
     }
 
     pub(super) fn publish_slot<E: RaceEngine>(&self, s: &mut NativeSession<E>, stats: &mut Stats) {
+        // The countdown displays the slot but does not queue use for the first pickup.
+        if self.p3563_attack && s.last.elapsed_ms <= 0. {
+            s.story_use = false;
+            s.story_held = 0;
+        }
         let slot = &self.attack_slot;
         s.last.slot_count = 1;
         s.last.slots = [slot.icon(), -1., -1.];
