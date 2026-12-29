@@ -3,6 +3,7 @@ use super::keyboard::{
 };
 use super::*;
 mod contact_motion;
+mod launch_motion;
 
 #[test]
 fn only_cleanly_ended_engines_are_reused_on_next_launch() {

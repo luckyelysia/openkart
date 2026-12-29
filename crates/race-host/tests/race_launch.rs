@@ -703,3 +703,53 @@ fn manual_launch_keeps_held_input_and_idle_time_attack_distinct() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn ordinary_start_uses_only_the_normal_multiplier_before_transformation() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for kart in ["cotton_9th", "dragonSaberX"] {
+        let mut race = load(kart, SpeedGrade::S4, RaceMode::TimeAttack)?;
+        let mut session = race.session()?;
+        session.begin()?;
+        let mut speeds = [0.; 4];
+        // Vary one admitted coefficient at a time. Keep the start force,
+        // animation, input edge and simulation clock under the normal driver.
+        for (speed, parameter) in speeds.iter_mut().zip([None, Some(268), Some(269), None]) {
+            session.restart(0.)?;
+            for t in (0..3000).step_by(20) {
+                session.advance(f64::from(t), &[])?;
+            }
+            let coefficients = session
+                .engine
+                .simulation_read(session.session, 1, 0, 0, 268, 2)
+                .unwrap();
+            assert!(coefficients.iter().all(|&v| v > 0.));
+            if let Some(word) = parameter {
+                let value = coefficients[(word - 268) as usize];
+                session
+                    .engine
+                    .simulation_write(session.session, 1, 0, 0, word, &[value * 0.75])
+                    .unwrap();
+            }
+            session.advance(
+                3000.,
+                &[InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                }],
+            )?;
+            for t in (3020..=3200).step_by(20) {
+                let frame = session.advance(f64::from(t), &[])?;
+                assert_eq!(frame.booster_state, 1);
+                *speed = frame.speed_kmh;
+            }
+        }
+        let [stock, transform, normal, retry] = speeds;
+        assert_eq!(stock, transform, "{kart} {speeds:?}");
+        assert!(stock > normal && normal > 0., "{kart} {speeds:?}");
+        assert_eq!(stock, retry, "{kart} {speeds:?}");
+        session.try_end()?;
+    }
+    Ok(())
+}
