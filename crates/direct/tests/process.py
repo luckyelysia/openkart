@@ -117,9 +117,10 @@ elif extended:
     if not mode or mode.endswith("-team"):
         config["teams"] = [1, 2] * (n // 2)
     if not mode or mode.startswith("item-"):
-        # The first driver draws from the lead table, the fourth from the
-        # chasing group. Exercise both a team scan and an incoming projectile.
-        seed, box_x = (1750, 535.3) if n == 2 else (1459, 539.3)
+        # At the first pickup a small difference in input arrival can move
+        # the first seat between the leader and chase tables. Roll 94 is
+        # Scanning in both. The fourth seat needs the chase table for a fly.
+        seed, box_x = (1825, 535.3) if n == 2 else (1459, 539.3)
         config["items"] = {"seed": seed, "boxes": [[box_x, 30.2, -638.59]]}
     if n == 2:
         config["rider"] = {
@@ -433,12 +434,12 @@ try:
         if "items" not in config:
             assert not items
         else:
-            assert any(w["items"]["flights"] for w in worlds)
             assert [i["outcome"] for i in items[:3]] == [{"Pickup": 0}, "Cast", "Hit"]
             assert items[2]["cast"] == items[1]["id"]
             assert items[0]["item"] == ("WaterFly" if n >= 4 else "Scanning")
             views = [w["items"]["view"] for w in worlds]
             if n >= 4:
+                assert any(w["items"]["flights"] for w in worlds)
                 # The half-second history overlaps several snapshots. Check
                 # distinct cues and allow one 16 ms tick at the warning boundary.
                 cues = {
@@ -450,6 +451,20 @@ try:
                 launch, warning, hit = [cues[key] for key in sorted(cues)]
                 assert [c["phase"] for c in (launch, warning, hit)] == ["use", "warn", "hit"]
                 assert 984 <= hit["time"] - warning["time"] <= 1000
+                # A reliable baseline repeats the same throw until it ages out.
+                # Sounds and hits alone do not prove the driver request arrived.
+                serials = set()
+                for view in views:
+                    throws = [
+                        action for action in view["driver_actions"]
+                        if action["item"] == "WaterFly" and action["time"] == launch["time"]
+                    ]
+                    assert len(throws) == int(0 <= view["now"] - launch["time"] <= 250)
+                    for action in throws:
+                        assert action["slot"] == items[1]["owner"]
+                        assert action["request"] == "Throw"
+                        serials.add(action["serial"])
+                assert len(serials) == 1
                 if mode:
                     owner, target = items[1]["owner"], items[1]["target"]
                     assert owner != target and (not teams or teams[owner] != teams[target])
@@ -460,7 +475,12 @@ try:
                     )
                     assert worlds[-1]["items"]["cars"][target]["hit_until"] <= finish["steps"]
             else:
-                assert any(view["scanned"] for view in views)
+                # A scan applies immediately to its owner, without a projectile.
+                assert not any(w["items"]["flights"] for w in worlds)
+                scans = [view for view in views if view["scanned"]]
+                assert scans and all(len(view["scanned"]) == n for view in scans)
+                assert all(view["scan_mask"] == 1 << items[1]["owner"] for view in scans)
+                assert not views[-1]["scanned"] and views[-1]["scan_mask"] == 0
         if not mode:
             corrupt = root / "corrupt.wal"
             bad = re.sub(rb'"points":\d+', b'"points":99', journal.read_bytes(), count=1)
