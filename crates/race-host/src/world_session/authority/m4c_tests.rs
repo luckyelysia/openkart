@@ -2828,9 +2828,7 @@ fn room_water_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), Strin
     Ok(())
 }
 
-#[test]
-#[ignore = "P3563 and isolated ghost storage"]
-fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
+fn room_after_emp_and_ufo_pickups() -> Result<(WorldSession, [Action; 1]), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut prepared = PreparedRace::load_room_driver(
         data.as_ref(),
@@ -2877,7 +2875,7 @@ fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
         )
     };
     let mut pickups = vec![];
-    for t in 0..=1304 {
+    for t in 0..1209 {
         let mut batch = if t >= 300 {
             pilot(&mut world, &mut prior, t)?
         } else {
@@ -2889,12 +2887,6 @@ fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
         if (1100..=1180).contains(&t) {
             batch.push(drive(2, t, 1180)?);
         }
-        if t == 1210 {
-            let cars = &world.items().unwrap().cars;
-            assert_eq!(cars[1].slot, Some(Item::Ufo));
-            assert_eq!(cars[2].slot, Some(Item::Emp));
-            batch.push(tap(t, 2));
-        }
         world.advance(&batch)?;
         for event in &world.items().unwrap().events {
             if let Outcome::Pickup(index) = event.outcome {
@@ -2903,6 +2895,74 @@ fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
         }
     }
     assert_eq!(pickups, [(0, 2, Item::Emp), (1, 1, Item::Ufo)]);
+    let cars = &world.items().unwrap().cars;
+    assert_eq!(cars[1].slot, Some(Item::Ufo));
+    assert_eq!(cars[2].slot, Some(Item::Emp));
+    Ok((world, prior))
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn team_emp_checks_the_launch_batch_without_granting_future_immunity() -> Result<(), String> {
+    let (mut world, prior) = room_after_emp_and_ufo_pickups()?;
+    let saved = world.checkpoint()?;
+    // A pulse before launch cannot help. A pulse in the launch batch sees
+    // the projectile in either input order, including on the impact step.
+    for (press, reverse, rescue, hit) in [
+        (1209, false, false, true),
+        (1210, false, true, false),
+        (1210, true, true, false),
+        (1211, false, true, false),
+        (1304, false, true, false),
+        (1305, false, true, true),
+    ] {
+        world.restore(&saved)?;
+        let mut controls = prior;
+        let mut launches = vec![];
+        let mut pulses = vec![];
+        let mut rescues = vec![];
+        let mut impacts = vec![];
+        for tick in 1209..=1305 {
+            let mut batch = pilot(&mut world, &mut controls, tick)?;
+            if tick == 1210 {
+                batch.push(tap(tick, 2));
+            }
+            if tick == press {
+                batch.push(tap(tick, 3));
+                if reverse {
+                    batch.reverse();
+                }
+            }
+            world.advance(&batch)?;
+            for event in &world.items().unwrap().events {
+                match (event.item, event.outcome, event.owner, event.target) {
+                    (Item::Ufo, Outcome::Cast, 1, 0) => launches.push(tick),
+                    (Item::Emp, Outcome::Cast, 2, 2) => pulses.push(tick),
+                    (Item::Emp, Outcome::Hit, 2, 0) => rescues.push(tick),
+                    (Item::Ufo, Outcome::Hit, 1, 0) => impacts.push(tick),
+                    _ => panic!("unexpected event {event:?} at {tick}"),
+                }
+            }
+        }
+        assert_eq!(launches, [1210]);
+        assert_eq!(pulses, [press]);
+        assert_eq!(rescues, if rescue { vec![press] } else { vec![] });
+        assert_eq!(impacts, if hit { vec![1304] } else { vec![] });
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
+    let (mut world, mut prior) = room_after_emp_and_ufo_pickups()?;
+    for tick in 1209..=1304 {
+        let mut batch = pilot(&mut world, &mut prior, tick)?;
+        if tick == 1210 {
+            batch.push(tap(tick, 2));
+        }
+        world.advance(&batch)?;
+    }
     let hit = |world: &WorldSession| {
         world.items().unwrap().casts.iter().any(|c| {
             c.item == Item::Ufo && c.hit && c.owner == 1 && c.target == 0 && c.phase == "hit"
