@@ -81,11 +81,11 @@ impl Knockout {
             KnockoutMode::Rank => {
                 let mut slots = [0; 8];
                 let mut len = 0;
+                // A rival crossing and other retirements can share a tick.
+                // Resolve the verdict only after processing the whole field.
+                let mut rival_finished = false;
                 for id in active {
-                    if progress[id].0 > self.laps {
-                        self.failed = true;
-                        return Ok(());
-                    }
+                    rival_finished |= progress[id].0 > self.laps;
                     slots[len] = id;
                     len += 1;
                 }
@@ -103,6 +103,7 @@ impl Knockout {
                     .ok_or("Missing knockout local rank")?;
                 self.retired.extend_from_slice(&order[place + 1..]);
                 self.complete = place == 0;
+                self.failed = rival_finished && !self.complete;
             }
             KnockoutMode::Lap => {
                 let mut remaining = active.filter(|&id| progress[id].0 <= self.threshold);
