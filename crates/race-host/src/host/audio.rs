@@ -196,7 +196,7 @@ pub struct AudioDirector {
     prev_countdown_step: u32,
     prev_lap: u32,
     prev_finished: bool,
-    result_played: bool,
+    result_played: Option<FinishOutcome>,
     last_finish_count: Option<u32>,
     prev_drifting: bool,
     wrong_way_since: Option<f64>,
@@ -262,9 +262,9 @@ impl AudioDirector {
             );
         }
         // Teams may settle several seconds after this car crossed the line.
-        if frame.finished && !self.result_played {
+        if frame.finished && self.result_played.is_none() {
             if let Some(outcome) = frame.finish_outcome {
-                self.result_played = true;
+                self.result_played = Some(outcome);
                 events.push(AudioEvent::ResultMusic(outcome));
             }
         }
@@ -439,10 +439,12 @@ impl AudioEngine {
         }
     }
 
-    pub(crate) fn load_observed_motors<'a>(
+    pub(crate) fn load_observed_vehicles<'a>(
         &mut self,
         client: &mut Client<'_>,
-        peer_engines: impl IntoIterator<Item = &'a str>,
+        primary: (&'a str, u16, Option<u16>),
+        count: usize,
+        peers: impl ExactSizeIterator<Item = (&'a str, u16, Option<u16>)>,
     ) {
         let Some(output) = &mut self.output else {
             return;
@@ -453,20 +455,44 @@ impl AudioEngine {
                 output
                     .bank
                     .issues
-                    .push(format!("Observed motor sounds: {error}"));
+                    .push(format!("Observed vehicle sounds: {error}"));
                 return;
             }
         };
         let mut clips = BTreeMap::new();
-        for (index, engine) in peer_engines.into_iter().enumerate() {
-            let Some(path) = find_engine_motor(&entries, engine) else {
-                continue;
+        let modern = client.is_p3563();
+        // In a shared grid the feed omits duplicate vehicle descriptors.
+        let copies = if modern && peers.len() == 0 { count } else { 1 };
+        let vehicles = std::iter::repeat_n(primary, copies).chain(peers);
+        for (seat, (engine, grade, id)) in vehicles.enumerate() {
+            let mut load = |path: String| {
+                clips
+                    .entry(path)
+                    .or_insert_with_key(|path| load_clip(client, path, &mut output.bank.issues))
+                    .clone()
             };
-            let clip = clips
-                .entry(path)
-                .or_insert_with_key(|path| load_clip(client, path, &mut output.bank.issues));
-            if let Some(clip) = clip {
-                output.observed_motors.insert(index + 1, clip.clone());
+            if seat > 0 {
+                if let Some(clip) = find_engine_motor(&entries, engine).and_then(&mut load) {
+                    output.observed_motors.insert(seat, clip);
+                }
+            }
+            if modern {
+                // An empty entry prevents a lower-grade car or missing clip
+                // from falling back to the primary car's special sounds.
+                let bank = output.observed_propulsion.entry(seat).or_default();
+                if grade > 6 || id == Some(0) {
+                    for (kind, name) in [
+                        (ClipKind::DualBoost, "dualBooster"),
+                        (ClipKind::DualReady, "dualBoosterReady"),
+                        (ClipKind::Exceed, "exceed"),
+                    ] {
+                        if let Some(clip) =
+                            engine_effect(&entries, engine, name).and_then(&mut load)
+                        {
+                            bank.insert(kind, clip);
+                        }
+                    }
+                }
             }
         }
     }
@@ -477,7 +503,24 @@ impl AudioEngine {
         mission: &crate::story::Mission,
     ) {
         if let Some(output) = &mut self.output {
-            if client.is_p3563() && mission.report.kind == "AiKart" {
+            if client.is_p3563()
+                && matches!(
+                    mission.report.kind.as_str(),
+                    "KnockOut" | "CheckpointMaxSpeed" | "CheckpointTimeAttack"
+                )
+            {
+                // These stages name both cues explicitly. A missing asset must
+                // not leave the generic race cue selected for that outcome.
+                for (kind, path) in [
+                    (ClipKind::Win, "sound_/bgm/main/clear.ogg"),
+                    (ClipKind::Lose, "sound_/bgm/main/game_lose.ogg"),
+                ] {
+                    output.bank.clips.remove(&kind);
+                    if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
+                        output.bank.clips.insert(kind, clip);
+                    }
+                }
+            } else if client.is_p3563() && mission.report.kind == "AiKart" {
                 // The scenario requests the named cue even in a numbered bank.
                 if let ResultMusic::Exact { path } = FinishOutcome::MissedTarget
                     .cue(ResultMusicBank::Classic)
@@ -612,6 +655,19 @@ impl AudioEngine {
     /// True only when a real output device is open and ready.
     pub fn has_output(&self) -> bool {
         self.output.is_some()
+    }
+
+    // Only this transition may replace an already requested result cue.
+    // Keep the active music if the replacement could not be loaded.
+    pub(crate) fn replace_checkpoint_clear(&mut self) {
+        if self.director.result_played == Some(FinishOutcome::BeatTarget)
+            && self
+                .output
+                .as_ref()
+                .is_some_and(|o| o.bank.clip(ClipKind::Lose).is_some())
+        {
+            self.director.result_played = None;
+        }
     }
 
     pub fn result_music_complete(&self) -> bool {
@@ -1234,6 +1290,7 @@ struct AudioOutput {
     boost: Option<Player>,
     boost_state: u32,
     dual: Option<Player>,
+    observed_ready: Option<Player>,
     dual_mode: u8,
     dual_state: u32,
     charger: Option<Player>,
@@ -1245,6 +1302,7 @@ struct AudioOutput {
     playing_result_music: bool,
     motor: Option<Player>,
     observed_motors: BTreeMap<usize, SamplesBuffer>,
+    observed_propulsion: BTreeMap<usize, BTreeMap<ClipKind, SamplesBuffer>>,
     observed_motor_slot: Option<usize>,
     drift: Option<Player>,
     road: Option<Player>,
@@ -1282,6 +1340,7 @@ impl AudioOutput {
             playing_result_music: false,
             motor,
             observed_motors: BTreeMap::new(),
+            observed_propulsion: BTreeMap::new(),
             observed_motor_slot: None,
             drift: None,
             road: None,
@@ -1300,6 +1359,7 @@ impl AudioOutput {
             boost: None,
             boost_state: 0,
             dual: None,
+            observed_ready: None,
             dual_mode: 0,
             dual_state: 0,
             charger: None,
@@ -1346,6 +1406,7 @@ impl AudioOutput {
             .chain(&self.collision)
             .chain(&self.boost)
             .chain(&self.dual)
+            .chain(&self.observed_ready)
             .chain(&self.charger)
             .chain(&self.exceed)
     }
@@ -1370,9 +1431,17 @@ impl AudioOutput {
         if self.observed_motor_slot != observed {
             stop_player(&mut self.motor);
             self.observed_motor_slot = observed;
+            stop_player(&mut self.observed_ready);
             // Clear the previous car's sustained boost and pending state transitions.
             stop_player(&mut self.boost);
             self.boost_state = 0;
+            if !self.observed_propulsion.is_empty() {
+                stop_player(&mut self.dual);
+                self.dual_mode = 0;
+                self.dual_state = 0;
+                stop_player(&mut self.exceed);
+                self.exceed_active = false;
+            }
         }
         if self.motor.is_none() {
             let clip = match observed {
@@ -1472,6 +1541,14 @@ impl AudioOutput {
     fn update_propulsion(&mut self, frame: &AudioFrame, gain: f32) {
         let state = frame.boost_state;
         let dual = frame.dual_boost;
+        // The remote window owns its own voice, independent of the burst.
+        if frame.spectating && matches!(dual, 1 | 2) {
+            if self.observed_ready.is_none() {
+                self.observed_ready = self.voice(ClipKind::DualReady, gain * BOOST_MIX);
+            }
+        } else {
+            stop_player(&mut self.observed_ready);
+        }
         if state != self.boost_state || dual != self.dual_state {
             // Nitro variants share a single one-shot. A dual boost keeps an
             // existing nitro slot (even after EOF), but cannot start one.
@@ -1492,7 +1569,7 @@ impl AudioOutput {
                     stop_player(&mut self.dual);
                     self.dual_mode = 0;
                 }
-                if dual == 6 && self.dual_mode == 0 {
+                if !frame.spectating && dual == 6 && self.dual_mode == 0 {
                     self.dual = self.voice(ClipKind::DualReady, gain * BOOST_MIX);
                     self.dual_mode = u8::from(self.dual.is_some());
                 }
@@ -1524,6 +1601,7 @@ impl AudioOutput {
             &mut self.drift,
             &mut self.boost,
             &mut self.dual,
+            &mut self.observed_ready,
             &mut self.charger,
             &mut self.exceed,
             &mut self.shock,
@@ -1660,9 +1738,21 @@ impl AudioOutput {
         if gain <= 0.0 {
             return None;
         }
-        self.bank
-            .clip(kind)
-            .map(|clip| new_clip_player(&self.mixer, clip, gain))
+        let observed = self
+            .observed_motor_slot
+            .and_then(|seat| self.observed_propulsion.get(&seat));
+        let clip = match (kind, observed) {
+            (ClipKind::DualBoost | ClipKind::DualReady | ClipKind::Exceed, Some(bank)) => {
+                bank.get(&kind)
+            }
+            (ClipKind::DualReady | ClipKind::Exceed, None)
+                if self.observed_motor_slot.is_some() =>
+            {
+                None
+            }
+            _ => self.bank.clip(kind),
+        };
+        clip.map(|clip| new_clip_player(&self.mixer, clip, gain))
     }
 
     fn play_pet_cues(&mut self, cues: &[u32], gain: f32) {
@@ -1893,5 +1983,7 @@ pub(super) fn load_track_metadata(
     TrackAudioMetadata::default()
 }
 
+#[cfg(test)]
+mod story_result_tests;
 #[cfg(test)]
 mod tests;

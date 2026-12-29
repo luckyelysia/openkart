@@ -19,6 +19,7 @@ pub struct AudioFrame {
     /// Other drivers' sirens, one (gain, pan) per variant.
     pub sirens: [Option<(f32, f32)>; 2],
     pub boost_state: u32,
+    /// Seated arm state (6) or observed display mode (1/2 ready, 3 burst).
     pub dual_boost: u32,
     pub charger: bool,
     pub exceed: bool,
@@ -53,6 +54,22 @@ impl AudioFrame {
         self.finished = true;
         self.wrong_way_since = None;
         self.finish_outcome = Some(outcome);
+    }
+
+    /// Project the seated driver's audio without consuming local simulation edges.
+    pub fn from_room_driver(
+        obs: &FrameObservation,
+        total_laps: u32,
+        driver: Option<&crate::RolloutFrame>,
+    ) -> Self {
+        let mut frame = Self::from_observation(obs, total_laps);
+        frame.boost_state = obs.booster_state;
+        frame.exceed = driver.is_some_and(crate::RolloutFrame::instant_acceleration_active);
+        if let Some(motion) = driver.and_then(|sample| sample.motion) {
+            frame.dual_boost = if motion.dual_ready { 6 } else { 0 };
+            frame.charger = motion.charger_active;
+        }
+        frame
     }
 
     pub fn from_observation(obs: &FrameObservation, total_laps: u32) -> Self {
@@ -119,6 +136,8 @@ impl AudioFrame {
             frame.slipstream_charging = driver.draft.charging;
             frame.draft_active = driver.draft.hud_active;
             frame.boost_state = driver.booster_state;
+            frame.dual_boost = driver.projected_dual_mode();
+            frame.exceed = driver.instant_acceleration_active();
         }
         frame
     }

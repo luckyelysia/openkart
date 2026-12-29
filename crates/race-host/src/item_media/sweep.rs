@@ -19,6 +19,11 @@ mod launch;
 mod magnet;
 mod magnet_rewards_can_strike_during_launch;
 mod pack;
+mod mission_prizes;
+mod room_identity;
+mod track_draw_tests;
+mod variant_lifecycle;
+mod water_receiver_tests;
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P872_DATA, P1141, P1243, P1616 and P2626"]

@@ -111,7 +111,14 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             _ => {}
         }
         if code == 2 || code == 3 {
-            if start_window {
+            // Speed races dispatch only a press. Time attack dispatches both
+            // edges but must still have throttle after the input was applied.
+            let can_launch = match self.driver.course_mode {
+                CourseMode::SpeedRace => code == 2,
+                CourseMode::TimeAttack => input[0] != 0.,
+                CourseMode::Default => true,
+            };
+            if start_window && can_launch {
                 if self.values(kart_word::DRIFT_INFINITE_CHARGE, 1)?[0] != 0.
                     && self.values(RuntimeField::PhysicsState.word(), 1)?[0] == 0.
                 {
@@ -176,6 +183,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.driver.reset_start = 0.;
         Ok(true)
     }
+    /// Select a destination after the reset receipt and before relocation.
+    /// Unselected requests retain ordinary course checkpoint handling.
+    pub fn set_reset_target(&mut self, target: ResetTarget) -> Result<()> {
+        if self.driver.reset_phase != 1. {
+            return Err("No reset awaiting relocation");
+        }
+        if let ResetTarget::SavedPose(pose) = target {
+            if pose.iter().any(|v| !v.is_finite()) {
+                return Err("Invalid native checkpoint pose");
+            }
+        }
+        self.driver.reset_target = Some(target);
+        Ok(())
+    }
+
     pub fn reset_tick(&mut self, time: f64) -> Result<()> {
         let timeline = self.kernel.route(|track| {
             track.reset_timeline(self.driver.reset_phase, self.driver.reset_start, time)
@@ -185,11 +207,37 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         for &action in timeline.actions() {
             match action as u32 {
                 0 => {
+                    self.driver.reset_target = None;
                     self.driver.interaction = true;
                     self.set_flag(Flag::InteractionActive, true)?;
                 }
                 1 => self.set_flag(Flag::FullPhysicsBypass, true)?,
-                2 => self.checkpoint_pose()?,
+                2 => match self.driver.reset_target.take() {
+                    None => self.checkpoint_pose()?,
+                    Some(target) => {
+                        let pose = match target {
+                            ResetTarget::StartingSlot | ResetTarget::RestartRoute => {
+                                let values = &self.driver.initial.values;
+                                let mut pose = [0.; 9];
+                                pose[..3].copy_from_slice(&self.driver.initial_position());
+                                pose[3..].copy_from_slice(
+                                    &values[kart_word::FORWARD..kart_word::UP + 3],
+                                );
+                                pose
+                            }
+                            ResetTarget::SavedPose(pose) => pose,
+                        };
+                        self.complete_checkpoint_pose(&pose, true)?;
+                        let actor = self.driver.actor;
+                        let position = self.driver.previous;
+                        // Starting behind the line with the old lap would count the
+                        // next start crossing as a completed lap.
+                        self.kernel.route(|track| match target {
+                            ResetTarget::RestartRoute => track.initialize(actor, position),
+                            _ => track.rebind_checkpoint(actor, position),
+                        })?;
+                    }
+                },
                 3 => self.set_flag(Flag::FullPhysicsBypass, false)?,
                 _ => return Err("Invalid native reset action"),
             }
@@ -278,6 +326,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
     /// A golden restart reuses the frozen authored grid inside this same Driver.
     /// Do not recreate physics, inventory, map resources or the scene lease.
     pub fn restore_grid_pose(&mut self, pose: &[f64; 9], time: f64) -> Result<()> {
+        self.driver.reset_target = None;
         self.driver.reset_phase = 0.;
         self.driver.reset_start = 0.;
         if self.driver.wrong_way.state != 0 && self.driver.wrong_way_visible {
@@ -502,6 +551,11 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 || p.flag(Flag::PressProtected1C0);
             Ok((p.body(), p.current_update_ms(), protected))
         })?;
+        // Recover the pose before direction checks or the stationary timeout.
+        if self.driver.course_mode != CourseMode::Default && body.position[1] < -5. {
+            self.low_height_reset_pose()?;
+            return Ok(true);
+        }
         let check = self.driver.wrong_way_enabled
             && self.driver.interaction
             && self.driver.reset_phase == 0.
@@ -512,10 +566,13 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             })
         })?;
         let previous = self.driver.wrong_way.state;
-        let warning = self
-            .driver
-            .wrong_way
-            .update(wrong, crate::app_runtime::number_word(time));
+        let penalize =
+            self.driver.wrong_way_penalty && self.driver.course_mode != CourseMode::TimeAttack;
+        let warning = self.driver.wrong_way.update_with_penalty(
+            wrong,
+            crate::app_runtime::number_word(time),
+            penalize,
+        );
         if previous != warning && self.driver.wrong_way_visible {
             self.driver
                 .events

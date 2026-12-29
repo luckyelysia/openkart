@@ -78,6 +78,12 @@ impl PhysicsRead<'_> {
         (!step.roads.is_empty()).then(|| crate::app_runtime::Drift::surface(self.kart, step))
     }
 }
+impl super::Kart {
+    fn charger_audio_sample(&self) -> bool {
+        self.flag(Flag::ChargerActive) || self.charger_expired_this_frame
+    }
+}
+
 pub struct PhysicsRead<'a> {
     kart: &'a super::Kart,
     step: &'a StepColumns,
@@ -283,6 +289,11 @@ impl PhysicsRead<'_> {
                 )
             })
     }
+    /// Audio is sampled before the current frame retires the charger.
+    pub fn charger_audio_active(&self) -> bool {
+        self.kart.flag(Flag::ChargerEnabled) && self.kart.charger_audio_sample()
+    }
+
     pub fn charger(&self) -> NativeResult<ChargerPresentation> {
         let mut duration = (((self.numbers[kart_word::CHARGER_SYSTEM_USE_TIME] as f32 as f64)
             * self.numbers[RuntimeField::ChargerDurationScale.word()])
@@ -413,7 +424,7 @@ impl PhysicsAudioParams<'_, '_> {
             } else {
                 io[step_word::PRIMARY_WHEEL_TRIANGLE]
             },
-            charger: kart.flags[Flag::ChargerActive as usize],
+            charger: u8::from(kart.charger_audio_sample()),
             exceed: kart.flags[Flag::InstantAccelerationActive as usize],
             animation: kart.values[RuntimeField::AnimationSlot.word()],
             landing: kart.flags[Flag::LandingMotionTrigger as usize],
@@ -627,6 +638,39 @@ mod tests {
         world.get_mut::<KartColumns>(entity).unwrap().state = value;
         context.read(&world, |_| Ok(())).unwrap();
     }
+    #[test]
+    fn charger_audio_outlasts_the_expiring_physics_tick_only() {
+        let mut world = World::new();
+        core::in_world(&mut world, core::prepare);
+        let mut context = AudioContext::new(&mut world);
+        let mut query = world.query::<&mut KartColumns>();
+        {
+            let mut columns = query.single_mut(&mut world).unwrap();
+            let kart = columns.state.as_deref_mut().unwrap();
+            kart.flags[Flag::ChargerEnabled as usize] = 1;
+            kart.values[kart_word::CHARGER_SYSTEM_BOOSTER_USE_COUNT] = 1.;
+            kart.values[kart_word::CHARGER_SYSTEM_USE_TIME] = 16.;
+            kart.set(RuntimeField::ChargerDurationScale, 1.);
+            kart.set(RuntimeField::ChargerBoosterUses, 1.);
+            kart.set(RuntimeField::ChargerPendingUses, 1.);
+            kart.set(RuntimeField::CurrentUpdateMs, 100.);
+            kart.activate_charger();
+            assert!(kart.flag(Flag::ChargerActive));
+        }
+        for (time, active, audible) in [(116., true, 1), (117., false, 1), (118., false, 0)] {
+            {
+                let mut columns = query.single_mut(&mut world).unwrap();
+                let kart = columns.state.as_deref_mut().unwrap();
+                kart.finish_frame(time);
+                assert_eq!(kart.flag(Flag::ChargerActive), active);
+            }
+            for _ in 0..2 {
+                let input = context.extract_and_acknowledge(&mut world).unwrap();
+                assert_eq!(input.charger, audible, "time {time}");
+            }
+        }
+    }
+
     #[test]
     fn direct_audio_consumes_only_original_edges_and_rejects_missing_step_before_ack() {
         let mut world = World::new();

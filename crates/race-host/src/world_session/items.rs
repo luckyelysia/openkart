@@ -22,6 +22,8 @@ pub(super) struct Source {
     pub parameters: Result<ItemParameters, &'static str>,
 }
 pub(super) struct Field {
+    #[cfg(test)]
+    pub progress_fixture: Option<Vec<f64>>,
     pub seed: u32,
     pub bank: openkart_rules::race_items::ItemRules,
     pub parameters: Vec<ItemParameters>,
@@ -82,6 +84,19 @@ pub(super) fn advance(
             }
         }
     }
+    // Supply exact progress at the physics boundary for room tests. Keep
+    // eligibility, contacts and the frame-to-racer mapping on the normal path.
+    #[cfg(test)]
+    let adjusted = field.progress_fixture.as_ref().map(|progress| {
+        assert_eq!(frames.len(), progress.len());
+        let mut adjusted = frames.to_vec();
+        for (frame, &distance) in adjusted.iter_mut().zip(progress) {
+            frame.continuous_distance = distance;
+        }
+        adjusted
+    });
+    #[cfg(test)]
+    let frames = adjusted.as_deref().unwrap_or(frames);
     let cars = frames
         .iter()
         .enumerate()
@@ -229,6 +244,21 @@ impl WorldSession {
         for (i, row) in rows.iter().enumerate().skip(1) {
             row.rider.apply_to_slot(&mut bank.rules, i)?;
         }
+        let ordinary_p3563 = self.header.rules.mode.is_item()
+            && client.is_p3563()
+            && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
+        if ordinary_p3563 {
+            // Equipped pets take these defense draws even without a matching entry.
+            // Resolve each seat before hashing the effective room rules.
+            for (gear, row) in bank.rules.gear.iter_mut().zip(&rows) {
+                if row.rider.has_ordinary_pet {
+                    gear.pet_water_fly.get_or_insert(0);
+                    gear.pet_water_bomb.get_or_insert(0);
+                    gear.pet_snow_bomb.get_or_insert(0);
+                    gear.pet_rocket.get_or_insert(0);
+                }
+            }
+        }
         let mut digest =
             item_digest::digest(&bank.rules, &bank.motion, parameters[0], source.start)?;
         if !self.peer_sources.is_empty() {
@@ -238,7 +268,8 @@ impl WorldSession {
         motion.install(&mut self.grid)?;
         // Item rooms already selected their vehicle policy before admission.
         // Apply only the launch pair covered by the item digest here.
-        self.grid.configure_item_starts(&starts)?;
+        self.grid
+            .configure_item_room_starts(&starts, ordinary_p3563)?;
         // The simulation and the retained field use the published seed.
         let rules = crate::match_rules::ItemRules {
             revision: crate::match_rules::ITEM_REVISION,
@@ -252,6 +283,8 @@ impl WorldSession {
             rules.seed,
         ));
         self.item_field = Some(Box::new(Field {
+            #[cfg(test)]
+            progress_fixture: None,
             seed: rules.seed,
             bank: bank.rules,
             parameters,

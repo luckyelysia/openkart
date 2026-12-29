@@ -1,7 +1,15 @@
 //! Assemble a playable mission from the selected scenario definition and assets.
 use super::*;
+use crate::host::ghost::StoryOpponentPreset;
 use openkart_rules::ai::{Point, V};
 use openkart_rules::lifecycle_rules::{checkpoint::CheckpointKind, knockout::KnockoutMode};
+
+#[cfg(test)]
+#[path = "knockout_rider_tests.rs"]
+mod knockout_rider_tests;
+#[cfg(all(test, feature = "desktop"))]
+#[path = "mini_replay_tests.rs"]
+mod mini_replay_tests;
 
 impl RacePack {
     pub(super) fn load_story(
@@ -26,6 +34,8 @@ impl RacePack {
         let stage = token(required(node, "readyStage")?)?;
         let folder = format!("{base}/{stage}");
         let drive = document(c, &format!("{folder}/{path}.bml"))?;
+        #[cfg(test)]
+        let drive = checks.drive_fixture.take().unwrap_or(drive);
         let mode = mission_mode(&drive)?;
         let kind = mode["name"].as_str().ok_or("invalid mission type")?;
         let row = rows(mode, "LevelContent")
@@ -48,7 +58,17 @@ impl RacePack {
             }
         };
         let track = token(get("track").ok_or("missing story track")?)?.to_owned();
-        let laps = num("laps")?;
+        let p3563_knockout = c.is_p3563() && path == "knockout" && kind == "KnockOut";
+        let laps = if p3563_knockout {
+            // A missing or unreadable level value inherits the parent. Zero
+            // remains explicit and is checked by Knockout::new.
+            [row, mode]
+                .into_iter()
+                .find_map(|node| attr(node, "laps")?.trim().parse::<u32>().ok())
+                .unwrap_or(1)
+        } else {
+            num("laps")?
+        };
         let mut opponent = None;
         let mut pursuit = None;
         let limit_ms = match kind {
@@ -82,14 +102,33 @@ impl RacePack {
                 }
                 let offset = story_start_offset(kind, get("startOffset"))?;
                 ghost.story_offset(offset);
-                // Single-opponent definitions own the appearance. KnockOut
-                // instead supplies an entire roster in the recording.
                 if matches!(kind, "Shadow" | "Tracing" | "Escape") && (c.is_p872() || c.is_p3563())
                 {
                     if c.is_p872() && matches!(kind, "Tracing" | "Escape") {
                         ghost.retain_first_story_driver();
                     }
-                    apply_opponent_preset(&mut ghost, get, c.is_p3563())?;
+                    if let Some(preset) = opponent_preset(get, c.is_p3563())? {
+                        ghost.apply_story_opponent_preset_at(0, preset);
+                    }
+                } else if p3563_knockout {
+                    // The KSV supplies the roster. Only matching seats have an authored override.
+                    let count = ghost.drivers().len();
+                    for (index, seat) in rows(row, "ShadowKart").take(count).enumerate() {
+                        let Some(mut preset) = opponent_preset(|key| attr(seat, key), true)? else {
+                            continue;
+                        };
+                        let names;
+                        if preset.name.is_none_or(str::is_empty) {
+                            let locales = crate::discovery::region_order(c.region(), true);
+                            names = crate::discovery::load_item_names(c, &locales);
+                            preset.name = preset.character.and_then(|id| {
+                                names
+                                    .get(&("1".to_owned(), id.to_string()))
+                                    .map(String::as_str)
+                            });
+                        }
+                        ghost.apply_story_opponent_preset_at(index, preset);
+                    }
                 }
                 let (limit, rules) = recording_objective(kind, &ghost, offset, || num("distance"))?;
                 pursuit = rules;
@@ -117,6 +156,9 @@ impl RacePack {
                 capacity
             };
             capacity?;
+            // Regular opponents fill the grid first. Ex keeps the player
+            // at the origin and assigns each rival the following slot.
+            let rivals_first = c.is_p3563() && attr(node, "type") == Some("34");
             let mut drivers = rows(row, "AiKart")
                 .enumerate()
                 .map(|(i, r)| {
@@ -131,7 +173,7 @@ impl RacePack {
                         speed: n("speed")?,
                         accel: n("accel")?,
                         start_tick: story_start_tick(attr(r, "startTick"))?,
-                        start_slot: Some(i + 1),
+                        start_slot: Some(if rivals_first { i } else { i + 1 }),
                         team: 0,
                         mass: 100.,
                         half_width: 0.8,
@@ -141,6 +183,7 @@ impl RacePack {
                 .collect::<Result<Vec<_>, String>>()?;
             let paths = if ex { ai_paths(c, &track)? } else { vec![] };
             if ex && c.is_p3563() {
+                ex_collision::bind(c, row, &mut drivers)?;
                 let mut cursor = None;
                 for (driver, entry) in drivers.iter_mut().zip(rows(row, "AiKart")) {
                     let authored = attr(entry, "aiPath")
@@ -158,6 +201,7 @@ impl RacePack {
                 }
             }
             Some(StoryFleet {
+                player_slot: if rivals_first { count as u8 } else { 0 },
                 drivers,
                 paths: paths.into(),
             })
@@ -170,9 +214,16 @@ impl RacePack {
             for (words, _) in g.drivers() {
                 rivals.push(GhostSampler::new(words, g.time_offset_ms())?)
             }
-            let mode = match get("type").unwrap_or("lap") {
-                "lap" => KnockoutMode::Lap,
-                "rank" => KnockoutMode::Rank,
+            // Unlike laps, the elimination rule belongs to the parent alone.
+            let selector = if p3563_knockout {
+                attr(mode, "type")
+            } else {
+                get("type")
+            };
+            let mode = match selector {
+                Some("rank") => KnockoutMode::Rank,
+                None | Some("lap") => KnockoutMode::Lap,
+                _ if p3563_knockout => KnockoutMode::Lap,
                 _ => return Err("Invalid knockout configuration".into()),
             };
             Some(Knockout::new(mode, rivals.len() + 1, laps)?)
@@ -273,10 +324,12 @@ impl RacePack {
         } else {
             None
         };
-        let check_wrong_way = rows(&drive, "BaseParam")
-            .next()
-            .and_then(|n| attr(n, "checkWrongway"))
-            != Some("false");
+        // Knockout and both AI stages always consume the warning.
+        let check_wrong_way = (c.is_p3563() && matches!(path, "knockout" | "aiKart"))
+            || rows(&drive, "BaseParam")
+                .next()
+                .and_then(|n| attr(n, "checkWrongway"))
+                != Some("false");
         let kart = fixed("isFixedKart", "fixedKartId")?;
         let p2626_s4_kart = kart.filter(|_| {
             c.is_p2626()
@@ -286,23 +339,70 @@ impl RacePack {
                     .next()
                     .is_some_and(|base| attr(base, "levelSpec").is_none())
         });
+        #[cfg(feature = "desktop")]
+        let screen_image = get("isShowScreenImg") == Some("true");
         let mut mission = Mission {
             #[cfg(feature = "desktop")]
             npc_appearances: npc_appearances(NpcVisuals::for_client(c), node, mode, row),
             #[cfg(feature = "desktop")]
+            mini_replay_riders: c.is_p3563()
+                && opponent.is_some()
+                && attr(mode, "miniNpc") == Some("true"),
+            #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
-            screen_image: get("isShowScreenImg") == Some("true"),
+            screen_image,
+            #[cfg(feature = "desktop")]
+            screen_result_ms: if screen_image && c.is_p3563() && attr(node, "type") == Some("30") {
+                Some(screen_duration(get("screenShowTime"))?)
+            } else {
+                None
+            },
+            reset: match rows(&drive, "BaseParam").next().filter(|_| c.is_p3563()) {
+                Some(base)
+                    if kind == "Delivery"
+                        && attr(base, "returnToPolePosOnReset") == Some("true") =>
+                {
+                    StoryReset::StartingSlot
+                }
+                Some(base)
+                    if kind == "ItemAttackCheckPoint"
+                        && attr(base, "setResetPosToLastCheckPoint") == Some("true") =>
+                {
+                    StoryReset::LastGate
+                }
+                _ => StoryReset::Course,
+            },
             check_wrong_way,
             devil,
             test_drive: false,
             test_idle: false,
             pilot_cap,
             pursuit,
-            zone: (attr(node, "type") == Some("37")).then(zone::Zone::default),
+            zone: (attr(node, "type") == Some("37")).then(|| zone::Zone::new(c.is_p3563())),
             checkpoint,
             initial_limit: limit_ms,
             knockout,
+            p3563_knockout,
+            timed_lap: c.is_p3563()
+                && limit_ms.is_some_and(|ms| ms > 0)
+                && matches!(
+                    (attr(node, "type"), kind),
+                    (
+                        Some("30"),
+                        "TimeAttack" | "Delivery" | "Shadow" | "Tracing" | "Escape"
+                    ) | (Some("36"), "ItemAttack" | "ItemAttackCheckPoint")
+                ),
+            lap_crossing_clock: None,
+            p3563_checkpoint: c.is_p3563()
+                && path == "checkPoint"
+                && attr(node, "type") == Some("32"),
+            pending_retirement: (c.is_p3563()
+                && attr(node, "type") == Some("30")
+                && kind == "TimeAttack")
+                .then_some(false),
+            lap_crossing_wins: c.is_p3563()
+                && (path == "checkPoint" || matches!(kind, "ItemAttack" | "ItemAttackCheckPoint")),
             rivals,
             #[cfg(feature = "desktop")]
             hud_drivers: vec![hud::Driver::default(); actors.len()],
@@ -360,11 +460,10 @@ fn valid_deadline(time: i64) -> Result<u32, String> {
         .ok_or_else(|| "invalid opponent deadline".into())
 }
 
-fn apply_opponent_preset<'a>(
-    ghost: &mut GhostPlayback,
+fn opponent_preset<'a>(
     get: impl Fn(&str) -> Option<&'a str>,
     p3563: bool,
-) -> Result<(), String> {
+) -> Result<Option<StoryOpponentPreset<'a>>, String> {
     let id = |field| {
         get(field)
             // P3563 also uses an empty uniform selector for a stock rider.
@@ -385,16 +484,17 @@ fn apply_opponent_preset<'a>(
         .iter()
         .any(Option::is_some)
     {
-        ghost.apply_story_opponent_preset(
+        Ok(Some(StoryOpponentPreset {
             kart,
             character,
             kart_paint,
             dye,
-            uniform.unwrap_or(0),
+            uniform: uniform.unwrap_or(0),
             name,
-        );
+        }))
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 fn recording_objective(
@@ -460,6 +560,22 @@ fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<AiPath>, String> {
         return Err(format!("missing or excessive AI paths for {track}"));
     }
     Ok(paths)
+}
+
+#[cfg(feature = "desktop")]
+fn screen_duration(value: Option<&str>) -> Result<u32, String> {
+    value
+        .unwrap_or("0")
+        .parse()
+        .map_err(|_| "invalid screenShowTime".into())
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn screen_duration_defaults_to_immediate_expiry() {
+    assert_eq!(screen_duration(None), Ok(0));
+    assert_eq!(screen_duration(Some("0")), Ok(0));
+    assert_eq!(screen_duration(Some("3000")), Ok(3000));
 }
 
 // gameSpeed is a protocol channel, distinct from the license-era levelSpec.

@@ -671,8 +671,29 @@ mod primary_port_suppression_tests {
         boost_state: u32,
         team: bool,
     ) {
+        sync_projected(
+            world,
+            actor_entity,
+            timeline,
+            time,
+            core::DriftTimeline {
+                state: boost_state,
+                mode: 0,
+                exceed: false,
+                team,
+            },
+        );
+    }
+
+    fn sync_projected(
+        world: &mut World,
+        actor_entity: Entity,
+        timeline: &mut BoosterTimeline,
+        time: u32,
+        sample: core::DriftTimeline,
+    ) {
         let mut input = [0.; 64];
-        input[43] = boost_state as f64;
+        input[43] = sample.state as f64;
         input[46] = 1.;
         {
             let mut actor = world.get_mut::<Actor>(actor_entity).unwrap();
@@ -732,10 +753,10 @@ mod primary_port_suppression_tests {
                 &mut columns,
                 scenes,
                 time,
-                boost_state,
-                0,
-                false,
-                team,
+                sample.state,
+                sample.mode,
+                sample.exceed,
+                sample.team,
                 true,
             )
         })
@@ -897,6 +918,60 @@ mod primary_port_suppression_tests {
                 "xyy3 always-on Port0 must fire at t={time}"
             );
             assert!(sources[1].sample_hidden);
+        }
+    }
+
+    #[test]
+    fn projected_boost_replaces_the_mounted_port_across_dual_phases() {
+        let kinds = [1, 2, 7, 8, 9, 10, 11];
+        let rows: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &kind)| booster_row(i, kind, 1, 2))
+            .collect();
+        let (mut world, actor, model, mut timeline) =
+            setup_world(actor_with_animation(&[-1, 0], None), kinds.len(), &rows, 2);
+        for (i, (state, mode, team, instant, expected)) in [
+            (3, 0., false, false, 1),
+            (3, 1., false, false, 8),
+            (10, 3., false, false, 9),
+            (4, 0., true, false, 2),
+            (4, 1., true, false, 10),
+            (10, 3., true, false, 11),
+            (0, 0., false, true, 7),
+            (0, 0., false, false, 0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut numbers = [0.; 512];
+            numbers[426] = mode;
+            let mut flags = [0; 36];
+            flags[6] = u8::from(instant);
+            let frame = crate::RolloutFrame {
+                booster_state: state,
+                motion: Some(crate::KartMotion::capture(&numbers, &flags)),
+                drift_surface: Some(core::DriftSurface {
+                    blocked: [false; 2],
+                    slip: false,
+                    mode: 0,
+                    normal: false,
+                    dual_team: team,
+                }),
+                ..Default::default()
+            };
+            sync_projected(
+                &mut world,
+                actor,
+                &mut timeline,
+                1000 + 16 * i as u32,
+                frame.projected_fx().0,
+            );
+            let sources = &world.get::<SceneInstance>(model).unwrap().sources;
+            for (source, kind) in sources.iter().zip(kinds) {
+                assert_eq!(source.visible, kind == expected, "step {i}, kind {kind}");
+                assert_eq!(source.sample_hidden, kind == expected);
+            }
         }
     }
 

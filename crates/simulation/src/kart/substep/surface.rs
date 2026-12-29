@@ -5,13 +5,9 @@ impl Step {
         let road = self.road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
         let grounded =
             k.values[GROUNDED] != 0.0 || k.flag(Flag::MrContact) || k.flag(Flag::HwContact);
-        k.values[kart_word::SLIP_MODE_DRAG] = if road.kind == 9.0 {
-            2.0
-        } else if road.kind == 10.0 {
-            1.0
-        } else {
-            0.0
-        };
+        if !road.frame_grip {
+            k.values[kart_word::SLIP_MODE_DRAG] = road.grip_mode();
+        }
         k.values[kart_word::ADDED_ACCELERATION] = if k.mode[mode_word::POLICY_ENABLED] != 0.
             && k.mode[mode_word::MODE_CONTACT_POLICY] != 0.
         {

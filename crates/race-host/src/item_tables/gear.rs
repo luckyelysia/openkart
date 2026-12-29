@@ -34,6 +34,7 @@ fn character_fields(gear: &mut Accessories) -> [(&'static str, &mut u32); 3] {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Rider {
     pub character: Option<u16>,
+    pub has_ordinary_pet: bool,
     pub gear: Accessories,
     pub balloon: Option<(u32, u32)>,
 }
@@ -54,6 +55,7 @@ impl Rider {
         }
         Ok(Self {
             character: id,
+            has_ordinary_pet: false,
             gear,
             balloon: None,
         })
@@ -71,6 +73,7 @@ impl Rider {
                         })
                         .transpose()
                 };
+                self.has_ordinary_pet = item.id != 0;
                 self.gear.pet_devil = Some(defense("devil")?.unwrap_or(0));
                 self.gear.pet_rocket = defense("rocket")?;
                 self.gear.pet_water_bomb = defense("waterBomb")?;

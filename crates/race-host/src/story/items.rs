@@ -217,6 +217,8 @@ pub(crate) struct StoryItems {
     initial_ai: Option<game::StoryAi>,
     cube_pool: Vec<game::Item>,
     pub attack: bool,
+    p3563_attack: bool,
+    p3563_ai_items: bool,
     #[cfg(feature = "fixture-injection")]
     pub fixture_teams: Option<u8>,
     #[cfg(feature = "fixture-injection")]
@@ -391,7 +393,8 @@ impl StoryItems {
             story.initial_ai = Some(ai);
             story.game.story_ai = Some(ai);
         }
-        if !attack && c.is_p3563() {
+        story.p3563_ai_items = !attack && c.is_p3563();
+        if story.p3563_ai_items {
             // Use only the player list, in authored order including repetitions.
             story.cube_pool = story.bank.rules.draws.tiers[0]
                 .iter()
@@ -399,6 +402,17 @@ impl StoryItems {
                 .collect::<Result<_, _>>()?;
         }
         story.attack = attack;
+        story.p3563_attack = attack && c.is_p3563();
+        if story.p3563_attack {
+            // Missing and unrecognized tokens both keep the enabled default.
+            story.bank.media.story_single_use_cubes =
+                attr(level, "isItemCubeOneTime").is_none_or(|value| {
+                    let token = value.trim();
+                    token != "0"
+                        && !token.eq_ignore_ascii_case("false")
+                        && !token.eq_ignore_ascii_case("off")
+                });
+        }
         story.target_radius = target_radius;
         story.initial_ammo = ammo;
         story.attack_slot = attack_slot;
@@ -412,6 +426,8 @@ impl StoryItems {
             game: ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 1),
             bank,
             attack: false,
+            p3563_attack: false,
+            p3563_ai_items: false,
             #[cfg(feature = "fixture-injection")]
             fixture_teams: None,
             #[cfg(feature = "fixture-injection")]
@@ -663,6 +679,9 @@ impl StoryItems {
         self.bank.media.cues.clear();
 
         for (index, &pos) in self.bank.rules.cubes.iter().enumerate() {
+            if self.bank.media.story_single_use_cubes && self.pickup_ms[index] != 0 {
+                continue;
+            }
             if self.pickup_ms[index] <= now && diff(p, pos) <= self.bank.rules.radius.powi(2) {
                 self.pickup_ms[index] = now + self.bank.rules.cube_ms;
                 self.bank.media.cubes[index].ready = self.pickup_ms[index];
@@ -805,6 +824,11 @@ impl StoryItems {
     }
 
     pub(super) fn publish_slot<E: RaceEngine>(&self, s: &mut NativeSession<E>, stats: &mut Stats) {
+        // The countdown displays the slot but does not queue use for the first pickup.
+        if self.p3563_attack && s.last.elapsed_ms <= 0. {
+            s.story_use = false;
+            s.story_held = 0;
+        }
         let slot = &self.attack_slot;
         s.last.slot_count = 1;
         s.last.slots = [slot.icon(), -1., -1.];
@@ -875,6 +899,40 @@ impl<E: RaceEngine> game::ItemCourse for StoryCourse<'_, E> {
 }
 
 impl StoryItems {
+    pub(super) fn publish_standings<E: RaceEngine>(
+        &mut self,
+        s: &NativeSession<E>,
+        others: &[ScenarioObservation],
+    ) -> Result<(), String> {
+        if !self.p3563_ai_items || self.school {
+            return Ok(());
+        }
+        let Some(ai) = self.game.story_ai.as_mut() else {
+            return Ok(());
+        };
+        // step has already validated the field size. A finished opponent
+        // ends the mission, so only running standings feed another request.
+        let mut keys = [(0, 0, 0.); game::STORY_SEATS];
+        let local = &s.last;
+        keys[0] = ranking_keys(
+            s,
+            local.route_lap,
+            local.section as usize,
+            local.local_distance,
+        )?;
+        for (key, other) in keys[1..].iter_mut().zip(others) {
+            let route = &other.route;
+            *key = ranking_keys(
+                s,
+                route.lap as i32,
+                route.section() as usize,
+                route.local_distance,
+            )?;
+        }
+        ai.publish_standings(&keys[..=others.len()]);
+        Ok(())
+    }
+
     pub fn step<E: RaceEngine>(
         &mut self,
         s: &mut NativeSession<E>,
@@ -891,7 +949,11 @@ impl StoryItems {
         } else {
             s.last.elapsed_ms
         } as u32;
-        let parameters = s.item_parameters?;
+        let mut parameters = s.item_parameters?;
+        if self.p3563_ai_items && !school {
+            // The mission sets the inventory size. Boost durations still come from the kart.
+            parameters.capacity = 2;
+        }
         self.bank.media.cues.clear();
         motion::update(s, &mut self.game.casts, now)?;
         if others.len() >= game::STORY_SEATS || others.len() + 1 != self.bank.rules.karts.len() {

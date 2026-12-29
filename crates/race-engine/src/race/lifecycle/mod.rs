@@ -728,7 +728,8 @@ impl Clock {
                     if self.low_speed == 0 {
                         self.low_speed = time;
                     }
-                    if time as f64 - self.low_speed as f64 > 2000. {
+                    // Compare the unsigned deadline, including a wrap on the first sample.
+                    if self.low_speed != 0 && self.low_speed.wrapping_add(2000) < time {
                         self.low_speed = 0;
                         reset = true;
                     }

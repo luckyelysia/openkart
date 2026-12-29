@@ -1505,3 +1505,81 @@ fn story_and_ranked_choose_boost_policy_before_driving() -> Result<(), String> {
     assert_eq!(read(&mut race)?, [3000., 1200., 1.25, 2., 1.]);
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn ordinary_item_rooms_start_boost_only_on_a_forward_press() -> Result<(), String> {
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for team in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            RaceOptions {
+                mode: RaceMode::grid(true, team),
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            None,
+        )?;
+        let mut seats = roster(4);
+        if team {
+            seats = seats.with_teams(vec![1, 2, 1, 2])?;
+        }
+        let mut world = prepared.world_session(seats, POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        let mut previous = [Action::default(); 4];
+        let mut started = None;
+        for tick in 0..400 {
+            // Compare an in-window press, a tap, a release of a key held
+            // since the countdown and an unrelated brake press on one clock.
+            let offset = started.map(|start| tick - start);
+            let mut batch = Vec::new();
+            for (slot, prior) in previous.iter_mut().enumerate() {
+                let held = Action {
+                    forward: match slot {
+                        0 => started.is_some(),
+                        1 => offset == Some(0),
+                        2 => tick > 0 && started.is_none(),
+                        _ => false,
+                    },
+                    brake: slot == 3 && started.is_some(),
+                    ..Default::default()
+                };
+                batch.push(StepInput::from_edges(
+                    RACE,
+                    ParticipantId(slot as u64 + 1),
+                    tick,
+                    tick,
+                    held,
+                    held.edges(*prior, &mut [InputEdge::default(); 8]),
+                )?);
+                *prior = held;
+            }
+            let frames = world.advance(&batch)?;
+            if started.is_none() && frames[0].elapsed_ms > 0. {
+                started = Some(tick + 1);
+            }
+            if let Some(step) = offset {
+                assert!(frames[0].elapsed_ms <= 100.);
+                let states = frames.iter().map(|f| f.booster_state).collect::<Vec<_>>();
+                let expected = if step == 0 {
+                    [1, 1, 0, 0]
+                } else {
+                    [1, 0, 0, 0]
+                };
+                assert_eq!(states, expected, "team={team}, step={step}");
+                if step == 1 {
+                    break;
+                }
+            }
+        }
+        assert!(
+            started.is_some_and(|start| start + 1 < 400),
+            "missing launch samples"
+        );
+    }
+    Ok(())
+}

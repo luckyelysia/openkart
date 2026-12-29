@@ -239,6 +239,43 @@ mod slot_timing {
     }
 
     #[test]
+    fn respawning_cube_fills_three_slots_with_independent_use_deadlines() -> Result<(), String> {
+        let (mut rules, mut cars, mut game) = setup();
+        rules.cube_ms = 160;
+        cars[1].parameters.capacity = 3;
+        for now in [0, 160, 320] {
+            tick(true, &mut game, &rules, &cars, now)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Pickup(0));
+            let seed = game.rng;
+            tick(true, &mut game, &rules, &cars, now + 144)?;
+            assert!(game.events.is_empty());
+            assert_eq!(game.rng, seed);
+        }
+        assert_eq!(game.cars[1].usable_at, [500, 660, 820]);
+
+        // A fourth contact consumes the box without restarting any slot timer.
+        let seed = game.rng;
+        tick(true, &mut game, &rules, &cars, 480)?;
+        assert_eq!(game.ready, [40]);
+        assert_eq!(game.rng, seed);
+        assert!(game.events.is_empty());
+        cars[1].pos[2] += 2.;
+        cars[1].pressed = true;
+        for (before, remaining) in [(496, 2), (656, 1), (816, 0)] {
+            tick(true, &mut game, &rules, &cars, before)?;
+            assert!(game.events.is_empty());
+            assert_eq!(game.cars[1].count(), remaining + 1);
+            tick(true, &mut game, &rules, &cars, before + 16)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Cast);
+            assert_eq!(game.cars[1].count(), remaining);
+        }
+        assert_eq!(game.cars[1].usable_at, [0; 3]);
+        Ok(())
+    }
+
+    #[test]
     fn promoted_reserve_keeps_its_pickup_time() -> Result<(), String> {
         let (rules, mut cars, mut game) = setup();
         game.cars[1].slot = Some(Item::Booster);
@@ -254,6 +291,63 @@ mod slot_timing {
             let mut attempt = game.clone();
             tick(true, &mut attempt, &rules, &cars, now)?;
             assert_eq!(attempt.presentation().aim(1), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn aiming_frees_a_slot_for_a_pickup_before_release() -> Result<(), String> {
+        for teams in [false, true] {
+            let (mut rules, mut cars, mut game) = setup();
+            if teams {
+                for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                    car.team = Some(team);
+                }
+            }
+            rules.draws = Draws::list(&["shield".into()]);
+            rules.cubes[0] = [0., 0., 2.];
+            let capacity = cars[1].parameters.capacity;
+            assert!(game.cars[1].insert(Item::Rocket, capacity, 0));
+            assert!(game.cars[1].insert(Item::Booster, capacity, 0));
+            assert_eq!(game.cars[1].count(), capacity);
+            let booster = slot_icon(Item::Booster.name());
+            cars[1].pressed = true;
+            cars[1].held = true;
+            tick(true, &mut game, &rules, &cars, 0)?;
+            let view = game.presentation();
+            assert_eq!(view.aim(1), Some(Some(0)));
+            assert_eq!(view.slots[1].0, [booster, -1., -1.]);
+            assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+
+            // Enter the cube with the button still held, without a new press.
+            cars[1].pressed = false;
+            cars[1].pos = rules.cubes[0];
+            tick(true, &mut game, &rules, &cars, 16)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Pickup(0));
+            assert_eq!(game.events[0].item, Item::Shield);
+            tick(true, &mut game, &rules, &cars, 32)?;
+            let view = game.presentation();
+            assert_eq!(view.aim(1), Some(Some(0)));
+            assert_eq!(view.pickups[1], Some(Item::Shield.slot_id()));
+            assert_eq!(view.slots[1].0, [booster, -1., -1.]);
+            let icons = [booster, slot_icon(Item::Shield.name()), -1.];
+            tick(true, &mut game, &rules, &cars, 528)?;
+            assert!(game.casts.is_empty());
+            assert_eq!(game.presentation().slots[1].0, icons);
+
+            cars[1].held = false;
+            tick(true, &mut game, &rules, &cars, 544)?;
+            let view = game.presentation();
+            assert_eq!(view.aim(1), None);
+            assert_eq!(view.slots[1].0, icons);
+            assert_eq!(
+                game.cars[1].names().collect::<Vec<_>>(),
+                ["booster", "shield"]
+            );
+            assert_eq!(game.casts.len(), 1);
+            let shot = &game.casts[0];
+            assert_eq!((shot.item, shot.owner, shot.target), (Item::Rocket, 1, 0));
         }
         Ok(())
     }
@@ -819,5 +913,117 @@ fn blocked_booster_preserves_the_queue_and_draws_nothing() -> Result<(), String>
             _ => unreachable!(),
         }
     }
+    Ok(())
+}
+
+#[test]
+fn grid_cube_includes_the_radius_but_rejects_vertical_separation() -> Result<(), String> {
+    let mut rules = test_rules(Item::Booster);
+    rules.radius = 5.;
+    rules.cubes.push([0.; 3]);
+    rules.draws = Draws::list(&["booster".into()]);
+    rules.cube_ms = 2000;
+    let mut cars = field();
+    cars[1].pos = [3., 0.01, 4.];
+    let mut game = ItemState::new(3, 1, 90);
+    let seed = game.rng;
+    game.tick_on_course(&rules, &cars, 16, 1, 0, &mut NoCourse)?;
+    assert_eq!(game.ready, [0]);
+    assert!(game.events.is_empty());
+    assert_eq!(game.rng, seed);
+
+    cars[1].pos[1] = 0.;
+    game.tick_on_course(&rules, &cars, 32, 2, 0, &mut NoCourse)?;
+    assert_eq!(game.events.len(), 1);
+    assert_eq!(game.events[0].outcome, Outcome::Pickup(0));
+    assert_eq!(game.cars[1].slot, Some(Item::Booster));
+    assert_eq!(game.ready, [127]);
+    Ok(())
+}
+
+#[test]
+fn grid_full_contact_restarts_the_entire_cube_cooldown_for_other_drivers() -> Result<(), String> {
+    let mut rules = test_rules(Item::Booster);
+    rules.cubes.push([0.; 3]);
+    rules.draws = Draws::list(&["booster".into()]);
+    // The extra millisecond requires another full simulation step.
+    for (duration, interval) in [(2000, 125_u64), (2001, 126)] {
+        rules.cube_ms = duration;
+        let mut game = ItemState::new(3, 1, 90);
+        let tick = |game: &mut ItemState, cars: &[Racer], step: u64| {
+            game.tick_on_course(&rules, cars, step as u32 * 16, step, 0, &mut NoCourse)
+        };
+        let mut cars = field();
+        cars[1].parameters.capacity = 1;
+        tick(&mut game, &cars, 3)?;
+        assert_eq!(game.cars[1].slot, Some(Item::Booster));
+        let seed = game.rng;
+        let first = 3 + interval;
+        assert_eq!(game.ready, [first]);
+
+        cars[0] = racer(0, 0.5);
+        tick(&mut game, &cars, first - 1)?;
+        assert_eq!(game.ready, [first]);
+        tick(&mut game, &cars, first)?;
+        let second = first + interval;
+        assert_eq!(game.ready, [second]);
+        assert_eq!(game.rng, seed);
+        assert!(game.events.is_empty());
+        assert_eq!(game.cars[1].slot, Some(Item::Booster));
+        assert_eq!(game.cars[0].slot, None);
+
+        cars[1] = racer(1, 20.);
+        tick(&mut game, &cars, second - 1)?;
+        assert_eq!(game.ready, [second]);
+        assert_eq!(game.rng, seed);
+        assert_eq!(game.cars[0].slot, None);
+        tick(&mut game, &cars, second)?;
+        assert_eq!(game.events.len(), 1);
+        assert_eq!(game.events[0].owner, 0);
+        assert_eq!(game.events[0].outcome, Outcome::Pickup(0));
+        assert_eq!(game.cars[0].slot, Some(Item::Booster));
+        assert_eq!(game.cars[0].usable_at[0], second as u32 * 16 + 500);
+        assert_eq!(game.ready, [second + interval]);
+    }
+    Ok(())
+}
+
+#[test]
+fn grid_full_contact_keeps_box_deadlines_across_skipped_steps() -> Result<(), String> {
+    let mut rules = test_rules(Item::Booster);
+    rules.draws = Draws::list(&["booster".into()]);
+    rules.cubes = vec![[0.; 3], [0., 0., 10.]];
+    rules.cube_ms = 2000;
+    let mut cars = field();
+    cars[1].parameters.capacity = 1;
+    let mut game = ItemState::for_grid([1, 2, 3], 2, 90);
+    let tick = |state: &mut ItemState, field: &[Racer], step: u32| {
+        state.tick_on_course(&rules, field, step * 16, step.into(), 0, &mut NoCourse)
+    };
+
+    tick(&mut game, &cars, 10)?;
+    assert_eq!(game.cars[1].slot, Some(Item::Booster));
+    assert_eq!(game.presentation().taken, [2160, 0]);
+    let seed = game.rng;
+    cars[1].pos = rules.cubes[1];
+    tick(&mut game, &cars, 20)?;
+    assert!(game.events.is_empty());
+    assert_eq!(game.presentation().taken, [2160, 2320]);
+
+    // Resume after the first deadline while another driver waits at box two.
+    cars[1].active = false;
+    cars[0].pos = rules.cubes[1];
+    for step in [140, 144] {
+        tick(&mut game, &cars, step)?;
+        assert_eq!(game.presentation().taken, [0, 2320]);
+        assert_eq!(game.cars[0].slot, None);
+        assert_eq!(game.rng, seed);
+    }
+    tick(&mut game, &cars, 145)?;
+    assert_eq!(game.events.len(), 1);
+    assert_eq!(game.events[0].owner, 0);
+    assert_eq!(game.events[0].outcome, Outcome::Pickup(1));
+    assert_eq!(game.presentation().taken, [0, 4320]);
+    assert_eq!(game.cars[0].usable_at[0], 2820);
     Ok(())
 }

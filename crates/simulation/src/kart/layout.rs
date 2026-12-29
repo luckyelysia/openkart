@@ -335,7 +335,6 @@ pub(crate) mod kart_word {
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const DUAL_BOOST_AUTO: usize = 331;
     pub(crate) const EXTERNAL_TEAM_GAUGE: usize = 332;
-    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(crate) const TEAM_BOOSTER_DIRECT: usize = 333;
     pub(crate) const ANIMAL_BOOSTER_TIME: usize = 334;
     pub(crate) const AIRBORNE_DRIFT_REQUEST: usize = 335;

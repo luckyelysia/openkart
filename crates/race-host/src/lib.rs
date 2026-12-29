@@ -1703,6 +1703,13 @@ impl Race {
     }
 
     fn start_slot(&self) -> u8 {
+        if let Some(slot) = self
+            .story
+            .as_ref()
+            .and_then(story::Mission::fleet_start_slot)
+        {
+            return slot;
+        }
         self.ghost_playback
             .as_ref()
             .map_or(0, host::ghost::GhostPlayback::vacant_start_slot)
@@ -1719,7 +1726,7 @@ impl Race {
         extra_grid: &mut [(u8, [f64; 3])],
     ) -> Result<host::BootstrappedRace, String> {
         let legacy = self.legacy()?;
-        host::bootstrap::bootstrap_race(
+        let boot = host::bootstrap::bootstrap_race(
             engine,
             client,
             &visuals.track.graph,
@@ -1748,11 +1755,27 @@ impl Race {
                         .as_ref()
                         .filter(|items| !items.attack)
                         .map(|items| items.bank.rules.mode),
+                    m.fleet_start_slot().is_some(),
                 )
             }),
             legacy.preparation.as_deref(),
             extra_grid,
-        )
+        )?;
+        if client.is_p3563() {
+            if let Some(mission) = &self.story {
+                // Story stages consume direction warnings without the circuit penalty.
+                engine
+                    .configure_wrong_way(
+                        boot.session,
+                        boot.race,
+                        true,
+                        mission.check_wrong_way,
+                        false,
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(boot)
     }
 
     /// Boot a pure-CPU `NativeSession<HeadlessRaceHost>` using the exact same

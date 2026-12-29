@@ -540,7 +540,10 @@ fn build_ui_hud(
     let duel = vehicle
         .school
         .is_some_and(|c| c.kind == crate::lessons::Kind::OutRun);
-    let roster = vehicle.has_live_peers
+    // Recorded knockout rivals have their own rows alongside the local driver.
+    let knockout = client.is_p3563() && vehicle.story.is_some_and(|m| m.report.kind == "KnockOut");
+    let roster = knockout
+        || vehicle.has_live_peers
         || duel
         || vehicle
             .school
@@ -689,6 +692,14 @@ fn build_ui_hud(
         eprintln!("capture pause text region={region} sources={pause_text_sources:?}");
     }
     let show_rows = doc.has_rank_rows;
+    let mut knockout_names = if knockout && show_rows {
+        knockout_rank_names(client, participant_names).unwrap_or_else(|error| {
+            eprintln!("{pack}: {error}. Keeping the original rank labels.");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
     let fonts = load_hud_fonts(client, modern_layout, show_rows)
         .map_err(|err| format!("HUD fonts in {}: {err}", client.directory().display()))?;
     if let Err(error) = doc.bind_pause_text_fonts(&fonts) {
@@ -763,8 +774,8 @@ fn build_ui_hud(
                 let index = slot
                     .parse::<usize>()
                     .map_err(|_| "Invalid rank tint slot")?;
-                rank_team_nodes
-                    .push((index, row["id"].as_u64().ok_or("Missing tint node")? as u32));
+                let node = row["id"].as_u64().ok_or("Missing tint node")? as u32;
+                rank_team_nodes.push((index, node));
                 if let Some(Some(color)) = vehicle.rank_colors.get(index) {
                     let [a, r, g, b] = color.to_be_bytes();
                     row["attrs"]
@@ -772,16 +783,31 @@ fn build_ui_hud(
                         .ok_or("Missing rank attributes")?
                         .push(json!(["hudTint", format!("{a} {r} {g} {b}")]));
                 }
+                if openkart_race_hud::document::row_attr(row, "name") == Some("spot") {
+                    if let Some(label) =
+                        index.checked_sub(1).and_then(|i| knockout_names.get_mut(i))
+                    {
+                        let tint = openkart_race_hud::document::row_attr(row, "hudTint")
+                            .unwrap_or("255 255 255 255");
+                        label.spot = Some((node, tint.to_owned()));
+                    }
+                }
                 continue;
             }
             let Some(key) = openkart_race_hud::document::row_attr(row, "name") else {
                 continue;
             };
             let text = if let Some(slot) = key.strip_prefix("openkartRiderName") {
-                std::iter::once(vehicle.driver_name)
-                    .chain(participant_names.iter().map(String::as_str))
-                    .nth(slot.parse().map_err(|_| "Invalid rider slot")?)
-                    .unwrap_or_default()
+                let slot: usize = slot.parse().map_err(|_| "Invalid rider slot")?;
+                // Include every glyph needed when the same label changes in place.
+                if let Some(label) = slot.checked_sub(1).and_then(|i| knockout_names.get(i)) {
+                    &label.omitted
+                } else {
+                    std::iter::once(vehicle.driver_name)
+                        .chain(participant_names.iter().map(String::as_str))
+                        .nth(slot)
+                        .unwrap_or_default()
+                }
             } else if key.starts_with("final.") && row["kind"] == "Label" {
                 &labels
             } else if key.starts_with("openkartRiderRank") {
@@ -1070,6 +1096,7 @@ fn build_ui_hud(
         classic_rider_y: 0.,
         rank_sizes,
         rank_board,
+        knockout_names,
         results,
         podium_names,
         team_boost,
@@ -1165,6 +1192,58 @@ where
     Err(format!(
         "UI asset requests did not converge after {max_rounds} iterations ({last_pending} pending)"
     ))
+}
+
+pub(super) struct KnockoutName {
+    omitted: String,
+    spot: Option<(u32, String)>,
+    pub(super) retired: bool,
+}
+
+fn knockout_rank_names(
+    client: &mut Client<'_>,
+    names: &[String],
+) -> Result<Vec<KnockoutName>, String> {
+    use openkart_race_hud::pause_menu::{locale, string_bag_text};
+    let (_, bag) = load_bml_xml(client, &["etc_/baseStringBag.xml".into()])?
+        .ok_or("Missing base string bag")?;
+    let pattern = string_bag_text(
+        &bag,
+        "#sb(omissionFmt)",
+        locale(client.region(), client.pack_region()),
+    )
+    .or_else(|| string_bag_text(&bag, "#sb(omissionFmt)", client.pack_region()))
+    .filter(|pattern| pattern.contains("%s"))
+    .ok_or("Missing knockout name format")?;
+    Ok(names
+        .iter()
+        .map(|name| KnockoutName {
+            omitted: pattern.replacen("%s", name, 1),
+            spot: None,
+            retired: false,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+impl HudRenderer {
+    pub(crate) fn rank_spot_tint(&self, slot: usize) -> Option<&str> {
+        let ui = self.ui.as_ref()?;
+        let (node, _) = ui.knockout_names.get(slot.checked_sub(1)?)?.spot.as_ref()?;
+        ui.node_values
+            .attrs
+            .get(&(*node, "hudTint"))
+            .map(String::as_str)
+    }
+
+    pub(crate) fn rank_name(&self, slot: usize) -> Option<&str> {
+        let ui = self.ui.as_ref()?;
+        let node = ui.rank_board.as_ref()?.rows.get(slot)?.name?;
+        ui.node_values
+            .attrs
+            .get(&(node, "displayText"))
+            .map(String::as_str)
+    }
 }
 
 fn bind_rank_label(
@@ -1502,6 +1581,31 @@ impl UiHud {
                 }
             }
             patch_rank_board(board, &self.rank_sizes, pending);
+            // Board rows keep their original names and move independently of slot order.
+            if let Some(roster) = &self.rank_board {
+                for (row, label) in roster.rows.iter().skip(1).zip(&self.knockout_names) {
+                    if let Some((node, original)) = &label.spot {
+                        let tint = if label.retired {
+                            "255 128 128 128"
+                        } else {
+                            original.as_str()
+                        };
+                        let key = (*node, "hudTint");
+                        if self.node_values.attrs.get(&key).map(String::as_str) != Some(tint) {
+                            pending.insert(key, tint.to_owned());
+                        }
+                    }
+                    if let (Some(node), Some(name)) = (row.name, &row.name_text) {
+                        let text = if label.retired { &label.omitted } else { name };
+                        if pending.contains_key(&(node, "text"))
+                            || self.node_values.attrs.get(&(node, "text")) != Some(text)
+                        {
+                            pending.insert((node, "text"), text.clone());
+                            pending.insert((node, "displayText"), text.clone());
+                        }
+                    }
+                }
+            }
         }
         if sample_dashboard {
             self.panels.advance(

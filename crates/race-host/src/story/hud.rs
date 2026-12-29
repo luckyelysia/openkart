@@ -193,6 +193,7 @@ pub(crate) fn windows(client: &mut Client<'_>, mission: &Mission) -> Result<Vec<
 pub(crate) struct Panels {
     clock: Option<Layout>,
     red: bool,
+    screen_expired: bool,
     generation: Option<u32>,
     nodes: HashMap<String, u32>,
     values: HashMap<(u32, &'static str), String>,
@@ -327,6 +328,11 @@ impl Panels {
 
     pub(crate) fn update(&mut self, mission: &Mission, now: u32) {
         let r = &mission.report;
+        // The race clock freezes on a verdict. Presentation time keeps advancing.
+        self.screen_expired = r
+            .finish_ms
+            .zip(mission.screen_result_ms)
+            .is_some_and(|(finish, duration)| now.saturating_sub(finish) >= duration);
         if let Some(limit) = r.limit_ms {
             self.update_clock(
                 &r.kind,
@@ -407,7 +413,10 @@ impl Panels {
             ("screenImg_1600", canvas_width <= 1600.),
         ] {
             if let Some(&id) = self.nodes.get(name) {
-                pending.insert((id, "visible"), visible.to_string());
+                pending.insert(
+                    (id, "visible"),
+                    (visible && !self.screen_expired).to_string(),
+                );
                 horizontal.insert(id, (canvas_width - layout.ui_logical[0]) / 2.);
             }
         }

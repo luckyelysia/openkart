@@ -746,6 +746,63 @@ fn p2626_dual_classifier_and_speed_recovery_match_fixture() {
     }
 }
 
+#[cfg(feature = "app-world")]
+#[test]
+fn dual_classification_and_automatic_arming_are_independent() {
+    for (item, parent) in [(6., 3.), (14., 4.)] {
+        // The host supplies separate classification and automatic arm flags.
+        // A manual kart can show 7 without arming. A forced kart can arm from 8.
+        for (option, auto_arm, press, classification, ready, started) in [
+            (1., 0., false, 7., 7., false),
+            (1., 0., true, 7., 7., true),
+            (0., 0., false, 8., 8., false),
+            (0., 0., true, 8., 8., true),
+            (0., 1., false, 8., 6., true),
+            (1., 1., false, 7., 6., true),
+        ] {
+            let mut kart = modern_kart(7.);
+            kart.values[kart_word::DUAL_BOOSTER_ENABLED] = 1.;
+            kart.values[kart_word::DUAL_BOOST_AUTO] = option;
+            kart.values[kart_word::DUAL_BOOST_AUTO_ARM] = auto_arm;
+            kart.values[kart_word::NORMAL_BOOSTER_TIME] = 3000.;
+            kart.values[kart_word::TEAM_BOOSTER_TIME] = 4000.;
+            kart.values[kart_word::TEAM_BOOSTER] = 1.;
+            kart.values[kart_word::THROTTLE] = 1.;
+            kart.values[kart_word::SPEED_SLOTS] = item;
+            put(&mut kart.values, VELOCITY, [50., 0., 0.]);
+            assert_eq!(kart.normal_booster(false), 1);
+            let (minimum, maximum) = if item == 6. {
+                (600., 900.)
+            } else {
+                (800., 1200.)
+            };
+            kart.state_timer(minimum - 1.);
+            kart.finish_frame(minimum - 1.);
+            assert_eq!(kart.n(RuntimeField::DualBoosterState), 2.);
+            kart.state_timer(1.);
+            assert!(kart.refresh_dual());
+            assert_eq!(kart.n(RuntimeField::DualBoosterState), classification);
+            kart.finish_frame(minimum);
+            assert_eq!(kart.n(RuntimeField::DualBoosterState), ready);
+            if press {
+                kart.arm_dual();
+                assert_eq!(kart.n(RuntimeField::DualBoosterState), 6.);
+            }
+            kart.state_timer(maximum - minimum - 1.);
+            kart.finish_frame(maximum - 1.);
+            assert_eq!(kart.n(RuntimeField::PhysicsState), parent);
+            kart.state_timer(1.);
+            kart.finish_frame(maximum);
+            assert_eq!(
+                kart.n(RuntimeField::PhysicsState),
+                if started { 10. } else { parent },
+                "item={item} option={option} auto_arm={auto_arm} press={press}"
+            );
+            assert_eq!(kart.n(RuntimeField::ResultBoosterCount), 1.);
+        }
+    }
+}
+
 #[test]
 fn p3563_automatic_dual_boost_matches_original_stage_states() {
     let data = fixture("modern");
@@ -803,4 +860,21 @@ fn wall_contact_retains_the_original_fraction_and_drift_window() {
     assert_eq!(kart.n(RuntimeField::DriftGaugeElapsed), 15.);
     assert!(kart.flag(Flag::DriftGaugeWindow));
     assert!(kart.flag(Flag::DriftTailLatch));
+}
+
+#[cfg(feature = "app-world")]
+#[test]
+fn pair_impulse_keeps_wall_motion_separate_from_the_audio_peak() {
+    let mut kart = fresh_kart();
+    kart.values[kart_word::NORMAL] = 1.;
+    kart.values[kart_word::VELOCITY] = -20.;
+    assert_eq!(kart.collision(), 2);
+    assert!(kart.flag(Flag::CollisionMotionHit));
+    assert_eq!(kart.n(RuntimeField::CollisionMotionStrength), 20.);
+    for (impact, peak) in [(10., 20.), (40., 40.), (5., 40.)] {
+        kart.apply_pair_impulse(impact);
+        assert!(kart.flag(Flag::CollisionMotionHit));
+        assert_eq!(kart.n(RuntimeField::CollisionMotionStrength), 20.);
+        assert_eq!(kart.n(RuntimeField::CollisionAudioStrength), peak);
+    }
 }

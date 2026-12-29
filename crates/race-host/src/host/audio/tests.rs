@@ -1212,7 +1212,7 @@ fn nitro_plays_once_until_the_slot_is_released() {
 #[test]
 fn nitro_keeps_its_voice_through_variants_and_dual_boost() {
     let (mut output, _samples) = propulsion_mixer();
-    for (i, state) in [3, 4, 9, 10, 11, 3].into_iter().enumerate() {
+    for (i, state) in [3, 4, 5, 6, 7, 8, 9, 10, 11, 3].into_iter().enumerate() {
         output.update_propulsion(
             &AudioFrame {
                 boost_state: state,
@@ -1233,21 +1233,23 @@ fn nitro_keeps_its_voice_through_variants_and_dual_boost() {
 
 #[test]
 fn dual_boost_preserves_only_an_existing_nitro_slot() {
-    let (mut output, mut samples) = propulsion_mixer();
-    let mut frame = AudioFrame {
-        boost_state: 1,
-        ..Default::default()
-    };
-    output.update_propulsion(&frame, 1.);
-    assert!(samples.by_ref().take(1024).any(|s| s > 0.));
-    frame.boost_state = 10;
-    output.update_propulsion(&frame, 1.);
-    assert!(output.boost.is_none());
-    assert!(samples.by_ref().skip(160).take(8).all(|s| s == 0.));
-    frame.boost_state = 4;
-    frame.dual_boost = 4;
-    output.update_propulsion(&frame, 1.);
-    assert!(samples.take(1024).any(|s| s > 0.));
+    for state in [10, 11] {
+        let (mut output, mut samples) = propulsion_mixer();
+        let mut frame = AudioFrame {
+            boost_state: 1,
+            ..Default::default()
+        };
+        output.update_propulsion(&frame, 1.);
+        assert!(samples.by_ref().take(1024).any(|s| s > 0.));
+        frame.boost_state = state;
+        output.update_propulsion(&frame, 1.);
+        assert!(output.boost.is_none());
+        assert!(samples.by_ref().skip(160).take(8).all(|s| s == 0.));
+        frame.boost_state = 4;
+        frame.dual_boost = 4;
+        output.update_propulsion(&frame, 1.);
+        assert!(samples.take(1024).any(|s| s > 0.));
+    }
 }
 
 #[test]
@@ -2065,4 +2067,270 @@ fn truncated_wav_cannot_satisfy_required_bank_validation() {
     };
     assert!(assets.iter().any(|issue| issue.contains(path)));
     assert!(assets.iter().any(|issue| issue.contains(FINISH_CUE_PATH)));
+}
+
+#[test]
+#[ignore = "P3563 CN observed vehicle samples, no output device required"]
+fn observed_peer_propulsion_follows_the_vehicle_and_releases_on_focus_change() -> Result<(), String>
+{
+    use crate::{
+        authority::Limits,
+        host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
+        session::Action,
+        PreparedRace, RaceMode, RaceOptions, Region,
+    };
+    use openkart_race_hud::presentation::ObserverView;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let load = |name: &str| {
+        PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            name,
+            "brodi",
+            RaceOptions {
+                mode: RaceMode::SpeedSolo,
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            None,
+        )
+    };
+    let mut peer = load("whiteKnightXUN")?;
+    peer.0.gameplay_digests()?;
+    let display = crate::host::bootstrap::peer_kart(&mut peer.0)?;
+    let engine = display.presentation["engineSound"].as_str().unwrap();
+    let mut client = Client::open_race((&data).into(), Region::Cn)?;
+    let (mixer, _samples) = rodio::mixer::mixer(2.try_into().unwrap(), 44100.try_into().unwrap());
+    let mut audio = AudioEngine {
+        config: AudioConfig::default(),
+        director: AudioDirector::default(),
+        output: Some(AudioOutput::new(mixer, None, AudioBank::default())),
+        status: AudioStatus::Active,
+        missing_optional: vec![],
+        course: None,
+    };
+    assert_eq!(display.engine_grade, 9);
+    let mut primary = load("cotton_9th")?;
+    primary.0.gameplay_digests()?;
+    let first = crate::host::bootstrap::peer_kart(&mut primary.0)?;
+    assert_eq!(first.engine_grade, 6);
+    let secondary = (
+        engine,
+        display.engine_grade,
+        peer.0.effective_kart_item_id(),
+    );
+    audio.load_observed_vehicles(
+        &mut client,
+        (
+            first.presentation["engineSound"].as_str().unwrap(),
+            first.engine_grade,
+            primary.0.effective_kart_item_id(),
+        ),
+        2,
+        std::iter::once(secondary),
+    );
+    let banks = &audio.output.as_ref().unwrap().observed_propulsion;
+    assert!(banks[&0].is_empty());
+    assert!(banks[&1].contains_key(&ClipKind::DualBoost));
+    assert!(banks[&1].contains_key(&ClipKind::DualReady));
+    let race = RaceId(80);
+    let roster = Roster::new(
+        race,
+        (0..2)
+            .map(|slot| Entry {
+                slot,
+                participant: ParticipantId(u64::from(slot) + 1),
+                vehicle: VehicleId(15 + u64::from(slot)),
+            })
+            .collect(),
+    )?;
+    let mut grid = load("cotton_9th")?.authority_with_peers(
+        roster,
+        Policy {
+            ahead: 2,
+            hold_steps: 1,
+        },
+        Limits {
+            loading_steps: 10,
+            first_finish_steps: None,
+            grace_steps: 4,
+            finish_steps: 12,
+        },
+        std::iter::once(load("whiteKnightXUN")),
+    )?;
+    let m = grid.manifest().clone();
+    grid.begin_loading(0)?;
+    for seat in m.roster.entries() {
+        grid.loaded(0, race, seat.participant, &m)?;
+    }
+    grid.advance(race, 1, &[])?;
+    let mut prev = Action::default();
+    let obs = FrameObservation {
+        phase: 2,
+        ..Default::default()
+    };
+    for tick in 1..=1100 {
+        let next = Action {
+            forward: (187..600).contains(&tick),
+            instant_boost: tick == 600,
+            ..Default::default()
+        };
+        let mut buf = [crate::InputEdge::default(); 8];
+        let input = StepInput::from_edges(
+            race,
+            ParticipantId(2),
+            tick,
+            tick,
+            next,
+            next.edges(prev, &mut buf),
+        )?;
+        prev = next;
+        grid.advance(race, tick + 1, &[input])?;
+        let watch = |seat| {
+            AudioFrame::from_observed_driver(
+                &obs,
+                ObserverView {
+                    seat,
+                    ..Default::default()
+                },
+                Some(&grid.frames()[seat]),
+            )
+        };
+        audio.update(&watch(1));
+        if tick < 600 {
+            assert!(audio.output.as_ref().unwrap().exceed.is_none());
+        } else if tick <= 601 {
+            assert!(grid.frames()[1].instant_acceleration_active());
+            assert!(
+                audio.output.as_ref().unwrap().exceed.is_some(),
+                "missing instant sound on {engine}"
+            );
+            let fixed = AudioFrame::from_observed_driver(
+                &obs,
+                ObserverView {
+                    seat: 1,
+                    fixed_camera: true,
+                    ..Default::default()
+                },
+                Some(&grid.frames()[1]),
+            );
+            audio.update(&fixed);
+            assert!(audio.output.as_ref().unwrap().exceed.is_none());
+            audio.update(&watch(1));
+            assert!(audio.output.as_ref().unwrap().exceed.is_some());
+            audio.update(&watch(0));
+            assert!(audio.output.as_ref().unwrap().exceed.is_none());
+        } else if !grid.frames()[1].instant_acceleration_active() {
+            assert!(audio.output.as_ref().unwrap().exceed.is_none());
+            // The same model in a shared grid needs no extra peer descriptors.
+            audio.output.as_mut().unwrap().observed_motors.clear();
+            audio.output.as_mut().unwrap().observed_propulsion.clear();
+            audio.load_observed_vehicles(&mut client, secondary, 2, std::iter::empty());
+            let out = audio.output.as_ref().unwrap();
+            assert!(out.observed_motors.contains_key(&1));
+            assert!(out.observed_propulsion[&1].contains_key(&ClipKind::Exceed));
+            return Ok(());
+        }
+    }
+    Err("instant acceleration never ended".into())
+}
+
+#[test]
+fn observed_peer_propulsion_releases_burst_between_identical_states() {
+    use openkart_race_hud::presentation::ObserverView;
+    let (mixer, mut samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+    let mut output = AudioOutput::new(mixer, None, AudioBank::default());
+    for (seat, value) in [(0, 0.25), (1, -0.25)] {
+        output.observed_propulsion.entry(seat).or_default().insert(
+            ClipKind::DualBoost,
+            SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![value; 80]),
+        );
+    }
+    let mut audio = AudioEngine {
+        config: AudioConfig::default(),
+        director: AudioDirector::default(),
+        output: Some(output),
+        status: AudioStatus::Active,
+        missing_optional: vec![],
+        course: None,
+    };
+    let room = FrameObservation {
+        phase: 2,
+        ..Default::default()
+    };
+    let burst = crate::RolloutFrame {
+        booster_state: 10,
+        ..Default::default()
+    };
+    for seat in [0, 1, 0] {
+        let frame = AudioFrame::from_observed_driver(
+            &room,
+            ObserverView {
+                seat,
+                ..Default::default()
+            },
+            Some(&burst),
+        );
+        audio.update(&frame);
+        assert!(
+            samples
+                .by_ref()
+                .take(512)
+                .any(|v| if seat == 0 { v > 0. } else { v < 0. }),
+            "missing burst at seat {seat}"
+        );
+        samples.by_ref().take(512).for_each(drop);
+        audio.update(&frame);
+        assert!(samples.by_ref().take(256).all(|v| v == 0.));
+    }
+}
+
+#[test]
+fn observed_peer_propulsion_ready_is_independent_of_burst_and_focus() {
+    let (mixer, mut samples) = rodio::mixer::mixer(1.try_into().unwrap(), 8000.try_into().unwrap());
+    let mut output = AudioOutput::new(mixer, None, AudioBank::default());
+    for (seat, value) in [(0, 0.25), (1, -0.25)] {
+        output.observed_propulsion.entry(seat).or_default().insert(
+            ClipKind::DualReady,
+            SamplesBuffer::new(samples.channels(), samples.sample_rate(), vec![value; 80]),
+        );
+    }
+    let mut audio = AudioEngine {
+        config: AudioConfig::default(),
+        director: AudioDirector::default(),
+        output: Some(output),
+        status: AudioStatus::Active,
+        missing_optional: vec![],
+        course: None,
+    };
+    for (focus, mode, boost_state, sign) in [
+        (0, 0, 3, 0),
+        (0, 1, 3, 1),
+        (0, 2, 3, 0),
+        (1, 2, 3, -1),
+        (1, 3, 10, 0),
+        (1, 1, 10, -1),
+        (1, 0, 3, 0),
+        (1, 1, 3, -1),
+        (usize::MAX, 0, 0, 0),
+        (1, 1, 3, -1),
+    ] {
+        audio.update(&AudioFrame {
+            phase: 2,
+            spectating: true,
+            focus,
+            dual_boost: mode,
+            boost_state,
+            ..Default::default()
+        });
+        let values: Vec<_> = samples.by_ref().take(512).collect();
+        if sign == 0 {
+            assert!(values.iter().all(|v| *v == 0.));
+        } else {
+            assert!(
+                values.iter().any(|v| *v * sign as f32 > 0.),
+                "seat={focus} mode={mode} state={boost_state}"
+            );
+        }
+    }
 }

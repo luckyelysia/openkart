@@ -413,7 +413,10 @@ impl ItemMedia {
             "school-iron" => return Some((place_world_matrix(*self.poses.last()?), None)),
             "cube" => {
                 let cube = &self.cubes[index];
-                return (now >= cube.ready).then(|| (anchor(cube.pos, now), None));
+                // A one-shot pickup retains its timestamp for the break animation.
+                let available =
+                    cube.ready == 0 || (!self.story_single_use_cubes && now >= cube.ready);
+                return available.then(|| (anchor(cube.pos, now), None));
             }
             "eaten" => {
                 let cube = self.cubes.iter().filter(|c| c.ready > now).nth(index)?;

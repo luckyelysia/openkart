@@ -428,11 +428,22 @@ pub(crate) fn advance_in(
     );
     let accel = k.n(RuntimeField::LiveForwardAccel);
     let drag = k.n(RuntimeField::LiveDragFactor);
-    if k.values[GROUNDED] != 0.
-        && s.road(s.io[step_word::PREVIOUS_ROAD_SURFACE] as usize).kind == 13.
-    {
-        k.set(RuntimeField::LiveForwardAccel, f(6000.));
-        k.set(RuntimeField::LiveDragFactor, f(0.5));
+    if k.values[GROUNDED] != 0. {
+        // The last wheel sample owns grip and jump forces for this frame.
+        // The substeps still sample their own drag and contact surfaces.
+        let previous = s.road(s.road_id(s.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
+        let jump = if previous.frame_grip {
+            if !previous.pit && !matches!(previous.kind, 11. | 13.) {
+                k.values[kart_word::SLIP_MODE_DRAG] = previous.grip_mode();
+            }
+            previous.kind == 13.
+        } else {
+            s.road(s.io[step_word::PREVIOUS_ROAD_SURFACE] as usize).kind == 13.
+        };
+        if jump {
+            k.set(RuntimeField::LiveForwardAccel, f(6000.));
+            k.set(RuntimeField::LiveDragFactor, f(0.5));
+        }
     }
     k.flags[Flag::CollisionMotionHit as usize] = 0;
     k.set(RuntimeField::CollisionMotionStrength, 0.);

@@ -39,20 +39,38 @@ const MOTION_VALUES: [usize; 19] = [
     266,
     348, // camera
 ];
+// The first packed flag carries instant acceleration for both FX and audio.
 const MOTION_FLAGS: [usize; 5] = [6, 18, 19, 22, 25];
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KartMotion {
     values: [f64; MOTION_VALUES.len()],
     flags: [u8; MOTION_FLAGS.len()],
+    // Preserve the fixed arrays used by older presentation baselines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dual_ready: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub charger_active: bool,
 }
 
 impl KartMotion {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_physics(physics: &PhysicsRead<'_>) -> Self {
+        Self {
+            charger_active: physics.charger_audio_active(),
+            ..Self::capture(physics.numbers(), physics.flags())
+        }
+    }
+
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn capture(values: &[f64; 512], flags: &[u8; 36]) -> Self {
         Self {
             values: MOTION_VALUES.map(|i| values[i]),
             flags: MOTION_FLAGS.map(|i| flags[i]),
+            // The visual mode also covers unarmed windows. Only state 6
+            // drives the ready voice, using the current physics sample.
+            dual_ready: values[32 + 38] == 6.,
+            charger_active: flags[16] != 0 && flags[17] != 0,
         }
     }
 
@@ -203,6 +221,19 @@ impl HeadlessRaceHost {
 }
 
 impl RolloutFrame {
+    /// Older projections without motion cannot drive an instant acceleration cue.
+    pub fn instant_acceleration_active(&self) -> bool {
+        self.motion.is_some_and(|motion| motion.flags[0] != 0)
+    }
+
+    /// Remote audio and exhaust FX share the displayed dual mode, even
+    /// when the driver has not armed the burst.
+    pub fn projected_dual_mode(&self) -> u32 {
+        const INDEX: usize = 13;
+        const { assert!(MOTION_VALUES[INDEX] == 426) };
+        self.motion.map_or(0, |motion| motion.values[INDEX] as u32)
+    }
+
     /// Item resolution and the live board sample the same progress.
     pub fn grid_progress(&self) -> openkart_rules::race_items::ProgressKeys {
         openkart_rules::race_items::GridStanding::distance_progress(self.continuous_distance)
@@ -247,8 +278,8 @@ impl RolloutFrame {
         (
             DriftTimeline {
                 state,
-                mode: v[426] as u32,
-                exceed: flags[6] != 0,
+                mode: self.projected_dual_mode(),
+                exceed: self.instant_acceleration_active(),
                 team: state == 4 || (state == 10 && surface.dual_team),
             },
             (pose, surface),
@@ -375,7 +406,7 @@ impl RolloutFrame {
             camera_mode,
             average_wheel_hit_normal: vector(195),
             rider: Some(rider),
-            motion: Some(KartMotion::capture(a, physics.flags())),
+            motion: Some(KartMotion::from_physics(&physics)),
             best_lap_ms: frame.life[5].max(0.),
             local_distance: route[2],
             completed_distance: route[3],

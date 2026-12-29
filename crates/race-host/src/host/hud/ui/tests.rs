@@ -1229,6 +1229,62 @@ fn race_roster_binds_one_rank_and_name_per_seat_without_story_actions() -> Resul
 
 #[cfg(test)]
 #[test]
+#[ignore = "requires the original P3563 Data directory"]
+fn p3563_knockout_rank_names_use_pack_glyphs() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let names = knockout_rank_names(&mut client, &["A%s".into(), "车手".into()])?;
+    let suffix = names[0]
+        .omitted
+        .strip_prefix("A%s")
+        .ok_or("Changed driver name")?;
+    assert!(!suffix.trim().is_empty() && !suffix.contains("%s"));
+    assert_eq!(names[1].omitted.strip_prefix("车手"), Some(suffix));
+    Ok(())
+}
+
+impl HudRenderer {
+    pub(crate) fn check_knockout_names(
+        client: &mut Client<'_>,
+        drivers: &[String],
+    ) -> Result<(), String> {
+        use openkart_race_hud::document::row_attr;
+        let names = knockout_rank_names(client, drivers)?;
+        let pack = client.resource_version()?.to_owned();
+        let bank = load_hud_fonts(client, true, true)?;
+        let mut doc = vehicle_document(
+            &[],
+            client,
+            &pack,
+            true,
+            Some("gui_/tachometer/dual/tacho.bml"),
+            1,
+            None,
+            VehicleHudArt::default()
+                .with_race_roster(true)
+                .with_story_actions(true),
+            &[],
+        )?;
+        assert!(doc.has_rank_rows);
+        let label = doc.source["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| row_attr(n, "name") == Some("openkartRiderName1"))
+            .ok_or("Missing recorded driver label")?;
+        for name in names {
+            let mut row = label.clone();
+            bind_rank_label(&mut row, &bank, &name.omitted, false)?;
+            let face = row_attr(label, "textRender").ok_or("Missing face")?;
+            assert!(bank
+                .rasterize_text(face, &name.omitted, [255; 4], [0; 4])?
+                .is_some());
+        }
+        Ok(())
+    }
+}
+
+#[test]
 #[ignore = "requires local rank templates and fonts"]
 fn pack_rank_labels_use_the_authored_face_and_outline() -> Result<(), String> {
     let mut errors = Vec::new();
@@ -2476,6 +2532,223 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
             if items && feedback.is_some() {
                 assert_eq!(boosts, 4, "{family} {context}");
             }
+        }
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn projected_speed_selects_the_authored_dashboard_digits() {
+    use openkart_race_hud::{dashboard::Dashboard, document::row_attr};
+
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir)).unwrap();
+    let pack = client.resource_version().unwrap().to_owned();
+    for folder in ["ht", "nine", "dual", "v1", "xun"] {
+        let path = format!("gui_/tachometer/{folder}/tacho.bml");
+        let doc = vehicle_document(
+            &[],
+            &mut client,
+            &pack,
+            true,
+            Some(&path),
+            0,
+            None,
+            VehicleHudArt::default(),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("{folder}: {e}"));
+        let mut dashboard = Dashboard::bind(&doc.source, Some(&path), &[])
+            .unwrap()
+            .unwrap();
+        let layers: &[&str] = match folder {
+            "ht" => &["kmh"],
+            "xun" => &["kmh", "kmh2", "kmh3"],
+            _ => &["kmh", "kmh2"],
+        };
+        let digits = layers
+            .iter()
+            .map(|&name| {
+                let mut rows = doc.source["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| {
+                        row_attr(row, "hudSourceTemplate") == Some(path.as_str())
+                            && row_attr(row, "name") == Some(name)
+                    });
+                let node = rows
+                    .next()
+                    .unwrap_or_else(|| panic!("{folder} missing {name}"));
+                assert!(rows.next().is_none(), "{folder} duplicate {name}");
+                (name, node["id"].as_u64().unwrap() as u32)
+            })
+            .collect::<Vec<_>>();
+
+        let mut obs = FrameObservation::default();
+        obs.dashboard.auto_charge_low_speed = 110.;
+        obs.dashboard.dual_booster_state = Some(0);
+        // Reuse the bound display through both upward and downward crossings.
+        for (step, (speed_kmh, padded, plain, layer, xun_layer)) in [
+            (9.9, "009", "9", "kmh", "kmh"),
+            (109.99, "109", "109", "kmh", "kmh"),
+            (110., "110", "110", "kmh2", "kmh2"),
+            (299.99, "299", "299", "kmh2", "kmh2"),
+            (300., "300", "300", "kmh2", "kmh3"),
+            (299.99, "299", "299", "kmh2", "kmh2"),
+            (0., "000", "0", "kmh", "kmh"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = crate::RolloutFrame {
+                speed_kmh,
+                time_ms: 1. + step as f64 * 16.,
+                ..Default::default()
+            };
+            obs.project(&frame, step as u32, false);
+            let (patches, _) = dashboard.plan(&obs.dashboard, step == 0).unwrap();
+            let active = match folder {
+                "ht" => "kmh",
+                "xun" => xun_layer,
+                _ => layer,
+            };
+            let expected = if matches!(folder, "ht" | "nine") {
+                padded
+            } else {
+                plain
+            };
+            for &(name, id) in &digits {
+                let attr = |key: &str| {
+                    patches
+                        .iter()
+                        .rev()
+                        .find(|p| p.node == id && p.attribute_name() == key)
+                        .map(|p| p.value.as_str())
+                };
+                if digits.len() > 1 {
+                    assert_eq!(
+                        attr("visible"),
+                        Some(if name == active { "true" } else { "false" }),
+                        "{folder} {speed_kmh} {name}"
+                    );
+                }
+                if name == active {
+                    assert_eq!(attr("text"), Some(expected), "{folder} {speed_kmh} {name}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn projected_team_conversion_alternates_mounted_slot_faces() -> Result<(), String> {
+    use openkart_race_hud::{document::row_attr, presentation::HudTiming, AttributeKind};
+
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(std::path::Path::new(&dir), crate::Region::Cn)?;
+    let pack = client.resource_version()?.to_owned();
+    let path = Some("gui_/tachometer/v1/tacho.bml");
+    let doc = vehicle_document(
+        &[],
+        &mut client,
+        &pack,
+        true,
+        path,
+        1,
+        None,
+        VehicleHudArt::modern(path, "", "")
+            .with_room_stage(room_hud_stage(crate::RaceMode::SpeedTeam))
+            .with_race_roster(true),
+        &[],
+    )?;
+    assert_eq!(doc.stage_path, "stage_/speedTeamGame/mq_window@zz.bml");
+    let rows = doc.source["nodes"].as_array().unwrap();
+    let named = |name: &str| {
+        rows.iter()
+            .find(|row| row_attr(row, "name") == Some(name))
+            .unwrap_or_else(|| panic!("missing {name}"))
+    };
+    let group = named("openkartSlotsGroup");
+    assert!(named("ScreenUI")["children"]
+        .as_array()
+        .unwrap()
+        .contains(&group["id"]));
+    let mut faces = Vec::new();
+    for (index, slot) in doc.overlay_nodes.slot_icons.iter().take(2).enumerate() {
+        for (suffix, id) in [
+            ("6", slot.item6),
+            ("14", slot.item14),
+            ("d6", slot.item_disabled6),
+            ("d14", slot.item_disabled14),
+        ] {
+            let node = named(&format!("openkartSlot{index}Item{suffix}"));
+            assert!(group["children"].as_array().unwrap().contains(&node["id"]));
+            assert_eq!(node["id"].as_u64(), id.map(u64::from));
+            assert_eq!(
+                row_attr(node, "texture"),
+                Some(format!("openkart_item{suffix}").as_str())
+            );
+            faces.push(id.unwrap());
+        }
+    }
+    assert_eq!(faces.len(), 8);
+    let mut hud = RaceHud::new(HudStyle::Modern, doc.pack_nodes, doc.overlay_nodes, vec![]);
+    let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
+    let mut obs = FrameObservation::default();
+    let mut visible = HashMap::new();
+    // Start between blink edges. The next display update follows the HUD
+    // clock even though only the first slot has just converted.
+    for (step, (time_ms, disabled, active)) in [
+        (4180., true, 0),
+        (4200., true, 1),
+        (4299., true, 1),
+        (4300., true, 0),
+        (4399., true, 0),
+        (4400., true, 1),
+        (5149., true, 0),
+        (5166., false, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let frame = crate::RolloutFrame {
+            time_ms,
+            slot_count: 2,
+            slots: [14., 14., -1.],
+            slot_disabled: [disabled, false, false],
+            slot_window_start_ms: if disabled { 4150. } else { -1. },
+            ..Default::default()
+        };
+        obs.project(&frame, step as u32, false);
+        let presentation = HudPresentation::new(
+            HudTiming {
+                time_ms,
+                ..Default::default()
+            },
+            true,
+            Default::default(),
+        );
+        let plan = hud.plan_solo_sampled(
+            obs.hud_input(presentation, 3),
+            Some(&obs.dashboard),
+            &layout,
+            presentation,
+            Default::default(),
+            true,
+        )?;
+        for patch in plan.patches {
+            if patch.kind == AttributeKind::Visible {
+                visible.insert(patch.node, patch.value);
+            }
+        }
+        for (i, id) in faces.iter().enumerate() {
+            assert_eq!(
+                visible[id],
+                (i == active || i == 5).to_string(),
+                "face={i} t={time_ms}"
+            );
         }
     }
     Ok(())

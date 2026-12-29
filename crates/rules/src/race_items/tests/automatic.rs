@@ -206,3 +206,102 @@ fn finishers_distinguish_slot_selection_from_hit_eligibility() {
         check(&launch(item, &cars, None, 42), item, None);
     }
 }
+
+#[test]
+fn simultaneous_emp_rescues_only_an_allied_leader_in_either_seat_order() -> Result<(), String> {
+    let mut rules = test_rules(Ufo);
+    rules.defs.extend(test_rules(Emp).defs);
+    rules.defs.get_mut("ufo").unwrap().use_ms = 160;
+    for (attacker, rescuer) in [(0, 1), (1, 0)] {
+        for (teams, rescued) in [
+            (None, false),
+            (Some((1, 1, 2)), false),
+            (Some((1, 2, 2)), true),
+        ] {
+            let mut cars = field();
+            if let Some((attack_team, emp_team, leader_team)) = teams {
+                cars[attacker].team = Some(attack_team);
+                cars[rescuer].team = Some(emp_team);
+                cars[2].team = Some(leader_team);
+            }
+            let mut game = ItemState::for_grid([30, 20, 40], 0, 42);
+            for (slot, item) in [(attacker, Ufo), (rescuer, Emp)] {
+                cars[slot].pressed = true;
+                assert!(game.cars[slot].insert(item, 2, 0));
+            }
+            game.tick_on_course(&rules, &cars, 16, 1, 0, &mut NoCourse)?;
+            assert!(game
+                .events
+                .iter()
+                .any(|e| { e.item == Ufo && e.outcome == Outcome::Cast && e.target == 2 }));
+            assert_eq!(
+                game.casts
+                    .iter()
+                    .filter(|c| c.item == Emp && c.phase == "hit")
+                    .map(|c| c.target)
+                    .collect::<Vec<_>>(),
+                if rescued { vec![2] } else { vec![] }
+            );
+            cars[attacker].pressed = false;
+            cars[rescuer].pressed = false;
+            game.tick_on_course(&rules, &cars, 176, 11, 0, &mut NoCourse)?;
+            assert_eq!(
+                game.events
+                    .iter()
+                    .any(|e| { e.item == Ufo && e.outcome == Outcome::Hit && e.target == 2 }),
+                !rescued,
+                "attacker {attacker}, teams {teams:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn team_emp_checks_eligibility_on_the_press_even_after_ufo_impact() -> Result<(), String> {
+    let mut rules = test_rules(Ufo);
+    rules.defs.extend(test_rules(Emp).defs);
+    rules.defs.get_mut("ufo").unwrap().use_ms = 32;
+    for (sender, receiver, finish, spent, rescued) in [
+        (true, true, None, true, true),
+        (true, false, None, true, false),
+        (true, false, Some(48.), true, false),
+        (false, true, None, false, false),
+    ] {
+        let mut cars = field();
+        for (car, team) in cars.iter_mut().zip([1, 2, 1]) {
+            car.team = Some(team);
+        }
+        let mut game = ItemState::for_grid([30, 20, 40], 0, 42);
+        assert!(game.cars[1].insert(Ufo, 2, 0));
+        assert!(game.cars[0].insert(Emp, 2, 0));
+        cars[1].pressed = true;
+        game.tick_on_course(&rules, &cars, 16, 1, 0, &mut NoCourse)?;
+        cars[1].pressed = false;
+        game.tick_on_course(&rules, &cars, 32, 2, 0, &mut NoCourse)?;
+        game.tick_on_course(&rules, &cars, 48, 3, 0, &mut NoCourse)?;
+        assert!(game.events.iter().any(|event| {
+            event.item == Ufo && event.target == 2 && event.outcome == Outcome::Hit
+        }));
+
+        // A missing connection alone says nothing about the room's eligibility decision.
+        cars[2].active = receiver;
+        cars[2].finish_ms = finish;
+        cars[0].active = sender;
+        cars[0].pressed = true;
+        let actions = game.tick_on_course(&rules, &cars, 64, 4, 0, &mut NoCourse)?;
+        assert_eq!(game.cars[0].slot.is_none(), spent);
+        assert_eq!(
+            game.events.iter().any(|event| {
+                event.item == Emp && event.target == 2 && event.outcome == Outcome::Hit
+            }),
+            rescued
+        );
+        assert_eq!(actions.len(), usize::from(rescued));
+        assert_eq!(
+            game.casts.iter().any(|c| c.item == Ufo && c.target == 2),
+            !rescued
+        );
+    }
+    Ok(())
+}

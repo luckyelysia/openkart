@@ -11,6 +11,7 @@ mod assembly;
 mod audit;
 pub(crate) mod devil;
 pub(crate) mod errata;
+mod ex_collision;
 #[cfg(feature = "desktop")]
 pub(crate) mod hud;
 pub(crate) mod items;
@@ -152,6 +153,7 @@ pub(crate) struct StoryTrack {
 }
 
 struct StoryFleet {
+    player_slot: u8,
     drivers: Vec<ActorSource>,
     paths: Arc<[AiPath]>,
 }
@@ -237,10 +239,20 @@ fn npc_appearances(
         .collect()
 }
 
+#[derive(Default, PartialEq)]
+enum StoryReset {
+    #[default]
+    Course,
+    StartingSlot,
+    LastGate,
+}
+
 #[cfg_attr(test, derive(Default))]
 pub struct Mission {
     #[cfg(feature = "desktop")]
     pub(crate) npc_appearances: Vec<NpcAppearance>,
+    #[cfg(feature = "desktop")]
+    pub(crate) mini_replay_riders: bool,
     pub test_drive: bool,
     pub test_idle: bool,
     pub(crate) pilot_cap: f64,
@@ -248,12 +260,21 @@ pub struct Mission {
     pub(crate) hide_minimap: bool,
     #[cfg(feature = "desktop")]
     pub(crate) screen_image: bool,
-    check_wrong_way: bool,
+    #[cfg(feature = "desktop")]
+    screen_result_ms: Option<u32>,
+    reset: StoryReset,
+    pub(super) check_wrong_way: bool,
     devil: Option<(u32, u32)>,
     zone: Option<zone::Zone>,
     pub(crate) checkpoint: Option<Checkpoint>,
     initial_limit: Option<u32>,
     knockout: Option<Knockout>,
+    p3563_knockout: bool,
+    p3563_checkpoint: bool,
+    timed_lap: bool,
+    lap_crossing_clock: Option<(u32, f64)>,
+    pending_retirement: Option<bool>,
+    lap_crossing_wins: bool,
     rivals: Vec<GhostSampler>,
     pub(crate) actors: Vec<Value>,
     #[cfg(feature = "desktop")]
@@ -288,11 +309,37 @@ pub(super) fn post_step<E: RaceEngine>(
     let Some(mission) = mission else {
         return Ok((session.last.finished, None));
     };
-    let finished = mission.update(session)? || session.last.finished;
+    let finished =
+        mission.update(session)? || (session.last.finished && !mission.awaiting_story_lap());
     Ok((finished, mission.report.passed))
 }
 
 impl Mission {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn zone_countdown_ms(&self) -> Option<u32> {
+        // Result feedback replaces the countdown in the same action slot.
+        if self.report.passed.is_some() && self.zone.as_ref()?.p3563 {
+            return None;
+        }
+        self.report.zone.as_ref()?.action_elapsed()
+    }
+
+    pub(crate) fn awaiting_story_lap(&self) -> bool {
+        self.lap_crossing_clock.is_some() && self.report.passed.is_none()
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn checkpoint_clear_before_loss(&self) -> bool {
+        self.p3563_checkpoint
+            && self.report.reason == Some("timeout")
+            && (self.lap_crossing_clock.is_some()
+                || self.checkpoint.as_ref().is_some_and(|cp| cp.complete()))
+    }
+
+    pub(crate) fn fleet_start_slot(&self) -> Option<u8> {
+        self.fleet.as_ref().map(|fleet| fleet.player_slot)
+    }
+
     /// Pin the initial route choices before the fixture creates its fleet.
     #[cfg(all(feature = "desktop", feature = "fixture-injection"))]
     pub(crate) fn set_fixture_paths(&mut self, paths: &[usize]) -> Result<(), String> {
@@ -353,7 +400,7 @@ impl Mission {
     }
 
     /// Set the StayZone target sequence before attaching the mission.
-    /// Each restart draws the next target. Other missions ignore this seed.
+    /// Fixed portal destinations and other missions ignore this seed.
     pub fn set_zone_seed(&mut self, seed: u64) {
         if let Some(zone) = &mut self.zone {
             zone.set_seed(seed);
@@ -387,9 +434,14 @@ impl Mission {
         }
         Ok(())
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn restart(&mut self) -> Result<(), String> {
         self.last_tick = None;
+        self.lap_crossing_clock = None;
+        if let Some(pending) = &mut self.pending_retirement {
+            *pending = false;
+        }
+        #[cfg(feature = "desktop")]
         self.hud_drivers.fill(hud::Driver::default());
         self.rider_results.clear();
         if let Some(z) = &mut self.zone {
@@ -433,6 +485,13 @@ impl Mission {
             return Ok(false);
         }
         let obs = &session.last.clone();
+        if self.reset != StoryReset::Course && session.story_reset_target.is_none() {
+            session.story_reset_target =
+                Some(openkart_simulation::race_driver::ResetTarget::RestartRoute);
+        }
+        if let Some(zone) = &mut self.zone {
+            zone.project(session)?;
+        }
         if let Some(items) = self.items.as_ref().filter(|i| i.attack) {
             if obs.elapsed_ms <= 0.
                 || self.report.passed.is_some()
@@ -446,19 +505,58 @@ impl Mission {
         if self.report.passed.is_some() {
             return Ok(false);
         }
-        if let Some(pursuit) = &mut self.pursuit {
-            return pursuit.update(session, &mut self.report, time);
+        if let Some((at, elapsed)) = self.lap_crossing_clock {
+            // The race time freezes on crossing. Read the committed lap on the
+            // next update using the effective clock, without replaying the gate.
+            let now = elapsed + f64::from((obs.time_ms as u32).wrapping_sub(at));
+            if let Some(pursuit) = &mut self.pursuit {
+                return pursuit.commit_lap(&mut self.report, now as u32);
+            }
+            self.report
+                .resolve(now, true, false, Some((true, "finishLine")));
+            return Ok(true);
         }
-        if time <= 0. && (self.fleet.is_none() || session.story_fleet.is_some()) {
+        if let Some(pursuit) = &mut self.pursuit {
+            // A new crossing may still trigger a distance event this frame.
+            let crossing = self.timed_lap && obs.finished && obs.lap > self.laps;
+            let stop = pursuit.update(session, &mut self.report, time, crossing)?;
+            if crossing && self.report.passed.is_none() {
+                self.lap_crossing_clock = Some((obs.time_ms as u32, time));
+            }
+            return Ok(stop);
+        }
+        let route_rank =
+            self.p3563_knockout && self.knockout.as_ref().is_some_and(Knockout::uses_rank);
+        // GO publishes the first standings, even when elapsed time is still zero.
+        let before_start = time <= 0. && !(route_rank && obs.phase == 2);
+        // Resolve the previous contact before accepting a later crossing.
+        // A first contact on the crossing itself does not cause retirement.
+        if let Some(pending) = &mut self.pending_retirement {
+            if *pending && !before_start {
+                self.report
+                    .resolve(time, obs.finished, false, Some((false, "retire")));
+                return Ok(!obs.finished);
+            }
+            if !*pending && !obs.finished && obs.lap <= self.laps {
+                *pending = on_retirement_surface(session)?;
+            }
+        }
+        if before_start && (self.fleet.is_none() || session.story_fleet.is_some()) {
             return Ok(false);
         }
         // Check the previous deadline before a gate can grant additional time.
-        if self.report.expired(time) {
+        // Stay samples the destination before resolving the deadline.
+        // Report::resolve still gives a timeout priority over a completed hold.
+        if self.report.expired(time) && !self.zone.as_ref().is_some_and(|z| z.p3563) {
             if self.fleet.is_some() && !self.actors.is_empty() {
                 self.rider_results.push((1, FinishOutcome::BeatTarget));
             }
             self.report.resolve(time, obs.finished, false, None);
-            return Ok(!obs.finished);
+            // The checkpoint stage still receives this frame's gate event.
+            // Its progress and bonus remain visible, but cannot undo a timeout.
+            if !self.p3563_checkpoint {
+                return Ok(!obs.finished);
+            }
         }
         if let Some((delay, duration)) = self.devil {
             let tag = session
@@ -533,6 +631,9 @@ impl Mission {
                         eligible,
                         self.report.items.as_mut().unwrap(),
                     )?;
+                    if racing {
+                        items.publish_standings(session, &opponents)?;
+                    }
                 }
                 self.report.lead_m = opponents
                     .iter()
@@ -540,7 +641,7 @@ impl Mission {
                     .reduce(f64::min);
             }
         }
-        if time <= 0. {
+        if before_start {
             return Ok(false);
         }
         if let Some(items) = self.items.as_mut().filter(|i| i.attack) {
@@ -570,6 +671,15 @@ impl Mission {
                     elapsed: Some(time.trunc()),
                 })?;
                 if cp.passed() > self.report.checkpoints {
+                    if self.reset == StoryReset::LastGate && !cp.failed() {
+                        let mut pose = [0.; 9];
+                        pose[..3].copy_from_slice(&obs.position);
+                        pose[3..6].copy_from_slice(&obs.forward);
+                        pose[6..].copy_from_slice(&obs.up);
+                        session.story_reset_target = Some(
+                            openkart_simulation::race_driver::ResetTarget::SavedPose(pose),
+                        );
+                    }
                     // The success sound belongs to the gate crossing, never the timer.
                     #[cfg(feature = "desktop")]
                     if !cp.failed() {
@@ -587,13 +697,39 @@ impl Mission {
             }
         }
         if let Some(ko) = &mut self.knockout {
-            let mut progress = Vec::with_capacity(self.rivals.len() + 1);
-            progress.push((obs.lap as f64, obs.continuous_distance));
-            for (i, r) in self.rivals.iter_mut().enumerate() {
-                let route = route_progress(session, i, r, time)?;
-                progress.push((route[1], route[4]));
+            let count = self.rivals.len() + 1;
+            let active =
+                self.rivals.iter_mut().enumerate().filter(|(index, _)| {
+                    !self.p3563_knockout || !ko.retired().contains(&(index + 1))
+                });
+            if route_rank {
+                let mut progress = [(0., (0, 0, 0.)); 8];
+                progress[0] = (
+                    obs.lap as f64,
+                    ranking_keys(
+                        session,
+                        obs.route_lap,
+                        obs.section as usize,
+                        obs.local_distance,
+                    )?,
+                );
+                for (i, r) in active {
+                    let route = route_progress(session, i, r, time)?;
+                    progress[i + 1] = (
+                        route[1],
+                        ranking_keys(session, route[1] as i32, route[0] as usize, route[2])?,
+                    );
+                }
+                ko.update_from_routes(&progress[..count])?;
+            } else {
+                let mut progress = [(0., 0.); 8];
+                progress[0] = (obs.lap as f64, obs.continuous_distance);
+                for (i, r) in active {
+                    let route = route_progress(session, i, r, time)?;
+                    progress[i + 1] = (route[1], route[4]);
+                }
+                ko.update_from_progress(&progress[..count])?;
             }
-            ko.update_from_progress(&progress)?;
             self.report.retired.clear();
             self.report.retired.extend_from_slice(ko.retired());
             if ko.failed() {
@@ -609,6 +745,23 @@ impl Mission {
                 .map_err(|e| e.to_string())?
                 .1;
         }
+        // Bonus gates and breakable barriers affect the route, not the
+        // verdict once the lap counter has accepted the crossing. Preserve
+        // a failed speed check, a timeout or any earlier mission decision.
+        if (self.lap_crossing_wins || self.timed_lap)
+            && obs.finished
+            && obs.lap > self.laps
+            && end.is_none()
+        {
+            if (self.p3563_checkpoint || self.timed_lap)
+                && self.report.passed.is_none()
+                && !self.report.collision_limit_reached()
+            {
+                self.lap_crossing_clock = Some((obs.time_ms as u32, time));
+                return Ok(false);
+            }
+            end = Some((true, "finishLine"));
+        }
         let missing_gate = self.checkpoint.as_ref().is_some_and(|cp| !cp.all_passed());
         self.report.resolve(time, obs.finished, missing_gate, end);
         if self.fleet.is_some() && self.report.passed == Some(true) {
@@ -621,7 +774,7 @@ impl Mission {
 }
 
 impl Report {
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", test))]
     fn reset_progress(&mut self, initial_limit: Option<u32>) {
         self.passed = None;
         self.reason = None;
@@ -638,6 +791,11 @@ impl Report {
         self.limit_ms.is_some_and(|limit| time > f64::from(limit))
     }
 
+    fn collision_limit_reached(&self) -> bool {
+        self.collision_limit
+            .is_some_and(|limit| limit > 0 && self.collisions >= limit)
+    }
+
     // The same crossing can end a lap and violate an objective. Evaluate the
     // objective before accepting an ordinary finish, then latch the verdict.
     fn resolve(
@@ -652,10 +810,7 @@ impl Report {
         }
         let result = if self.expired(time) {
             (false, "timeout")
-        } else if self
-            .collision_limit
-            .is_some_and(|limit| limit > 0 && self.collisions >= limit)
-        {
+        } else if self.collision_limit_reached() {
             (false, "collisionLimit")
         } else if let Some(result) = event {
             result
@@ -962,6 +1117,47 @@ mod tests {
         sampler.reset().unwrap();
         assert_eq!(position, sampler.sample(0.).unwrap().position);
     }
+}
+
+// Off-course telemetry also includes low altitude and reset surfaces. Only
+// the primary wheel triangle identifies the road selected for this update.
+fn on_retirement_surface<E: RaceEngine>(session: &mut NativeSession<E>) -> Result<bool, String> {
+    let track = session.story_track.as_ref().ok_or("Missing story track")?;
+    if !track.road_surfaces.iter().any(|s| s == "retire") {
+        return Ok(false);
+    }
+    // Step IO words 16 and 40 are the primary triangle and the static count.
+    let io = session
+        .engine
+        .simulation_read(session.session, 2, 0, 0, 16, 25)
+        .map_err(|e| e.to_string())?;
+    if io[0] < 0. || io[0] >= io[24] {
+        return Ok(false);
+    }
+    let road = session
+        .engine
+        .simulation_read(session.session, 2, 1, 0, 4 * io[0] as u32, 1)
+        .map_err(|e| e.to_string())?;
+    Ok(track
+        .road_surfaces
+        .get(road[0] as usize)
+        .is_some_and(|name| name == "retire"))
+}
+
+fn ranking_keys<E: RaceEngine>(
+    session: &NativeSession<E>,
+    lap: i32,
+    section: usize,
+    local_distance: f64,
+) -> Result<openkart_rules::race_items::ProgressKeys, String> {
+    let sequence = session
+        .story_track
+        .as_ref()
+        .and_then(|track| track.sequences.get(section))
+        .copied()
+        .flatten()
+        .ok_or("missing story section sequence")?;
+    Ok((lap, sequence, local_distance as f32))
 }
 
 fn route_progress<E: RaceEngine>(

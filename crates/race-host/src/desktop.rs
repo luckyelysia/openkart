@@ -53,6 +53,8 @@ pub(crate) mod notice;
 mod pacing;
 pub(crate) mod room;
 #[cfg(test)]
+mod room_focus;
+#[cfg(test)]
 mod room_pets;
 #[cfg(test)]
 use crate::host::{action, TimedInputEdge};
@@ -265,6 +267,8 @@ struct Desktop {
     audio_config: AudioConfig,
     audio: Option<Sound>,
     audio_reset_pending: bool,
+    #[cfg(test)]
+    muted_frame_cues: Vec<(u32, u32)>,
     screenshot: Option<PathBuf>,
     capture_deadline: Option<Instant>,
     pacing: FramePacing,
@@ -295,6 +299,7 @@ struct Desktop {
     personal_settled: bool,
     settlement_complete: bool,
     story_result_at: Option<Instant>,
+    checkpoint_clear_showing: bool,
     released_observation: Option<crate::host::FrameObservation>,
     result: Option<Result<Summary, String>>,
 }
@@ -516,6 +521,8 @@ impl Desktop {
             audio_config: options.audio,
             audio: None,
             audio_reset_pending: false,
+            #[cfg(test)]
+            muted_frame_cues: Vec::new(),
             screenshot,
             capture_deadline: None,
             pacing: FramePacing::new(Instant::now()),
@@ -542,6 +549,7 @@ impl Desktop {
             personal_settled: false,
             settlement_complete: false,
             story_result_at: None,
+            checkpoint_clear_showing: false,
             released_observation: None,
             result: None,
         })
@@ -1202,12 +1210,24 @@ impl Desktop {
                 .and_then(|race| race.feed.as_ref())
                 .filter(|feed| feed.slot.is_none())
             {
-                audio.load_observed_motors(
+                audio.load_observed_vehicles(
                     &mut client,
-                    feed.peers.iter().map(|peer| {
-                        peer.display.presentation["engineSound"]
+                    (
+                        boot.vehicle_presentation["engineSound"]
                             .as_str()
-                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                        boot.engine_grade,
+                        boot.kart_item_id,
+                    ),
+                    feed.count,
+                    feed.peers.iter().map(|peer| {
+                        (
+                            peer.display.presentation["engineSound"]
+                                .as_str()
+                                .unwrap_or_default(),
+                            peer.display.engine_grade,
+                            peer.kart,
+                        )
                     }),
                 );
             }
@@ -1543,6 +1563,7 @@ impl Desktop {
         self.personal_settled = false;
         self.settlement_complete = false;
         self.story_result_at = None;
+        self.checkpoint_clear_showing = false;
         self.episode += 1;
         self.clear_driver_inputs();
         self.focus.release();
@@ -1827,6 +1848,7 @@ impl Desktop {
 
     fn draw_candidate(&mut self, now: impl FnOnce() -> Instant) -> Result<Option<Outcome>, String> {
         if self.screenshot.is_none()
+            && !self.checkpoint_clear_showing
             && self
                 .story_result_at
                 .is_some_and(|at| story_result_over(at.elapsed()))
@@ -2061,18 +2083,35 @@ impl Desktop {
         use openkart_race_hud::finish::FinishOutcome;
         // A mission can end before a lap crossing. Advance the usual finish
         // presentation without changing the physical race clock or its records.
+        // A simultaneous checkpoint clear and timeout has two presentations.
+        // Keep the mission report and settlement on the loss throughout.
+        let replace_clear = self.checkpoint_clear_showing && advance_clock;
+        let show_clear = if self.story_result_at.is_none() {
+            race.story
+                .as_ref()
+                .is_some_and(crate::story::Mission::checkpoint_clear_before_loss)
+        } else {
+            self.checkpoint_clear_showing && !replace_clear
+        };
         let story_result = match passed {
+            Some(false) if show_clear => Some(FinishOutcome::BeatTarget),
             Some(false) => Some(FinishOutcome::MissedTarget),
             Some(true) if !session.last.finished => Some(FinishOutcome::BeatTarget),
             _ => None,
         };
-        if passed.is_some() && self.story_result_at.is_none() {
+        if passed.is_some() && (self.story_result_at.is_none() || replace_clear) {
             if let Some(outcome) = story_result {
                 session
                     .engine
                     .begin_story_result(session.session, session.race, outcome)
                     .map_err(|e| e.to_string())?;
             }
+            if replace_clear {
+                if let Some(Sound::Bank(audio)) = self.audio.as_mut() {
+                    audio.replace_checkpoint_clear();
+                }
+            }
+            self.checkpoint_clear_showing = show_clear;
             self.story_result_at = Some(Instant::now());
         }
         dispatch_item_displays(&mut session.last, &mut self.audio_reset_pending, |last| {
@@ -2251,21 +2290,24 @@ impl Desktop {
             }
         } else if self.audio.as_ref().is_some_and(Sound::has_output) {
             let mut frame = if let Some(feed) = &race.feed {
-                let room = world.room();
                 let mut frame = if let Some(seat) = feed.slot {
-                    let mut frame = crate::AudioFrame::from_observation(&obs, race.laps);
+                    // The feed moves the seated driver to the primary row.
+                    let driver = match world {
+                        Scene::Legacy(scene) => scene.projected_driver(0),
+                        Scene::Content(_) => None,
+                    };
+                    let mut frame = crate::AudioFrame::from_room_driver(&obs, race.laps, driver);
                     if self.settlement_complete && !obs.finished {
                         frame.retire();
                     }
                     frame.focus = seat;
                     frame.slipstream_charging = feed.status.draft.charging;
                     frame.draft_active = feed.status.draft.hud_active;
-                    frame.room_first_crossing = room.crossing_cue();
+                    frame.room_first_crossing = world.room().crossing_cue();
                     frame.drifting = feed.drifting;
-                    frame.boost_state = obs.booster_state;
                     frame
                 } else {
-                    let view = room.observer.as_ref().map_or_else(
+                    let view = world.room().observer.as_ref().map_or_else(
                         || openkart_race_hud::presentation::ObserverView {
                             settled: self.settlement_complete,
                             ..Default::default()
@@ -2284,7 +2326,13 @@ impl Desktop {
             } else {
                 session.audio_frame(race.laps, obs.phase == 5, reset)
             };
-            if let Some(outcome) = story_result {
+            if race
+                .story
+                .as_ref()
+                .is_some_and(crate::story::Mission::awaiting_story_lap)
+            {
+                frame.finish_outcome = None;
+            } else if let Some(outcome) = story_result {
                 frame.story_result(outcome);
             } else if self.lesson.is_some()
                 && obs.finish_outcome == Some(FinishOutcome::MissedTarget)
@@ -2310,6 +2358,10 @@ impl Desktop {
                 audio.update(session, world, &obs, &frame)?;
             }
         } else {
+            // Observe exactly what a muted desktop would have sent to the mixer.
+            #[cfg(test)]
+            self.muted_frame_cues
+                .clone_from(&session.last.map_audio_cues);
             session.last.map_audio_cues.clear();
         }
         let acquired = session.engine.take_presented_acquisition();

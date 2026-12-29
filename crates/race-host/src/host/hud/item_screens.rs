@@ -17,12 +17,12 @@ pub(crate) struct ItemScreens {
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     panels: [Option<u32>; 3],
     single_cloud: bool,
-    cloud_visible: bool,
-    cloud_remaining: u32,
+    separate_clouds: bool,
+    cloud_visible: [bool; 3],
     cloud_crop: Option<(usize, [f32; 4])>,
     arrows: [[Option<u32>; 4]; 4],
-    active: Option<(usize, u32)>,
-    playing: Option<(usize, u32)>,
+    active: [Option<(u32, u32)>; 3],
+    playing: [Option<u32>; 3],
     talisman: Option<Talisman>,
     now: u32,
 }
@@ -34,6 +34,7 @@ impl ItemScreens {
         session: u32,
         items: &ItemMedia,
     ) {
+        self.separate_clouds = items.ordinary_p3563_room_display;
         if items.opening_slot && !items.spectator {
             if let Err(e) = self.opening.load(r, c, session) {
                 eprintln!("opening slot panel: {e}");
@@ -101,27 +102,17 @@ impl ItemScreens {
                     opacity: lock.opacity,
                 }
             });
-        self.active = view.cloud_screen(items.focus);
-        if self.single_cloud {
-            if let Some((0, at)) = self.active {
-                // Only the animation uses the remaining time. Visibility is
-                // owned by cloud_screen, including receiver-specific expiry.
-                let duration = view
-                    .cues
-                    .iter()
-                    .rev()
-                    .find(|cue| {
-                        cue.target == items.focus
-                            && cue.time == at
-                            && cue.phase == "cloudScreen"
-                            && cue.item == Some(Item::Cloud2)
-                    })
-                    .and_then(|cue| cue.cloud_ms)
-                    .unwrap_or(2000);
-                self.cloud_remaining = duration.saturating_sub(view.now - at);
-            } else {
-                self.playing = None;
+        self.active = [None; 3];
+        let mut clouds = view.cloud_screens(items.focus);
+        if self.separate_clouds {
+            for (i, at, remaining) in clouds {
+                self.active[i] = Some((at, remaining));
             }
+        } else if let Some((i, at, remaining)) = clouds.next_back() {
+            self.active[i] = Some((at, remaining));
+        }
+        if self.single_cloud && self.active[0].is_none() {
+            self.playing[0] = None;
         }
         self.talisman = view.talismans.get(items.focus).copied().flatten();
     }
@@ -130,16 +121,16 @@ impl ItemScreens {
         self.opening.elapsed = None;
         self.pickup = None;
         self.slot_lock = None;
-        self.cloud_remaining = 0;
         self.cloud_crop = None;
-        self.active = None;
-        self.playing = None;
+        self.active = [None; 3];
+        self.playing = [None; 3];
         self.talisman = None;
     }
     pub(crate) fn dispose(&mut self, r: &mut BevyRenderer) {
         self.reset();
         self.single_cloud = false;
-        self.cloud_visible = false;
+        self.separate_clouds = false;
+        self.cloud_visible = [false; 3];
         self.opening.dispose(r);
         for view in self.panels.iter_mut().filter_map(Option::take) {
             let _ = r.panel_remove(view);
@@ -162,31 +153,30 @@ impl ItemScreens {
     ) -> Result<(), RuntimeError> {
         self.cloud_crop = None;
         let [width, height] = [w, h].map(f64::from);
-        if self.single_cloud
-            && self.cloud_visible
-            && (self.playing.is_none() || !matches!(self.active, Some((0, _))))
-        {
-            if let Some(view) = self.panels[0] {
+        for (i, active) in self.active.into_iter().enumerate() {
+            let Some(view) = self.panels[i] else { continue };
+            let single = self.single_cloud && i == 0;
+            if self.cloud_visible[i] && (active.is_none() || self.playing[i].is_none()) {
                 r.panel_command(view, 2, self.now.into(), 0., 0.)?;
+                self.cloud_visible[i] = false;
             }
-            self.cloud_visible = false;
-        }
-        if let Some((i, at)) = self.active {
-            if let Some(view) = self.panels[i] {
-                let (pw, ph) = if self.single_cloud && i == 0 {
-                    let (pw, ph) = if w == 1024 { (1024, 768) } else { (800, 600) };
-                    if !self.cloud_visible {
-                        r.panel_command(view, 1, self.now.into(), self.cloud_remaining.into(), 0.)?;
-                        self.cloud_visible = true;
+            if let Some((at, remaining)) = active {
+                // Each room curtain starts with the time left on its receiver's
+                // clock. Keep the original single-panel viewport for older packs.
+                if single || self.separate_clouds {
+                    if !self.cloud_visible[i] || (!single && self.playing[i] != Some(at)) {
+                        r.panel_command(view, 1, self.now.into(), remaining.into(), 0.)?;
+                        self.cloud_visible[i] = true;
                     }
-                    r.panel_command(view, 0, self.now.into(), 0., 0.)?;
+                } else if self.playing[i] != Some(at) {
+                    r.panel_command(view, 1, at.into(), 0., 0.)?;
+                }
+                r.panel_command(view, 0, self.now.into(), 0., 0.)?;
+                let (pw, ph) = if single {
+                    let (pw, ph) = if w == 1024 { (1024, 768) } else { (800, 600) };
                     r.panel_prepare(view, pw.into(), ph.into())?;
                     (pw, ph)
                 } else {
-                    if self.playing != self.active {
-                        r.panel_command(view, 1, at.into(), 0., 0.)?;
-                    }
-                    r.panel_command(view, 0, self.now.into(), 0., 0.)?;
                     let scale = (width.max(height) / 1024.).max(1.);
                     r.panel_prepare(view, width / scale, height / scale)?;
                     (w, h)
@@ -219,7 +209,7 @@ impl ItemScreens {
                 commands.extend(clear);
             }
         }
-        self.playing = self.active;
+        self.playing = self.active.map(|active| active.map(|(at, _)| at));
         self.emit_talisman(target, [width, height], commands, bytes);
         Ok(())
     }
@@ -411,5 +401,62 @@ fn slot_lock_samples_only_the_focused_driver_and_clears_on_reset() {
     assert!(screens.slot_lock.is_none());
 }
 
+#[test]
+fn pickup_and_padlock_follow_the_receiving_driver_from_the_race_clock() -> Result<(), String> {
+    use openkart_rules::race_items::{
+        test_fixtures::{field, test_rules, NoCourse},
+        Draws, ItemState,
+    };
+
+    let mut cars = field();
+    let mut rules = test_rules(Item::SlotLock);
+    rules.defs.extend(test_rules(Item::Cloud).defs);
+    rules.defs.extend(test_rules(Item::Angel).defs);
+    rules.cubes.push(cars[1].pos);
+    rules.cube_ms = 5000;
+    rules.draws = Draws::list(&["cloud".into()]);
+    let mut game = ItemState::new(3, 1, 42);
+    game.cars[0].slot = Some(Item::SlotLock);
+    game.cars[1].slot = Some(Item::Angel);
+    let mut media = ItemMedia::default();
+    let mut screens = ItemScreens::default();
+    let obs = FrameObservation::default();
+
+    // The cloud lands behind an angel. The padlock exempts only the angel.
+    for now in (0..=528u32).step_by(16) {
+        cars[0].pressed = now == 16;
+        game.tick_on_course(&rules, &cars, now, u64::from(now / 16), 0, &mut NoCourse)?;
+        let wire = serde_json::to_vec(&game.presentation()).unwrap();
+        media.accept_view(serde_json::from_slice(&wire).unwrap(), now);
+        media.focus = 1;
+        screens.observe(&media, &obs);
+        match now {
+            112 | 352 => {
+                assert_eq!(screens.pickup, Some(0));
+                assert_eq!(media.view.slots[1].0[1], -1.);
+                assert!(screens.slot_lock.is_some());
+                media.focus = 0;
+                screens.observe(&media, &obs);
+                assert_eq!(screens.pickup, None);
+                assert!(screens.slot_lock.is_none());
+            }
+            256 => assert_eq!(screens.pickup, None),
+            528 => {
+                assert_eq!(screens.pickup, None);
+                assert_eq!(media.view.slots[1], ([11., 0., -1.], [false, true, false]));
+                let lock = screens.slot_lock.unwrap();
+                assert_eq!(lock.art, openkart_race_hud::slots::LockArt::Freeze);
+                assert_eq!(lock.covered, [false, true, true]);
+                assert_eq!(lock.opacity, 255);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod cloud_tests;
+
+#[cfg(test)]
+mod pickup_lifecycle;

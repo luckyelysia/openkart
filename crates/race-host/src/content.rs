@@ -498,6 +498,7 @@ impl StaticRace {
             &v.packet,
             v.slots,
             TrackCapabilities {
+                course_mode: Default::default(),
                 surfaces: &[String::new()],
                 section_surfaces: &vec![String::new(); c.sections.len()],
                 moving_road_id: None,

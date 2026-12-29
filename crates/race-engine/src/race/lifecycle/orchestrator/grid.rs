@@ -115,6 +115,7 @@ pub(crate) struct RaceField {
     peers: Vec<(core::VehicleBinding, Lifecycle)>,
     slots: Vec<usize>,
     staging: Vec<RolloutFrame>,
+    press_only_start: bool,
     course: Option<GridCourse>,
 }
 
@@ -319,6 +320,14 @@ impl StaticGrid {
         &mut self,
         starts: &[openkart_simulation::race_driver::StartBoost],
     ) -> core::Result<()> {
+        self.configure_item_room_starts(starts, false)
+    }
+
+    pub fn configure_item_room_starts(
+        &mut self,
+        starts: &[openkart_simulation::race_driver::StartBoost],
+        press_only_start: bool,
+    ) -> core::Result<()> {
         use openkart_simulation::app_runtime::Kernel;
         if starts.len() != self.field().progress.frames.len()
             || self.failed
@@ -327,7 +336,7 @@ impl StaticGrid {
             return Err("Item start requires a fresh grid");
         }
         let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
-        let (_, _, field) = owners
+        let (_, _, mut field) = owners
             .get_mut(self.owner)
             .map_err(|_| "Missing grid owner")?;
         for (binding, &start) in std::iter::once(self.primary)
@@ -341,6 +350,7 @@ impl StaticGrid {
                 })
             })?;
         }
+        field.press_only_start = press_only_start;
         Ok(())
     }
     pub fn enable_car_contact(&mut self) -> core::Result<()> {
@@ -668,6 +678,7 @@ impl RaceField {
             peers,
             slots,
             course,
+            press_only_start: false,
             staging: vec![RolloutFrame::default(); grid_slots.len()],
         }
     }
@@ -797,7 +808,7 @@ impl RaceField {
                 let eligible =
                     prior.finish_ms.is_none() && driver.interaction && driver.reset_phase == 0.;
                 let revision = driver.pose_revision;
-                let result = resident::advance(life, k, input, &sample)?;
+                let result = resident::advance(life, k, input, &sample, self.press_only_start)?;
                 let driver = life.driver.as_mut().ok_or("Missing grid car")?;
                 let mut rider = RiderPose::capture(driver, result.time as u32);
                 // A reused driver keeps a lifetime counter to invalidate the local
@@ -946,7 +957,7 @@ impl RaceField {
                 frame.drifting = physics.driving_events().0;
                 frame.wheel_contact = values[222] != 0.;
                 frame.booster_state = values[32 + 35] as u32;
-                frame.motion = Some(crate::KartMotion::capture(values, physics.flags()));
+                frame.motion = Some(crate::KartMotion::from_physics(&physics));
                 if let Some(rider) = &mut frame.rider {
                     *rider = RiderPose {
                         pose_revision: rider.pose_revision,

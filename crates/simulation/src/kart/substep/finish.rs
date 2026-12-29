@@ -25,11 +25,12 @@ impl Step {
         if mask != 0 {
             k.recovery_finish(hits);
         }
-        k.slip_alignment(
-            self.road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32))
-                .kind
-                == 9.0,
-        );
+        let road = self.road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
+        k.slip_alignment(if road.frame_grip {
+            k.values[kart_word::SLIP_MODE_DRAG] == 2.
+        } else {
+            road.kind == 9.
+        });
         k.orientation(
             self.dt,
             (if k.flag(Flag::FreeOrientationLatch)

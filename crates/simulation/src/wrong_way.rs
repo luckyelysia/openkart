@@ -47,6 +47,9 @@ impl WrongWay {
         *self = Self::default();
     }
     pub fn update(&mut self, wrong: bool, now: u32) -> u32 {
+        self.update_with_penalty(wrong, now, true)
+    }
+    pub fn update_with_penalty(&mut self, wrong: bool, now: u32, penalize: bool) -> u32 {
         if !wrong {
             if let Some(at) = self.warning {
                 self.interrupted = Some(now);
@@ -69,7 +72,7 @@ impl WrongWay {
             *self
                 .warning
                 .get_or_insert(now.wrapping_sub(if resume { self.previous } else { 0 }));
-        self.state = if now.wrapping_sub(warning) > 5000 {
+        self.state = if penalize && now.wrapping_sub(warning) > 5000 {
             2
         } else {
             1

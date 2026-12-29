@@ -399,6 +399,10 @@ fn challenge(
         s.last.lap = m.laps + 1;
         s.last.finished = true;
         frame(m, s, 16)?;
+        if kind == "CheckpointTimeAttack" || m.timed_lap {
+            assert!(m.report.passed.is_none());
+            frame(m, s, 16)?;
+        }
     }
     if m.report.passed != Some(true) || m.report.reason != Some(reason) {
         return Err(format!("{:?}", m.report));
@@ -882,7 +886,7 @@ fn story_p3563_recording_keeps_motion_but_uses_the_scenario_rider() -> Result<()
     }
     let knockout = pack.story_mission("chapter_tomb:1:0")?.opponent.unwrap();
     assert_eq!(knockout.drivers().len(), 3);
-    assert_eq!(knockout.story_opponent_uniform(), None);
+    assert_eq!(knockout.story_opponent_uniform(), Some(0));
     Ok(())
 }
 
@@ -1010,7 +1014,7 @@ fn drive_attempt(m: &mut Mission, s: &mut HeadlessSession, drive: bool) -> Resul
             boost = now + 1000;
         }
         s.advance(f64::from(tick * TICK_MS), &edges)?;
-        if m.update(s)? || s.last.finished {
+        if post_step(Some(m), s)?.0 {
             return Ok(());
         }
     }
@@ -1554,4 +1558,340 @@ mod nine_seat {
     fn story_p2626_nine_seat_22() -> Result<(), String> {
         pilot("chapter_item:22:0", 38., 0.04)
     }
+}
+
+mod attack_countdown;
+mod attack_finish;
+mod attack_pickup_tests;
+mod checkpoint_finish;
+mod delivery_retry;
+mod grid;
+mod knockout_finish;
+mod npc_schedule;
+mod reset_targets;
+mod retry_paths;
+mod stay_priority;
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_ai_inventory_keeps_two_slots_across_retry() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for id in [
+        "chapter_penguin:12:0",
+        "chapter_fengshen2:13:0",
+        "chapter_mabinogi:14:0",
+        "chapter_camelot:9:0",
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                m.restart()?;
+                s.restart(0.)?;
+            }
+            for tick in 0..=191 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                if tick >= 189 {
+                    let cube = (tick - 189) as usize;
+                    let items = m.items.as_ref().unwrap();
+                    assert_eq!(items.game.ready[cube], 0);
+                    s.last.position = items.bank.rules.cubes[cube];
+                }
+                assert!(!post_step(Some(m), &mut s)?.0);
+                if tick >= 188 {
+                    let inventory = &m.report.items.as_ref().unwrap().inventory;
+                    assert_eq!(inventory.len(), (tick - 188).min(2) as usize, "{id} {tick}");
+                }
+            }
+            assert_eq!(s.item_parameters?.capacity, 3);
+            assert_eq!(s.last.slot_count, 2);
+            assert_eq!(m.items.as_ref().unwrap().game.capacity[0], 2);
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn drive_deadline_from_pack_controls_timer_and_late_crossing() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for (id, limit) in [
+        ("chapter_tomb:2:0", None),    // explicit zero
+        ("Castle_Episode4:1:0", None), // omitted
+        ("chapter_tomb:4:0", Some(115_100)),
+    ] {
+        let mission = pack.story_mission(id)?;
+        assert_eq!(mission.report.limit_ms, limit, "{id}");
+        #[cfg(feature = "desktop")]
+        {
+            let windows = hud::windows(pack.prepared.as_mut().unwrap(), &mission)?;
+            let clock = windows
+                .iter()
+                .any(|w| attr(w, "name") == Some("storyClock"));
+            assert_eq!(clock, limit.is_some(), "{id}");
+        }
+        let mut race = assemble(pack, &catalog, mission)?;
+        let mut session = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for late in [false, true] {
+            if late {
+                m.restart()?;
+                session.restart(0.)?;
+            }
+            assert_eq!(m.report.limit_ms, limit);
+            for tick in 0..=200 {
+                session.advance(f64::from(tick * TICK_MS), &[])?;
+                assert!(!post_step(Some(m), &mut session)?.0);
+            }
+            // Match the timed control's deadline, then cross at equality or
+            // one millisecond later. Untimed drives can keep racing much longer.
+            let elapsed = session.last.elapsed_ms as u32;
+            frame(m, &mut session, 115_100 - elapsed)?;
+            assert_eq!(m.report.passed, None);
+            if late && limit.is_none() {
+                frame(m, &mut session, 600_000)?;
+                assert_eq!(m.report.passed, None);
+            }
+            session.last.lap = m.laps + 1;
+            session.last.finished = true;
+            frame(m, &mut session, u32::from(late))?;
+            if limit.is_some() && !late {
+                assert!(m.report.passed.is_none());
+                frame(m, &mut session, 0)?;
+            }
+            let reason = match (limit, late) {
+                (Some(_), true) => "timeout",
+                _ => "finishLine",
+            };
+            assert_eq!(m.report.reason, Some(reason), "{id}");
+            assert_eq!(m.report.passed, Some(reason == "finishLine"));
+        }
+        session.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn delivery_without_a_crash_limit_still_runs_to_its_deadline() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter_nymph:10:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let mission = race.story.as_mut().unwrap();
+    assert_eq!(mission.report.kind, "Delivery");
+    for attempt in 0..2 {
+        if attempt == 1 {
+            mission.restart()?;
+            s.restart(0.)?;
+        }
+        assert_eq!(mission.report.collision_limit, None);
+        assert_eq!(mission.report.limit_ms, Some(115_000));
+        assert!(mission.report.passed.is_none());
+        let mut moving = false;
+        let mut collisions = 0;
+        for tick in 0..7500 {
+            let forward = crate::InputEdge {
+                action: crate::action::FORWARD,
+                down: true,
+            };
+            let edges = if !moving && s.last.elapsed_ms > 0. {
+                moving = true;
+                std::slice::from_ref(&forward)
+            } else {
+                &[]
+            };
+            s.advance(f64::from(tick * TICK_MS), edges)?;
+            collisions = s
+                .engine
+                .driving_events(s.session)
+                .map_err(|e| e.to_string())?
+                .1;
+            if tick == 0 {
+                assert_eq!(collisions, 0);
+            }
+            if post_step(Some(mission), &mut s)?.0 {
+                break;
+            }
+            if attempt == 1 && collisions >= 2 {
+                // Model the crossing only. The mission still decides the outcome.
+                s.last.lap = mission.laps + 1;
+                s.last.finished = true;
+                frame(mission, &mut s, 16)?;
+                assert!(mission.report.passed.is_none());
+                frame(mission, &mut s, 16)?;
+                break;
+            }
+        }
+        assert!(collisions >= 2);
+        assert_eq!(mission.report.passed, Some(attempt == 1));
+        let reason = if attempt == 0 {
+            "timeout"
+        } else {
+            "finishLine"
+        };
+        assert_eq!(mission.report.reason, Some(reason));
+    }
+    s.try_end()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn knockout_recordings_cross_the_lap_after_a_jump() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    // The first two races share a jump. The third has continuous recordings.
+    for (id, expected) in [
+        ("chapter_penguin:15:0", &[2., 2.][..]),
+        ("chapter_penguin:8:0", &[3.][..]),
+        ("chapter_olympos2:8:0", &[2., 2.][..]),
+    ] {
+        let rivals = expected.len();
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.rivals.len(), rivals);
+        for attempt in 0..2 {
+            if attempt == 1 {
+                m.restart()?;
+                s.restart(0.)?;
+                assert!(s.story_routes.is_empty());
+                assert!(m.report.reason.is_none());
+            }
+            for tick in 0..14000 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                if post_step(Some(m), &mut s)?.0 {
+                    break;
+                }
+            }
+            assert_eq!(s.story_routes.len(), rivals);
+            let mut laps = Vec::new();
+            for (i, r) in m.rivals.iter().enumerate() {
+                let clock = r.effective_time_ms(s.last.elapsed_ms);
+                let route = s
+                    .engine
+                    .ghost_route_owner_sample(s.story_routes[i].1, clock)
+                    .map_err(|e| e.to_string())?;
+                laps.push(route[1]);
+            }
+            eprintln!(
+                "{id} {attempt} {:?} {} {laps:?}",
+                m.report.reason, s.last.elapsed_ms
+            );
+            assert_eq!(
+                m.report.reason,
+                Some("eliminated"),
+                "{id} attempt {attempt}"
+            );
+            assert_eq!(laps, expected, "{id} attempt {attempt}");
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_direction_controls_preserve_stationary_recovery_on_retry() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut results = Vec::new();
+    for (id, visible, stationary) in [
+        ("chapter_tomb:2:0", true, false),
+        ("chapter_tomb:15:0", false, false),
+        ("chapter_penguin:10:0", false, false),
+        ("chapter_maple:8:0", false, false),
+        ("chapter_maple:19:0", false, true),
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        assert_eq!(m.check_wrong_way, visible);
+        for attempt in 0..2 {
+            if attempt == 1 {
+                m.restart()?;
+                s.restart(0.)?;
+            }
+            let mut reverse: Option<Vec<f64>> = None;
+            let mut raw = None;
+            let mut shown = None;
+            let mut reset = None;
+            for tick in 0..850 {
+                if let Some(pose) = &reverse {
+                    s.engine
+                        .simulation_write(s.session, 1, 0, 0, 0, pose)
+                        .map_err(|e| e.to_string())?;
+                }
+                let key = crate::InputEdge {
+                    action: crate::action::FORWARD,
+                    down: true,
+                };
+                let time = f64::from(tick * TICK_MS);
+                s.advance(
+                    time,
+                    if tick == 195 {
+                        std::slice::from_ref(&key)
+                    } else {
+                        &[]
+                    },
+                )?;
+                if s.last.wrong_way_since.is_some() {
+                    raw.get_or_insert(time);
+                }
+                if s.last.reset_kart_action {
+                    reset.get_or_insert(time);
+                }
+                let done = post_step(Some(m), &mut s)?.0;
+                if s.last.wrong_way_since.is_some() {
+                    shown.get_or_insert(time);
+                }
+                if reset.is_some() {
+                    break;
+                }
+                assert!(!done, "{id} ended before the observation window");
+                if !stationary && reverse.is_none() && s.last.elapsed_ms > 100. {
+                    // Keep a moving kart facing backwards without altering route or timer state.
+                    let f = &s.last;
+                    let mut body = Vec::new();
+                    body.extend(f.position);
+                    body.extend(f.forward.map(|x| -15. * x));
+                    body.extend([0.; 3]);
+                    body.extend(f.right.map(|x| -x));
+                    body.extend(f.forward.map(|x| -x));
+                    body.extend(f.up);
+                    reverse = Some(body);
+                }
+            }
+            eprintln!("{id} {attempt} raw={raw:?} shown={shown:?} reset={reset:?}");
+            results.push((id, visible, stationary, raw, shown, reset));
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    for (id, visible, stationary, raw, shown, reset) in results {
+        assert_eq!(raw.is_some(), visible, "{id}");
+        assert_eq!(shown, raw, "{id}");
+        assert_eq!(reset.is_some(), stationary, "{id}");
+    }
+    Ok(())
 }

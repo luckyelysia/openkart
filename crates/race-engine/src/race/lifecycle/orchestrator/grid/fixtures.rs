@@ -2,6 +2,16 @@ use super::*;
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    /// Stationary timer and item-motion ownership on the primary driver.
+    pub fn stationary_fixture(&self) -> core::Result<(u32, bool)> {
+        let life = self
+            .world
+            .get::<Lifecycle>(self.owner)
+            .ok_or("Missing grid owner")?;
+        let driver = life.driver.as_ref().ok_or("Missing driver")?;
+        Ok((life.clock.low_speed, driver.item_stunned()))
+    }
+
     pub fn geometry_fixture(&mut self) -> (Option<u32>, u64) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();

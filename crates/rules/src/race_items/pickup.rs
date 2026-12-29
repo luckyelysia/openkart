@@ -7,13 +7,15 @@ impl ItemState {
             return Err("Invalid fixed prize count");
         }
         self.story_prizes = prizes.to_vec();
+        self.exact_mission_prizes = false;
         Ok(())
     }
 
-    /// Some missions assign one base prize to each cube at stage setup.
+    /// Some missions assign one final prize to each cube at stage setup.
     /// It belongs to the cube, regardless of pickup order, rank or cooldown.
     pub fn assign_story_prizes(&mut self, pool: &[Item]) {
         self.story_prizes.clear();
+        self.exact_mission_prizes = !pool.is_empty();
         if !pool.is_empty() {
             for _ in &self.ready {
                 let index = story_ai::story_roll(&mut self.rng, pool.len() as u32);
@@ -67,13 +69,17 @@ impl ItemState {
                 let car = &field[i];
                 let capacity = car.parameters.capacity;
                 let prize = if let Some(index) = self.cars[i].next_slot(capacity) {
-                    let (name, chance) = match self.story_prizes.get(j) {
+                    // Mission boxes carry the final item. Keep the contact draw,
+                    // but only apply kart conversions to ordinary and lesson prizes.
+                    let fixed = self.story_prizes.get(j);
+                    let (name, chance) = match fixed {
                         Some(prize) => (prize.name(), roll(&mut self.rng, 100)),
                         None => bank.draws.choose(&mut self.rng, field, car),
                     };
                     let selected = bank
                         .bonuses
                         .get(&bank.karts[i])
+                        .filter(|_| !self.exact_mission_prizes || fixed.is_none())
                         .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
                     let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
                     self.cars[i].insert(item, capacity, pickup_usable_at);

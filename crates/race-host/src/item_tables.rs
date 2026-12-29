@@ -23,6 +23,21 @@ pub(crate) struct ItemTables {
 }
 
 impl ItemTables {
+    #[cfg(all(test, feature = "desktop"))]
+    pub(crate) fn water_fly_sender(
+        client: &mut Client<'_>,
+        teams: bool,
+        target: Item,
+    ) -> Result<u16, String> {
+        let game = if teams { "ItemTeam" } else { "ItemIndi" };
+        Self::load(client, "village_R01", game, None)?
+            .bonuses
+            .into_iter()
+            .find(|(_, bonus)| bonus.convert("waterFly", 99) == target.name())
+            .map(|(kart, _)| kart)
+            .ok_or_else(|| format!("missing guaranteed water fly conversion to {target:?}"))
+    }
+
     pub(crate) fn load(
         c: &mut Client<'_>,
         track: &str,

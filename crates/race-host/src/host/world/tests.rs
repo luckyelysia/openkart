@@ -704,3 +704,28 @@ fn projected_results_display_the_shortest_lap_and_keep_dnf_without_time() {
     apply_settlement(&mut finish, &obs, None);
     assert!(finish.results.is_none());
 }
+
+impl WorldScene {
+    pub(crate) fn trace_room_hud(&mut self) {
+        self.diagnostics = true;
+        self.frame_evidence = None;
+    }
+
+    pub(crate) fn submitted_clouds(&self) -> Vec<usize> {
+        let panels = self.item_screens.cloud_panels();
+        assert!(panels[0].is_some());
+        let frame = self.frame_evidence.as_ref().expect("missing draw");
+        frame["portRows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| {
+                if row[0] != 11 || row[1] != self.target {
+                    return None;
+                }
+                let view = row[2].as_u64()? as u32;
+                panels.iter().position(|id| *id == Some(view))
+            })
+            .collect()
+    }
+}

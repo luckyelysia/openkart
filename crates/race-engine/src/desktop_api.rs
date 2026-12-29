@@ -244,6 +244,16 @@ impl HeadlessRaceHost {
         }
     }
 
+    pub fn set_reset_target(
+        &mut self,
+        session: u32,
+        race: u32,
+        target: openkart_simulation::race_driver::ResetTarget,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            driver.set_reset_target(target)
+        })
+    }
     pub fn story_item_reaction(
         &mut self,
         session: u32,
@@ -597,6 +607,22 @@ impl HeadlessRaceHost {
         race_lifecycle::closed::configure(&mut self.world, session, id, values)
     }
 
+    /// Keep direction tracking, warning events and the five-second penalty separate.
+    /// The penalty remains disabled on time trials regardless of this setting.
+    /// Configure once when mounting the race, since this resets its direction timer.
+    pub fn configure_wrong_way(
+        &mut self,
+        session: u32,
+        race: u32,
+        enabled: bool,
+        visible: bool,
+        penalize: bool,
+    ) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            driver.configure_wrong_way(enabled, visible, penalize);
+            Ok(())
+        })
+    }
     pub fn race_capabilities_configure(
         &mut self,
         session: u32,

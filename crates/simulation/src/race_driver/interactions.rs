@@ -155,6 +155,11 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         let value: serde_json::Value =
             serde_json::from_str(source).map_err(|_| "Invalid native track capabilities")?;
+        let course_mode = value
+            .get("courseMode")
+            .map(|mode| serde_json::from_value::<CourseMode>(mode.clone()))
+            .transpose()
+            .map_err(|_| "Invalid course mode")?;
         let surfaces: Vec<String> = serde_json::from_value(value["surfaces"].clone())
             .map_err(|_| "Missing native route surface bindings")?;
         if self.driver.surfaces_bound && self.driver.surfaces != surfaces {
@@ -215,6 +220,9 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             .all(|s| Driver::surface_supported(s) || self.driver.registered_surfaces.contains(s));
         self.driver.surfaces = surfaces;
         self.driver.surfaces_bound = true;
+        if let Some(course_mode) = course_mode {
+            self.driver.course_mode = course_mode;
+        }
         self.driver.track_events = events;
         self.driver.moving_road = moving;
         self.driver.rail_capture = rail;
@@ -458,6 +466,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             .pose_revision
             .checked_add(2)
             .ok_or("Pose revision exhausted")?;
+        self.driver.reset_target = None;
         self.driver.reset_phase = 0.;
         self.driver.reset_start = 0.;
         self.driver.interaction = true;

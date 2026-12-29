@@ -405,7 +405,7 @@ impl Kart {
             && self.n(RuntimeField::RoadTransient) <= 0.0
         {
             let speed = f(self.n(RuntimeField::BodySpeed) / 120.0);
-            self.set(RuntimeField::RoadTransient, f(10.0 * f(speed * speed)));
+            self.set(RuntimeField::RoadTransient, f(f(10.0 * speed) * speed));
         }
         self.flags[Flag::ActiveDrift as usize] = 0;
         self.flags[Flag::DelayedDriftRequest as usize] = 0;
@@ -762,6 +762,7 @@ impl Kart {
     }
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn charger_expiry(&mut self, time: f64) {
+        self.charger_expired_this_frame = false;
         if self.n(RuntimeField::ChargerExpiryMs) == 0.0
             || !self.flag(Flag::ChargerActive)
             || !self.flag(Flag::ChargerEnabled)
@@ -769,6 +770,7 @@ impl Kart {
         {
             return;
         }
+        self.charger_expired_this_frame = true;
         self.flags[Flag::ChargerActive as usize] = 0;
         self.set(RuntimeField::ChargerExpiryMs, 0.0);
         self.set(RuntimeField::ChargerPendingUses, 0.0);
@@ -906,7 +908,7 @@ impl Kart {
         }
     }
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
-    pub(super) fn convert_team_slots(&mut self, time: f64, disable: bool) {
+    fn upgrade_team_slots(&mut self, disable: bool) -> bool {
         let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let mut converted = false;
         for i in 0..count {
@@ -921,8 +923,14 @@ impl Kart {
         if converted {
             self.recount_boosters();
         }
+        converted
+    }
+    #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
+    pub(super) fn convert_team_slots(&mut self, time: f64) {
+        let converted = self.upgrade_team_slots(true);
+        let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let legacy_duration = self.values[kart_word::LEGACY_TEAM_SLOT_LOCK_MS];
-        if disable && (converted || legacy_duration > 0. && count > 0) {
+        if converted || legacy_duration > 0. && count > 0 {
             let duration = if legacy_duration > 0. {
                 legacy_duration
             } else {
@@ -939,20 +947,15 @@ impl Kart {
             return 0;
         }
         let grip = self.values[kart_word::GRIP_MODE] != 0.0;
-        if self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.0 {
-            self.convert_team_slots(time, false);
-            if !grip {
-                return 0;
-            }
-        }
-        if grip && self.values[kart_word::TEAM_BOOSTER_DIRECT] == 0.0 {
-            self.convert_team_slots(time, false);
+        let direct = self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.0;
+        if grip && !direct {
+            self.upgrade_team_slots(false);
         }
         let mut commands = 0;
         let mut length = self.values[kart_word::TEAM_QUEUE_COUNT];
         let mut target = self.values[kart_word::TEAM_QUEUE_FRONT];
         let charge = self.n(RuntimeField::TeamGaugeCharge);
-        if charge > 0.0 && self.values[kart_word::EXTERNAL_TEAM_GAUGE] == 0.0 && !grip {
+        if charge > 0.0 && self.values[kart_word::EXTERNAL_TEAM_GAUGE] == 0.0 && !grip && !direct {
             let next = min(
                 1.0,
                 f(f(charge / 8000.0) + self.n(RuntimeField::TeamGaugeValue)),
@@ -984,7 +987,7 @@ impl Kart {
         if target >= 1.0 {
             self.flags[Flag::TeamGaugeFullPending as usize] = 1;
             self.set(RuntimeField::TeamGaugeSettledAtMs, uint(time) as f64);
-            self.convert_team_slots(time, true);
+            self.convert_team_slots(time);
             self.set(RuntimeField::TeamGaugeValue, 0.0);
         }
         commands
@@ -1009,6 +1012,24 @@ impl Kart {
         self.set(RuntimeField::TeamSlotWindowEndMs, 0.0);
         for i in 0..self.values[kart_word::SPEED_SLOT_COUNT] as usize {
             self.values[kart_word::SLOT_DISABLED + i] = 0.0;
+        }
+    }
+    #[cfg(any(test, feature = "app-world"))]
+    pub(super) fn settle_direct_team_slots(&mut self) {
+        if self.values[kart_word::TEAM_BOOSTER] != 0.
+            && self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.
+        {
+            // Input has already sampled last frame's lock. A direct upgrade
+            // locks the new slot through the next input pass, without starting
+            // the shared pool's timed window or shortening an active one.
+            if self.n(RuntimeField::TeamSlotWindowEndMs) == 0. {
+                for i in 0..self.values[kart_word::SPEED_SLOT_COUNT] as usize {
+                    if self.values[kart_word::SPEED_SLOTS + i] == 14. {
+                        self.values[kart_word::SLOT_DISABLED + i] = 0.;
+                    }
+                }
+            }
+            self.upgrade_team_slots(true);
         }
     }
     #[cfg(feature = "app-world")]
@@ -1052,6 +1073,17 @@ impl Kart {
             }
         }
         self.recount_boosters();
+        // The shared queue settles in finish_frame, before this inventory pass.
+        // Include a newly earned slot in that same conversion, never a later
+        // grant during the still-visible team animation.
+        let now = self.n(RuntimeField::CurrentUpdateMs);
+        if self.values[kart_word::TEAM_BOOSTER] != 0.
+            && self.values[kart_word::LEGACY_TEAM_SLOT_LOCK_MS] == 0.
+            && self.flag(Flag::TeamGaugeFullPending)
+            && self.n(RuntimeField::TeamGaugeSettledAtMs) == uint(now) as f64
+        {
+            self.convert_team_slots(now);
+        }
         true
     }
     pub(super) fn normal_booster_with_charger(&mut self, held: bool) -> u32 {
@@ -1072,10 +1104,8 @@ impl Kart {
         plus(&mut self.values, VELOCITY, linear);
         let impulse = v(&self.values, kart_word::CONTACT_MOTION);
         plus(&mut self.values, ANGULAR, impulse);
-        self.flags[Flag::CollisionMotionHit as usize] = 1;
-        let motion = max(self.n(RuntimeField::CollisionMotionStrength), strength);
+        // Vehicle impacts share the sound peak but preserve any wall reaction this frame.
         let audio = max(self.n(RuntimeField::CollisionAudioStrength), strength);
-        self.set(RuntimeField::CollisionMotionStrength, motion);
         self.set(RuntimeField::CollisionAudioStrength, audio);
     }
 }

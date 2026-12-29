@@ -286,6 +286,7 @@ impl Driving {
                 || boolean_or_false(&config["aiBonus"])
                 || boolean_or_false(&config["roadblock"])),
             true,
+            true,
         );
         let flag_restart = flag_restart::Restart::read(config)?;
         driver.with_kernel(kernel).motion_lock(true)?;

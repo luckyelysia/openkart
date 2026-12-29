@@ -216,12 +216,16 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-Item revision 49 adds [driver actions](item-authority.md) to the item view
+All rooms with item rules use revision 50. Only ordinary P3563 individual
+and team item rooms change how the start boost works. Releasing Forward
+during the start window no longer triggers a boost. Other rooms keep their
+start behavior. Drivers, spectators, reconnects, checkpoints, OKR recordings
+and settlement journals with item rules reject revisions 0–49. Races without
+items keep their existing encoding.
+
+Item revision 49 added [driver actions](item-authority.md) to the item view
 on reliable baselines. The table fingerprint includes the boolean
-`explicit_fly_actions` immediately after the siren roll flag. Drivers,
-spectators, reconnects, checkpoints, OKR recordings and settlement journals
-with item rules reject revisions 0–48. Races without items keep their
-existing encoding.
+`explicit_fly_actions` immediately after the siren roll flag.
 
 Item revision 48 included the ordinary siren resistance roll in the item
 fingerprint. In P1141, P1243, P1616 and P2626 solo and team races, an
@@ -268,7 +272,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `9bccf882bd754ae66b51f9eb5511d4d02b36b961d5959dbbd23e5020a5fe57c8`.
+has digest `f1ade6ecb89ca9d6ce1c7601c1b0c48e0ff1f2e1dc8cb63dd2e179adf6dd73c0`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

@@ -460,6 +460,8 @@ pub struct ItemState {
     pub ready: Vec<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     story_prizes: Vec<Item>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    exact_mission_prizes: bool,
     pub rng: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story_ai: Option<StoryAi>,

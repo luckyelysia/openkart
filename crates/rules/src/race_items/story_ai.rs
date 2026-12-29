@@ -29,6 +29,8 @@ pub struct StoryAi {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     legacy_cloud: bool,
     anchor: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    standings: Option<(usize, [u8; super::STORY_SEATS])>,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +80,7 @@ impl StoryAi {
             dark_cloud: false,
             legacy_cloud: false,
             anchor: 0,
+            standings: None,
         }
     }
 
@@ -100,6 +103,28 @@ impl StoryAi {
             })
     }
 
+    /// Publish running order after this tick's request. The next request
+    /// sees these ranks even if a car changes position on the draw tick.
+    pub fn publish_standings(&mut self, progress: &[super::ProgressKeys]) {
+        let n = progress.len();
+        if self.level == 0 || !(2..=super::STORY_SEATS).contains(&n) {
+            self.standings = None;
+            return;
+        }
+        let mut slots: [u8; super::STORY_SEATS] = std::array::from_fn(|i| i as u8);
+        let row = |slot: u8| {
+            let i = usize::from(slot);
+            super::GridStanding {
+                progress: progress[i],
+                finish_ms: None,
+                // NPCs are assigned IDs first, followed by the local car.
+                vehicle_id: if i == 0 { n - 1 } else { i - 1 } as u64,
+            }
+        };
+        slots[..n].sort_unstable_by(|&a, &b| row(a).race_order(&row(b)));
+        self.standings = Some((n, slots));
+    }
+
     pub(super) fn decide(&mut self, now: u32, field: &[Racer], seed: &mut u32) -> Option<Launch> {
         let n = field.len();
         if self.level == 0 || n < 2 {
@@ -118,8 +143,13 @@ impl StoryAi {
         if draw(100) > 20 * self.level + 20 {
             return None;
         }
-        let mut order: Vec<_> = (0..n).collect();
-        order.sort_by(|&a, &b| field[b].distance.total_cmp(&field[a].distance));
+        let mut order: [usize; super::STORY_SEATS] = std::array::from_fn(|i| i);
+        if let Some((_, slots)) = self.standings.filter(|(count, _)| *count == n) {
+            order = slots.map(usize::from);
+        } else {
+            order[..n].sort_by(|&a, &b| field[b].distance.total_cmp(&field[a].distance));
+        }
+        let order = &order[..n];
         let mut rank = [0usize; super::STORY_SEATS];
         for (place, &index) in order.iter().enumerate() {
             rank[index] = place;

@@ -5,6 +5,14 @@ use super::super::{
 };
 use super::*;
 use crate::{session::Action, InputEdge};
+mod guard_order_tests;
+mod kart_rewards;
+mod keyboard_queue;
+mod rank_distance;
+mod rank_room;
+mod retired_objects;
+mod room_cube_admission;
+mod water_pet_overlap;
 
 fn tap(t: u64, i: u64) -> StepInput {
     StepInput::from_edges(
@@ -40,6 +48,7 @@ fn item_field(
         );
     }
     let field = super::super::items::Field {
+        progress_fixture: None,
         seed: 42,
         bank,
         parameters: cars.iter().map(|car| car.parameters).collect(),
@@ -276,7 +285,7 @@ fn m4c_unique_pickup_respawn() -> Result<(), String> {
             w.grid.contact_fixture(i.into(), pos, [0.; 3])?;
         }
         let saved = w.checkpoint()?;
-        assert_eq!(saved.header.rules.items.as_ref().unwrap().revision, 49);
+        assert_eq!(saved.header.rules.items.as_ref().unwrap().revision, 50);
         let mut old = saved.clone();
         for revision in 0..crate::match_rules::ITEM_REVISION {
             old.header.rules.items.as_mut().unwrap().revision = revision;
@@ -1144,12 +1153,13 @@ fn advance_pair(
     t: u64,
     held: impl Fn(u64, u64) -> Action,
 ) -> Result<(), String> {
+    let race = a.manifest().roster.race();
     let inputs = [1, 2].map(|id| {
         let current = held(id, t);
         let previous = held(id, t.saturating_sub(1));
         let mut edges = [InputEdge::default(); 8];
         StepInput::from_edges(
-            RACE,
+            race,
             ParticipantId(id),
             t,
             t,
@@ -1158,7 +1168,7 @@ fn advance_pair(
         )
         .unwrap()
     });
-    a.advance(RACE, t + 3, &inputs)
+    a.advance(race, t + 3, &inputs)
 }
 
 #[test]
@@ -1246,6 +1256,101 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
                 assert_eq!(outcomes, [expected], "{track} {kart} teams={teams}");
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_water_fly_draws_for_equipped_pets_even_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let load = |kart: &str, pet: Option<u16>| {
+            PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                kart,
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut owner = load("chariotX", None)?;
+        let mut samples = vec![];
+        // No pet, a pet without water-fly defense, and an explicit zero.
+        for pet in [None, Some(1), Some(178)] {
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut a = owner.authority_with_peers(
+                r,
+                POLICY,
+                Limits {
+                    loading_steps: 20,
+                    first_finish_steps: None,
+                    grace_steps: 4,
+                    finish_steps: 50,
+                },
+                std::iter::once(load("waveX", pet)),
+            )?;
+            a.enable_items(
+                if teams { 841 } else { 553 },
+                vec![
+                    [146.5, 27., -529.],
+                    [146.5, 27., -533.],
+                    [142.5, 27., -539.],
+                    [142.5, 27., -543.],
+                ],
+            )?;
+            let gear = &a.world.item_field.as_ref().unwrap().bank.gear;
+            assert_eq!(gear[0].pet_water_fly, None);
+            assert_eq!(gear[1].pet_devil.is_some(), pet.is_some());
+            super::m2_authority::start(&mut a)?;
+            // The leader keeps both shields in inventory. Fire only the first fly.
+            let mut cast = None;
+            let mut contact = None;
+            for t in 0..520 {
+                let before = a.items().unwrap().rng;
+                advance_pair(&mut a, t, |id, n| Action {
+                    forward: n >= if id == 1 { 204 } else { 195 },
+                    swap: id == 1 && n == 313,
+                    ..Default::default()
+                })?;
+                let state = a.items().unwrap();
+                for event in &state.events {
+                    if event.item != Item::WaterFly || event.owner != 0 || event.target != 1 {
+                        continue;
+                    }
+                    match event.outcome {
+                        Outcome::Cast => cast = Some(event.id),
+                        Outcome::Hit => {
+                            assert!(cast.is_some());
+                            assert_eq!(event.cast, cast);
+                            contact = Some((t, before, state.rng));
+                        }
+                        _ => (),
+                    }
+                }
+                if contact.is_some() {
+                    break;
+                }
+            }
+            samples.push(contact.ok_or("Expected a water-fly hit on the peer")?);
+        }
+        let [bare, missing, zero] = samples[..] else {
+            unreachable!()
+        };
+        assert_eq!((bare.0, bare.1), (zero.0, zero.1));
+        assert_ne!(bare.2, zero.2, "teams={teams}");
+        assert_eq!(missing, zero, "teams={teams}");
     }
     Ok(())
 }
@@ -2441,6 +2546,951 @@ fn item_continuity_breakpoints() -> Result<(), String> {
             }
         }
         println!("observed {point} step={t} seat={id}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut options = crate::RaceOptions::new(1);
+    options.mode = crate::RaceMode::ItemSolo;
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "cotton5",
+        "bazzi",
+        options,
+        crate::Region::Cn,
+    )?;
+    let policy = crate::host::inputs::Policy {
+        hold_steps: 2,
+        ..POLICY
+    };
+    for action in [crate::action::BOOST, crate::action::SWAP_SLOT] {
+        let mut world = prepared.world_session(roster(2), policy, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for _ in 0..210 {
+            world.advance(&[])?;
+        }
+        let origin = world.grid.frames()[0];
+        assert_eq!(origin.phase, 2);
+        let edge = |step: u64, down| {
+            let mut held = Action::default();
+            held.apply_edge(action, down);
+            StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                step,
+                step,
+                held,
+                &[InputEdge { action, down }],
+            )
+        };
+        // Keep the target in range so a mistaken key-up would actually fire.
+        for explicit in [true, false] {
+            let step = u64::from(world.steps());
+            for (slot, ahead) in [0., 16.].into_iter().enumerate() {
+                let pos = std::array::from_fn(|j| origin.position[j] + ahead * origin.forward[j]);
+                world.grid.contact_fixture(slot, pos, [0.; 3])?;
+            }
+            world.items.as_mut().unwrap().cars[0].slot = Some(Item::Rocket);
+            world.advance(&[edge(step, true)?])?;
+            // Compare cancellation and silence on the last grace step.
+            // On the following step both would clear the reticle automatically.
+            for _ in 1..policy.hold_steps {
+                world.advance(&[])?;
+            }
+            assert_eq!(world.items().unwrap().presentation().aim(0), Some(Some(1)));
+            if explicit {
+                let now = u64::from(world.steps());
+                let packet = [now as f64 * f64::from(crate::TICK_MS), 1., 0.];
+                world.advance(&[StepInput::decode(
+                    RACE,
+                    ParticipantId(1),
+                    now,
+                    now,
+                    0,
+                    &packet,
+                )?])?;
+            } else {
+                world.advance(&[])?;
+            }
+            let state = world.items().unwrap();
+            assert_eq!(
+                state.presentation().aim(0),
+                (!explicit).then_some(Some(1)),
+                "last grace step: action={action} explicit={explicit}"
+            );
+            assert!(state.casts.is_empty());
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            assert_eq!(state.presentation().aim(0), None);
+            assert!(state.cars[0].slot.is_none());
+            assert!(state.casts.is_empty());
+        }
+        // A new press and a real key-up must still launch exactly once.
+        let step = u64::from(world.steps());
+        world.items.as_mut().unwrap().cars[0].slot = Some(Item::Rocket);
+        world.advance(&[edge(step, true)?])?;
+        world.advance(&[])?;
+        world.advance(&[edge(step + 2, false)?])?;
+        let state = world.items().unwrap();
+        assert_eq!(state.presentation().aim(0), None);
+        assert_eq!(state.casts.len(), 1);
+        let rocket = &state.casts[0];
+        assert_eq!(
+            (rocket.item, rocket.owner, rocket.target),
+            (Item::Rocket, 0, 1)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_scan_filters_live_inventories_and_expires_after_restore() -> Result<(), String> {
+    use openkart_rules::race_items::ItemView;
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+
+    let mut options = crate::RaceOptions::new(1);
+    options.mode = crate::RaceMode::ItemTeam;
+    let mut prepared = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "cotton5",
+        "bazzi",
+        options,
+        crate::Region::Cn,
+    )?;
+    let drivers = roster(4).with_teams(vec![1, 2, 1, 2])?;
+    let mut world = prepared.world_session(drivers, POLICY, None)?;
+    world.enable_items(42, vec![[1e5; 3]])?;
+    for _ in 0..210 {
+        world.advance(&[])?;
+    }
+    assert_eq!(world.grid.frames()[2].phase, 2);
+    let cars = &mut world.items.as_mut().unwrap().cars;
+    cars[0].slot = Some(Item::Rocket);
+    cars[1].slot = Some(Item::WaterFly);
+    cars[2].slot = Some(Item::Scanning);
+    cars[3].slot = Some(Item::Shield);
+    assert_eq!(world.items().unwrap().presentation().scan_mask, 0);
+    let start = world.steps();
+    world.advance(&[tap(start.into(), 3)])?;
+    assert!(world.items().unwrap().cars[2].slot.is_none());
+
+    // Slot 2 casts. In teams, slot 0 shares the scan but its rocket is hidden.
+    let check = |view: ItemView, age: u32| {
+        let wire = serde_json::to_vec(&view).unwrap();
+        let received: ItemView = serde_json::from_slice(&wire).unwrap();
+        assert_eq!(received.now, start * crate::TICK_MS + age);
+        assert!(received.scanned(1).is_none());
+        assert!(received.scanned(3).is_none());
+        if age < 8000 {
+            let expected = vec![vec![], vec![4.], vec![], vec![10.]];
+            assert_eq!(received.scan_mask, 0b0101);
+            assert_eq!(received.scanned(2).as_ref(), Some(&expected));
+            assert_eq!(received.scanned(0), Some(expected));
+        } else {
+            assert_eq!(received.scan_mask, 0);
+            assert!(received.scanned.is_empty());
+            assert!(received.scanned(0).is_none());
+            assert!(received.scanned(2).is_none());
+        }
+    };
+    check(world.items().unwrap().presentation(), 0);
+    for _ in 0..498 {
+        world.advance(&[])?;
+    }
+    let saved = world.checkpoint()?;
+    for replay in [false, true] {
+        if replay {
+            world.restore(&saved)?;
+        }
+        for age in [7984, 8000, 8016] {
+            world.advance(&[])?;
+            check(world.items().unwrap().presentation(), age);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn natural_item_finish_publishes_the_crossing_gesture_before_settlement() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            crate::RaceOptions {
+                mode: RaceMode::grid(true, teams),
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Region::Cn,
+            None,
+        )?;
+        let mut drivers = roster(2);
+        if teams {
+            drivers = drivers.with_teams(vec![1, 2])?;
+        }
+        let mut world = prepared.world_session(drivers, POLICY, None)?;
+        world.enable_items(683, vec![[1e5; 3]])?;
+        let mut prior = [Action::default()];
+        // Drive one seat to a crossing. Leave the second in the race so that
+        // the finish gesture cannot come from a terminal result or receipt.
+        for tick in 0..12000 {
+            let batch = pilot(&mut world, &mut prior, tick)?;
+            let frames = world.advance(&batch)?;
+            let motion = frames[0].rider.as_ref().unwrap().finish_motion;
+            assert!(frames[1].finish_ms.is_none());
+            assert_eq!(frames[1].rider.as_ref().unwrap().finish_motion, 0);
+            if frames[0].finish_ms.is_some() {
+                assert_eq!((frames[0].phase, motion), (3, 12));
+                assert_eq!(world.finishers().len(), 1);
+                assert_eq!(world.finishers()[0].slot, 0);
+                let next = world.advance(&[])?;
+                assert_eq!(next[0].rider.as_ref().unwrap().finish_motion, 12);
+                break;
+            }
+            assert_eq!(motion, 0);
+        }
+        assert_eq!(
+            world.finishers().len(),
+            1,
+            "no natural crossing, teams={teams}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_water_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut samples = vec![];
+        for pet in [None, Some(1), Some(35)] {
+            let mut prepared = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "cotton5",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )?;
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut world = prepared.world_session(r, POLICY, None)?;
+            world.enable_items(48, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                world.advance(&[])?;
+            }
+            // Supply the prize and the collision, leaving the blast, pet and
+            // vehicle checks to the ordinary room.
+            world.items.as_mut().unwrap().cars[1].slot = Some(Item::WaterBomb);
+            world.advance(&[tap(210, 2)])?;
+            let bomb = world
+                .items()
+                .unwrap()
+                .casts
+                .iter()
+                .find(|c| c.item == Item::WaterBomb)
+                .unwrap();
+            let blast = bomb.impact.div_ceil(crate::TICK_MS);
+            let center = bomb.from;
+            while world.steps() < blast {
+                world.advance(&[])?;
+            }
+            let approach = world.grid.frames()[0].forward.map(|axis| axis * 4.);
+            world.grid.contact_fixture(0, center, approach)?;
+            let before = world.items().unwrap().rng;
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            assert!(state
+                .events
+                .iter()
+                .any(|e| e.item == Item::WaterBomb && e.target == 0 && e.outcome == Outcome::Hit));
+            samples.push((before, state.rng));
+        }
+        let [bare, missing, declared] = samples[..] else {
+            unreachable!()
+        };
+        assert_eq!(bare.0, declared.0);
+        assert_ne!(bare.1, declared.1);
+        assert_eq!(missing, declared, "teams={teams}");
+    }
+    Ok(())
+}
+
+fn room_after_emp_and_ufo_pickups() -> Result<(WorldSession, [Action; 1]), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut prepared = PreparedRace::load_room_driver(
+        data.as_ref(),
+        "village_R01",
+        "cotton5",
+        "bazzi",
+        crate::RaceOptions {
+            mode: RaceMode::ItemTeam,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+        None,
+    )?;
+    let drivers = roster(4).with_teams(vec![1, 2, 1, 2])?;
+    let mut world = prepared.world_session(drivers, POLICY, None)?;
+    // Seat 2 leads at the first box. Seat 0 then overtakes it while
+    // seat 1 waits to reach the trailing draw pool at the second box.
+    let boxes = vec![[140.6, 26.85, -532.], [146.9, 26.85, -535.]];
+    world.enable_items(1474, boxes)?;
+    let mut prior = [Action::default()];
+    let drive = |id, t, release| {
+        let action = Action {
+            forward: true,
+            ..Default::default()
+        };
+        let mut storage = [InputEdge::default(); 8];
+        let current = if t == release {
+            Action::default()
+        } else {
+            action
+        };
+        let previous = if matches!(t, 210 | 1100) {
+            Action::default()
+        } else {
+            action
+        };
+        StepInput::from_edges(
+            RACE,
+            ParticipantId(id),
+            t,
+            t,
+            current,
+            current.edges(previous, &mut storage),
+        )
+    };
+    let mut pickups = vec![];
+    for t in 0..1209 {
+        let mut batch = if t >= 300 {
+            pilot(&mut world, &mut prior, t)?
+        } else {
+            vec![]
+        };
+        if (210..=270).contains(&t) {
+            batch.push(drive(3, t, 270)?);
+        }
+        if (1100..=1180).contains(&t) {
+            batch.push(drive(2, t, 1180)?);
+        }
+        world.advance(&batch)?;
+        for event in &world.items().unwrap().events {
+            if let Outcome::Pickup(index) = event.outcome {
+                pickups.push((index, event.owner, event.item));
+            }
+        }
+    }
+    assert_eq!(pickups, [(0, 2, Item::Emp), (1, 1, Item::Ufo)]);
+    let cars = &world.items().unwrap().cars;
+    assert_eq!(cars[1].slot, Some(Item::Ufo));
+    assert_eq!(cars[2].slot, Some(Item::Emp));
+    Ok((world, prior))
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn team_emp_checks_the_launch_batch_without_granting_future_immunity() -> Result<(), String> {
+    let (mut world, prior) = room_after_emp_and_ufo_pickups()?;
+    let saved = world.checkpoint()?;
+    // A pulse before launch cannot help. A pulse in the launch batch sees
+    // the projectile in either input order, including on the impact step.
+    for (press, reverse, rescue, hit) in [
+        (1209, false, false, true),
+        (1210, false, true, false),
+        (1210, true, true, false),
+        (1211, false, true, false),
+        (1304, false, true, false),
+        (1305, false, true, true),
+    ] {
+        world.restore(&saved)?;
+        let mut controls = prior;
+        let mut launches = vec![];
+        let mut pulses = vec![];
+        let mut rescues = vec![];
+        let mut impacts = vec![];
+        for tick in 1209..=1305 {
+            let mut batch = pilot(&mut world, &mut controls, tick)?;
+            if tick == 1210 {
+                batch.push(tap(tick, 2));
+            }
+            if tick == press {
+                batch.push(tap(tick, 3));
+                if reverse {
+                    batch.reverse();
+                }
+            }
+            world.advance(&batch)?;
+            for event in &world.items().unwrap().events {
+                match (event.item, event.outcome, event.owner, event.target) {
+                    (Item::Ufo, Outcome::Cast, 1, 0) => launches.push(tick),
+                    (Item::Emp, Outcome::Cast, 2, 2) => pulses.push(tick),
+                    (Item::Emp, Outcome::Hit, 2, 0) => rescues.push(tick),
+                    (Item::Ufo, Outcome::Hit, 1, 0) => impacts.push(tick),
+                    _ => panic!("unexpected event {event:?} at {tick}"),
+                }
+            }
+        }
+        assert_eq!(launches, [1210]);
+        assert_eq!(pulses, [press]);
+        assert_eq!(rescues, if rescue { vec![press] } else { vec![] });
+        assert_eq!(impacts, if hit { vec![1304] } else { vec![] });
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn team_emp_removes_ufo_drag_after_a_room_pickup() -> Result<(), String> {
+    let (mut world, mut prior) = room_after_emp_and_ufo_pickups()?;
+    for tick in 1209..=1304 {
+        let mut batch = pilot(&mut world, &mut prior, tick)?;
+        if tick == 1210 {
+            batch.push(tap(tick, 2));
+        }
+        world.advance(&batch)?;
+    }
+    let hit = |world: &WorldSession| {
+        world.items().unwrap().casts.iter().any(|c| {
+            c.item == Item::Ufo && c.hit && c.owner == 1 && c.target == 0 && c.phase == "hit"
+        })
+    };
+    assert!(hit(&world));
+    // Fork after the hit. Replay the same steering and throttle inputs,
+    // changing only the teammate's EMP press on the first step.
+    let saved = world.checkpoint()?;
+    let start = u64::from(world.steps());
+    let mut driving = vec![];
+    for tick in start..start + 12 {
+        let batch = pilot(&mut world, &mut prior, tick)?;
+        world.advance(&batch)?;
+        driving.push(batch);
+    }
+    assert!(hit(&world));
+    let speed_squared = |world: &WorldSession| {
+        world.grid.frames()[0]
+            .velocity
+            .iter()
+            .map(|v| v * v)
+            .sum::<f64>()
+    };
+    let slowed = speed_squared(&world);
+    world.restore(&saved)?;
+    driving[0].push(tap(start, 3));
+    world.advance(&driving[0])?;
+    assert!(!hit(&world));
+    assert!(world
+        .items()
+        .unwrap()
+        .events
+        .iter()
+        .any(|e| e.item == Item::Emp
+            && e.owner == 2
+            && e.target == 0
+            && e.outcome == Outcome::Hit));
+    for batch in &driving[1..] {
+        world.advance(batch)?;
+    }
+    let rescued = speed_squared(&world);
+    assert!(rescued > slowed, "rescued={rescued} slowed={slowed}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_rocket_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut samples = vec![];
+        for pet in [None, Some(1), Some(114)] {
+            let mut prepared = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "cotton5",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )?;
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut world = prepared.world_session(r, POLICY, None)?;
+            world.enable_items(48, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                world.advance(&[])?;
+            }
+
+            // The second driver fires a staged rocket at the equipped leader.
+            let origin = world.grid.frames()[1];
+            world.items.as_mut().unwrap().cars[1].slot = Some(Item::Rocket);
+            for step in 210..=212 {
+                let held = step < 212;
+                let position =
+                    std::array::from_fn(|j| origin.position[j] + origin.forward[j] * 10.);
+                world.grid.contact_fixture(0, position, [0.; 3])?;
+                world.grid.contact_fixture(1, origin.position, [0.; 3])?;
+                let action = Action {
+                    swap: held,
+                    ..Default::default()
+                };
+                let prior = Action {
+                    swap: step != 210,
+                    ..Default::default()
+                };
+                let mut buf = [InputEdge::default(); 8];
+                world.advance(&[StepInput::from_edges(
+                    RACE,
+                    ParticipantId(2),
+                    step,
+                    step,
+                    action,
+                    action.edges(prior, &mut buf),
+                )?])?;
+                if held {
+                    assert_eq!(world.items().unwrap().presentation().aim(1), Some(Some(0)));
+                }
+            }
+            let impact = world.items().unwrap().casts[0]
+                .impact
+                .div_ceil(crate::TICK_MS);
+            while world.steps() < impact {
+                world.advance(&[])?;
+            }
+            let before = world.items().unwrap().rng;
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            assert!(state
+                .events
+                .iter()
+                .any(|e| e.item == Item::Rocket && e.target == 0 && e.outcome == Outcome::Hit));
+            samples.push((before, state.rng));
+        }
+        let [bare, missing, zero] = samples[..] else {
+            unreachable!()
+        };
+        assert_eq!(bare.0, zero.0);
+        assert_ne!(bare.1, zero.1);
+        assert_eq!(missing, zero, "teams={teams}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_retirement_and_first_finish_timeout_clear_inventory_on_rematch() -> Result<(), String>
+{
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "cotton5",
+            "bazzi",
+            crate::RaceOptions {
+                mode: RaceMode::grid(true, teams),
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Region::Cn,
+            None,
+        )?;
+        let mut drivers = roster(2);
+        if teams {
+            drivers = drivers.with_teams(vec![1, 2])?;
+        }
+        for timeout in [false, true] {
+            let mut a = prepared.authority(
+                drivers.clone(),
+                POLICY,
+                Limits {
+                    loading_steps: 20,
+                    first_finish_steps: timeout.then_some(300),
+                    grace_steps: 4,
+                    finish_steps: 50,
+                },
+            )?;
+            a.enable_items(88, vec![[142.5, 27., -527.5]])?;
+            let fresh = a.items().unwrap().clone();
+            let drive = |id, t| Action {
+                forward: t > if id == 1 { 204 } else { 195 },
+                ..Default::default()
+            };
+            super::m2_authority::start(&mut a)?;
+            for t in 0..283 {
+                advance_pair(&mut a, t, drive)?;
+            }
+            let acquired = a.items().unwrap().clone();
+            assert!(acquired.cars[0].slot.is_some());
+            assert!(acquired.ready[0] > 283);
+            let end = if timeout { 300 } else { 288 };
+            for t in 283..end {
+                assert_eq!(a.phase(), Phase::Racing);
+                assert!(a.pending().is_none());
+                if timeout {
+                    advance_pair(&mut a, t, drive)?;
+                } else {
+                    a.advance(RACE, t + 3, &[])?;
+                }
+            }
+            assert_eq!(a.phase(), Phase::Settling);
+            let pending = a.pending().unwrap();
+            assert_eq!(u64::from(pending.steps), end);
+            assert_eq!(pending.dnf, [ParticipantId(1), ParticipantId(2)]);
+            assert!(pending.finishers.is_empty());
+            assert_eq!(TeamScore::winner(&pending.teams), None);
+            assert!(a.advance(RACE, end + 3, &[]).is_err());
+            let next = RaceId(43);
+            assert!(a.rematch(&mut prepared, next).is_err());
+            let receipt = MemoryResults::default().commit(pending)?;
+            a.acknowledge(receipt)?;
+            a.rematch(&mut prepared, next)?;
+            assert_eq!(a.phase(), Phase::Preparing);
+            assert!(a.receipt().is_none() && a.pending().is_none());
+            assert_eq!(a.items(), Some(&fresh));
+            super::m2_authority::start(&mut a)?;
+            assert!(a.advance(RACE, 3, &[]).is_err());
+            for t in 0..283 {
+                advance_pair(&mut a, t, drive)?;
+            }
+            assert_eq!(a.items(), Some(&acquired));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_snow_bomb_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let run = |pet: Option<u16>, seed| -> Result<_, String> {
+            let mut prepared = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "rudolf4",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )?;
+            let mut r = roster(2);
+            if teams {
+                r = r.with_teams(vec![1, 2])?;
+            }
+            let mut world = prepared.world_session(r, POLICY, None)?;
+            world.enable_items(seed, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                world.advance(&[])?;
+            }
+            // Supply the prize and the collision, leaving the blast, pet and
+            // vehicle checks to the ordinary room.
+            world.items.as_mut().unwrap().cars[1].slot = Some(Item::SnowBomb);
+            world.advance(&[tap(210, 2)])?;
+            let bomb = world
+                .items()
+                .unwrap()
+                .casts
+                .iter()
+                .find(|c| c.item == Item::SnowBomb)
+                .unwrap();
+            let blast = bomb.impact.div_ceil(crate::TICK_MS);
+            let center = bomb.from;
+            while world.steps() + 1 < blast {
+                world.advance(&[])?;
+            }
+            let saved = world.checkpoint()?;
+            let mut samples = vec![];
+            for protected in [false, true] {
+                if protected {
+                    world.restore(&saved)?;
+                    world.items.as_mut().unwrap().cars[0].slot = Some(Item::Shield);
+                    world.advance(&[tap(u64::from(blast - 1), 1)])?;
+                } else {
+                    world.advance(&[])?;
+                }
+                let approach = world.grid.frames()[0].forward.map(|axis| axis * 4.);
+                world.grid.contact_fixture(0, center, approach)?;
+                let before = world.items().unwrap().rng;
+                world.advance(&[])?;
+                let state = world.items().unwrap();
+                let outcome = state
+                    .events
+                    .iter()
+                    .find(|e| e.item == Item::SnowBomb && e.target == 0)
+                    .ok_or("missing snow bomb contact")?
+                    .outcome;
+                assert_eq!(state.cars[0].shield_until, 0);
+                samples.push((before, state.rng, outcome));
+            }
+            Ok(samples)
+        };
+        // Align the pre-contact random state with and without a shield.
+        // The exposed pet blocks on this draw. A shield must be consumed
+        // first and must not suppress the same successful pet check.
+        let guarded = run(Some(178), 8)?;
+        let exposed = run(Some(178), 1_027_220_423)?;
+        let bare = run(None, 1_027_220_423)?;
+        assert_eq!(exposed[0].0, bare[0].0);
+        assert_eq!(bare[0].2, Outcome::Hit);
+        assert_eq!(exposed[0].2, Outcome::Blocked);
+        assert_ne!(exposed[0].0, exposed[0].1);
+        assert_eq!(guarded[1], exposed[0]);
+        let mut samples = [vec![], vec![]];
+        for pet in [None, Some(1), Some(178)] {
+            for (i, (before, after, outcome)) in run(pet, 48)?.into_iter().enumerate() {
+                assert_eq!(
+                    outcome,
+                    if i == 0 {
+                        Outcome::Hit
+                    } else {
+                        Outcome::Blocked
+                    }
+                );
+                samples[i].push((before, after));
+            }
+        }
+        // The declared chance misses with this seed. Snow bombs check
+        // the pet even if a real shield has already stopped the attack.
+        for group in samples {
+            let [bare, missing, declared] = group[..] else {
+                unreachable!()
+            };
+            assert_eq!(bare.0, declared.0);
+            assert_ne!(bare.1, declared.1);
+            assert_eq!(missing, declared, "teams={teams}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_devil_checks_each_opponents_own_pet_after_registration() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let load = |pet: Option<u16>| {
+            PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_R01",
+                "dragonSaberX",
+                "bazzi",
+                crate::RaceOptions {
+                    mode: RaceMode::grid(true, teams),
+                    ..crate::RaceOptions::new(1)
+                },
+                crate::Region::Cn,
+                Some(crate::RaceEquipmentSelection {
+                    pet_id: pet.map(crate::EquipmentItem::Id),
+                    ..Default::default()
+                }),
+            )
+        };
+        let mut owner = load(None)?;
+        let mut drivers = roster(4);
+        if teams {
+            drivers = drivers.with_teams(vec![1, 2, 1, 2])?;
+        }
+        // Guaranteed resistance, missing defense, and a zero first column.
+        let peers = [87, 1, 110].into_iter().map(|pet| load(Some(pet)));
+        let mut room = owner.authority_with_peers(
+            drivers,
+            POLICY,
+            Limits {
+                loading_steps: 20,
+                first_finish_steps: None,
+                grace_steps: 4,
+                finish_steps: 50,
+            },
+            peers,
+        )?;
+        room.enable_items(42, vec![[1e5; 3]])?;
+        let manifest = room.manifest().clone();
+        room.begin_loading(0)?;
+        for id in 1..=4 {
+            room.loaded(2, RACE, ParticipantId(id), &manifest)?;
+        }
+        let advance = |room: &mut Authority, tick| {
+            let mut inputs = [1, 2, 3, 4].map(|id| super::m2_authority::neutral(RACE, tick, id));
+            if tick == 210 {
+                inputs[0] = tap(tick, 1);
+            }
+            room.advance(RACE, tick + 3, &inputs)
+        };
+        for tick in 0..210 {
+            advance(&mut room, tick)?;
+        }
+        room.world.items.as_mut().unwrap().cars[0].slot = Some(Item::Devil);
+        advance(&mut room, 210)?;
+        let pending = room
+            .items()
+            .unwrap()
+            .casts
+            .iter()
+            .filter(|c| c.item == Item::Devil && c.phase == "pre")
+            .map(|c| c.target)
+            .collect::<Vec<_>>();
+        assert_eq!(pending, if teams { vec![1, 3] } else { vec![1, 2, 3] });
+        for tick in 211..=275 {
+            advance(&mut room, tick)?;
+        }
+        let view = room.items().unwrap().presentation();
+        for (target, phase) in [
+            (1, Some("escape")),
+            (2, (!teams).then_some("hit")),
+            (3, Some("hit")),
+        ] {
+            let row = view
+                .active
+                .iter()
+                .find(|c| c.item == Item::Devil && c.target == target);
+            assert_eq!(
+                row.map(|c| c.phase.as_str()),
+                phase,
+                "teams={teams}, target={target}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn room_full_cube_display_and_pickup_share_the_restored_deadline() -> Result<(), String> {
+    use crate::item_media::{Purpose, RaceItems};
+
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = crate::assets::Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    for teams in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "cotton5",
+            "bazzi",
+            crate::RaceOptions {
+                mode: RaceMode::grid(true, teams),
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Region::Cn,
+            None,
+        )?;
+        let mut r = roster(2);
+        if teams {
+            r = r.with_teams(vec![1, 2])?;
+        }
+        let start = {
+            let mut probe = prepared.world_session(r.clone(), POLICY, None)?;
+            probe.enable_items(938, vec![[1e5; 3]])?;
+            for _ in 0..210 {
+                probe.advance(&[])?;
+            }
+            probe.grid.frames()[0].position
+        };
+        let mut fill = start;
+        fill[0] -= 10.;
+        let mut site = start;
+        site[0] += 10.;
+        let boxes = [fill, fill, fill, site];
+        let mut world = prepared.world_session(r, POLICY, None)?;
+        world.enable_items(938, boxes.to_vec())?;
+        let field = world.item_field.as_ref().unwrap();
+        let karts = field.bank.karts.clone();
+        let capacity = field.parameters[0].capacity;
+        assert_eq!(field.bank.cube_ms, 2000);
+        while world.steps() < 210 {
+            world.advance(&[])?;
+        }
+        // Consecutive contacts fill the queue, then consume boxes without awards.
+        for _ in 0..3 {
+            world.grid.contact_fixture(0, fill, [0.; 3])?;
+            world.advance(&[])?;
+        }
+        let full = world.items().unwrap();
+        assert_eq!(full.cars[0].names().count(), capacity);
+        let seed = full.rng;
+        world.grid.contact_fixture(0, site, [0.; 3])?;
+        world.advance(&[])?;
+        let state = world.items().unwrap();
+        assert!(state.events.is_empty());
+        assert_eq!(state.rng, seed);
+        let deadline = 338 * crate::TICK_MS;
+        assert_eq!(state.presentation().taken[3], deadline);
+        world.grid.contact_fixture(0, start, [0.; 3])?;
+        while world.steps() < 338 {
+            world.advance(&[])?;
+        }
+        let saved = world.checkpoint()?;
+        for collect in [false, true] {
+            world.restore(&saved)?;
+            let mut media = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                karts.clone(),
+                &boxes,
+                teams,
+                Purpose::Display,
+            )?
+            .media;
+            let view = world.items().unwrap().presentation();
+            assert_eq!(view.taken, [0, 0, 0, deadline]);
+            media.accept_view(view, deadline - 1);
+            assert!(media.placement("cube", 3, deadline - 1).is_none());
+            assert!(media.placement("cube", 3, deadline).is_some());
+            assert!(media.cues.is_empty());
+            if collect {
+                world.grid.contact_fixture(1, site, [0.; 3])?;
+            }
+            world.advance(&[])?;
+            let state = world.items().unwrap();
+            let view = state.presentation();
+            assert_eq!(view.now, deadline);
+            media.accept_view(view, deadline);
+            if collect {
+                assert_eq!(state.events.len(), 1);
+                assert_eq!(state.events[0].owner, 1);
+                assert_eq!(state.events[0].outcome, Outcome::Pickup(3));
+                assert_eq!(media.cubes[3].ready, deadline + 2000);
+            } else {
+                assert!(state.events.is_empty());
+                assert_eq!(state.rng, seed);
+                assert_eq!(media.cubes[3].ready, 0);
+            }
+        }
     }
     Ok(())
 }

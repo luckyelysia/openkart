@@ -233,13 +233,26 @@ impl Routes {
         if elapsed == self.elapsed {
             return self.state(kernel);
         }
-        for stamp in playback.route_stamps(playback_id, self.elapsed, elapsed)? {
-            self.advance(
-                kernel,
-                [stamp[1], stamp[3], crate::actor_math::f(-stamp[2])],
-            )?;
+        let stamps = playback.route_stamps(playback_id, self.elapsed, elapsed)?;
+        // A jump changes the occupied section without crossing the gates or
+        // applying their surface effects. Compare poses before consuming stamps.
+        if self
+            .previous
+            .is_some_and(|from| openkart_simulation::track::replay::is_live_jump(from, position))
+        {
+            kernel
+                .route(|phase| phase.replay_rebind(self.actor, position, &self.surfaces))
+                .map_err(error)?;
+            self.previous = Some(position);
+        } else {
+            for stamp in stamps {
+                self.advance(
+                    kernel,
+                    [stamp[1], stamp[3], crate::actor_math::f(-stamp[2])],
+                )?;
+            }
+            self.advance(kernel, position)?;
         }
-        self.advance(kernel, position)?;
         self.elapsed = elapsed;
         self.state(kernel)
     }
@@ -389,7 +402,11 @@ mod tests {
             Ok(self.0.clone())
         }
         fn route_stamps(&self, _: u32, _: f64, _: f64) -> Result<Vec<[f64; 9]>, String> {
-            unreachable!()
+            Ok(self
+                .0
+                .chunks_exact(9)
+                .map(|s| s.try_into().unwrap())
+                .collect())
         }
         fn sample_position(&mut self, _: u32, _: f64) -> Result<[f64; 3], String> {
             unreachable!()
@@ -424,6 +441,33 @@ mod tests {
         let mut routes = recorded_routes();
         routes.surfaces = vec!["flash".into(), "norain".into()];
         (world, routes)
+    }
+
+    #[test]
+    fn live_jump_skips_intermediate_gates_but_exact_threshold_crosses() {
+        let (mut world, mut routes) = crossing_route();
+        let mut source = Source(vec![5., 0., -110., 0., 0., 0., 0., 0., 0.]);
+        with_kernel(&mut world, |kernel| {
+            routes
+                .command(kernel, &mut source, Some(7), 6, &[0., 0., 25.], "")
+                .unwrap();
+            // No projection frames in this fixture. A missed landing keeps the old section.
+            let before = routes.state(kernel).unwrap();
+            let jump = routes
+                .advance_live(kernel, &mut source, 1, 10., [0., 0., 126.])
+                .unwrap();
+            assert_eq!(jump.route, before.route);
+            assert_eq!(jump.surface.presentation(), before.surface.presentation());
+            assert_eq!(routes.previous, Some([0., 0., 126.]));
+            // Seek backwards to replay from the seed, this time moving exactly 100.
+            let normal = routes
+                .advance_live(kernel, &mut source, 1, 9., [0., 0., 125.])
+                .unwrap();
+            assert_eq!(normal.route[0], 1.);
+            assert!(!normal.surface.rain);
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]

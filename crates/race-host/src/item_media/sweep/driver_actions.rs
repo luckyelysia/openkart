@@ -127,6 +127,194 @@ fn pack_fly_and_timer_driver_actions() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_water_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::WaterFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_rocket_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::Rocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_snow_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::SnowWaterFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_infected_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::InfectedWaterFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_bomb_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::WaterbombFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_bee_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::HoneyBee, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_gold_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::GoldRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_candy_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::CandyRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_fox_tail_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::FoxTailRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_dino_egg_rocket_launch_motion_and_target_sound() -> Result<(), String> {
+    check_launch_sound(Item::DinoEggRocket, 2, "/shooting.ogg")
+}
+
+#[cfg(feature = "desktop")]
+fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for team in [false, true] {
+        let converted_rocket = release != 0 && item != Item::Rocket;
+        let sender = match item {
+            _ if converted_rocket => {
+                let mode = if team { "ItemTeam" } else { "ItemIndi" };
+                ItemTables::load(&mut client, "village_R01", mode, None)?
+                    .bonuses
+                    .into_iter()
+                    .find(|(_, bonus)| bonus.convert("rocket", 0) == item.name())
+                    .map(|(kart, _)| kart)
+                    .ok_or_else(|| format!("missing rocket conversion to {item:?}"))?
+            }
+            Item::Rocket | Item::WaterFly => 1,
+            _ => ItemTables::water_fly_sender(&mut client, team, item)?,
+        };
+        let mut cars = field();
+        let cube = if sender == 1 { [1e5; 3] } else { cars[1].pos };
+        let mut load = |purpose| {
+            RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1, sender, 1],
+                &[cube],
+                team,
+                purpose,
+            )
+        };
+        let rules = load(Purpose::Grid)?.rules;
+        let mut media = load(Purpose::Display)?.media;
+        media.focus = 0;
+        if release != 0 || item == Item::WaterbombFly {
+            cars[2].active = false;
+        }
+        if team {
+            for (car, id) in cars.iter_mut().zip([1, 2, 2]) {
+                car.team = Some(id);
+            }
+        }
+        let mut state = if sender == 1 {
+            let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), 42);
+            state.cars[1].slot = Some(item);
+            state
+        } else {
+            // Let the pack choose the draw and roll the conversion, including
+            // vehicles with less than a guaranteed chance of upgrading.
+            let mut picked = None;
+            let base = if converted_rocket {
+                "rocket"
+            } else {
+                "waterFly"
+            };
+            for seed in 1..10000 {
+                let mut rng = seed;
+                if rules.draws.choose(&mut rng, &cars, &cars[1]).0 != base {
+                    continue;
+                }
+                let mut candidate = ItemState::for_grid([1, 2, 3], rules.cubes.len(), seed);
+                candidate.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+                if !converted_rocket {
+                    assert_eq!(candidate.cars[1].slot, Some(item));
+                }
+                if candidate.cars[1].slot == Some(item) {
+                    picked = Some(candidate);
+                    break;
+                }
+            }
+            picked.ok_or_else(|| format!("missing pickup for {item:?}"))?
+        };
+        let first = if sender == 1 { 0 } else { 500u32.div_ceil(16) };
+        for step in 1..first {
+            state.tick_on_course(&rules, &cars, step * 16, step.into(), 0, &mut NoCourse)?;
+            media.accept_view(state.presentation(), step * 16);
+            media.cues.clear();
+        }
+        let mut warned = false;
+        for step in 0..release + rules.defs[item.name()].use_ms.div_ceil(16) {
+            let now = (step + first) * 16;
+            cars[1].pressed = step == 0;
+            cars[1].held = step < release;
+            state.tick_on_course(&rules, &cars, now, (step + first).into(), 0, &mut NoCourse)?;
+            let view = state.presentation();
+            let current = |phase| {
+                view.cues.iter().any(|cue| {
+                    cue.item == Some(item)
+                        && cue.owner == 1
+                        && cue.target == 0
+                        && cue.time == now
+                        && cue.phase == phase
+                })
+            };
+            assert_eq!(
+                current("use"),
+                step == release,
+                "{item:?} {now} {:?}",
+                view.cues
+            );
+            warned |= current("warn");
+            media.accept_view(view, now);
+            let cues = std::mem::take(&mut media.cues);
+            if step == release {
+                assert_eq!(cues, [item.name()], "team={team}");
+                assert!(media.sounds[item.name()].ends_with(clip));
+                if item == Item::WaterFly || converted_rocket {
+                    assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+                }
+            } else {
+                assert!(cues.is_empty(), "team={team} now={now} cues={cues:?}");
+            }
+        }
+        assert!(warned, "missing approach event, team={team}");
+    }
+    Ok(())
+}
+
 #[test]
 fn driver_actions_survive_gaps_focus_and_display_rebuild_until_retry() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterFly);
@@ -511,6 +699,82 @@ fn opening_boost_and_earned_timer_bypass_pickup_conversions() -> Result<(), Stri
             assert_eq!((state.rng, state.awards), (1_589_402_509, 1));
             media.accept_view(state.presentation(), 516);
             assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_missed_rockets_with_different_samples_keep_both_releases() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut load = |purpose| {
+            RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![123, 1],
+                &[[0.; 3], [0., 0., 10.]],
+                teams,
+                purpose,
+            )
+        };
+        let rules = load(Purpose::Grid)?.rules;
+        let mut screen = load(Purpose::Display)?.media;
+        screen.focus = 0;
+        let mut cars = [racer(0, 0.), racer(1, 30.)];
+        if teams {
+            cars[0].team = Some(1);
+            cars[1].team = Some(2);
+        }
+        let bonus = &rules.bonuses[&123];
+        for order in [
+            [Item::GoldRocket, Item::Rocket],
+            [Item::Rocket, Item::GoldRocket],
+        ] {
+            screen.reset();
+            let seed = (1..=100_000)
+                .find(|&seed| {
+                    let mut rng = seed;
+                    order.iter().all(|item| {
+                        let (name, roll) = rules.draws.choose(&mut rng, &cars, &cars[0]);
+                        name == "rocket" && bonus.convert(name, roll) == item.name()
+                    })
+                })
+                .ok_or("no alternating rocket pair")?;
+            let mut state = ItemState::for_grid([1, 2], 2, seed);
+            for step in 0..=56u32 {
+                let now = step * 16;
+                cars[0].pos[2] = if step == 0 { 0. } else { 10. };
+                cars[1].active = step < 32;
+                cars[0].pressed = matches!(step, 34 | 50);
+                cars[0].held = matches!(step,34..=35|50..=51);
+                state.tick_on_course(&rules, &cars, now, step.into(), 0, &mut NoCourse)?;
+                let view = state.presentation();
+                if step == 33 {
+                    assert_eq!(
+                        view.slots[0].0,
+                        [order[0].slot_id() as f64, order[1].slot_id() as f64, -1.]
+                    );
+                }
+                screen.accept_view(view, now);
+                let cues = std::mem::take(&mut screen.cues);
+                if matches!(step, 36 | 52) {
+                    let item = order[usize::from(step == 52)];
+                    assert!(state
+                        .events
+                        .iter()
+                        .any(|e| e.item == item && e.outcome == Outcome::Miss));
+                    let key = format!("{}-misfire", item.name());
+                    assert_eq!(cues, [key.clone()], "{teams} {step} {order:?}");
+                    assert!(screen.sounds[&key].ends_with(&format!("/{}/misfire.ogg", item.name())));
+                } else {
+                    assert!(!cues.iter().any(|key| key.ends_with("-misfire")));
+                }
+            }
+            cars[1].active = true;
         }
     }
     Ok(())

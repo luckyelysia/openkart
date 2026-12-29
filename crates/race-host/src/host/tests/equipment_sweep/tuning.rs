@@ -1004,3 +1004,85 @@ fn original_pack_tuning_options() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn original_pack_legacy_tuning_fields() -> Result<(), String> {
+    let path = PathBuf::from(
+        std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("set OPENKART_TEST_P3563_DATA")?,
+    );
+    let mut client = Client::open(&path)?;
+    client.omit_asset_suggestions();
+    let inventory = Inventory::load(&mut client)?.ok_or("missing ItemTable")?;
+    let rig = choose_rig(&mut client, &inventory, "classic")?.ok_or("missing classic kart")?;
+    let stock = super::resolved_assembly(
+        &mut client,
+        &inventory,
+        &rig,
+        json!({"kartItemId": rig.id}),
+        None,
+    )?;
+    let mut parts = 0;
+    let mut checks = 0;
+    for ((kind, id), item) in &inventory.items {
+        if super::inventory::plant_slot(kind).is_none() {
+            continue;
+        }
+        // Check each additive field independently. A second effect on the same
+        // part could otherwise mask a dropped field in the whole-vector test.
+        let mut fields = Vec::new();
+        for ((source, key), value) in &item.props {
+            if source != "tune" || !super::active(value) {
+                continue;
+            }
+            let word = match key.as_str() {
+                "startForwardAccelSpeed" | "steerConstraint" => field_index(key).unwrap(),
+                "gripBrake" => 279,
+                "slipBrake" => 280,
+                "frontGripFactor" => 284,
+                "rearGripFactor" => 285,
+                "driftSlipFactor" => 288,
+                "antiCollideBalance" => openkart_simulation::peer_driving::CONFIG_OFFSET + 1,
+                _ => continue,
+            };
+            let delta = value
+                .parse::<f32>()
+                .map_err(|e| format!("{kind}/{id} {key}: {e}"))?;
+            fields.push((key, word, delta));
+        }
+        if fields.is_empty() {
+            continue;
+        }
+        let request = selection(kind, id, &rig, &inventory, item)
+            .ok_or_else(|| format!("missing selection for {kind}/{id}"))?;
+        let actual = super::resolved_assembly(&mut client, &inventory, &rig, request, None)?;
+        parts += 1;
+        for (index, mode) in super::sweep_modes(&client).iter().enumerate() {
+            if matches!(mode, RaceMode::ItemSolo | RaceMode::ItemTeam) {
+                continue;
+            }
+            for &(key, word, delta) in &fields {
+                let before = stock.words[index].0[word] as f32;
+                let after = actual.words[index].0[word] as f32;
+                assert_ne!(after, before, "{mode:?} {kind}/{id} {key} unchanged");
+                let mut expected = before + delta;
+                if key == "startForwardAccelSpeed" {
+                    // On this classic rig launch force starts at ordinary forward
+                    // force. A dual-field part changes both the base and offset.
+                    if let Some(value) = item.props.get(&("tune".into(), "forwardAccel".into())) {
+                        let forward = field_index("forwardAccel").unwrap();
+                        let base = stock.words[index].0[forward] as f32;
+                        assert_eq!(before, base, "expected a unit launch multiplier");
+                        let extra = value.parse::<f32>().map_err(|e| e.to_string())?;
+                        assert_eq!(actual.words[index].0[forward] as f32, base + extra);
+                        expected += extra;
+                    }
+                }
+                assert_eq!(after, expected, "{mode:?} {kind}/{id} {key}");
+                checks += 1;
+            }
+        }
+    }
+    assert_eq!((parts, checks), (32, 46 * 4));
+    Ok(())
+}

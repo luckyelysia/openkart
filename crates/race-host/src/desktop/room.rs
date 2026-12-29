@@ -321,7 +321,11 @@ impl Results {
 }
 
 #[cfg(test)]
+mod retirement_receipt;
+
+#[cfg(test)]
 mod tests {
+    mod finish_motion;
     use super::*;
 
     #[test]
@@ -419,6 +423,100 @@ mod tests {
             .iter()
             .all(|row| row.finish.is_none() && row.outcome(None) == FinishOutcome::MissedTarget));
         assert!(frames.iter().all(|f| f.rider.unwrap().finish_motion == 13));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn item_room_uses_last_live_leader_through_mass_retirement() -> Result<(), String> {
+        use crate::{
+            session::{live::DrivingInput, FieldStatus},
+            world_session::content::{mixed_fixture, mixed_grid},
+            PreparedRace,
+        };
+        use openkart_rules::race_items::ItemState;
+
+        let (_dir, path) = mixed_fixture();
+        let grid = mixed_grid(&path)?;
+        let mut manifest = grid.manifest().clone();
+        manifest.rules.items = Some(crate::match_rules::ItemRules {
+            revision: crate::match_rules::ITEM_REVISION,
+            seed: 42,
+            layout: crate::items::layout_digest(std::iter::empty()),
+            digest: [0; 32],
+        });
+        let sample = |step: u32, distances: [f64; 2], retired: [bool; 2], settled: bool| {
+            let mut view = ItemState::new(2, 0, 42).presentation();
+            view.now = (step - 1) * crate::TICK_MS;
+            let mut frames = grid.frames().to_vec();
+            for (frame, distance) in frames.iter_mut().zip(distances) {
+                frame.phase = if settled { 4 } else { 2 };
+                frame.continuous_distance = distance;
+                frame.rider = driver(None).rider;
+                frame.rider.as_mut().unwrap().finish_motion = 0;
+            }
+            let mut dnf = [false; 8];
+            dnf[..2].copy_from_slice(&retired);
+            FieldUpdate {
+                step,
+                frames,
+                receipt: settled.then(|| vec![None; 2]),
+                status: FieldStatus {
+                    team: Some(2),
+                    dnf,
+                    item_view: Some(view),
+                    ..Default::default()
+                },
+            }
+        };
+
+        // Seat 1 is the camera driver. Only a live, eligible pass should
+        // override seat 0's lead in the identical all-retired receipt.
+        let first = sample(300, [90., 20.], [false; 2], false);
+        let pass = sample(301, [90., 120.], [false; 2], false);
+        let retired = sample(301, [90., 120.], [false, true], false);
+        for (mut updates, motions) in [
+            (vec![first.clone(), pass], [12, 13]),
+            (vec![first, retired], [13, 12]),
+            (vec![], [13, 12]),
+        ] {
+            updates.push(sample(302, [150., 120.], [true; 2], true));
+            let feed = super::super::room_pets::Feed {
+                manifest: manifest.clone(),
+                updates: updates.into_iter(),
+            };
+            let load = |kart| PreparedRace::load_static_driver(&path, "ring", kart, "pilot", true);
+            let mut race = load("sprint")?.0;
+            race.loadout.kart_item_id = Some(1);
+            race.follow_field_with_peers(2, Some(1), feed, std::iter::once(load("box")))?;
+            let sub = race.feed.as_mut().unwrap();
+            let mut bank = crate::item_media::ItemMedia::default();
+            bank.positions.resize(2, [0.; 3]);
+            bank.poses.resize(2, [0.; 16]);
+            sub.items = Some(bank);
+            sub.start()?;
+            let mut input = DrivingInput::new(Default::default());
+            let mut results = Results::default();
+            let names = ["A", "B"].map(str::to_owned);
+            while let Some(mut update) = sub.poll(&mut input, None)? {
+                let outcome =
+                    results.accept(&mut update.frames, update.receipt.as_deref(), sub, &names);
+                if update.receipt.is_none() {
+                    assert_eq!(outcome, None);
+                    assert!(results.rows.is_empty());
+                    continue;
+                }
+                assert_eq!(outcome, Some(FinishOutcome::MissedTarget));
+                for (frame, motion) in update.frames.iter().zip(motions) {
+                    assert_eq!(frame.rider.as_ref().unwrap().finish_motion, motion);
+                }
+            }
+            assert_eq!(results.rows.len(), 2);
+            assert!(results
+                .rows
+                .iter()
+                .all(|row| row.rank.is_none() && row.finish.is_none()));
+        }
+        Ok(())
     }
 
     #[test]

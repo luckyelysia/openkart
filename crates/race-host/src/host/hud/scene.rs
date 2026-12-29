@@ -942,3 +942,14 @@ impl InsetPanel {
         )
     }
 }
+
+#[cfg(test)]
+impl HudRenderer {
+    pub(crate) fn stay_countdown_visible(&self) -> bool {
+        self.zone_countdown
+            .as_ref()
+            .expect("stay countdown")
+            .started_at
+            .is_some()
+    }
+}

@@ -1,4 +1,5 @@
 use super::*;
+mod item_modes;
 
 // Start from the wire fixture, stripping optional reasons for requiring a
 // world so a static, shared grid without drafting or contact is sufficient.
@@ -765,8 +766,8 @@ pub(super) async fn reconnect_at_step(
             let Some(items) = &mut peer.rules.items else {
                 continue;
             };
-            assert_eq!(items.revision, 49);
-            items.revision = 48;
+            assert_eq!(items.revision, 50);
+            items.revision = 49;
         }
         let hello = Hello {
             seat,

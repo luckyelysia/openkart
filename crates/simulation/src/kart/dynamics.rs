@@ -502,6 +502,7 @@ impl Kart {
         self.set(RuntimeField::DriftGaugeElapsed, 0.0);
         if commit_pending
             && self.values[kart_word::TEAM_BOOSTER] != 0.0
+            && self.values[kart_word::TEAM_BOOSTER_DIRECT] == 0.0
             && !matches!(
                 self.n(RuntimeField::PendingGauge).partial_cmp(&0.0),
                 Some(Less | Equal)

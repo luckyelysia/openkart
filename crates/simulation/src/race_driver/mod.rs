@@ -233,12 +233,32 @@ struct InitialState {
     team_queue: Vec<f64>,
 }
 
+/// Course rules selected by the race owner, independent of the kart's equipment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CourseMode {
+    #[default]
+    Default,
+    TimeAttack,
+    SpeedRace,
+}
+
 /// Fresh vehicle state only. Route bindings and course ownership stay in the host world.
 pub struct GridVehicle {
     seed: crate::app_runtime::VehicleSeed,
     packet: DrivePacket,
     scale: f64,
 }
+/// Optional destination for one accepted reset. The mode owns selection and
+/// checkpoint history. Coordinates are in the simulation's position/forward/up order.
+#[derive(Clone, Copy, Debug)]
+pub enum ResetTarget {
+    StartingSlot,
+    /// Return to the grid with the same route state as at the initial spawn.
+    RestartRoute,
+    SavedPose([f64; 9]),
+}
+
 #[derive(Clone)]
 pub struct Driver {
     packet: DrivePacket,
@@ -267,6 +287,7 @@ pub struct Driver {
     team_queue: Vec<f64>,
     body_scale: f64,
     reactions: reactions::Reactions,
+    course_mode: CourseMode,
     shared_course: bool,
     track_events: event_sources::Events,
     moving_road: Option<(u32, u32)>,
@@ -276,9 +297,11 @@ pub struct Driver {
     pub route_presentation: RoutePresentation,
     dynamic_affect: Option<(u32, [f64; 16])>,
     pending_warp_rail: bool,
+    reset_target: Option<ResetTarget>,
     wrong_way: wrong_way::WrongWay,
     wrong_way_enabled: bool,
     wrong_way_visible: bool,
+    wrong_way_penalty: bool,
 }
 impl Driver {
     pub fn begin_gate_step(&mut self) {
@@ -386,6 +409,7 @@ impl Driver {
             body_scale: 1.,
             reactions: Default::default(),
             track_events: Default::default(),
+            course_mode: CourseMode::default(),
             shared_course: false,
             moving_road: None,
             rail_capture: None,
@@ -394,9 +418,11 @@ impl Driver {
             route_presentation: RoutePresentation::default(),
             dynamic_affect: None,
             pending_warp_rail: false,
+            reset_target: None,
             wrong_way: Default::default(),
             wrong_way_enabled: true,
             wrong_way_visible: true,
+            wrong_way_penalty: true,
         })
     }
     /// Fork the unadvanced, ordinary grid. The caller owns the returned
@@ -481,7 +507,12 @@ impl Driver {
                         driver.body_scale = scale;
                         driver.rail_capture = self.rail_capture;
                         driver.moving_road = self.moving_road;
-                        driver.configure_wrong_way(self.wrong_way_enabled, self.wrong_way_visible);
+                        driver.course_mode = self.course_mode;
+                        driver.configure_wrong_way(
+                            self.wrong_way_enabled,
+                            self.wrong_way_visible,
+                            self.wrong_way_penalty,
+                        );
                         driver.with_kernel(kernel).capability_io()?;
                         Ok(driver)
                     })
@@ -509,9 +540,10 @@ impl Driver {
     }
     /// Free-direction modes disable the circuit penalty. License wrongWayOff
     /// hides only the warning while retaining the native reset rule.
-    pub fn configure_wrong_way(&mut self, enabled: bool, visible: bool) {
+    pub fn configure_wrong_way(&mut self, enabled: bool, visible: bool, penalize: bool) {
         self.wrong_way_enabled = enabled;
         self.wrong_way_visible = visible;
+        self.wrong_way_penalty = penalize;
         self.wrong_way.reset();
     }
 }

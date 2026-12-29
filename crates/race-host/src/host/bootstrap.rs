@@ -930,6 +930,7 @@ pub(super) fn ghost_driver(
 }
 #[cfg(feature = "desktop")]
 pub(crate) struct PeerKart {
+    pub engine_grade: u16,
     pub options: DriverActorOptions,
     pub presentation: Value,
     pub driving_grade: u16,
@@ -953,6 +954,7 @@ pub(crate) fn peer_kart(race: &mut crate::Race) -> Result<PeerKart, String> {
         options: config.driver_options,
         presentation: config.presentation,
         driving_grade: config.driving_grade,
+        engine_grade: config.engine_grade,
         linked: config.linked,
     })
 }
@@ -1623,6 +1625,8 @@ fn prepared<T>(
 #[derive(Clone)]
 struct KartConfiguration {
     #[cfg(feature = "desktop")]
+    engine_grade: u16,
+    #[cfg(feature = "desktop")]
     driving_grade: u16,
     #[cfg(feature = "desktop")]
     linked: Option<crate::assets::KartLinkedCharacter>,
@@ -1869,6 +1873,8 @@ fn configure_race_kart(
 
     Ok(KartConfiguration {
         #[cfg(feature = "desktop")]
+        engine_grade: grade as u16,
+        #[cfg(feature = "desktop")]
         driving_grade: driving_grade as u16,
         #[cfg(feature = "desktop")]
         linked: meta.linked_character.clone(),
@@ -1947,7 +1953,9 @@ fn kart_configuration_words(
     a[311] = enabled("instantGaugeRechargeOnDepletion");
     a[325] = enabled("dualBoosterEnabled");
     a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
-    a[333] = 0.0; // TEAM_BOOSTER_DIRECT (room grants come from the team pool)
+
+    // Unit-capacity team karts upgrade their own slots instead of funding the pool.
+    a[333] = f64::from(team_mode && f32_round(a[292]) <= 1.0); // TEAM_BOOSTER_DIRECT
     a[335] = disabled("airborneDriftRequest");
     let classic = mapped["p872Physics"].as_bool().unwrap_or(false);
     a[340] = f64::from(classic);
@@ -2097,6 +2105,7 @@ pub(crate) fn upload_driver(
 }
 
 pub(crate) struct TrackCapabilities<'a> {
+    pub course_mode: openkart_simulation::race_driver::CourseMode,
     pub surfaces: &'a [String],
     pub section_surfaces: &'a [String],
     pub moving_road_id: Option<u32>,
@@ -2117,6 +2126,7 @@ pub(crate) fn configure_native_race(
         .race_native_configure(session, race, packet)
         .map_err(|err| err.to_string())?;
     let capabilities = json!({
+        "courseMode": track.course_mode,
         "surfaces": track.surfaces,
         "movingRoadId": track.moving_road_id,
         "railCaptureDistance": track.rail_capture_distance,
@@ -2158,11 +2168,12 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     cosmetics: &super::cosmetics::RaceCosmetics,
     track_textures: Option<&[String]>,
     restrict_race_records: bool,
-    story: Option<(&str, Option<ItemMode>)>,
+    story: Option<(&str, Option<ItemMode>, bool)>,
     preparation: Option<&TrainingPreparation>,
     extra_grid: &mut [(u8, [f64; 3])],
 ) -> Result<BootstrappedRace, String> {
-    let story_track = story.map(|(track, _)| track);
+    let story_track = story.map(|(track, _, _)| track);
+    let story_fleet = story.is_some_and(|(_, _, fleet)| fleet);
     let resource_version = client.resource_version()?;
     let modern_layout = client.modern_layout()?;
     let local = TrainingPreparation::default();
@@ -2330,11 +2341,34 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         tri_descriptors.extend_from_slice(&[*id as f64, aux[0], aux[1], aux[2]]);
     }
 
+    let course_mode = {
+        use openkart_simulation::race_driver::CourseMode;
+        if client.is_p3563()
+            && story.is_none()
+            && !ranked
+            && !cache.lesson_hints
+            && !cache.reverse_practice
+        {
+            match mode {
+                RaceMode::TimeAttack => CourseMode::TimeAttack,
+                RaceMode::SpeedSolo | RaceMode::SpeedTeam => CourseMode::SpeedRace,
+                _ => CourseMode::default(),
+            }
+        } else {
+            CourseMode::default()
+        }
+    };
     // Encode each road descriptor with openkart_resources::road::run("encodeRoad").
     let mut encoded_roads = Vec::with_capacity(road_keys.len() * 12);
     let mut rail_rows: Vec<[f64; 5]> = Vec::new();
     for (id, key) in road_keys.iter().enumerate() {
-        encoded_roads.extend_from_slice(&key.encode()?);
+        let mut road = key.encode()?;
+        if course_mode != openkart_simulation::race_driver::CourseMode::Default {
+            // Word 11 selects frame-based grip. Pit shares its generic road
+            // kind with other surfaces but preserves the existing grip mode.
+            road[11] = if key.surface == "pit" { 2. } else { 1. };
+        }
+        encoded_roads.extend_from_slice(&road);
         if !key.rail.is_empty() {
             let cfg = rail_row(&rail_config, key.rail)?;
             rail_rows.push([id as f64, cfg[0], cfg[1], cfg[2], cfg[3]]);
@@ -2620,7 +2654,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     route_io[120] = first_section as f64; // FINISH_SECTION
     route_io[121] = last_section as f64; // START_SECTION
     route_io[122] = laps as f64;
-    route_io[123] = 0.0;
+    if course_mode != openkart_simulation::race_driver::CourseMode::Default {
+        route_io[123] = f64::from(openkart_simulation::track::SIGNED_LAP_PROGRESS);
+    }
     route_io[124] = 1.0;
     engine
         .simulation_write(session, 3, 5, 0, 0, &route_io)
@@ -3088,7 +3124,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
     // 5. Populate authentic Kart physics values[0..512] and flags[0..36].
     let (mut a, flags) = kart_configuration_words(
         &spec,
-        boost::driving_mode(mode, ranked, story.and_then(|(_, items)| items)),
+        boost::driving_mode(mode, ranked, story.and_then(|(_, items, _)| items)),
         &mapped,
         driver_options.motorcycle,
         team_mode,
@@ -3180,6 +3216,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         &packet,
         slot_count,
         TrackCapabilities {
+            course_mode,
             surfaces: &surfaces,
             section_surfaces: &section_surfaces,
             moving_road_id,
@@ -3296,7 +3333,9 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 moving_roads: moving_road_id.into_iter().collect(),
                 obstacles: configured_obstacles.map(|v| v.0).into_iter().collect(),
                 start: openkart_rules::scenario_ai::Start {
-                    position: V::read(&if ranked {
+                    // Fleet offsets are relative to slot zero, even if the
+                    // player starts at the other end of the roster.
+                    position: V::read(&if ranked || (start_slot != 0 && story_fleet) {
                         grid_position(0)
                     } else {
                         spawn_position

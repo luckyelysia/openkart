@@ -133,6 +133,7 @@ struct UiHud {
     scan_rows: Vec<ui::ScanRow>,
     rank_sizes: BTreeMap<u32, [f64; 2]>,
     rank_board: Option<openkart_race_hud::rank::Board>,
+    knockout_names: Vec<ui::KnockoutName>,
     podium_names: Option<ui::podium_names::Bindings>,
     team_boost: Option<ui::team_boost::Bindings>,
     room_notices: Option<ui::room_notice::Bindings>,
@@ -500,11 +501,7 @@ impl HudRenderer {
             .map(|finish| now.saturating_sub(finish));
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
-            self.zone_action_ms = mission
-                .report
-                .zone
-                .as_ref()
-                .and_then(|z| z.action_elapsed());
+            self.zone_action_ms = mission.zone_countdown_ms();
         }
     }
 
@@ -828,8 +825,20 @@ impl HudRenderer {
         Ok(hud)
     }
 
+    #[cfg(test)]
+    pub(crate) fn ghost_marker_count(&self) -> usize {
+        self.ghost_markers.len()
+    }
     pub(crate) fn set_ghost_markers(&mut self, markers: Vec<(u32, Option<u32>)>) {
         self.ghost_markers = markers;
+    }
+
+    pub(crate) fn set_retired_recordings(&mut self, retired: &[usize]) {
+        if let Some(ui) = &mut self.ui {
+            for (index, label) in ui.knockout_names.iter_mut().enumerate() {
+                label.retired = retired.contains(&(index + 1));
+            }
+        }
     }
 
     pub(crate) fn toggle_rider_names(&mut self) {

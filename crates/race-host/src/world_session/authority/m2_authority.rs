@@ -1219,3 +1219,368 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_propulsion_tracks_dual_ready_before_the_burst() -> Result<(), String> {
+    for (kart, auto) in [("dragonSaberX", true), ("protoXM", false)] {
+        for team in [false, true] {
+            let (frames, _) = projected_propulsion(kart, team, 1)?;
+            let ready = frames.iter().position(|f| f.dual_boost == 6);
+            let burst = frames.iter().position(|f| f.boost_state == 10);
+            assert_eq!(burst.is_some(), auto, "{kart} team={team}");
+            assert_eq!(ready.is_some(), auto, "{kart} team={team}");
+            if let Some(burst) = burst {
+                assert!(ready.unwrap() < burst);
+                assert_ne!(frames[burst].dual_boost, 6);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_propulsion_charges_only_after_the_fourth_use() -> Result<(), String> {
+    let (frames, _) = projected_propulsion("GstormXUN", false, 4)?;
+    assert!(frames.iter().any(|f| f.charger));
+    assert!(!frames.last().unwrap().charger);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_propulsion_samples_charger_before_expiry() -> Result<(), String> {
+    // Untimed inputs take effect before the next integration step. The
+    // fourth tap starts a 3000 ms charger on this stock kart. The voice
+    // samples the active capability before physics retires it.
+    for team in [false, true] {
+        let (frames, activated) = projected_propulsion("GstormXUN", team, 4)?;
+        let samples = frames
+            .iter()
+            .filter(|frame| frame.time_ms > activated)
+            .collect::<Vec<_>>();
+        assert_eq!(samples[0].time_ms - activated, 16);
+        assert_eq!(samples[187].time_ms - activated, 3008);
+        assert_eq!(samples[188].time_ms - activated, 3024);
+        assert!(samples[..187].iter().all(|frame| frame.charger));
+        assert!(
+            samples[187].charger,
+            "first step past expiry at {} ms, team={team}",
+            samples[187].time_ms
+        );
+        assert!(!samples[188].charger, "team={team}");
+    }
+    Ok(())
+}
+
+fn projected_propulsion(
+    kart: &str,
+    team: bool,
+    uses: u32,
+) -> Result<(Vec<crate::AudioFrame>, u32), String> {
+    sample_propulsion(kart, team, uses, |_| {})
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn observed_peer_propulsion_uses_the_projected_window_even_when_unarmed() -> Result<(), String> {
+    use openkart_race_hud::presentation::ObserverView;
+    for team in [false, true] {
+        let mut modes = Vec::new();
+        let (seated, _) = sample_propulsion("protoXM", team, 1, |car| {
+            let observe = |fixed_camera| {
+                crate::AudioFrame::from_observed_driver(
+                    &crate::FrameObservation::default(),
+                    ObserverView {
+                        fixed_camera,
+                        ..Default::default()
+                    },
+                    Some(car),
+                )
+                .dual_boost
+            };
+            assert_eq!(observe(true), 0);
+            modes.push(observe(false));
+        })?;
+        assert!(seated
+            .iter()
+            .all(|f| f.dual_boost == 0 && f.boost_state != 10));
+        assert_eq!(modes.first(), Some(&0));
+        assert!(modes.contains(&1), "missing unarmed window team={team}");
+        assert_eq!(modes.last(), Some(&0));
+    }
+    Ok(())
+}
+
+fn sample_propulsion(
+    kart: &str,
+    team: bool,
+    uses: u32,
+    mut sample: impl FnMut(&crate::RolloutFrame),
+) -> Result<(Vec<crate::AudioFrame>, u32), String> {
+    use crate::{AudioFrame, FrameObservation, RaceMode};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut pack = PreparedRace::load(
+        data.as_ref(),
+        "desert_I01",
+        kart,
+        "bazzi",
+        crate::RaceOptions {
+            mode: if team {
+                RaceMode::SpeedTeam
+            } else {
+                RaceMode::SpeedSolo
+            },
+            speed: crate::SpeedGrade::S4,
+            ..crate::RaceOptions::new(3)
+        },
+        crate::Region::Cn,
+    )?;
+    let entries = if team {
+        roster(3).with_teams(vec![1, 1, 2])?
+    } else {
+        roster(3)
+    };
+    let mut race = pack.authority(entries, POLICY, LIMITS)?;
+    let manifest = race.manifest().clone();
+    race.begin_loading(0)?;
+    for id in 1..=3 {
+        race.loaded(1, RACE, ParticipantId(id), &manifest)?;
+    }
+    let mut audio = Vec::new();
+    let mut last_tap = 0;
+    let mut taps = 0;
+    let mut previous = Action::default();
+    for step in 0..1800 {
+        let tap = step >= 330 && taps < uses && race.frames()[0].booster_state == 0;
+        if tap {
+            last_tap = race.frames()[0].time_ms as u32;
+            race.world
+                .grid
+                .team_drift_fixture(0, 0., Some(if team { 14. } else { 6. }))?;
+            taps += 1;
+        }
+        let action = Action {
+            forward: step > 0,
+            ..Default::default()
+        };
+        let mut buf = [crate::InputEdge::default(); 8];
+        let mut edges = action.edges(previous, &mut buf).to_vec();
+        if tap {
+            edges.extend([true, false].map(|down| crate::InputEdge {
+                action: crate::action::BOOST,
+                down,
+            }));
+        }
+        previous = action;
+        let input = StepInput::from_edges(RACE, ParticipantId(1), step, step, action, &edges)?;
+        race.advance(
+            RACE,
+            step + 2,
+            &[input, neutral(RACE, step, 2), neutral(RACE, step, 3)],
+        )?;
+        let car = &race.frames()[0];
+        assert_eq!(car.result_booster_count, taps, "{kart} {step}");
+        if taps == 0 {
+            continue;
+        }
+        let obs = FrameObservation {
+            time_ms: car.time_ms,
+            booster_state: car.booster_state,
+            ..Default::default()
+        };
+        let wire = serde_json::to_vec(car).unwrap();
+        let decoded = serde_json::from_slice(&wire).unwrap();
+        sample(&decoded);
+        let frame = AudioFrame::from_room_driver(&obs, 1, Some(&decoded));
+        let peer =
+            AudioFrame::from_room_driver(&FrameObservation::default(), 1, Some(&race.frames()[1]));
+        assert!(!peer.charger && peer.dual_boost != 6);
+        if taps < 4 {
+            assert!(!frame.charger);
+        }
+        audio.push(frame);
+        if taps == uses && car.booster_state == 0 && !audio.last().unwrap().charger {
+            return Ok((audio, last_tap));
+        }
+    }
+    Err(format!("unfinished boost sequence {kart} {taps}"))
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn same_step_team_settlement_includes_the_new_drift_slot() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut p = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "dragonSaberX",
+        "bazzi",
+        crate::RaceOptions {
+            mode: crate::RaceMode::SpeedTeam,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+    )?;
+    let mut race = p.authority(roster(3).with_teams(vec![1, 2, 1])?, POLICY, LIMITS)?;
+    let manifest = race.manifest().clone();
+    race.begin_loading(0)?;
+    for id in 1..=3 {
+        race.loaded(1, RACE, ParticipantId(id), &manifest)?;
+    }
+    let advance = |race: &mut Authority, tick| {
+        race.advance(RACE, tick + 2, &[1, 2, 3].map(|id| neutral(RACE, tick, id)))
+    };
+    for tick in 0..210 {
+        advance(&mut race, tick)?;
+    }
+    race.world.grid.team_drift_fixture(0, 8000., None)?;
+    advance(&mut race, 210)?;
+    // Locate settlement using the actual queue, then vary the personal drift
+    // one step either side of the grant boundary, keeping opponents unchanged.
+    for tick in 211..320 {
+        let before = race.checkpoint()?;
+        advance(&mut race, tick)?;
+        let settled = race.frames()[2].team_nitro.unwrap().settled_at_ms;
+        if settled == 0 {
+            continue;
+        }
+        assert_eq!(race.frames()[2].slots[0], -1.);
+        for offset in [1, 0] {
+            race.restore(&before)?;
+            if offset == 1 {
+                advance(&mut race, tick)?;
+            }
+            for i in [1, 2] {
+                race.world.grid.team_drift_fixture(i, 8000., None)?;
+            }
+            advance(&mut race, tick + offset)?;
+            let cars = race.frames();
+            assert_eq!(cars[1].slots[0], 6.);
+            assert!(!cars[1].slot_disabled[0]);
+            assert_eq!(cars[2].slots[0], if offset == 0 { 14. } else { 6. });
+            assert_eq!(cars[2].slot_disabled[0], offset == 0);
+            if offset == 0 {
+                assert_eq!(cars[2].slot_window_start_ms, f64::from(settled));
+                assert_eq!(cars[2].team_nitro, cars[0].team_nitro);
+            }
+        }
+        return Ok(());
+    }
+    Err("no team settlement".into())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn stationary_timer_clears_during_lightning_and_talisman_hits() -> Result<(), String> {
+    use super::super::items::{Item, Outcome};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut pack = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "trigramXUN",
+        "bazzi",
+        crate::RaceOptions {
+            mode: crate::RaceMode::ItemSolo,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+    )?;
+    for item in [Item::Thunderbolt, Item::Talisman] {
+        let mut world = pack.world_session(roster(2), POLICY, None)?;
+        world.enable_items(42, vec![[1e5; 3]])?;
+        for _ in 0..210 {
+            world.advance(&[])?;
+        }
+        world.items.as_mut().unwrap().cars[1].slot = Some(item);
+        let base = world.grid.frames()[0].position;
+        let mut hit = None;
+        let mut locked = false;
+        let mut resumed = false;
+        for t in 210..710 {
+            let drive = StepInput::from_edges(
+                RACE,
+                ParticipantId(1),
+                t,
+                t,
+                Action {
+                    forward: true,
+                    ..Action::default()
+                },
+                if t == 210 {
+                    &[crate::InputEdge {
+                        action: crate::action::FORWARD,
+                        down: true,
+                    }]
+                } else {
+                    &[]
+                },
+            )?;
+            let fire = StepInput::from_edges(
+                RACE,
+                ParticipantId(2),
+                t,
+                t,
+                Action::default(),
+                if t == 220 {
+                    &[
+                        crate::InputEdge {
+                            action: crate::action::SWAP_SLOT,
+                            down: true,
+                        },
+                        crate::InputEdge {
+                            action: crate::action::SWAP_SLOT,
+                            down: false,
+                        },
+                    ]
+                } else {
+                    &[]
+                },
+            )?;
+            if !world.grid.stationary_fixture()?.1 {
+                world.grid.contact_fixture(0, base, [0.; 3])?;
+            }
+            world.advance(&[drive, fire])?;
+            let (timer, stunned) = world.grid.stationary_fixture()?;
+            if t == 219 {
+                assert_ne!(timer, 0);
+            }
+            if let Some(event) = world
+                .items()
+                .unwrap()
+                .events
+                .iter()
+                .find(|e| e.item == item && e.outcome == Outcome::Hit)
+            {
+                assert_eq!(event.target, 0);
+                hit.get_or_insert(t);
+            }
+            if stunned && hit.is_some_and(|start| t > start) {
+                assert_eq!(timer, 0, "{item:?} step={t}");
+                locked = true;
+            }
+            if locked && !stunned && timer != 0 {
+                assert_eq!(timer, world.grid.frames()[0].time_ms as u32);
+                resumed = true;
+                break;
+            }
+        }
+        assert!(locked && resumed, "{item:?} hit={hit:?} locked={locked}");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+impl Authority {
+    pub(crate) fn arrange_room_contact(
+        &mut self,
+        slot: usize,
+        position: [f64; 3],
+        velocity: [f64; 3],
+    ) -> Result<(), String> {
+        self.world.grid.contact_fixture(slot, position, velocity)?;
+        Ok(())
+    }
+}

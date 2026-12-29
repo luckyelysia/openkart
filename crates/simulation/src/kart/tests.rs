@@ -148,6 +148,33 @@ mod steering_tests {
     }
 }
 
+#[test]
+#[cfg(feature = "app-world")]
+fn pending_gauge_can_fill_the_display_but_only_committed_charge_spends_a_bar() {
+    for second in [-1., 6.] {
+        let mut kart = fresh_kart();
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1000.;
+        kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+        let first = kart_word::SPEED_SLOTS;
+        kart.values[first] = 6.;
+        kart.values[first + 1] = second;
+        kart.set(RuntimeField::PendingGauge, 600.);
+        kart.commit_gauge();
+        kart.set(RuntimeField::PendingGauge, 400.);
+        assert_eq!(kart.gauge_ratio(), 1.);
+        assert!(!kart.mode_inventory());
+        assert_eq!(kart.values[first + 1], second);
+        kart.commit_gauge();
+        assert!(kart.mode_inventory());
+        assert_eq!(&kart.values[first..first + 2], &[6., 6.]);
+        assert_eq!(kart.gauge_ratio(), 0.);
+        // Making room later must not restore a bar lost to a full inventory.
+        kart.remove_first_slot();
+        assert!(!kart.mode_inventory());
+        assert_eq!(&kart.values[first..first + 2], &[6., -1.]);
+    }
+}
+
 #[cfg(test)]
 mod team_gauge {
     use super::*;
@@ -162,6 +189,116 @@ mod team_gauge {
         kart.values[kart_word::SPEED_SLOTS + 1] = 7.;
         kart.set(RuntimeField::TeamGaugeTickMs, -1.);
         kart
+    }
+
+    #[test]
+    fn direct_conversion_still_advances_received_team_targets() {
+        let mut kart = team_kart(0.);
+        kart.values[kart_word::TEAM_BOOSTER_DIRECT] = 1.;
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1.;
+        kart.values[kart_word::TEAM_QUEUE_COUNT] = 1.;
+        kart.values[kart_word::TEAM_QUEUE_FRONT] = 0.5;
+        kart.set(RuntimeField::PendingGauge, 3.);
+        kart.commit_gauge();
+        assert_eq!(kart.n(RuntimeField::CommittedGauge), 1.);
+        assert_eq!(kart.n(RuntimeField::TeamGaugeCharge), 0.);
+        assert_eq!(kart.finish_frame(1000.), 0);
+        assert_eq!(kart.values[kart_word::SPEED_SLOTS], 6.);
+        kart.settle_direct_team_slots();
+        assert_eq!(kart.values[kart_word::SLOT_DISABLED], 1.);
+        assert_eq!(
+            &kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2],
+            &[14., 7.]
+        );
+        assert_eq!(kart.finish_frame(1100.), 0);
+        assert_eq!(kart.values[kart_word::SLOT_DISABLED], 1.);
+        kart.settle_direct_team_slots();
+        assert_eq!(kart.values[kart_word::SLOT_DISABLED], 0.);
+        assert!(kart.n(RuntimeField::TeamGaugeValue) > 0.);
+    }
+
+    #[test]
+    fn a_direct_grant_does_not_shorten_an_active_team_window() {
+        let mut kart = team_kart(0.);
+        kart.values[kart_word::TEAM_BOOSTER_DIRECT] = 1.;
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1.;
+        kart.values[kart_word::SPEED_SLOTS + 1] = -1.;
+        kart.convert_team_slots(1000.);
+        kart.values[kart_word::SPEED_SLOTS + 1] = 6.;
+        kart.settle_direct_team_slots();
+        assert_eq!(
+            &kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2],
+            &[14., 14.]
+        );
+        kart.finish_frame(1999.);
+        kart.settle_direct_team_slots();
+        assert_eq!(
+            &kart.values[kart_word::SLOT_DISABLED..kart_word::SLOT_DISABLED + 2],
+            &[1., 1.]
+        );
+        kart.finish_frame(2000.);
+        assert_eq!(
+            &kart.values[kart_word::SLOT_DISABLED..kart_word::SLOT_DISABLED + 2],
+            &[0., 0.]
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "app-world")]
+    fn a_full_team_target_locks_a_personal_grant_from_the_same_frame() {
+        use crate::app_runtime as core;
+
+        let finish = |kart: &mut Kart, time| {
+            kart.set(RuntimeField::CurrentUpdateMs, time);
+            kart.finish_frame(time)
+        };
+        let mut world = bevy_ecs::world::World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            substep::native::with_phase(|phase| {
+                // Both targets settle on the same tick. Only the full one
+                // starts the team animation, even on a direct-upgrade kart.
+                for (direct, target, item, first_lock, next_lock) in [
+                    (true, 0.96, 14., 1., 0.),
+                    (false, 0.96, 6., 0., 0.),
+                    (true, 1., 14., 1., 1.),
+                    (false, 1., 14., 1., 1.),
+                ] {
+                    let kart = phase.kart_mut();
+                    *kart = team_kart(0.);
+                    kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2].fill(-1.);
+                    kart.values[kart_word::TEAM_BOOSTER_DIRECT] = if direct { 1. } else { 0. };
+                    let capacity = if direct { 1. } else { 1000. };
+                    kart.values[kart_word::DRIFT_MAX_GAUGE] = capacity;
+                    kart.values[kart_word::TEAM_QUEUE_COUNT] = 1.;
+                    kart.values[kart_word::TEAM_QUEUE_FRONT] = f(target);
+                    kart.values[kart_word::THROTTLE] = 1.;
+                    for time in (1000..1560).step_by(16) {
+                        assert_eq!(finish(phase.kart_mut(), f64::from(time)), 0);
+                        assert!(!phase.refresh_inventory()?);
+                    }
+                    phase.kart_mut().set(RuntimeField::PendingGauge, capacity);
+                    phase.commit_gauge();
+                    assert_eq!(finish(phase.kart_mut(), 1560.), 1);
+                    assert!(phase.refresh_inventory()?);
+                    let kart = phase.kart_mut();
+                    assert_eq!(kart.values[kart_word::SPEED_SLOTS], item);
+                    assert_eq!(kart.values[kart_word::SLOT_DISABLED], first_lock);
+                    assert_eq!(kart.flag(Flag::TeamGaugeFullPending), target == 1.);
+                    assert_eq!(
+                        kart.n(RuntimeField::TeamSlotWindowEndMs) > 1560.,
+                        target == 1.
+                    );
+                    kart.values[kart_word::TEAM_QUEUE_COUNT] = 0.;
+                    assert_eq!(finish(kart, 1576.), 0);
+                    assert!(!phase.refresh_inventory()?);
+                    assert_eq!(phase.kart_mut().values[kart_word::SLOT_DISABLED], next_lock);
+                    assert_eq!(phase.normal_booster(false)?, u32::from(next_lock == 0.));
+                }
+                Ok(())
+            })
+            .unwrap();
+        });
     }
 
     #[test]
@@ -219,17 +356,17 @@ mod team_gauge {
     fn classic_slot_clock_wraps_and_runs_with_nonempty_slot_rows() {
         let mut kart = team_kart(1333.);
         let at = f64::from(u32::MAX) - 333.;
-        kart.convert_team_slots(at, true);
+        kart.convert_team_slots(at);
         kart.team_slot_window(999.);
         assert_eq!(kart.values[kart_word::SLOT_DISABLED], 1.);
         kart.team_slot_window(1000.);
         assert_eq!(kart.values[kart_word::SLOT_DISABLED], 0.);
 
-        kart.convert_team_slots(3000., true);
+        kart.convert_team_slots(3000.);
         assert_eq!(kart.n(RuntimeField::TeamSlotWindowEndMs), 4333.);
         kart.team_slot_window(4334.);
         kart.values[kart_word::SPEED_SLOT_COUNT] = 0.;
-        kart.convert_team_slots(5000., true);
+        kart.convert_team_slots(5000.);
         assert_eq!(kart.n(RuntimeField::TeamSlotWindowEndMs), 0.);
     }
 }
@@ -256,6 +393,56 @@ mod transform_slot_boost_blur {
         kart.set(RuntimeField::PhysicsState, 3.0);
         kart.set(RuntimeField::AnimationSlot, animation_slot);
         kart
+    }
+
+    #[test]
+    fn reverse_requires_more_than_two_tenths_of_a_second() {
+        let mut kart = boost_kart(0.);
+        kart.values[kart_word::THROTTLE] = 0.;
+        kart.values[kart_word::REVERSE] = 1.;
+        kart.values[kart_word::BACKWARD_ACCEL] = 1000.;
+        put(&mut kart.values, VELOCITY, [0.; 3]);
+        kart.set(RuntimeField::PhysicsState, 0.);
+        // Mixed integer-millisecond steps land exactly on the f32 threshold.
+        for (count, dt) in [(16, 0.002), (32, 0.001), (68, 0.002)] {
+            for _ in 0..count {
+                kart.longitudinal(f(dt));
+            }
+        }
+        assert_eq!(kart.n(RuntimeField::ReverseAccumulator), f(0.2));
+        assert_eq!(v(&kart.values, FORCE), [0.; 3]);
+        kart.longitudinal(f(0.002));
+        assert_eq!(v(&kart.values, FORCE), [0., 0., -1000.]);
+    }
+
+    #[test]
+    fn modern_speed_force_requires_an_active_boost_and_excludes_drift_boost_from_transform() {
+        for (state, slot, expected) in [
+            (0., 2., 2000.),
+            (1., 1., 3750.),
+            (1., 2., 5000.),
+            (2., 2., 4500.),
+            (3., 1., 3000.),
+            (3., 2., 4000.),
+            (4., 4., 4000.),
+            (10., 5., 5000.),
+            (11., 6., 4000.),
+            (12., 2., 2000.),
+        ] {
+            let mut kart = boost_kart(slot);
+            kart.values[kart_word::TRANSFORM_FORCE_FOLLOWS_ANIMATION] = 0.;
+            kart.values[kart_word::START_FORWARD_ACCEL_SPEED] = 2500.;
+            kart.values[kart_word::BOOST_ACCEL_FACTOR] = 1.5;
+            kart.values[kart_word::DRIFT_BOOST_MUL_ACCEL_FACTOR] = 1.5;
+            kart.values[kart_word::DUAL_MUL_ACCEL_FACTOR] = 1.25;
+            kart.set(RuntimeField::PhysicsState, state);
+            kart.longitudinal(f(0.002));
+            assert_eq!(
+                v(&kart.values, FORCE),
+                [0., 0., expected],
+                "state={state} slot={slot}"
+            );
+        }
     }
 
     #[test]
@@ -311,5 +498,56 @@ mod transform_slot_boost_blur {
         slot2_blur.advance(1266, 3, f32::from_bits(150_f32.to_bits() - 1) as f64, true);
         assert!(!slot2_blur.enabled);
         assert_eq!(slot2_blur.opacity(1516), None);
+    }
+}
+
+#[test]
+fn drag_separates_air_friction_from_ground_and_full_motion_resistance() {
+    for (ground, full, friction, drag, surface, force) in [
+        (false, false, 3., 0.75, 1., [-9., 0., -12.]),
+        (true, false, 3., 0.75, 1., [-20.25, 0., -27.]),
+        (false, true, 3., 0.75, 1., [-20.25, 0., -27.]),
+        (true, false, 3., 0.75, 0., [-9., 0., -12.]),
+        (true, false, 3., 0., 1., [-9., 0., -12.]),
+        (true, false, 0., 0.75, 1., [-11.25, 0., -15.]),
+    ] {
+        let mut kart = fresh_kart();
+        put(&mut kart.values, VELOCITY, [3., 0., 4.]);
+        put(&mut kart.values, ANGULAR, [1., 0., -1.]);
+        kart.values[GROUNDED] = if ground { 1. } else { 0. };
+        kart.values[kart_word::AIR_FRICTION] = friction;
+        kart.values[kart_word::SURFACE_DRAG] = surface;
+        kart.set(RuntimeField::LiveDragFactor, drag);
+        kart.set(RuntimeField::DragScale, 1.);
+        kart.set(RuntimeField::CatchupDragScale, 1.);
+        kart.drag(full);
+        assert_eq!(v(&kart.values, FORCE), force);
+        assert_eq!(v(&kart.values, TORQUE), [-friction, 0., friction]);
+        kart.finish_frame(16.);
+        assert_eq!(kart.values[kart_word::FINAL_DISPLAY_SPEED], 18.);
+    }
+}
+
+#[test]
+fn ordinary_boost_requires_throttle_and_an_unlocked_slot_and_consumes_once() {
+    for (item, state, duration) in [(6., 3., 3100.), (14., 4., 4200.)] {
+        let mut kart = fresh_kart();
+        kart.values[kart_word::TEAM_BOOSTER] = 1.;
+        kart.values[kart_word::NORMAL_BOOSTER_TIME] = 3100.;
+        kart.values[kart_word::TEAM_BOOSTER_TIME] = 4200.;
+        kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+        let first = kart_word::SPEED_SLOTS;
+        kart.values[first..first + 2].fill(item);
+        assert_eq!(kart.normal_booster(false), 0);
+        kart.values[kart_word::THROTTLE] = 1.;
+        kart.values[kart_word::SLOT_DISABLED] = 1.;
+        assert_eq!(kart.normal_booster(false), 0);
+        assert_eq!(&kart.values[first..first + 2], &[item, item]);
+        kart.values[kart_word::SLOT_DISABLED] = 0.;
+        assert_eq!(kart.normal_booster(false), 1);
+        assert_eq!(kart.n(RuntimeField::PhysicsState), state);
+        assert_eq!(kart.n(RuntimeField::StateRemainingMs), duration);
+        assert_eq!(kart.normal_booster(false), 0);
+        assert_eq!(&kart.values[first..first + 2], &[item, -1.]);
     }
 }

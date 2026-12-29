@@ -1017,6 +1017,35 @@ fn equipment_mode_falls_back_to_channel_boost_for_missing_body_attribute() {
 }
 
 #[test]
+fn direct_team_boost_uses_the_final_single_precision_capacity() {
+    for (spec, direct) in [
+        (json!({}), false),
+        (json!({"driftMaxGauge": 0.}), true),
+        (json!({"driftMaxGauge": 0.99}), true),
+        (json!({"driftMaxGauge": 1.}), true),
+        (json!({"driftMaxGauge": 1.00000001}), true),
+        (json!({"driftMaxGauge": 1.00000012}), false),
+    ] {
+        for team in [false, true] {
+            let (words, _) = kart_configuration_words(
+                &spec,
+                None,
+                &Value::Null,
+                false,
+                team,
+                2,
+                0.5,
+                1.,
+                0.,
+                0.,
+                0.,
+            );
+            assert_eq!(words[333], f64::from(team && direct), "{spec} team={team}");
+        }
+    }
+}
+
+#[test]
 fn equipment_mode_selects_boost_without_changing_transform_or_sparse_rows() {
     let mut spec = json!({"boostAccelFactor": 1.75, "transAccelFactor": 1.9});
     let read = |spec: &Value, items| {
@@ -1529,4 +1558,302 @@ fn legacy_stock_selection_matches_time_attack_grade_channels() {
         legacy_time_attack_selector(Era::Wide, SpeedGrade::Infinite),
         None
     );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_movable_cube_scene_transforms() -> Result<(), String> {
+    check_cube_scenes(false)
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_cube_scene_clock_survives_seeks_and_reinstallation() -> Result<(), String> {
+    check_cube_scenes(true)
+}
+
+fn check_cube_scenes(check_clock: bool) -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let mut host = HeadlessRaceHost::new();
+    // Probe scene capability independently of the room admission decision.
+    let mut sampled = 0;
+    let mut nonfinite = 0;
+    for id in [
+        "abyss_I01",
+        "abyss_I03",
+        "factory_I03",
+        "factory_I06",
+        "fengshen_I03",
+        "fengshen_I04",
+        "fengshen_I05",
+        "god_I02",
+        "ice_I10",
+        "nemo_I01",
+        "olympos_I02",
+        "olympos_S02",
+        "tomb_I08",
+    ] {
+        let read = client.read_track(id)?;
+        let graph = std::sync::Arc::new(openkart_resources::parse_track(&read.bytes)?);
+        let course = graph.root_course().ok_or("missing course")?;
+        let mut roots = vec![];
+        let mut finite = HashSet::new();
+        let mut descriptors = vec![];
+        for p in course.placement_ids() {
+            if track_admission::run_graph(&graph, "admissionMovableType", &json!({"objectId":p}))?
+                != "itemCube"
+            {
+                continue;
+            }
+            if graph.object(p).ok_or("missing placement")?["kind"] == "ToItemCube" {
+                continue;
+            }
+            let (root, _) = graph
+                .authored_movable_pose(p)
+                .ok_or("missing authored cube pose")?;
+            let node = graph.track_node_view(root).ok_or("missing root")?;
+            let controller = node.slot(1).ok_or("missing controller")?;
+            assert_eq!(
+                graph
+                    .object(controller)
+                    .ok_or("missing controller object")?["kind"],
+                "prs"
+            );
+            // A controller alone doesn't imply that its source has a usable position.
+            if node.transform().translation.iter().all(|v| v.is_finite()) {
+                finite.insert(root);
+            } else {
+                nonfinite += 1;
+            }
+            roots.push(root);
+            descriptors.push(json!({"renderRootObjectId":root,"placementObjectId":p}));
+        }
+        for mode in ["item-individual", "item-team"] {
+            let f = track_admission::runtime_features_for_track(&graph, mode, id)?;
+            assert_eq!(f["itemCubes"], track_admission::story_cubes(&graph)?.len());
+            let records = f["admissionLedger"]["records"]
+                .as_array()
+                .ok_or("missing ledger")?;
+            let blocked = records
+                .iter()
+                .filter(|r| {
+                    r["occurrence"]["detail"] == "itemCube"
+                        && r["decision"] == "block"
+                        && r["reason"] == "cube-mode-unclosed"
+                })
+                .count();
+            assert_eq!(blocked, roots.len(), "{id} {mode}");
+        }
+        if roots.is_empty() {
+            assert_eq!(id, "factory_I06");
+            continue;
+        }
+        // Only supply the isolated roots to the scene loader. No room is started.
+
+        let features = json!({"sceneObjectId":course.scene_id(),"dummyVisualRoots":descriptors});
+        if check_clock {
+            let mut reference = HashMap::new();
+            let tick = crate::TICK_MS;
+            let mut changed = HashSet::new();
+            // Compare dense stepping to sparse seeks and a fresh scene. This
+            // exercises the room packet format, not a network checkpoint.
+            for retry in [false, true] {
+                let session = host.simulation_begin().map_err(|e| e.to_string())?;
+                let (scene, count, nodes, _variant) = install_authored_track_scene(
+                    &mut host,
+                    session,
+                    &graph,
+                    read.bytes.len(),
+                    &features,
+                    &[],
+                    [0.; 3],
+                    &TrackWarnings::default(),
+                )?;
+                let mut times: Vec<_> = if retry {
+                    vec![0, 1, 7, 31, 32]
+                } else {
+                    (0..=32).collect()
+                };
+                times.extend([128, 256, 469, 32, 7, 0, 256]);
+                for step in times {
+                    let ms = f64::from(step * tick);
+                    if retry {
+                        let packet =
+                            crate::host::session::track_scene_packet(count, ms, [ms, 0., 0.]);
+                        host.simulation_scene_resource(session, scene, 8, &packet)
+                            .map_err(|e| e.to_string())?;
+                    } else {
+                        step_scene_at(&mut host, session, scene, count, ms, [0.; 3])?;
+                    }
+                    let mut cache = HashMap::new();
+                    for &root in &finite {
+                        let m = read_scene_client_matrix(
+                            &mut host,
+                            session,
+                            scene,
+                            count,
+                            nodes[&root],
+                            &mut cache,
+                        )?;
+                        let point = dynamic_point([0.; 3], &m);
+                        assert!(point.iter().all(|x| x.is_finite()));
+                        if retry || reference.contains_key(&(root, step)) {
+                            assert_eq!(
+                                point,
+                                reference[&(root, step)],
+                                "{id} root={root} step={step} retry={retry}"
+                            );
+                        } else {
+                            reference.insert((root, step), point);
+                        }
+                        if point != reference[&(root, 0)] {
+                            changed.insert(root);
+                        }
+                    }
+                }
+                host.simulation_end(session).map_err(|e| e.to_string())?;
+            }
+            assert_eq!(changed, finite, "{id}");
+            sampled += changed.len();
+            continue;
+        }
+        let session = host.simulation_begin().map_err(|e| e.to_string())?;
+        let (scene, count, nodes, _variant) = install_authored_track_scene(
+            &mut host,
+            session,
+            &graph,
+            read.bytes.len(),
+            &features,
+            &[],
+            [0.; 3],
+            &TrackWarnings::default(),
+        )?;
+        let mut first = HashMap::new();
+        let mut moved = HashSet::new();
+        for t in [0., 250., 500., 1000., 2000., 3750., 7500.] {
+            step_scene_at(&mut host, session, scene, count, t, [0.; 3])?;
+            let mut cache = HashMap::new();
+            for root in &roots {
+                let m = read_scene_client_matrix(
+                    &mut host,
+                    session,
+                    scene,
+                    count,
+                    nodes[root],
+                    &mut cache,
+                )?;
+                let point = dynamic_point([0.; 3], &m);
+                if !finite.contains(root) {
+                    eprintln!("{id} non-finite source root={root} time={t} position={point:?}");
+                    continue;
+                }
+                assert!(point.iter().all(|v| v.is_finite()), "{id} {root} {t}");
+                if *first.entry(*root).or_insert(point) != point {
+                    moved.insert(*root);
+                }
+            }
+        }
+        assert_eq!(moved, finite, "{id}");
+        sampled += moved.len();
+        host.simulation_end(session).map_err(|e| e.to_string())?;
+    }
+    assert_eq!((sampled, nonfinite), (88, 6));
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn legacy_lamp_and_boost_share_one_support_part_across_retry() -> Result<(), String> {
+    use crate::{
+        action, EquipmentItem, InputEdge, PreparedRace, RaceEquipmentSelection, RaceMode,
+        RaceOptions, Region,
+    };
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut samples = Vec::new();
+    for support in [None, Some(13), Some(6), None] {
+        let mut gear = RaceEquipmentSelection {
+            kart_item_id: Some(232),
+            ..Default::default()
+        };
+        if let Some(id) = support {
+            gear.plant_parts
+                .get_or_insert_with(Default::default)
+                .booster = Some(EquipmentItem::Id(id));
+        }
+        let mut race = PreparedRace::load_with_equipment(
+            data.as_ref(),
+            "village_R01",
+            "practiceR4",
+            "bazzi",
+            RaceOptions {
+                mode: RaceMode::SpeedSolo,
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            Some(gear),
+        )?;
+        let mut session = race.session()?;
+        session.begin()?;
+        let mut expiry = Vec::new();
+        for retry in [false, true] {
+            if retry {
+                session.restart(0.)?;
+            }
+            for t in (0..=3200).step_by(20) {
+                let press = (t == 200).then_some(InputEdge {
+                    action: action::FORWARD,
+                    down: true,
+                });
+                session.advance(f64::from(t), press.as_slice())?;
+            }
+            let maximum = session
+                .engine
+                .simulation_read(session.session, 1, 0, 0, 292, 1)
+                .unwrap();
+            session
+                .engine
+                .simulation_write(session.session, 1, 0, 0, 35, &maximum)
+                .unwrap();
+            assert_eq!(session.advance(3220., &[])?.slots[0], 6.);
+            assert_eq!(
+                session
+                    .advance(
+                        3240.,
+                        &[InputEdge {
+                            action: action::BOOST,
+                            down: true
+                        }]
+                    )?
+                    .booster_state,
+                3
+            );
+            for t in (3260..=7000).step_by(20) {
+                if session.advance(f64::from(t), &[])?.booster_state != 3 {
+                    expiry.push(t);
+                    break;
+                }
+            }
+        }
+        assert_eq!(expiry.len(), 2);
+        assert_eq!(expiry[0], expiry[1]);
+        session.try_end()?;
+        race.0.gameplay_digests()?;
+        let display = peer_kart(&mut race.0)?.presentation;
+        let lamp = display["tailLampColorSource"].clone();
+        if support.is_some() {
+            assert!(lamp.is_string());
+            assert_eq!(display["teamTailLampColorSource"], lamp);
+            assert_eq!(display["shortTrailTailLampColorSource"], lamp);
+        }
+        samples.push((lamp, expiry[0]));
+    }
+    assert_eq!(samples[0], samples[3]);
+    assert_ne!(samples[1].0, samples[2].0);
+    assert_ne!(samples[0].0, samples[2].0);
+    assert_eq!(samples[0].1, samples[1].1);
+    assert_eq!(samples[2].1 - samples[0].1, 60);
+    Ok(())
 }

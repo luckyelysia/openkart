@@ -3,6 +3,8 @@
 //! `map_gpu_skin`, `map_world_depth16`, `map_raw_source`, `map_driver_actor`,
 //! `map_native_view_prepare`, `map_blur`, FXAA, `WORLD_WITH_DEPTH_RESOLVE`)
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
+#[cfg(test)]
+mod bee_draw_tests;
 mod character_layers;
 pub(crate) mod frame;
 mod insets;
@@ -819,6 +821,7 @@ pub(crate) struct ReplayProgress {
     sampler: GhostSampler,
     recorded_finish_ms: Option<f64>,
     observed_finish_ms: Option<f64>,
+    last_distance: f64,
 }
 
 impl ReplayProgress {
@@ -854,10 +857,12 @@ impl ReplayProgress {
             sampler,
             recorded_finish_ms,
             observed_finish_ms: None,
+            last_distance: 0.,
         })
     }
     pub(crate) fn reset(&mut self, g: &mut BevyRenderer) -> Result<(), String> {
         self.observed_finish_ms = None;
+        self.last_distance = 0.;
         self.sampler.reset()?;
         g.ghost_owner_sample(self.owner, self.sampler.effective_time_ms(0.))
             .map_err(msg)
@@ -885,7 +890,8 @@ impl ReplayProgress {
             .filter(|&time| elapsed_ms >= time)
             .or(self.observed_finish_ms);
 
-        progress.replay(route[4], finish);
+        self.last_distance = route[4];
+        progress.replay(self.last_distance, finish);
         Ok(sample)
     }
     pub(crate) fn dispose(self, g: &mut BevyRenderer) {
@@ -894,9 +900,21 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
+    #[cfg(test)]
+    draws: std::ops::Range<usize>,
+    actor: u32,
+    retired: bool,
     progress: ReplayProgress,
     name: String,
     tint: Option<u32>,
+}
+
+fn recording_markers(ghosts: &[WorldGhost]) -> Vec<(u32, Option<u32>)> {
+    ghosts
+        .iter()
+        .filter(|ghost| !ghost.retired)
+        .map(|ghost| (ghost.progress.owner, ghost.tint))
+        .collect()
 }
 
 // Everyone starts on the same race clock. Each driver's elapsed time stops
@@ -1064,6 +1082,69 @@ impl WorldScene {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn recording_distances(&self) -> Vec<f64> {
+        self.ghost
+            .iter()
+            .map(|g| g.progress.last_distance)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recording_visibility(
+        &self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<Vec<bool>, String> {
+        // Inspect the submitted draw list as well as the inherited node mask.
+        let order = renderer.map_state(self.view, 1).map_err(msg)?;
+        self.ghost
+            .iter()
+            .map(|g| {
+                let nodes = renderer
+                    .map_actor_state(self.view, g.actor, 7)
+                    .map_err(msg)?;
+                assert!(!nodes.is_empty() && !g.draws.is_empty());
+                // Confirm both a wheel rig and skinned character are resident.
+                for kind in [6, 9] {
+                    assert!(!renderer
+                        .map_actor_state(self.view, g.actor, kind)
+                        .map_err(msg)?
+                        .is_empty());
+                }
+                let visible = nodes.contains(&1.);
+                assert_eq!(
+                    order.iter().any(|i| g.draws.contains(&(*i as usize))),
+                    visible
+                );
+                Ok(visible)
+            })
+            .collect()
+    }
+
+    fn update_retired_recordings(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        slots: &[usize],
+    ) -> Result<(), String> {
+        let mut changed = false;
+        for (index, ghost) in self.ghost.iter_mut().enumerate() {
+            let retired = slots.contains(&(index + 1));
+            if ghost.retired != retired {
+                let arg = ghost.actor * 2 + u32::from(!retired);
+                renderer
+                    .map_command(self.view, 4, 0., f64::from(arg))
+                    .map_err(msg)?;
+                ghost.retired = retired;
+                changed = true;
+            }
+        }
+        if changed {
+            self.hud.set_ghost_markers(recording_markers(&self.ghost));
+            self.hud.set_retired_recordings(slots);
+        }
+        Ok(())
+    }
+
     pub(crate) fn update_story(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -1088,6 +1169,7 @@ impl WorldScene {
                     .map_err(msg)?;
             }
         }
+        self.update_retired_recordings(renderer, &mission.report.retired)?;
         self.story_drivers.clone_from(&mission.hud_drivers);
         self.hud.update_story(mission, now, obs.finished);
         let Some(items) = mission.items.as_mut() else {
@@ -1140,9 +1222,7 @@ impl WorldScene {
             rider.hits.clear();
             rider
                 .hits
-                .extend(items.view.active.iter().filter_map(|row| {
-                    super::race_pet::flying_hit(row, rider.slot).then_some(row.cast)
-                }));
+                .extend(super::race_pet::flying_hits(items, rider.slot));
             renderer
                 .observe_driver_flying_hits(
                     self.view,
@@ -1360,6 +1440,7 @@ impl WorldScene {
         if let Some((split, _)) = &mut self.split {
             split.reset();
         }
+        self.update_retired_recordings(renderer, &[])?;
         self.story_drivers.fill(Default::default());
         self.hud.story_result_age_ms = None;
         self.hud.set_lesson_hint(None);
@@ -2088,10 +2169,20 @@ impl WorldScene {
             driving_mounts = vec![(driver_actor, driving_root)];
             let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
                                 driver: Option<&LoadedDriver>,
-                                style: DriverStyle| {
+                                style: DriverStyle,
+                                mini: bool| {
                 let mount = match style {
                     DriverStyle::Racer => BevyRenderer::map_driver_actor,
                     DriverStyle::Ghost => BevyRenderer::map_ghost_driver_actor,
+                };
+                let source = driver.map_or(&options, |d| &d.actor.options);
+                let mut scaled;
+                let selected = if mini {
+                    scaled = source.clone();
+                    scaled.character_scale = f64::from(0.1_f32);
+                    &scaled
+                } else {
+                    source
                 };
                 // A missing optional appearance can change the model, never the material policy.
                 let Some(driver) = driver else {
@@ -2103,7 +2194,7 @@ impl WorldScene {
                         &clip_refs,
                         &motions,
                         [toon, kart_tex, suit_tex, face_tex],
-                        &options,
+                        selected,
                     )
                     .map_err(msg);
                 };
@@ -2118,7 +2209,7 @@ impl WorldScene {
                     &refs,
                     &actor.motions,
                     [toon, body, suit, face],
-                    &actor.options,
+                    selected,
                 )
                 .map_err(msg)
             };
@@ -2136,7 +2227,7 @@ impl WorldScene {
                             load_driver(&mut uploader, &Value::Null, None, None, None);
                         let driver = driver?.upload(&mut uploader)?;
                         (
-                            mount_driver(&mut uploader, Some(&driver), DriverStyle::Racer)?,
+                            mount_driver(&mut uploader, Some(&driver), DriverStyle::Racer, false)?,
                             driving_root,
                         )
                     }
@@ -2156,7 +2247,7 @@ impl WorldScene {
                         .ok_or("Missing scripted driver")?
                         .actor
                 } else {
-                    mount_driver(&mut uploader, Some(driver), DriverStyle::Racer)?
+                    mount_driver(&mut uploader, Some(driver), DriverStyle::Racer, false)?
                 };
                 bindings.extend([actor, 0x80000000 | (i as u32 + 1), 0]);
                 item_rivals.push(ItemRival {
@@ -2170,7 +2261,7 @@ impl WorldScene {
                 let metadata = playback.recorded_metadata();
                 for (index, (words, player)) in playback.drivers().enumerate() {
                     let recorded = metadata.as_ref().filter(|_| index == 0);
-                    let story_uniform = playback.story_opponent_uniform().filter(|_| index == 0);
+                    let story_uniform = playback.story_opponent_uniform_at(index);
                     // A missing optional NPC costume falls back to the authored
                     // rider, just like a live story driver.
                     let npc = story_uniform
@@ -2187,10 +2278,17 @@ impl WorldScene {
                     let (appearance, paint, required_layers) =
                         load_driver(&mut uploader, player, recorded, story_uniform, npc);
                     let tint = paint.map(|p| p.rank);
+                    #[cfg(test)]
+                    let first_draw = uploader.renderer.map_state(view, 0).map_err(msg)?[1] as usize;
                     let ghost_actor =
                         install_ghost(index, appearance, required_layers || duel, |prepared| {
                             let driver = prepared.map(|p| p.upload(&mut uploader)).transpose()?;
-                            mount_driver(&mut uploader, driver.as_ref(), style)
+                            mount_driver(
+                                &mut uploader,
+                                driver.as_ref(),
+                                style,
+                                story.is_some_and(|m| m.mini_replay_riders),
+                            )
                         })?;
                     let progress = ReplayProgress::new(
                         uploader.renderer,
@@ -2213,6 +2311,11 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
+                        #[cfg(test)]
+                        draws: first_draw
+                            ..uploader.renderer.map_state(view, 0).map_err(msg)?[1] as usize,
+                        actor: ghost_actor,
+                        retired: false,
                         progress,
                         name,
                         tint,
@@ -2421,12 +2524,7 @@ impl WorldScene {
                 )
                 .collect::<Vec<_>>(),
         )?;
-        hud.set_ghost_markers(
-            world_ghost
-                .iter()
-                .map(|ghost| (ghost.progress.owner, ghost.tint))
-                .collect(),
-        );
+        hud.set_ghost_markers(recording_markers(&world_ghost));
         if hud.has_classic_rider() {
             match renderer.create_classic_rider_portrait(
                 boot.session,
@@ -2749,6 +2847,11 @@ impl WorldScene {
         let peers = drivers.get(1..).unwrap_or_default();
         let elapsed_ms = replay_elapsed_ms(obs.elapsed_ms, peers);
         for ghost in &mut self.ghost {
+            if ghost.retired {
+                // Keep the board slot stable without advancing either replay owner.
+                progress.replay(ghost.progress.last_distance, None);
+                continue;
+            }
             ghost
                 .progress
                 .sample(renderer, elapsed_ms, total_laps, &mut progress)?;
@@ -2995,7 +3098,7 @@ impl WorldScene {
         Ok(frame.hud.finish)
     }
 
-    #[cfg(feature = "capture")]
+    #[cfg(any(test, feature = "capture"))]
     pub(crate) fn rider_motion(&self, renderer: &mut BevyRenderer) -> Result<(u32, u32), String> {
         if self.diagnostics {
             let poses = renderer

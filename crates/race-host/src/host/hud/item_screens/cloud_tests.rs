@@ -76,6 +76,10 @@ fn draw(
 #[test]
 #[ignore = "requires both CN packs and an isolated desktop GPU process"]
 fn cloud_offscreen() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(check_cloud_offscreen)
+}
+
+fn check_cloud_offscreen() -> Result<(), String> {
     let mut gpu = pollster::block_on(BevyRenderer::offscreen([1024, 768], true)).map_err(msg)?;
     let session = gpu.simulation_begin().map_err(msg)?;
     let data = std::env::var("OPENKART_TEST_P2626_DATA").unwrap();
@@ -204,7 +208,7 @@ fn cloud_offscreen() -> Result<(), String> {
             let before = gpu.panel_state(view).map_err(msg)?;
             obs.finished = true;
             screens.observe(&media, &obs);
-            assert!(screens.active.is_none() && screens.playing.is_none());
+            assert!(screens.active == [None; 3] && screens.playing == [None; 3]);
             assert_eq!(gpu.panel_state(view).map_err(msg)?, before);
             screens.reset();
             obs.finished = false;
@@ -230,7 +234,7 @@ fn cloud_offscreen() -> Result<(), String> {
     }
     let (sources, effects) = gpu.view_owned_race_resources(view).map_err(msg)?;
     screens.dispose(&mut gpu);
-    assert!(screens.active.is_none() && screens.playing.is_none());
+    assert!(screens.active == [None; 3] && screens.playing == [None; 3]);
     assert!(gpu.panel_state(view).is_err());
     assert!(gpu
         .view_release_verified(view, &sources, &effects)
@@ -307,4 +311,187 @@ fn legacy_story_clouds_load_without_screen_panels() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and an offscreen adapter"]
+fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(check_overlapping_clouds)
+}
+
+fn check_overlapping_clouds() -> Result<(), String> {
+    use crate::item_media::{Purpose, RaceItems};
+    use openkart_rules::race_items::{
+        test_fixtures::field, ItemCourse, ItemState, Point, Racer, TrapSite,
+    };
+
+    struct Curtain;
+    impl ItemCourse for Curtain {
+        fn cloud_frame(&mut self, owner: usize) -> Result<[f64; 9], &'static str> {
+            // Seat 0 crosses both curtains. Seat 2 crosses only the white one.
+            let x = if owner == 2 { 10. } else { 0. };
+            Ok([x, 0., 0., 0., 0., 1., 0., 1., 0.])
+        }
+        fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
+            unreachable!()
+        }
+        fn traps(
+            &mut self,
+            _: usize,
+            _: &Racer,
+            _: Item,
+        ) -> Result<Option<Vec<TrapSite>>, &'static str> {
+            unreachable!()
+        }
+    }
+    let mut gpu = pollster::block_on(BevyRenderer::offscreen([800, 600], true)).map_err(msg)?;
+    let session = gpu.simulation_begin().map_err(msg)?;
+    let target = gpu
+        .port_image(800, 600, &[1001, 1001, 1006, 1006], &[], true)
+        .map_err(msg)?;
+    // A nonblack background makes a dark curtain distinguishable from no draw.
+    let background = [0.2, 0.45, 0.9, 1.];
+    let clear = FramePass::Clear.port_row(target, 0, [800, 600]).unwrap();
+    gpu.port_frame(0., &clear, &background, &[0; 256], target, &[], 4)
+        .map_err(msg)?;
+    let (_, empty) = gpu.read_presented_rgba(target).map_err(msg)?;
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(Path::new(&data), crate::Region::Cn)?;
+    for team in [false, true] {
+        let mut load = |purpose| {
+            RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1, 1, 28],
+                &[[1e5; 3]],
+                team,
+                purpose,
+            )
+        };
+        let mut rules = load(Purpose::Grid)?.rules;
+        let mut media = load(Purpose::Display)?.media;
+        let mut screens = ItemScreens::default();
+        screens.load(&mut gpu, &mut client, session, &media);
+        let mut second = ItemScreens::default();
+        second.load(&mut gpu, &mut client, session, &media);
+        let single = second.panels[0].ok_or("missing second driver's curtain")?;
+        let white = screens.panels[0].ok_or("missing regular curtain")?;
+        let dark = screens.panels[1].ok_or("missing dark curtain")?;
+        rules.gear[0].goggles = Some(openkart_rules::race_items::Goggles::default());
+        let mut cars = field();
+        if team {
+            for (car, id) in cars.iter_mut().zip([1, 2, 2]) {
+                car.team = Some(id);
+            }
+        }
+        let mut state = ItemState::for_grid([1, 2, 3], 1, 42);
+        state.cars[1].slot = Some(Item::Cloud2);
+        state.cars[2].slot = Some(Item::DarkCloud2);
+        cars[1].pressed = true;
+        cars[2].pressed = true;
+        state.tick_on_course(&rules, &cars, 0, 0, 0, &mut Curtain)?;
+        cars[1].pressed = false;
+        cars[2].pressed = false;
+        let start = state
+            .casts
+            .iter()
+            .map(|c| c.impact)
+            .max()
+            .unwrap()
+            .div_ceil(16)
+            * 16;
+        cars[0].pos[2] = 1.;
+        cars[2].pos = [-15., 0., 1.];
+        state.tick_on_course(&rules, &cars, start, (start / 16).into(), 0, &mut Curtain)?;
+        cars[0].pos[2] = -1.;
+        cars[2].pos[2] = -1.;
+        let crossing = start + 16;
+        // The team display first samples a snapshot partway through both effects.
+        let delay = if team { 320 } else { 0 };
+        if delay != 0 {
+            state.tick_on_course(
+                &rules,
+                &cars,
+                crossing,
+                (crossing / 16).into(),
+                0,
+                &mut Curtain,
+            )?;
+        }
+        for (age, expected) in [
+            (delay, vec![white, dark]),
+            (832, vec![white, dark]),
+            (1392, vec![white, dark]),
+            (1408, vec![dark]),
+            (2000, vec![]),
+        ] {
+            let now = crossing + age;
+            state.tick_on_course(&rules, &cars, now, (now / 16).into(), 0, &mut Curtain)?;
+            media.accept_view(state.presentation(), now);
+            screens.observe(&media, &FrameObservation::default());
+            let mut commands = FramePass::Clear
+                .port_row(target, 0, [800, 600])
+                .unwrap()
+                .to_vec();
+            let mut bytes = vec![0; 256];
+            screens
+                .emit(&mut gpu, target, [800, 600], &mut commands, &mut bytes)
+                .map_err(msg)?;
+            let views = commands
+                .chunks_exact(40)
+                .filter(|row| row[0] == 11)
+                .map(|row| row[2])
+                .collect::<Vec<_>>();
+            assert_eq!(views, expected, "team={team} age={age}");
+            gpu.port_frame(0., &commands, &background, &bytes, target, &[], 4)
+                .map_err(msg)?;
+            if matches!(age, 832 | 1408 | 2000) {
+                let (size, pixels) = gpu.read_presented_rgba(target).map_err(msg)?;
+                assert_eq!(size, [800, 600]);
+                let changed = pixels
+                    .chunks_exact(4)
+                    .zip(empty.chunks_exact(4))
+                    .any(|(a, b)| a[..3] != b[..3]);
+                assert_eq!(changed, age != 2000, "team={team} age={age}");
+            }
+            for (view, duration) in [(white, 1400), (dark, 2000)] {
+                let status = gpu.panel_state(view).map_err(msg)?;
+                assert_eq!(
+                    &status[2..4],
+                    &[f64::from(crossing + delay), f64::from(duration - delay)]
+                );
+                assert_eq!(status[0] != 0., age < duration);
+            }
+            media.focus = 2;
+            let visible = age < 2000;
+            assert_eq!(media.view.cloud_screen(2), visible.then_some((0, crossing)));
+            let pixels = draw(
+                &mut gpu,
+                &mut second,
+                &media,
+                &FrameObservation::default(),
+                target,
+                [800, 600],
+                visible.then_some((single, [0, 0, 800, 600])),
+            )?;
+            if age == 832 {
+                assert!(pixels.chunks_exact(4).any(|p| p[..3] != [0; 3]));
+            }
+            media.focus = 0;
+        }
+        second.dispose(&mut gpu);
+        screens.dispose(&mut gpu);
+        for view in [white, dark] {
+            assert!(gpu.panel_state(view).is_err());
+        }
+    }
+    gpu.port_remove(2, target).map_err(msg)?;
+    gpu.simulation_end(session).map_err(msg)?;
+    Ok(())
+}
+
+impl ItemScreens {
+    pub(crate) fn cloud_panels(&self) -> [Option<u32>; 3] {
+        self.panels
+    }
 }

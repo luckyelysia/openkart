@@ -39,6 +39,20 @@ impl<'a> SeatPets<'a> {
     }
 }
 
+pub(super) fn flying_hits(
+    media: &crate::item_media::ItemMedia,
+    focus: usize,
+) -> impl Iterator<Item = u64> + '_ {
+    media.view.active.iter().filter_map(move |row| {
+        use openkart_rules::race_items::Item::{HoneyBee, InfectedWaterFly, SnowWaterFly};
+        let variant_hit = media.ordinary_p3563_room_display
+            && matches!(row.item, SnowWaterFly | InfectedWaterFly | HoneyBee)
+            && row.phase == "hit"
+            && row.target == focus;
+        (variant_hit || flying_hit(row, focus)).then_some(row.cast)
+    })
+}
+
 // Both lockdown variants switch the primary rider's follower on a
 // balloon-reduced hit or the main pulse, never on a secondary shock.
 pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize) -> bool {
@@ -707,3 +721,92 @@ fn missing_ordinary_pet_model_stops_before_upload() -> Result<(), String> {
     assert_eq!(result.err().as_deref(), Some("pet 87 is missing model.1s"));
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn converted_flies_switch_only_the_struck_riders_pet() -> Result<(), String> {
+    use crate::item_media::{Purpose, RaceItems};
+    use openkart_rules::race_items::{test_fixtures::NoCourse, Item::*};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    for teams in [false, true] {
+        let bee = crate::item_tables::ItemTables::water_fly_sender(&mut client, teams, HoneyBee)?;
+        for (sender, fly) in [
+            (1089, SnowWaterFly),
+            (1149, InfectedWaterFly),
+            (bee, HoneyBee),
+        ] {
+            let mut cars = [racer(0, 10.), racer(1, 0.), racer(2, 30.)];
+            if teams {
+                for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                    car.team = Some(team);
+                }
+            }
+            let bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1, sender, 1],
+                &[cars[1].pos],
+                teams,
+                Purpose::Grid,
+            )?;
+            let mut display = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1, sender, 1],
+                &[cars[1].pos],
+                teams,
+                Purpose::Display,
+            )?
+            .media;
+            let rules = &bank.rules;
+            let seed = if teams { 1053 } else { 1217 };
+            let mut state = ItemState::for_grid([1, 2, 3], 1, seed);
+            state.tick_on_course(rules, &cars, 0, 0, 0, &mut NoCourse)?;
+            assert_eq!(state.cars[1].slot, Some(fly));
+            cars[1].pos[2] = -10.;
+            cars[1].pressed = true;
+            state.tick_on_course(rules, &cars, 512, 32, 0, &mut NoCourse)?;
+            cars[1].pressed = false;
+            let def = &rules.defs[fly.name()];
+            let impact = 512 + def.use_ms.div_ceil(16) * 16;
+            let end = impact + def.affect_ms.div_ceil(16) * 16;
+            for shield in [true, false] {
+                let mut branch = state.clone();
+                if shield {
+                    branch.cars[0].shield_until = u64::from(impact / 16 + 1);
+                }
+                for now in [impact - 16, impact, end - 16, end] {
+                    branch.tick_on_course(
+                        rules,
+                        &cars,
+                        now,
+                        (now / 16).into(),
+                        0,
+                        &mut NoCourse,
+                    )?;
+                    display.accept_view(branch.presentation(), now);
+                    let expected = !shield && (impact..end).contains(&now);
+                    let active = display
+                        .view
+                        .active
+                        .iter()
+                        .any(|row| row.item == fly && row.target == 0 && row.phase == "hit");
+                    let mut legacy = crate::item_media::ItemMedia::default();
+                    legacy.accept_view(branch.presentation(), now);
+                    assert_eq!(flying_hits(&legacy, 0).count(), 0);
+                    assert_eq!(active, expected, "{fly:?} shield={shield} at {now}");
+                    assert_eq!(
+                        [0, 1, 2].map(|slot| flying_hits(&display, slot).count()),
+                        [usize::from(expected), 0, 0],
+                        "{fly:?} teams={teams} shield={shield} at {now}",
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod bee_overlap_tests;

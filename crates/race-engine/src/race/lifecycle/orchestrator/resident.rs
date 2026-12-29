@@ -207,7 +207,7 @@ pub(super) fn solo<K: core::Kernel>(
     input: &InputFrame,
 ) -> core::Result<FrameResult> {
     let step = WorldStep::sample(&mut life.clock, input.now)?;
-    advance(life, kernel, input, &step)
+    advance(life, kernel, input, &step, false)
 }
 
 pub(super) fn cancel<K: core::Kernel>(
@@ -224,6 +224,7 @@ pub(super) fn advance<K: core::Kernel>(
     kernel: &mut K,
     input: &InputFrame,
     shared: &WorldStep,
+    press_only_start: bool,
 ) -> core::Result<FrameResult> {
     let (mut life, driver) = split(life)?;
     driver.begin_gate_step();
@@ -256,7 +257,10 @@ pub(super) fn advance<K: core::Kernel>(
                 driver.map_press((scheduled.edge.action as u32).min(2), at as f64);
             }
             for (code, direction, buttons) in applied.commands() {
-                let window = life.execute(6, &[at as f64])?.0 != 0.;
+                // Forward release still clears the throttle, but must not
+                // re-arm the launch boost in press-only rooms.
+                let window =
+                    !(press_only_start && code == 3) && life.execute(6, &[at as f64])?.0 != 0.;
                 if driver.driving_command(
                     code,
                     direction,

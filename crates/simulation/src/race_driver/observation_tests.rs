@@ -80,6 +80,38 @@ fn driving_edges_preserve_grip_drift_direction_and_protected_release_states() {
 }
 
 #[test]
+fn drift_release_preserves_surface_timer_rounding_and_guards() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        driver.put(RuntimeField::BodySpeed.word(), &[48.])?;
+        for (surface, press, remaining, expected) in [
+            (0., true, 0., 0.),
+            (2., true, 0., 0.),
+            (1., false, 0., 0.),
+            (1., true, 0.25, 0.25),
+            (1., true, 0., f64::from(1.6_f32)),
+        ] {
+            driver.put(kart_word::SLIP_MODE_DRAG, &[surface])?;
+            driver.put(RuntimeField::RoadTransient.word(), &[remaining])?;
+            if press {
+                driver.driving_command(0, 1., &[0.; 8], false, false)?;
+            }
+            driver.driving_command(1, 0., &[0.; 8], false, false)?;
+            assert!(!driver.flag(Flag::ActiveDrift)?);
+            assert_eq!(
+                driver.values(RuntimeField::RoadTransient.word(), 1)?,
+                [expected],
+                "surface={surface}, pressed={press}, remaining={remaining}"
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn instant_acceleration_uses_its_own_key_and_inclusive_gauge_threshold() {
     let mut world = World::new();
     let mut raw = route_fixture(&mut world, 0.);
@@ -710,5 +742,86 @@ fn shared_acknowledgement_kernel_matches_original_flags_and_scalar_writes() {
             driver.kernel().buffer(1, 1, 0, 0, 35, None).unwrap(),
             expected_flags
         );
+    }
+}
+
+#[test]
+fn booster_command_uses_final_duration_even_during_instant_acceleration() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    let held = [1., 0., 0., 0., 0., 0., 0., 0.];
+    for (item, normal, team, expected) in [
+        (6., 0., 4502., [3., 0.]),
+        (14., 3001., 0., [4., 0.]),
+        (6., -1., 4502., [3., 0.]),
+        (14., 3001., -1., [4., 0.]),
+        (6., 0.75, 4502., [3., 0.]),
+        (14., 3001., 0.75, [4., 0.]),
+        (6., 3001.875, 4502.25, [3., 3001.]),
+        (14., 3001.875, 4502.25, [4., 4502.]),
+    ] {
+        for prior in [0., 18.] {
+            core::with_kernel(&mut world, |kernel| {
+                let mut driver = raw.with_kernel(kernel);
+                driver.enable_team_nitro()?;
+                driver.restart()?;
+                assert!(!driver.has_used_speed_booster()?);
+                // Inject final durations after grid setup, not vehicle stat deltas.
+                driver.put(kart_word::NORMAL_BOOSTER_TIME, &[normal])?;
+                driver.put(kart_word::TEAM_BOOSTER_TIME, &[team])?;
+                driver.put(kart_word::SPEED_SLOT_COUNT, &[1.])?;
+                driver.put(kart_word::SPEED_SLOTS, &[item])?;
+                if prior == 18. {
+                    driver.put(RuntimeField::PhysicsState.word(), &[prior, 700.])?;
+                }
+                driver.put(kart_word::INST_ACCEL_GAUGE_LENGTH, &[1000.])?;
+                driver.put(kart_word::INST_ACCEL_GAUGE_MIN_USABLE, &[500.])?;
+                driver.put(RuntimeField::InstantGauge.word(), &[500.])?;
+                driver.driving_command(9, 0., &held, false, false)?;
+                assert!(driver.flag(Flag::InstantAccelerationActive)?);
+                driver.driving_command(6, 0., &held, false, false)?;
+                assert_eq!(
+                    driver.values(RuntimeField::PhysicsState.word(), 2)?,
+                    expected,
+                    "item={item}, normal={normal}, team={team}, prior={prior}"
+                );
+                assert_eq!(driver.values(kart_word::SPEED_SLOTS, 1)?, [-1.]);
+                assert!(driver.has_used_speed_booster()?);
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn booster_command_preserves_occupied_states_and_inventory() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    let held = [1., 0., 0., 0., 0., 0., 0., 0.];
+    for item in [6., 14.] {
+        core::with_kernel(&mut world, |kernel| {
+            let mut driver = raw.with_kernel(kernel);
+            driver.enable_team_nitro()?;
+            driver.restart()?;
+            assert!(!driver.has_used_speed_booster()?);
+            driver.put(kart_word::NORMAL_BOOSTER_TIME, &[3001.])?;
+            driver.put(kart_word::TEAM_BOOSTER_TIME, &[4502.])?;
+            driver.put(kart_word::SPEED_SLOT_COUNT, &[1.])?;
+            driver.put(kart_word::SPEED_SLOTS, &[item])?;
+            for prior in (1..=11).chain(13..=16) {
+                let current = [f64::from(prior), 700.];
+                driver.put(RuntimeField::PhysicsState.word(), &current)?;
+                driver.driving_command(6, 0., &held, false, false)?;
+                assert_eq!(
+                    driver.values(RuntimeField::PhysicsState.word(), 2)?,
+                    current
+                );
+                assert_eq!(driver.values(kart_word::SPEED_SLOTS, 1)?, [item]);
+                assert!(!driver.has_used_speed_booster()?);
+            }
+            Ok(())
+        })
+        .unwrap();
     }
 }

@@ -291,3 +291,50 @@ fn full_inventory_matches_the_no_draw_cube_vector_across_respawn() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn mission_prizes_bypass_kart_conversion_without_changing_fixed_lesson_boxes() -> Result<(), String>
+{
+    let mut rules = test_rules(Item::Rocket);
+    rules.cube_ms = 2000;
+    rules.cubes.push([0.; 3]);
+    rules.karts[0] = 1410;
+    rules
+        .bonuses
+        .entry(1410)
+        .or_default()
+        .transforms
+        .insert("rocket".into(), ("waterBomb".into(), 100));
+    let mut state = ItemState::new(1, 1, 42);
+    for mission in [true, false, true] {
+        if mission {
+            state.assign_story_prizes(&[Item::Rocket]);
+        } else {
+            state.assign_fixed_prizes(&[Item::Rocket])?;
+        }
+        for _ in 0..2 {
+            let step = state.ready[0];
+            state.cars[0] = Default::default();
+            state.tick_on_course(
+                &rules,
+                &[racer(0, 0.)],
+                step as u32 * 16,
+                step,
+                0,
+                &mut NoCourse,
+            )?;
+            let prize = if mission {
+                Item::Rocket
+            } else {
+                Item::WaterBomb
+            };
+            assert_eq!(state.cars[0].slot, Some(prize));
+            assert!(state
+                .events
+                .iter()
+                .any(|e| e.outcome == Outcome::Pickup(0) && e.item == prize));
+            assert!(state.ready[0] > step);
+        }
+    }
+    Ok(())
+}
