@@ -3,6 +3,8 @@
 //! `map_gpu_skin`, `map_world_depth16`, `map_raw_source`, `map_driver_actor`,
 //! `map_native_view_prepare`, `map_blur`, FXAA, `WORLD_WITH_DEPTH_RESOLVE`)
 //! and `HudRenderer` (`hud_scene` + `ui_tree`).
+#[cfg(test)]
+mod bee_draw_tests;
 mod character_layers;
 pub(crate) mod frame;
 mod insets;
