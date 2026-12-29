@@ -502,6 +502,11 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 || p.flag(Flag::PressProtected1C0);
             Ok((p.body(), p.current_update_ms(), protected))
         })?;
+        // Recover the pose before direction checks or the stationary timeout.
+        if self.driver.course_recovery != CourseRecovery::Default && body.position[1] < -5. {
+            self.low_height_reset_pose()?;
+            return Ok(true);
+        }
         let check = self.driver.wrong_way_enabled
             && self.driver.interaction
             && self.driver.reset_phase == 0.
@@ -512,10 +517,12 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             })
         })?;
         let previous = self.driver.wrong_way.state;
-        let warning = self
-            .driver
-            .wrong_way
-            .update(wrong, crate::app_runtime::number_word(time));
+        let penalize = self.driver.course_recovery != CourseRecovery::TimeAttack;
+        let warning = self.driver.wrong_way.update_with_penalty(
+            wrong,
+            crate::app_runtime::number_word(time),
+            penalize,
+        );
         if previous != warning && self.driver.wrong_way_visible {
             self.driver
                 .events

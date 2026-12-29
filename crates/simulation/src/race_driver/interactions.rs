@@ -155,6 +155,11 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         }
         let value: serde_json::Value =
             serde_json::from_str(source).map_err(|_| "Invalid native track capabilities")?;
+        let recovery = value
+            .get("courseRecovery")
+            .map(|mode| serde_json::from_value::<CourseRecovery>(mode.clone()))
+            .transpose()
+            .map_err(|_| "Invalid course recovery policy")?;
         let surfaces: Vec<String> = serde_json::from_value(value["surfaces"].clone())
             .map_err(|_| "Missing native route surface bindings")?;
         if self.driver.surfaces_bound && self.driver.surfaces != surfaces {
@@ -215,6 +220,9 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             .all(|s| Driver::surface_supported(s) || self.driver.registered_surfaces.contains(s));
         self.driver.surfaces = surfaces;
         self.driver.surfaces_bound = true;
+        if let Some(recovery) = recovery {
+            self.driver.course_recovery = recovery;
+        }
         self.driver.track_events = events;
         self.driver.moving_road = moving;
         self.driver.rail_capture = rail;
