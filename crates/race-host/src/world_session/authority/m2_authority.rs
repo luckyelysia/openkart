@@ -1219,3 +1219,121 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_propulsion_tracks_dual_ready_before_the_burst() -> Result<(), String> {
+    for (kart, auto) in [("dragonSaberX", true), ("protoXM", false)] {
+        for team in [false, true] {
+            let frames = projected_propulsion(kart, team, 1)?;
+            let ready = frames.iter().position(|f| f.dual_boost == 6);
+            let burst = frames.iter().position(|f| f.boost_state == 10);
+            assert_eq!(burst.is_some(), auto, "{kart} team={team}");
+            assert_eq!(ready.is_some(), auto, "{kart} team={team}");
+            if let Some(burst) = burst {
+                assert!(ready.unwrap() < burst);
+                assert_ne!(frames[burst].dual_boost, 6);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_propulsion_charges_only_after_the_fourth_use() -> Result<(), String> {
+    let frames = projected_propulsion("GstormXUN", false, 4)?;
+    assert!(frames.iter().any(|f| f.charger));
+    assert!(!frames.last().unwrap().charger);
+    Ok(())
+}
+
+fn projected_propulsion(
+    kart: &str,
+    team: bool,
+    uses: u32,
+) -> Result<Vec<crate::AudioFrame>, String> {
+    use crate::{AudioFrame, FrameObservation, RaceMode};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut pack = PreparedRace::load(
+        data.as_ref(),
+        "desert_I01",
+        kart,
+        "bazzi",
+        crate::RaceOptions {
+            mode: if team {
+                RaceMode::SpeedTeam
+            } else {
+                RaceMode::SpeedSolo
+            },
+            speed: crate::SpeedGrade::S4,
+            ..crate::RaceOptions::new(3)
+        },
+        crate::Region::Cn,
+    )?;
+    let entries = if team {
+        roster(3).with_teams(vec![1, 1, 2])?
+    } else {
+        roster(3)
+    };
+    let mut race = pack.authority(entries, POLICY, LIMITS)?;
+    let manifest = race.manifest().clone();
+    race.begin_loading(0)?;
+    for id in 1..=3 {
+        race.loaded(1, RACE, ParticipantId(id), &manifest)?;
+    }
+    let mut audio = Vec::new();
+    let mut taps = 0;
+    let mut previous = Action::default();
+    for step in 0..1800 {
+        let tap = step >= 330 && taps < uses && race.frames()[0].booster_state == 0;
+        if tap {
+            race.world
+                .grid
+                .team_drift_fixture(0, 0., Some(if team { 14. } else { 6. }))?;
+            taps += 1;
+        }
+        let action = Action {
+            forward: step > 0,
+            ..Default::default()
+        };
+        let mut buf = [crate::InputEdge::default(); 8];
+        let mut edges = action.edges(previous, &mut buf).to_vec();
+        if tap {
+            edges.extend([true, false].map(|down| crate::InputEdge {
+                action: crate::action::BOOST,
+                down,
+            }));
+        }
+        previous = action;
+        let input = StepInput::from_edges(RACE, ParticipantId(1), step, step, action, &edges)?;
+        race.advance(
+            RACE,
+            step + 2,
+            &[input, neutral(RACE, step, 2), neutral(RACE, step, 3)],
+        )?;
+        let car = &race.frames()[0];
+        assert_eq!(car.result_booster_count, taps, "{kart} {step}");
+        if taps == 0 {
+            continue;
+        }
+        let obs = FrameObservation {
+            booster_state: car.booster_state,
+            ..Default::default()
+        };
+        let wire = serde_json::to_vec(car).unwrap();
+        let decoded = serde_json::from_slice(&wire).unwrap();
+        let frame = AudioFrame::from_room_driver(&obs, 1, Some(&decoded));
+        let peer =
+            AudioFrame::from_room_driver(&FrameObservation::default(), 1, Some(&race.frames()[1]));
+        assert!(!peer.charger && peer.dual_boost != 6);
+        if taps < 4 {
+            assert!(!frame.charger);
+        }
+        audio.push(frame);
+        if taps == uses && car.booster_state == 0 && !audio.last().unwrap().charger {
+            return Ok(audio);
+        }
+    }
+    Err(format!("unfinished boost sequence {kart} {taps}"))
+}

@@ -46,6 +46,11 @@ const MOTION_FLAGS: [usize; 5] = [6, 18, 19, 22, 25];
 pub struct KartMotion {
     values: [f64; MOTION_VALUES.len()],
     flags: [u8; MOTION_FLAGS.len()],
+    // Preserve the fixed arrays used by older presentation baselines.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dual_ready: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub charger_active: bool,
 }
 
 impl KartMotion {
@@ -54,6 +59,10 @@ impl KartMotion {
         Self {
             values: MOTION_VALUES.map(|i| values[i]),
             flags: MOTION_FLAGS.map(|i| flags[i]),
+            // The visual mode also covers unarmed windows. Only state 6
+            // drives the ready voice, using the current physics sample.
+            dual_ready: values[32 + 38] == 6.,
+            charger_active: flags[16] != 0 && flags[17] != 0,
         }
     }
 

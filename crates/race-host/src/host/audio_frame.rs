@@ -64,6 +64,10 @@ impl AudioFrame {
         let mut frame = Self::from_observation(obs, total_laps);
         frame.boost_state = obs.booster_state;
         frame.exceed = driver.is_some_and(crate::RolloutFrame::instant_acceleration_active);
+        if let Some(motion) = driver.and_then(|sample| sample.motion) {
+            frame.dual_boost = if motion.dual_ready { 6 } else { 0 };
+            frame.charger = motion.charger_active;
+        }
         frame
     }
 
