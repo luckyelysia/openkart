@@ -94,64 +94,88 @@ fn drift_exit_opens_a_window_consumed_by_the_next_forward_press() -> Result<(), 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA and isolated OPENKART_GHOST_DIR"]
 fn prototype_dual_boost_uses_the_selected_karts_arm_policy() -> Result<(), String> {
-    use openkart_race_host::SpeedGrade;
-    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     for (kart, manual_press, dual) in [
         ("protoXA", false, true),
         ("protoXM", false, false),
         ("protoXM", true, true),
     ] {
-        let mut options = RaceOptions::new(1);
-        options.speed = SpeedGrade::S4;
-        let mut race = PreparedRace::load(
-            data.as_ref(),
-            "desert_I01",
-            kart,
-            "bazzi",
-            options,
-            Region::Cn,
-        )?;
-        let mut s = race.session()?;
-        s.begin()?;
-        let mut used = None;
-        let mut ready = false;
-        let mut active = false;
-        let mut tapped = false;
-        for tick in 1..=800 {
-            let mut edges = match tick {
-                2 => vec![edge(action::FORWARD, true)],
-                270 => vec![edge(action::RIGHT, true), edge(action::DRIFT, true)],
-                305 => vec![edge(action::RIGHT, false), edge(action::DRIFT, false)],
-                _ => vec![],
-            };
-            if used.is_none() && s.last.slots[0] == 6. && tick > 305 {
-                edges.extend([edge(action::BOOST, true), edge(action::BOOST, false)]);
-                used = Some(tick);
-            } else if manual_press
-                && !tapped
-                && matches!(s.last.dashboard.dual_booster_state, Some(7 | 8))
-            {
-                edges.extend([edge(action::BOOST, true), edge(action::BOOST, false)]);
-                tapped = true;
-            }
-            let frame = s.advance(f64::from(tick) * 20., &edges)?;
-            if used == Some(tick) {
-                assert_eq!(frame.booster_state, 3, "{kart}");
-            }
-            ready |= matches!(frame.dashboard.dual_booster_state, Some(6..=8));
-            active |= frame.booster_state == 10;
-            if used.is_some() && frame.booster_state == 0 {
-                break;
-            }
-        }
-        assert!(
-            used.is_some() && ready,
-            "{kart} used={used:?} ready={ready}"
-        );
-        assert_eq!(tapped, manual_press);
-        assert_eq!(active, dual, "{kart} second tap={manual_press}");
-        s.try_end()?;
+        check_dual(kart, None, manual_press, dual)?;
     }
     Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn dual_boost_policy_reaches_both_explicit_prototype_ids_and_a_stock_x_kart() -> Result<(), String>
+{
+    for (kart, id, manual_press, dual) in [
+        ("protoXA", 1096, false, true),
+        ("protoXA", 1106, false, true),
+        ("dragonSaberX", 1170, false, true),
+        ("protoXM", 1097, false, false),
+        ("protoXM", 1097, true, true),
+    ] {
+        check_dual(kart, Some(id), manual_press, dual)?;
+    }
+    Ok(())
+}
+
+fn check_dual(kart: &str, id: Option<u16>, manual_press: bool, dual: bool) -> Result<(), String> {
+    use openkart_race_host::SpeedGrade;
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    let mut options = RaceOptions::new(1);
+    options.speed = SpeedGrade::S4;
+    let mut race = PreparedRace::load_with_equipment(
+        data.as_ref(),
+        "desert_I01",
+        kart,
+        "bazzi",
+        options,
+        Region::Cn,
+        id.map(|id| openkart_race_host::RaceEquipmentSelection {
+            kart_item_id: Some(id),
+            ..Default::default()
+        }),
+    )?;
+    let mut s = race.session()?;
+    s.begin()?;
+    let mut used = None;
+    let mut ready = false;
+    let mut active = false;
+    let mut tapped = false;
+    for tick in 1..=800 {
+        let mut edges = match tick {
+            2 => vec![edge(action::FORWARD, true)],
+            270 => vec![edge(action::RIGHT, true), edge(action::DRIFT, true)],
+            305 => vec![edge(action::RIGHT, false), edge(action::DRIFT, false)],
+            _ => vec![],
+        };
+        if used.is_none() && s.last.slots[0] == 6. && tick > 305 {
+            edges.extend([edge(action::BOOST, true), edge(action::BOOST, false)]);
+            used = Some(tick);
+        } else if manual_press
+            && !tapped
+            && matches!(s.last.dashboard.dual_booster_state, Some(7 | 8))
+        {
+            edges.extend([edge(action::BOOST, true), edge(action::BOOST, false)]);
+            tapped = true;
+        }
+        let frame = s.advance(f64::from(tick) * 20., &edges)?;
+        if used == Some(tick) {
+            assert_eq!(frame.booster_state, 3, "{kart}");
+        }
+        ready |= matches!(frame.dashboard.dual_booster_state, Some(6..=8));
+        active |= frame.booster_state == 10;
+        if used.is_some() && frame.booster_state == 0 {
+            break;
+        }
+    }
+    assert!(
+        used.is_some() && ready,
+        "{kart} used={used:?} ready={ready}"
+    );
+    assert_eq!(tapped, manual_press);
+    assert_eq!(active, dual, "{kart} second tap={manual_press}");
+    s.try_end()
 }
