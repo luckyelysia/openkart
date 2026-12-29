@@ -729,3 +729,20 @@ impl WorldScene {
             .collect()
     }
 }
+
+impl WorldScene {
+    pub(crate) fn submitted_pickup_icons(&self) -> Vec<u8> {
+        let frame = self.frame_evidence.as_ref().expect("missing draw");
+        frame["portRows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| {
+                if row[0] != 12 || row[1] != self.target {
+                    return None;
+                }
+                self.hud.pickup_for_image(row[2].as_u64()? as u32)
+            })
+            .collect()
+    }
+}
