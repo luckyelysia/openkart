@@ -2707,3 +2707,54 @@ fn item_room_scan_filters_live_inventories_and_expires_after_restore() -> Result
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn natural_item_finish_publishes_the_crossing_gesture_before_settlement() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for teams in [false, true] {
+        let mut prepared = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_R01",
+            "dragonSaberX",
+            "bazzi",
+            crate::RaceOptions {
+                mode: RaceMode::grid(true, teams),
+                ..crate::RaceOptions::new(1)
+            },
+            crate::Region::Cn,
+            None,
+        )?;
+        let mut drivers = roster(2);
+        if teams {
+            drivers = drivers.with_teams(vec![1, 2])?;
+        }
+        let mut world = prepared.world_session(drivers, POLICY, None)?;
+        world.enable_items(683, vec![[1e5; 3]])?;
+        let mut prior = [Action::default()];
+        // Drive one seat to a crossing. Leave the second in the race so that
+        // the finish gesture cannot come from a terminal result or receipt.
+        for tick in 0..12000 {
+            let batch = pilot(&mut world, &mut prior, tick)?;
+            let frames = world.advance(&batch)?;
+            let motion = frames[0].rider.as_ref().unwrap().finish_motion;
+            assert!(frames[1].finish_ms.is_none());
+            assert_eq!(frames[1].rider.as_ref().unwrap().finish_motion, 0);
+            if frames[0].finish_ms.is_some() {
+                assert_eq!((frames[0].phase, motion), (3, 12));
+                assert_eq!(world.finishers().len(), 1);
+                assert_eq!(world.finishers()[0].slot, 0);
+                let next = world.advance(&[])?;
+                assert_eq!(next[0].rider.as_ref().unwrap().finish_motion, 12);
+                break;
+            }
+            assert_eq!(motion, 0);
+        }
+        assert_eq!(
+            world.finishers().len(),
+            1,
+            "no natural crossing, teams={teams}"
+        );
+    }
+    Ok(())
+}
