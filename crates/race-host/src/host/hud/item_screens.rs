@@ -457,3 +457,6 @@ fn pickup_and_padlock_follow_the_receiving_driver_from_the_race_clock() -> Resul
 
 #[cfg(test)]
 mod cloud_tests;
+
+#[cfg(test)]
+mod pickup_lifecycle;
