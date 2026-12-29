@@ -1073,6 +1073,17 @@ impl Kart {
             }
         }
         self.recount_boosters();
+        // The shared queue settles in finish_frame, before this inventory pass.
+        // Include a newly earned slot in that same conversion, never a later
+        // grant during the still-visible team animation.
+        let now = self.n(RuntimeField::CurrentUpdateMs);
+        if self.values[kart_word::TEAM_BOOSTER] != 0.
+            && self.values[kart_word::LEGACY_TEAM_SLOT_LOCK_MS] == 0.
+            && self.flag(Flag::TeamGaugeFullPending)
+            && self.n(RuntimeField::TeamGaugeSettledAtMs) == uint(now) as f64
+        {
+            self.convert_team_slots(now);
+        }
         true
     }
     pub(super) fn normal_booster_with_charger(&mut self, held: bool) -> u32 {

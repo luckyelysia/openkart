@@ -1366,3 +1366,66 @@ fn projected_propulsion(
     }
     Err(format!("unfinished boost sequence {kart} {taps}"))
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn same_step_team_settlement_includes_the_new_drift_slot() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut p = PreparedRace::load(
+        data.as_ref(),
+        "village_R01",
+        "dragonSaberX",
+        "bazzi",
+        crate::RaceOptions {
+            mode: crate::RaceMode::SpeedTeam,
+            ..crate::RaceOptions::new(1)
+        },
+        crate::Region::Cn,
+    )?;
+    let mut race = p.authority(roster(3).with_teams(vec![1, 2, 1])?, POLICY, LIMITS)?;
+    let manifest = race.manifest().clone();
+    race.begin_loading(0)?;
+    for id in 1..=3 {
+        race.loaded(1, RACE, ParticipantId(id), &manifest)?;
+    }
+    let advance = |race: &mut Authority, tick| {
+        race.advance(RACE, tick + 2, &[1, 2, 3].map(|id| neutral(RACE, tick, id)))
+    };
+    for tick in 0..210 {
+        advance(&mut race, tick)?;
+    }
+    race.world.grid.team_drift_fixture(0, 8000., None)?;
+    advance(&mut race, 210)?;
+    // Locate settlement using the actual queue, then vary the personal drift
+    // one step either side of the grant boundary, keeping opponents unchanged.
+    for tick in 211..320 {
+        let before = race.checkpoint()?;
+        advance(&mut race, tick)?;
+        let settled = race.frames()[2].team_nitro.unwrap().settled_at_ms;
+        if settled == 0 {
+            continue;
+        }
+        assert_eq!(race.frames()[2].slots[0], -1.);
+        for offset in [1, 0] {
+            race.restore(&before)?;
+            if offset == 1 {
+                advance(&mut race, tick)?;
+            }
+            for i in [1, 2] {
+                race.world.grid.team_drift_fixture(i, 8000., None)?;
+            }
+            advance(&mut race, tick + offset)?;
+            let cars = race.frames();
+            assert_eq!(cars[1].slots[0], 6.);
+            assert!(!cars[1].slot_disabled[0]);
+            assert_eq!(cars[2].slots[0], if offset == 0 { 14. } else { 6. });
+            assert_eq!(cars[2].slot_disabled[0], offset == 0);
+            if offset == 0 {
+                assert_eq!(cars[2].slot_window_start_ms, f64::from(settled));
+                assert_eq!(cars[2].team_nitro, cars[0].team_nitro);
+            }
+        }
+        return Ok(());
+    }
+    Err("no team settlement".into())
+}

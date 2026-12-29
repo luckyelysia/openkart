@@ -244,6 +244,64 @@ mod team_gauge {
     }
 
     #[test]
+    #[cfg(feature = "app-world")]
+    fn a_full_team_target_locks_a_personal_grant_from_the_same_frame() {
+        use crate::app_runtime as core;
+
+        let finish = |kart: &mut Kart, time| {
+            kart.set(RuntimeField::CurrentUpdateMs, time);
+            kart.finish_frame(time)
+        };
+        let mut world = bevy_ecs::world::World::new();
+        core::in_world(&mut world, || {
+            core::prepare();
+            substep::native::with_phase(|phase| {
+                // Both targets settle on the same tick. Only the full one
+                // starts the team animation, even on a direct-upgrade kart.
+                for (direct, target, item, first_lock, next_lock) in [
+                    (true, 0.96, 14., 1., 0.),
+                    (false, 0.96, 6., 0., 0.),
+                    (true, 1., 14., 1., 1.),
+                    (false, 1., 14., 1., 1.),
+                ] {
+                    let kart = phase.kart_mut();
+                    *kart = team_kart(0.);
+                    kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2].fill(-1.);
+                    kart.values[kart_word::TEAM_BOOSTER_DIRECT] = if direct { 1. } else { 0. };
+                    let capacity = if direct { 1. } else { 1000. };
+                    kart.values[kart_word::DRIFT_MAX_GAUGE] = capacity;
+                    kart.values[kart_word::TEAM_QUEUE_COUNT] = 1.;
+                    kart.values[kart_word::TEAM_QUEUE_FRONT] = f(target);
+                    kart.values[kart_word::THROTTLE] = 1.;
+                    for time in (1000..1560).step_by(16) {
+                        assert_eq!(finish(phase.kart_mut(), f64::from(time)), 0);
+                        assert!(!phase.refresh_inventory()?);
+                    }
+                    phase.kart_mut().set(RuntimeField::PendingGauge, capacity);
+                    phase.commit_gauge();
+                    assert_eq!(finish(phase.kart_mut(), 1560.), 1);
+                    assert!(phase.refresh_inventory()?);
+                    let kart = phase.kart_mut();
+                    assert_eq!(kart.values[kart_word::SPEED_SLOTS], item);
+                    assert_eq!(kart.values[kart_word::SLOT_DISABLED], first_lock);
+                    assert_eq!(kart.flag(Flag::TeamGaugeFullPending), target == 1.);
+                    assert_eq!(
+                        kart.n(RuntimeField::TeamSlotWindowEndMs) > 1560.,
+                        target == 1.
+                    );
+                    kart.values[kart_word::TEAM_QUEUE_COUNT] = 0.;
+                    assert_eq!(finish(kart, 1576.), 0);
+                    assert!(!phase.refresh_inventory()?);
+                    assert_eq!(phase.kart_mut().values[kart_word::SLOT_DISABLED], next_lock);
+                    assert_eq!(phase.normal_booster(false)?, u32::from(next_lock == 0.));
+                }
+                Ok(())
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
     fn external_team_gauge_counts_raw_drift_even_with_a_full_personal_gauge() {
         let mut kart = team_kart(0.);
         kart.values[kart_word::DRIFT_MAX_GAUGE] = 1000.;
