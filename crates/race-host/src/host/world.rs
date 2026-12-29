@@ -898,6 +898,8 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
+    #[cfg(test)]
+    draws: std::ops::Range<usize>,
     actor: u32,
     retired: bool,
     progress: ReplayProgress,
@@ -1091,14 +1093,28 @@ impl WorldScene {
         &self,
         renderer: &mut BevyRenderer,
     ) -> Result<Vec<bool>, String> {
+        // Inspect the submitted draw list as well as the inherited node mask.
+        let order = renderer.map_state(self.view, 1).map_err(msg)?;
         self.ghost
             .iter()
             .map(|g| {
                 let nodes = renderer
                     .map_actor_state(self.view, g.actor, 7)
                     .map_err(msg)?;
-                assert!(!nodes.is_empty());
-                Ok(nodes.contains(&1.))
+                assert!(!nodes.is_empty() && !g.draws.is_empty());
+                // Confirm both a wheel rig and skinned character are resident.
+                for kind in [6, 9] {
+                    assert!(!renderer
+                        .map_actor_state(self.view, g.actor, kind)
+                        .map_err(msg)?
+                        .is_empty());
+                }
+                let visible = nodes.contains(&1.);
+                assert_eq!(
+                    order.iter().any(|i| g.draws.contains(&(*i as usize))),
+                    visible
+                );
+                Ok(visible)
             })
             .collect()
     }
@@ -2261,6 +2277,8 @@ impl WorldScene {
                     let (appearance, paint, required_layers) =
                         load_driver(&mut uploader, player, recorded, story_uniform, npc);
                     let tint = paint.map(|p| p.rank);
+                    #[cfg(test)]
+                    let first_draw = uploader.renderer.map_state(view, 0).map_err(msg)?[1] as usize;
                     let ghost_actor =
                         install_ghost(index, appearance, required_layers || duel, |prepared| {
                             let driver = prepared.map(|p| p.upload(&mut uploader)).transpose()?;
@@ -2292,6 +2310,9 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
+                        #[cfg(test)]
+                        draws: first_draw
+                            ..uploader.renderer.map_state(view, 0).map_err(msg)?[1] as usize,
                         actor: ghost_actor,
                         retired: false,
                         progress,
