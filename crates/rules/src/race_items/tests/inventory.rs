@@ -147,8 +147,8 @@ mod slot_timing {
                 let mut attempt = game.clone();
                 tick(true, &mut attempt, &rules, &cars, now)?;
                 let view = attempt.presentation();
-                assert_eq!(view.slots[1].0[0], if now > 500 { 30. } else { -1. });
-                assert_eq!(view.pickups[1], (now <= 500).then_some(30));
+                assert_eq!(view.slots[1].0[0], if now >= 500 { 30. } else { -1. });
+                assert_eq!(view.pickups[1], (now < 500).then_some(30));
                 assert_eq!(attempt.cars[1].slot, Some(item));
                 cars[1].pressed = true;
                 cars[1].held = true;
@@ -253,6 +253,9 @@ mod slot_timing {
             assert_eq!(game.rng, seed);
         }
         assert_eq!(game.cars[1].usable_at, [500, 660, 820]);
+        let snapshot = game.presentation();
+        let icon = snapshot.pickups[1].unwrap();
+        assert_eq!(snapshot.pickup_prefix.unwrap()[1], [Some(icon); 2]);
 
         // A fourth contact consumes the box without restarting any slot timer.
         let seed = game.rng;
@@ -353,7 +356,7 @@ mod slot_timing {
     }
 
     #[test]
-    fn pickup_notice_blinks_through_the_usable_deadline_and_replays() -> Result<(), String> {
+    fn pickup_notice_blinks_until_the_usable_deadline_and_replays() -> Result<(), String> {
         let (rules, mut cars, mut game) = setup();
         tick(true, &mut game, &rules, &cars, 100)?;
         let mut replay = game.clone();
@@ -367,13 +370,13 @@ mod slot_timing {
             (400, false),
             (401, true),
             (599, true),
-            (600, true),
+            (600, false),
             (601, false),
         ] {
             tick(true, &mut idle, &rules, &cars, now)?;
             let view = idle.presentation();
             assert_eq!(view.pickups[1], visible.then_some(7), "at {now}");
-            let normal = if now > 600 { icon } else { -1. };
+            let normal = if now >= 600 { icon } else { -1. };
             assert_eq!(view.slots[1], ([normal, -1., -1.], [false; 3]));
             assert_eq!(idle.cars[1].slot, Some(Item::Rocket));
         }
@@ -391,8 +394,7 @@ mod slot_timing {
     }
 
     #[test]
-    fn last_pending_notice_owns_even_the_off_phase_and_scans_keep_real_items() -> Result<(), String>
-    {
+    fn pending_panels_blink_independently_and_scans_keep_real_items() -> Result<(), String> {
         let (mut rules, cars, mut game) = setup();
         game.cars[0].scan_until_ms = 1600;
         game.cars[1].slot_locks.enter(Item::SlotLock, 0, 3000);
@@ -401,21 +403,42 @@ mod slot_timing {
         rules.draws = Draws::list(&["cloud".into()]);
         tick(true, &mut game, &rules, &cars, 96)?;
         let view = game.presentation();
-        assert_eq!(view.pickups[1], None); // The rocket alone would be visible.
+        assert_eq!(view.pickups[1], None);
+        assert_eq!(view.pickup_prefix.as_ref().unwrap()[1], [Some(7)]);
         assert_eq!(view.slots[1], ([-1.; 3], [false; 3]));
         assert_eq!(view.scanned(0).unwrap()[1], [7., 0.]);
         tick(true, &mut game, &rules, &cars, 112)?;
         let view = game.presentation();
         assert_eq!(view.pickups[1], Some(0));
+        assert_eq!(view.pickup_prefix.as_ref().unwrap()[1], [Some(7)]);
         let mut decoded: ItemView =
             serde_json::from_slice(&serde_json::to_vec(&view).unwrap()).unwrap();
         assert_eq!(decoded, view);
         assert!(decoded.validate(3, 8, 1));
+        let mut malformed = decoded.clone();
+        malformed.pickup_prefix.as_mut().unwrap()[3].push(None);
+        assert!(!malformed.validate(3, 8, 1));
+        let mut overflow = decoded.clone();
+        overflow.pickup_prefix.as_mut().unwrap()[1].extend([None, None]);
+        assert!(!overflow.validate(3, 8, 1));
         decoded.pickups[3] = Some(7);
         assert!(!decoded.validate(3, 8, 1));
+        // An older sender supplies only the final notice.
+        let mut legacy = serde_json::to_value(&view).unwrap();
+        legacy.as_object_mut().unwrap().remove("pickup_prefix");
+        let single: ItemView = serde_json::from_value(legacy).unwrap();
+        assert!(single.validate(3, 8, 1));
+        assert!(single.pickup_prefix.is_none());
+        assert_eq!(single.pickups[1], Some(0));
+        // The front panel is now dark but still reserves the left position.
+        tick(true, &mut game, &rules, &cars, 208)?;
+        let view = game.presentation();
+        assert_eq!(view.pickup_prefix.as_ref().unwrap()[1], [None]);
+        assert_eq!(view.pickups[1], Some(0));
         // Skip ahead past the first deadline. Only the visible icon is grey.
         tick(true, &mut game, &rules, &cars, 512)?;
         let view = game.presentation();
+        assert!(view.pickup_prefix.is_none());
         assert_eq!(view.slots[1], ([7., -1., -1.], [true, false, false]));
         assert_eq!(view.pickups[1], Some(0));
         tick(true, &mut game, &rules, &cars, 608)?;

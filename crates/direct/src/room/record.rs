@@ -70,6 +70,20 @@ impl Step {
             .iter()
             .map(|i| a.is_dnf(i.participant))
             .collect::<Result<Vec<_>, _>>()?;
+        // Version 2 recordings digest the original single-panel projection.
+        // Keep the live snapshot intact for display and network delivery.
+        let mut original;
+        let world = if world
+            .items
+            .as_ref()
+            .is_some_and(|items| items.view.pickup_prefix.is_some())
+        {
+            original = world.clone();
+            original.items.as_mut().unwrap().view.pickup_prefix = None;
+            &original
+        } else {
+            world
+        };
         bytes.clear();
         serde_json::to_writer(&mut *bytes, &(a.steps(), states, gates, world, items, dnf))?;
         // Preserve every pre-existing digest for a normal step.

@@ -64,3 +64,52 @@ fn item_modes_select_the_table_used_at_contact() -> Outcome<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and isolated ghost storage"]
+fn overlapping_pickup_art_preserves_the_recording_digest() -> Outcome<()> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let race = RaceId(42);
+    let rules: Rules = serde_json::from_value(serde_json::json!({
+        "rider":{"kart":"cotton5","character":"bazzi"},
+        "items":{"seed":88,"boxes":[[142.5,27.,-527.5],[142.5,27.,-527.6]]}
+    }))?;
+    let (_, mut room) = prepare(&rules, Source::legacy(&data), "village_R01", 2, race)?;
+    let m = room.manifest().clone();
+    room.begin_loading(0)?;
+    for entry in m.roster.entries() {
+        room.loaded(0, race, entry.participant, &m)?;
+    }
+    for step in 0..300u32 {
+        let batch = m
+            .roster
+            .entries()
+            .iter()
+            .map(|entry| {
+                let start = 204 - 9 * u32::from(entry.slot);
+                Controls(u8::from(step >= start), vec![]).input(
+                    race,
+                    entry.participant,
+                    step,
+                    u8::from(step > start),
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        room.advance(race, u64::from(step) + 1, &batch)?;
+        let live = World::capture(&room);
+        let mut legacy = live.clone();
+        let Some(prefix) = legacy.items.as_mut().unwrap().view.pickup_prefix.take() else {
+            continue;
+        };
+        assert_eq!(prefix[0].len(), 1);
+        let mut bytes = Vec::new();
+        let old = record::Step::capture(&room, &batch, 0, &legacy, &mut bytes)?;
+        let expected = bytes.clone();
+        let current = record::Step::capture(&room, &batch, 0, &live, &mut bytes)?;
+        assert!(current == old);
+        assert_eq!(bytes, expected);
+        assert_eq!(live, World::capture(&room));
+        return Ok(());
+    }
+    panic!("did not observe two simultaneous pickup notices");
+}
