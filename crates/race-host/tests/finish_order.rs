@@ -11,6 +11,7 @@ fn start(
     prepared: &mut PreparedRace,
     limit: Option<u32>,
     window: u32,
+    mode: RaceMode,
 ) -> Result<Authority, String> {
     let roster = Roster::new(
         RACE,
@@ -27,6 +28,11 @@ fn start(
             },
         ],
     )?;
+    let roster = if mode == RaceMode::SpeedTeam {
+        roster.with_teams(vec![1, 2])?
+    } else {
+        roster
+    };
     let mut room = prepared.authority(
         roster,
         Policy {
@@ -86,18 +92,25 @@ fn drive(room: &mut Authority, prior: &mut [Action; 2]) -> Result<Vec<StepInput>
 fn same_step_finishers_are_ranked_before_the_deadline_and_settled_once() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
+    for mode in [RaceMode::SpeedSolo, RaceMode::SpeedTeam] {
+        check_finish(data.as_ref(), mode)?;
+    }
+    Ok(())
+}
+
+fn check_finish(data: &std::path::Path, mode: RaceMode) -> Result<(), String> {
     let mut prepared = PreparedRace::load(
-        data.as_ref(),
+        data,
         "village_R01",
         "dragonSaberX",
         "bazzi",
         RaceOptions {
-            mode: RaceMode::SpeedSolo,
+            mode,
             ..RaceOptions::new(1)
         },
         Region::Cn,
     )?;
-    let mut room = start(&mut prepared, None, 800)?;
+    let mut room = start(&mut prepared, None, 600, mode)?;
     let mut prior = [Action::default(); 2];
 
     let mut inputs = vec![];
@@ -115,8 +128,16 @@ fn same_step_finishers_are_ranked_before_the_deadline_and_settled_once() -> Resu
     assert_eq!(room.frames()[0].finish_ms, room.frames()[1].finish_ms);
     assert_eq!(baseline.finishers[0].rank, Some(1));
     assert_eq!(baseline.finishers[1].rank, Some(2));
+    if mode == RaceMode::SpeedTeam {
+        assert_eq!(
+            baseline.winning_team(),
+            Some(baseline.finishers[0].slot + 1)
+        );
+    } else {
+        assert!(baseline.teams.is_empty());
+    }
     for (deadline, window, success) in [(end, 0, true), (end - 1, 600, false)] {
-        let mut test = start(&mut prepared, Some(deadline), window)?;
+        let mut test = start(&mut prepared, Some(deadline), window, mode)?;
         for (step, batch) in inputs.iter().take(deadline as usize).enumerate() {
             assert!(test.pending().is_none());
             let mut reordered = batch.clone();
@@ -127,9 +148,11 @@ fn same_step_finishers_are_ranked_before_the_deadline_and_settled_once() -> Resu
         let result = test.pending().ok_or("no settlement")?;
         assert_eq!(result.steps, deadline);
         if success {
+            assert_eq!(result.winning_team(), baseline.winning_team());
             assert_eq!(baseline.finishers, result.finishers);
             assert!(result.dnf.is_empty());
         } else {
+            assert_eq!(result.winning_team(), None);
             assert!(result.finishers.is_empty());
             assert_eq!(result.dnf, vec![ParticipantId(1), ParticipantId(2)]);
         }

@@ -89,21 +89,16 @@ fn countersteer_release_restores_held_direction_during_grip_recovery() -> Result
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA and isolated OPENKART_GHOST_DIR"]
-fn slip_grip_changes_one_outer_frame_after_the_wheels_cross_the_boundary() -> Result<(), String> {
+fn grip_and_jump_follow_the_previous_wheel_contact() -> Result<(), String> {
     use openkart_race_host::RaceMode;
-
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing Data pack")?;
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
-    for (mode, policy, expected) in [
-        (RaceMode::TimeAttack, 1., [0., 2., 2., 0.]),
-        // Keep the existing substep policy in the separate infinite-boost mode.
-        (RaceMode::InfiniteBoost, 0., [2., 2., 0., 0.]),
-    ] {
+    let run = |track: &str, kind: f64, mode: RaceMode| -> Result<([f64; 4], [f64; 4]), String> {
         let mut options = RaceOptions::new(1);
         options.mode = mode;
         let mut race = PreparedRace::load(
             data.as_ref(),
-            "factory_I07",
+            track,
             "whiteKnightXUN",
             "bazzi",
             options,
@@ -117,13 +112,14 @@ fn slip_grip_changes_one_outer_frame_after_the_wheels_cross_the_boundary() -> Re
         assert_eq!(session.last.phase, 2);
         let grid = session.last.position;
 
-        // Resolve a flat slip triangle through the live collision and road tables.
+        // Resolve a driveable triangle through the live collision and road tables.
         let mut read = |domain, kind, offset, count| {
             session
                 .engine
                 .simulation_read(session.session, domain, kind, 0, offset, count)
                 .unwrap()
         };
+        let standard = read(1, 0, 72, 2);
         let count = read(2, 0, 40, 1)[0] as u32;
         let descriptors = read(2, 1, 0, count * 4);
         let last = descriptors.iter().step_by(4).copied().fold(0., f64::max) as u32;
@@ -132,49 +128,73 @@ fn slip_grip_changes_one_outer_frame_after_the_wheels_cross_the_boundary() -> Re
         let mut contact = None;
         for triangle in 0..count {
             let offset = road_offset(triangle as usize);
-            if roads[offset] != 9. {
+            if roads[offset] != kind {
                 continue;
             }
-            assert_eq!(roads[offset + 11], policy);
+            assert_eq!(roads[offset + 11], f64::from(mode == RaceMode::TimeAttack));
             let tri = read(0, 0, triangle * 12, 12);
-            if tri[10] > 0.99 {
+            if tri[10] > 0.9 {
                 contact = Some(std::array::from_fn(|i| {
                     (tri[i] + tri[i + 3] + tri[i + 6]) / 3.
                 }));
                 break;
             }
         }
-        let slip = contact.ok_or("missing flat slip surface")?;
-        let mut observed = Vec::new();
-        for (now, position, kind) in [
-            (3220., Some(slip), 9.),
-            (3240., None, 9.),
-            (3260., Some(grid), 0.),
-            (3280., None, 0.),
-        ] {
+        let special = contact.ok_or("missing driveable surface")?;
+        let mut grip = [0.; 4];
+        let mut speed = [0.; 4];
+        let throttle = [InputEdge {
+            action: action::FORWARD,
+            down: true,
+        }];
+        for (i, position) in [Some(special), None, Some(grid), None]
+            .into_iter()
+            .enumerate()
+        {
             if let Some(position) = position {
                 session
                     .engine
                     .simulation_write(session.session, 1, 0, 0, 0, &position)
                     .unwrap();
             }
-            let frame = session.advance(now, &[])?;
+            let frame =
+                session.advance(3220. + i as f64 * 20., if i == 0 { &throttle } else { &[] })?;
             assert!(frame.wheel_contact && !frame.reset_kart_action);
+            speed[i] = frame.speed_kmh;
             let primary = session
                 .engine
                 .simulation_read(session.session, 2, 0, 0, 16, 1)
                 .unwrap()[0];
             assert!(primary >= 0. && primary < f64::from(count));
-            assert_eq!(roads[road_offset(primary as usize)], kind);
-            observed.push(
+            assert_eq!(
+                roads[road_offset(primary as usize)],
+                if i < 2 { kind } else { 0. }
+            );
+            grip[i] = session
+                .engine
+                .simulation_read(session.session, 1, 0, 0, 294, 1)
+                .unwrap()[0];
+            // Jump acceleration and drag overrides must not leak beyond the frame.
+            assert_eq!(
                 session
                     .engine
-                    .simulation_read(session.session, 1, 0, 0, 294, 1)
-                    .unwrap()[0],
+                    .simulation_read(session.session, 1, 0, 0, 72, 2)
+                    .unwrap(),
+                standard
             );
         }
-        assert_eq!(observed, expected, "{mode:?}");
         session.try_end()?;
-    }
+        Ok((grip, speed))
+    };
+
+    let (slip, _) = run("factory_I07", 9., RaceMode::TimeAttack)?;
+    let (control, _) = run("factory_I07", 9., RaceMode::InfiniteBoost)?;
+    assert_eq!(slip, [0., 2., 2., 0.]);
+    assert_eq!(control, [2., 2., 0., 0.]);
+
+    let (_, jump) = run("village_I01", 13., RaceMode::TimeAttack)?;
+    let (_, control) = run("village_I01", 13., RaceMode::InfiniteBoost)?;
+    assert_eq!(jump[0], control[0]);
+    assert!(jump[1] > control[1]);
     Ok(())
 }
