@@ -456,7 +456,7 @@ impl Mission {
         let obs = &session.last.clone();
         if self.reset != StoryReset::Course && session.story_reset_target.is_none() {
             session.story_reset_target =
-                Some(openkart_simulation::race_driver::ResetTarget::StartingSlot);
+                Some(openkart_simulation::race_driver::ResetTarget::RestartRoute);
         }
         if let Some(items) = self.items.as_ref().filter(|i| i.attack) {
             if obs.elapsed_ms <= 0.

@@ -10,7 +10,7 @@ fn reset_run(
     s: &mut HeadlessSession,
     cross_gate: bool,
     ordinary: bool,
-) -> Result<(), String> {
+) -> Result<f64, String> {
     s.advance(0., &[])?;
     post_step(Some(m), s)?;
     let start = s.last.clone();
@@ -77,6 +77,7 @@ fn reset_run(
                 "{id} replaced course reset"
             );
         } else {
+            assert_eq!(s.last.route_lap, target.route_lap, "{id} lap after reset");
             // The organ course derives its heading on relocation, so only
             // its stored position is expected to match the starting pose.
             let axes = if m.track == "maple_S03" { 1 } else { 3 };
@@ -97,7 +98,7 @@ fn reset_run(
                 );
             }
         }
-        return Ok(());
+        return Ok(time + f64::from(34 * TICK_MS));
     }
     Err(format!("{id} did not leave the grid"))
 }
@@ -119,7 +120,37 @@ fn story_p3563_reset_targets_follow_the_reset_timeline() -> Result<(), String> {
         let mut race = load(pack, &catalog, id, None)?;
         let mut s = race.start_headless(race.start_slot())?;
         let m = race.story.as_mut().unwrap();
-        reset_run(m, &mut s, false, id == "chapter1:7:0")?;
+        let ordinary = id == "chapter1:7:0";
+        let mut now = reset_run(m, &mut s, false, ordinary)?;
+        if !ordinary {
+            // Let the mission clock run through recovery and adjudicate the timeout.
+            let deadline = f64::from(m.report.limit_ms.ok_or("missing mission clock")?);
+            let release = [InputEdge {
+                action: action::FORWARD,
+                down: false,
+            }];
+            let mut edges = &release[..];
+            loop {
+                now += f64::from(TICK_MS);
+                assert!(now < deadline + 15000., "{id} did not settle");
+                s.advance(now, edges)?;
+                edges = &[];
+                let (done, passed) = post_step(Some(m), &mut s)?;
+                if done {
+                    assert_eq!(passed, Some(false), "{id}");
+                    assert_eq!(m.report.reason, Some("timeout"), "{id}");
+                    assert!(s.last.elapsed_ms > deadline, "{id}");
+                    assert!(!s.last.finished, "{id} crossed the line");
+                    break;
+                }
+                assert_eq!(passed, None, "{id}");
+            }
+            m.restart()?;
+            s.restart(0.)?;
+            assert!(m.report.passed.is_none() && m.report.reason.is_none());
+            assert_eq!(m.report.checkpoints, 0);
+            reset_run(m, &mut s, false, false)?;
+        }
         s.try_end()?;
     }
     Ok(())
