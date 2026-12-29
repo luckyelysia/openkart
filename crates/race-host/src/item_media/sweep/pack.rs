@@ -467,6 +467,7 @@ fn pack_item_cube_placements() -> Result<(), String> {
     ids.dedup();
     let (mut with, mut fixed, mut movable) = (0, 0, 0);
     let mut movable_tracks = BTreeSet::new();
+    let mut tagged_fixed = 0;
     for id in &ids {
         let read = client.read_track(id)?;
         let graph = openkart_resources::parse_track(&read.bytes)?;
@@ -476,6 +477,13 @@ fn pack_item_cube_placements() -> Result<(), String> {
         for index in graph.root_course().ok_or("missing course")?.placement_ids() {
             let arg = serde_json::json!({"objectId":index});
             if run_graph(&graph, "admissionMovableType", &arg)? == "itemCube" {
+                // The property is shared with some ordinary ToItemCube
+                // placements. Count those only in the fixed layout.
+                if graph.object(index).ok_or("missing placement")?["kind"] == "ToItemCube" {
+                    tagged_fixed += 1;
+                    continue;
+                }
+                assert!(graph.authored_movable_pose(index).is_some(), "{id} {index}");
                 movable += 1;
                 movable_tracks.insert(id);
             }
@@ -488,6 +496,6 @@ fn pack_item_cube_placements() -> Result<(), String> {
     // Track the two placement kinds separately. Room admission currently
     // blocks movable cubes, even on courses that also have fixed markers.
     assert_eq!((ids.len(), with, fixed), (456, 209, 9463));
-    assert_eq!((movable_tracks.len(), movable), (13, 102));
+    assert_eq!((movable_tracks.len(), movable, tagged_fixed), (12, 94, 8));
     Ok(())
 }

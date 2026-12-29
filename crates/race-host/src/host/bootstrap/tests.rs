@@ -1530,3 +1530,129 @@ fn legacy_stock_selection_matches_time_attack_grade_channels() {
         None
     );
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn pack_movable_cube_scene_transforms() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let mut host = HeadlessRaceHost::new();
+    // Probe scene capability independently of the room admission decision.
+    let mut sampled = 0;
+    let mut nonfinite = 0;
+    for id in [
+        "abyss_I01",
+        "abyss_I03",
+        "factory_I03",
+        "factory_I06",
+        "fengshen_I03",
+        "fengshen_I04",
+        "fengshen_I05",
+        "god_I02",
+        "ice_I10",
+        "nemo_I01",
+        "olympos_I02",
+        "olympos_S02",
+        "tomb_I08",
+    ] {
+        let read = client.read_track(id)?;
+        let graph = std::sync::Arc::new(openkart_resources::parse_track(&read.bytes)?);
+        let course = graph.root_course().ok_or("missing course")?;
+        let mut roots = vec![];
+        let mut finite = HashSet::new();
+        let mut descriptors = vec![];
+        for p in course.placement_ids() {
+            if track_admission::run_graph(&graph, "admissionMovableType", &json!({"objectId":p}))?
+                != "itemCube"
+            {
+                continue;
+            }
+            if graph.object(p).ok_or("missing placement")?["kind"] == "ToItemCube" {
+                continue;
+            }
+            let (root, _) = graph
+                .authored_movable_pose(p)
+                .ok_or("missing authored cube pose")?;
+            let node = graph.track_node_view(root).ok_or("missing root")?;
+            let controller = node.slot(1).ok_or("missing controller")?;
+            assert_eq!(
+                graph
+                    .object(controller)
+                    .ok_or("missing controller object")?["kind"],
+                "prs"
+            );
+            // A controller alone doesn't imply that its source has a usable position.
+            if node.transform().translation.iter().all(|v| v.is_finite()) {
+                finite.insert(root);
+            } else {
+                nonfinite += 1;
+            }
+            roots.push(root);
+            descriptors.push(json!({"renderRootObjectId":root,"placementObjectId":p}));
+        }
+        for mode in ["item-individual", "item-team"] {
+            let f = track_admission::runtime_features_for_track(&graph, mode, id)?;
+            assert_eq!(f["itemCubes"], track_admission::story_cubes(&graph)?.len());
+            let records = f["admissionLedger"]["records"]
+                .as_array()
+                .ok_or("missing ledger")?;
+            let blocked = records
+                .iter()
+                .filter(|r| {
+                    r["occurrence"]["detail"] == "itemCube"
+                        && r["decision"] == "block"
+                        && r["reason"] == "cube-mode-unclosed"
+                })
+                .count();
+            assert_eq!(blocked, roots.len(), "{id} {mode}");
+        }
+        if roots.is_empty() {
+            assert_eq!(id, "factory_I06");
+            continue;
+        }
+        // Only supply the isolated roots to the scene loader. No room is started.
+
+        let session = host.simulation_begin().map_err(|e| e.to_string())?;
+        let features = json!({"sceneObjectId":course.scene_id(),"dummyVisualRoots":descriptors});
+        let (scene, count, nodes, _variant) = install_authored_track_scene(
+            &mut host,
+            session,
+            &graph,
+            read.bytes.len(),
+            &features,
+            &[],
+            [0.; 3],
+            &TrackWarnings::default(),
+        )?;
+        let mut first = HashMap::new();
+        let mut moved = HashSet::new();
+        for t in [0., 250., 500., 1000., 2000., 3750., 7500.] {
+            step_scene_at(&mut host, session, scene, count, t, [0.; 3])?;
+            let mut cache = HashMap::new();
+            for root in &roots {
+                let m = read_scene_client_matrix(
+                    &mut host,
+                    session,
+                    scene,
+                    count,
+                    nodes[root],
+                    &mut cache,
+                )?;
+                let point = dynamic_point([0.; 3], &m);
+                if !finite.contains(root) {
+                    eprintln!("{id} non-finite source root={root} time={t} position={point:?}");
+                    continue;
+                }
+                assert!(point.iter().all(|v| v.is_finite()), "{id} {root} {t}");
+                if *first.entry(*root).or_insert(point) != point {
+                    moved.insert(*root);
+                }
+            }
+        }
+        assert_eq!(moved, finite, "{id}");
+        sampled += moved.len();
+        host.simulation_end(session).map_err(|e| e.to_string())?;
+    }
+    assert_eq!((sampled, nonfinite), (88, 6));
+    Ok(())
+}
