@@ -44,9 +44,9 @@ pub(super) fn flying_hits(
     focus: usize,
 ) -> impl Iterator<Item = u64> + '_ {
     media.view.active.iter().filter_map(move |row| {
-        use openkart_rules::race_items::Item::{InfectedWaterFly, SnowWaterFly};
+        use openkart_rules::race_items::Item::{HoneyBee, InfectedWaterFly, SnowWaterFly};
         let variant_hit = media.ordinary_p3563_room_display
-            && matches!(row.item, SnowWaterFly | InfectedWaterFly)
+            && matches!(row.item, SnowWaterFly | InfectedWaterFly | HoneyBee)
             && row.phase == "hit"
             && row.target == focus;
         (variant_hit || flying_hit(row, focus)).then_some(row.cast)
@@ -730,7 +730,12 @@ fn converted_flies_switch_only_the_struck_riders_pet() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
     for teams in [false, true] {
-        for (sender, fly) in [(1089, SnowWaterFly), (1149, InfectedWaterFly)] {
+        let bee = crate::item_tables::ItemTables::water_fly_sender(&mut client, teams, HoneyBee)?;
+        for (sender, fly) in [
+            (1089, SnowWaterFly),
+            (1149, InfectedWaterFly),
+            (bee, HoneyBee),
+        ] {
             let mut cars = [racer(0, 10.), racer(1, 0.), racer(2, 30.)];
             if teams {
                 for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
