@@ -218,6 +218,7 @@ pub(crate) struct StoryItems {
     cube_pool: Vec<game::Item>,
     pub attack: bool,
     p3563_attack: bool,
+    p3563_ai_items: bool,
     #[cfg(feature = "fixture-injection")]
     pub fixture_teams: Option<u8>,
     #[cfg(feature = "fixture-injection")]
@@ -392,7 +393,8 @@ impl StoryItems {
             story.initial_ai = Some(ai);
             story.game.story_ai = Some(ai);
         }
-        if !attack && c.is_p3563() {
+        story.p3563_ai_items = !attack && c.is_p3563();
+        if story.p3563_ai_items {
             // Use only the player list, in authored order including repetitions.
             story.cube_pool = story.bank.rules.draws.tiers[0]
                 .iter()
@@ -425,6 +427,7 @@ impl StoryItems {
             bank,
             attack: false,
             p3563_attack: false,
+            p3563_ai_items: false,
             #[cfg(feature = "fixture-injection")]
             fixture_teams: None,
             #[cfg(feature = "fixture-injection")]
@@ -912,7 +915,11 @@ impl StoryItems {
         } else {
             s.last.elapsed_ms
         } as u32;
-        let parameters = s.item_parameters?;
+        let mut parameters = s.item_parameters?;
+        if self.p3563_ai_items && !school {
+            // The mission sets the inventory size. Boost durations still come from the kart.
+            parameters.capacity = 2;
+        }
         self.bank.media.cues.clear();
         motion::update(s, &mut self.game.casts, now)?;
         if others.len() >= game::STORY_SEATS || others.len() + 1 != self.bank.rules.karts.len() {

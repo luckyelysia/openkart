@@ -121,7 +121,9 @@ fn p3563_stage_items() -> Result<(), String> {
                 assert_eq!(stats.input_masks, (u16::from(now == 40), 0));
                 assert!(items.game.ready[0] > items.game.step);
                 assert_eq!(items.game.capacity[1], 0);
-                assert_eq!(items.game.capacity[0], if leading { 1 } else { 3 });
+                assert_eq!(items.game.capacity[0], 2);
+                assert_eq!(s.last.slot_count, 2);
+                assert_eq!(s.item_parameters?.capacity, if leading { 1 } else { 3 });
                 assert_eq!(
                     items.game.cars[1].slot,
                     if now < 40 { None } else { inventory }

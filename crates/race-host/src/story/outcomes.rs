@@ -1565,3 +1565,49 @@ mod grid;
 mod knockout_finish;
 mod reset_targets;
 mod stay_priority;
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_ai_inventory_keeps_two_slots_across_retry() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for id in [
+        "chapter_penguin:12:0",
+        "chapter_fengshen2:13:0",
+        "chapter_mabinogi:14:0",
+        "chapter_camelot:9:0",
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for attempt in 0..2 {
+            if attempt == 1 {
+                m.restart()?;
+                s.restart(0.)?;
+            }
+            for tick in 0..=191 {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                if tick >= 189 {
+                    let cube = (tick - 189) as usize;
+                    let items = m.items.as_ref().unwrap();
+                    assert_eq!(items.game.ready[cube], 0);
+                    s.last.position = items.bank.rules.cubes[cube];
+                }
+                assert!(!post_step(Some(m), &mut s)?.0);
+                if tick >= 188 {
+                    let inventory = &m.report.items.as_ref().unwrap().inventory;
+                    assert_eq!(inventory.len(), (tick - 188).min(2) as usize, "{id} {tick}");
+                }
+            }
+            assert_eq!(s.item_parameters?.capacity, 3);
+            assert_eq!(s.last.slot_count, 2);
+            assert_eq!(m.items.as_ref().unwrap().game.capacity[0], 2);
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
