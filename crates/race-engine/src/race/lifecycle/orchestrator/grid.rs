@@ -946,7 +946,7 @@ impl RaceField {
                 frame.drifting = physics.driving_events().0;
                 frame.wheel_contact = values[222] != 0.;
                 frame.booster_state = values[32 + 35] as u32;
-                frame.motion = Some(crate::KartMotion::capture(values, physics.flags()));
+                frame.motion = Some(crate::KartMotion::from_physics(&physics));
                 if let Some(rider) = &mut frame.rider {
                     *rider = RiderPose {
                         pose_revision: rider.pose_revision,

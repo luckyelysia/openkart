@@ -762,6 +762,7 @@ impl Kart {
     }
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn charger_expiry(&mut self, time: f64) {
+        self.charger_expired_this_frame = false;
         if self.n(RuntimeField::ChargerExpiryMs) == 0.0
             || !self.flag(Flag::ChargerActive)
             || !self.flag(Flag::ChargerEnabled)
@@ -769,6 +770,7 @@ impl Kart {
         {
             return;
         }
+        self.charger_expired_this_frame = true;
         self.flags[Flag::ChargerActive as usize] = 0;
         self.set(RuntimeField::ChargerExpiryMs, 0.0);
         self.set(RuntimeField::ChargerPendingUses, 0.0);

@@ -10,6 +10,7 @@ pub(crate) struct Checkpoint {
     mode: [f64; 64],
     drift_infinite: Option<drift_infinite::Charge>,
     booster_hud_event: Option<BoosterHudEvent>,
+    charger_expired_this_frame: bool,
 }
 impl Checkpoint {
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -29,6 +30,7 @@ pub(crate) fn capture(k: &Kart) -> Checkpoint {
         mode: k.mode,
         drift_infinite: k.drift_infinite.clone(),
         booster_hud_event: k.booster_hud_event,
+        charger_expired_this_frame: k.charger_expired_this_frame,
     }
 }
 pub(crate) fn restore(k: &mut Kart, x: &Checkpoint) {
@@ -39,4 +41,5 @@ pub(crate) fn restore(k: &mut Kart, x: &Checkpoint) {
     k.mode = x.mode;
     k.drift_infinite = x.drift_infinite.clone();
     k.booster_hud_event = x.booster_hud_event;
+    k.charger_expired_this_frame = x.charger_expired_this_frame;
 }

@@ -1225,7 +1225,7 @@ fn grid_slipstream_in_speed_and_item_rooms_with_and_without_teams() -> Result<()
 fn projected_propulsion_tracks_dual_ready_before_the_burst() -> Result<(), String> {
     for (kart, auto) in [("dragonSaberX", true), ("protoXM", false)] {
         for team in [false, true] {
-            let frames = projected_propulsion(kart, team, 1)?;
+            let (frames, _) = projected_propulsion(kart, team, 1)?;
             let ready = frames.iter().position(|f| f.dual_boost == 6);
             let burst = frames.iter().position(|f| f.boost_state == 10);
             assert_eq!(burst.is_some(), auto, "{kart} team={team}");
@@ -1242,9 +1242,35 @@ fn projected_propulsion_tracks_dual_ready_before_the_burst() -> Result<(), Strin
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn projected_propulsion_charges_only_after_the_fourth_use() -> Result<(), String> {
-    let frames = projected_propulsion("GstormXUN", false, 4)?;
+    let (frames, _) = projected_propulsion("GstormXUN", false, 4)?;
     assert!(frames.iter().any(|f| f.charger));
     assert!(!frames.last().unwrap().charger);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn projected_propulsion_samples_charger_before_expiry() -> Result<(), String> {
+    // Untimed inputs take effect before the next integration step. The
+    // fourth tap starts a 3000 ms charger on this stock kart. The voice
+    // samples the active capability before physics retires it.
+    for team in [false, true] {
+        let (frames, activated) = projected_propulsion("GstormXUN", team, 4)?;
+        let samples = frames
+            .iter()
+            .filter(|frame| frame.time_ms > activated)
+            .collect::<Vec<_>>();
+        assert_eq!(samples[0].time_ms - activated, 16);
+        assert_eq!(samples[187].time_ms - activated, 3008);
+        assert_eq!(samples[188].time_ms - activated, 3024);
+        assert!(samples[..187].iter().all(|frame| frame.charger));
+        assert!(
+            samples[187].charger,
+            "first step past expiry at {} ms, team={team}",
+            samples[187].time_ms
+        );
+        assert!(!samples[188].charger, "team={team}");
+    }
     Ok(())
 }
 
@@ -1252,7 +1278,7 @@ fn projected_propulsion(
     kart: &str,
     team: bool,
     uses: u32,
-) -> Result<Vec<crate::AudioFrame>, String> {
+) -> Result<(Vec<crate::AudioFrame>, u32), String> {
     use crate::{AudioFrame, FrameObservation, RaceMode};
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut pack = PreparedRace::load(
@@ -1283,11 +1309,13 @@ fn projected_propulsion(
         race.loaded(1, RACE, ParticipantId(id), &manifest)?;
     }
     let mut audio = Vec::new();
+    let mut last_tap = 0;
     let mut taps = 0;
     let mut previous = Action::default();
     for step in 0..1800 {
         let tap = step >= 330 && taps < uses && race.frames()[0].booster_state == 0;
         if tap {
+            last_tap = race.frames()[0].time_ms as u32;
             race.world
                 .grid
                 .team_drift_fixture(0, 0., Some(if team { 14. } else { 6. }))?;
@@ -1318,6 +1346,7 @@ fn projected_propulsion(
             continue;
         }
         let obs = FrameObservation {
+            time_ms: car.time_ms,
             booster_state: car.booster_state,
             ..Default::default()
         };
@@ -1332,7 +1361,7 @@ fn projected_propulsion(
         }
         audio.push(frame);
         if taps == uses && car.booster_state == 0 && !audio.last().unwrap().charger {
-            return Ok(audio);
+            return Ok((audio, last_tap));
         }
     }
     Err(format!("unfinished boost sequence {kart} {taps}"))

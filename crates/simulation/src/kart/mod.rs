@@ -67,6 +67,9 @@ pub struct Kart {
     mode: [f64; 64],
     drift_infinite: Option<drift_infinite::Charge>,
     pub(super) booster_hud_event: Option<BoosterHudEvent>,
+    // The motor mix samples the charger just before end-of-frame expiry.
+    // This presentation edge never extends the underlying capability.
+    charger_expired_this_frame: bool,
 }
 #[derive(Clone, Copy)]
 struct WheelQuery {
@@ -159,6 +162,7 @@ pub(crate) fn fresh_kart() -> Kart {
         mode: [0.; 64],
         drift_infinite: None,
         booster_hud_event: None,
+        charger_expired_this_frame: false,
     }
 }
 #[cfg(feature = "test-fixtures")]

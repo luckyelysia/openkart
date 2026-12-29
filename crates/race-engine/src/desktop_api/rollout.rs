@@ -54,6 +54,14 @@ pub struct KartMotion {
 }
 
 impl KartMotion {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_physics(physics: &PhysicsRead<'_>) -> Self {
+        Self {
+            charger_active: physics.charger_audio_active(),
+            ..Self::capture(physics.numbers(), physics.flags())
+        }
+    }
+
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn capture(values: &[f64; 512], flags: &[u8; 36]) -> Self {
         Self {
@@ -390,7 +398,7 @@ impl RolloutFrame {
             camera_mode,
             average_wheel_hit_normal: vector(195),
             rider: Some(rider),
-            motion: Some(KartMotion::capture(a, physics.flags())),
+            motion: Some(KartMotion::from_physics(&physics)),
             best_lap_ms: frame.life[5].max(0.),
             local_distance: route[2],
             completed_distance: route[3],
