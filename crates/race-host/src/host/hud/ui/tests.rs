@@ -2480,3 +2480,107 @@ fn p3563_charge_visibility_follows_race_mode_before_and_after_sampling() -> Resu
     }
     Ok(())
 }
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn projected_speed_selects_the_authored_dashboard_digits() {
+    use openkart_race_hud::{dashboard::Dashboard, document::row_attr};
+
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir)).unwrap();
+    let pack = client.resource_version().unwrap().to_owned();
+    for folder in ["ht", "nine", "dual", "v1", "xun"] {
+        let path = format!("gui_/tachometer/{folder}/tacho.bml");
+        let doc = vehicle_document(
+            &[],
+            &mut client,
+            &pack,
+            true,
+            Some(&path),
+            0,
+            None,
+            VehicleHudArt::default(),
+            &[],
+        )
+        .unwrap_or_else(|e| panic!("{folder}: {e}"));
+        let mut dashboard = Dashboard::bind(&doc.source, Some(&path), &[])
+            .unwrap()
+            .unwrap();
+        let layers: &[&str] = match folder {
+            "ht" => &["kmh"],
+            "xun" => &["kmh", "kmh2", "kmh3"],
+            _ => &["kmh", "kmh2"],
+        };
+        let digits = layers
+            .iter()
+            .map(|&name| {
+                let mut rows = doc.source["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| {
+                        row_attr(row, "hudSourceTemplate") == Some(path.as_str())
+                            && row_attr(row, "name") == Some(name)
+                    });
+                let node = rows
+                    .next()
+                    .unwrap_or_else(|| panic!("{folder} missing {name}"));
+                assert!(rows.next().is_none(), "{folder} duplicate {name}");
+                (name, node["id"].as_u64().unwrap() as u32)
+            })
+            .collect::<Vec<_>>();
+
+        let mut obs = FrameObservation::default();
+        obs.dashboard.auto_charge_low_speed = 110.;
+        obs.dashboard.dual_booster_state = Some(0);
+        // Reuse the bound display through both upward and downward crossings.
+        for (step, (speed_kmh, padded, plain, layer, xun_layer)) in [
+            (9.9, "009", "9", "kmh", "kmh"),
+            (109.99, "109", "109", "kmh", "kmh"),
+            (110., "110", "110", "kmh2", "kmh2"),
+            (299.99, "299", "299", "kmh2", "kmh2"),
+            (300., "300", "300", "kmh2", "kmh3"),
+            (299.99, "299", "299", "kmh2", "kmh2"),
+            (0., "000", "0", "kmh", "kmh"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let frame = crate::RolloutFrame {
+                speed_kmh,
+                time_ms: 1. + step as f64 * 16.,
+                ..Default::default()
+            };
+            obs.project(&frame, step as u32, false);
+            let (patches, _) = dashboard.plan(&obs.dashboard, step == 0).unwrap();
+            let active = match folder {
+                "ht" => "kmh",
+                "xun" => xun_layer,
+                _ => layer,
+            };
+            let expected = if matches!(folder, "ht" | "nine") {
+                padded
+            } else {
+                plain
+            };
+            for &(name, id) in &digits {
+                let attr = |key: &str| {
+                    patches
+                        .iter()
+                        .rev()
+                        .find(|p| p.node == id && p.attribute_name() == key)
+                        .map(|p| p.value.as_str())
+                };
+                if digits.len() > 1 {
+                    assert_eq!(
+                        attr("visible"),
+                        Some(if name == active { "true" } else { "false" }),
+                        "{folder} {speed_kmh} {name}"
+                    );
+                }
+                if name == active {
+                    assert_eq!(attr("text"), Some(expected), "{folder} {speed_kmh} {name}");
+                }
+            }
+        }
+    }
+}
