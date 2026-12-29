@@ -66,11 +66,11 @@ fn last_lap_speed_failure_clears_before_retry() -> Result<(), String> {
 fn retry_clears_bonus_and_replays_fractional_and_zero_gates() -> Result<(), String> {
     let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
-    for (id, first_limit, final_limit, count) in [
-        ("chapter2:6:0", 19000, 130000, 12),
-        ("chapter_jurassic:16:0", 18500, 81500, 10),
+    for (id, first_limit, second_limit, final_limit, count) in [
+        ("chapter2:6:0", 19000, 29000, 130000, 12),
+        ("chapter_jurassic:16:0", 18500, 26000, 81500, 10),
         // Seven physical gates. The unused trailing zero grants no eighth bonus.
-        ("chapter_world:8:0", 27000, 95500, 7),
+        ("chapter_world:8:0", 27000, 39500, 95500, 7),
     ] {
         let mut race = load(pack, &catalog, id, None)?;
         let mut s = race.start_headless(race.start_slot())?;
@@ -91,7 +91,10 @@ fn retry_clears_bonus_and_replays_fractional_and_zero_gates() -> Result<(), Stri
         let delta = first_limit + 1 - initial;
         frame(m, &mut s, delta)?;
         assert_eq!(m.report.reason, Some("timeout"));
-        assert_eq!(m.report.checkpoints, 1);
+        assert_eq!(m.report.passed, Some(false));
+        assert_eq!(m.report.finish_ms, Some(first_limit + 1));
+        assert_eq!(m.report.checkpoints, 2);
+        assert_eq!(m.report.limit_ms, Some(second_limit));
         restart(m, &mut s)?;
         assert_eq!(m.checkpoint.as_ref().unwrap().bonus_ms(), 0);
         challenge(m, &mut s, "CheckpointTimeAttack", "finishLine")?;

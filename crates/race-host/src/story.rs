@@ -270,6 +270,7 @@ pub struct Mission {
     initial_limit: Option<u32>,
     knockout: Option<Knockout>,
     p3563_knockout: bool,
+    p3563_checkpoint: bool,
     pending_retirement: Option<bool>,
     lap_crossing_wins: bool,
     rivals: Vec<GhostSampler>,
@@ -504,7 +505,11 @@ impl Mission {
                 self.rider_results.push((1, FinishOutcome::BeatTarget));
             }
             self.report.resolve(time, obs.finished, false, None);
-            return Ok(!obs.finished);
+            // The checkpoint stage still receives this frame's gate event.
+            // Its progress and bonus remain visible, but cannot undo a timeout.
+            if !self.p3563_checkpoint {
+                return Ok(!obs.finished);
+            }
         }
         if let Some((delay, duration)) = self.devil {
             let tag = session
