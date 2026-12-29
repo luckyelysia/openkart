@@ -19,6 +19,7 @@ mod launch;
 mod magnet;
 mod magnet_rewards_can_strike_during_launch;
 mod pack;
+mod mission_prizes;
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P872_DATA, P1141, P1243, P1616 and P2626"]
