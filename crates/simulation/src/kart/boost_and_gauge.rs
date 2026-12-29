@@ -939,20 +939,15 @@ impl Kart {
             return 0;
         }
         let grip = self.values[kart_word::GRIP_MODE] != 0.0;
-        if self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.0 {
-            self.convert_team_slots(time, false);
-            if !grip {
-                return 0;
-            }
-        }
-        if grip && self.values[kart_word::TEAM_BOOSTER_DIRECT] == 0.0 {
+        let direct = self.values[kart_word::TEAM_BOOSTER_DIRECT] != 0.0;
+        if direct || grip {
             self.convert_team_slots(time, false);
         }
         let mut commands = 0;
         let mut length = self.values[kart_word::TEAM_QUEUE_COUNT];
         let mut target = self.values[kart_word::TEAM_QUEUE_FRONT];
         let charge = self.n(RuntimeField::TeamGaugeCharge);
-        if charge > 0.0 && self.values[kart_word::EXTERNAL_TEAM_GAUGE] == 0.0 && !grip {
+        if charge > 0.0 && self.values[kart_word::EXTERNAL_TEAM_GAUGE] == 0.0 && !grip && !direct {
             let next = min(
                 1.0,
                 f(f(charge / 8000.0) + self.n(RuntimeField::TeamGaugeValue)),

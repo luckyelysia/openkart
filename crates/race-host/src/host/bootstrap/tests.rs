@@ -1017,6 +1017,35 @@ fn equipment_mode_falls_back_to_channel_boost_for_missing_body_attribute() {
 }
 
 #[test]
+fn direct_team_boost_uses_the_final_single_precision_capacity() {
+    for (spec, direct) in [
+        (json!({}), false),
+        (json!({"driftMaxGauge": 0.}), true),
+        (json!({"driftMaxGauge": 0.99}), true),
+        (json!({"driftMaxGauge": 1.}), true),
+        (json!({"driftMaxGauge": 1.00000001}), true),
+        (json!({"driftMaxGauge": 1.00000012}), false),
+    ] {
+        for team in [false, true] {
+            let (words, _) = kart_configuration_words(
+                &spec,
+                None,
+                &Value::Null,
+                false,
+                team,
+                2,
+                0.5,
+                1.,
+                0.,
+                0.,
+                0.,
+            );
+            assert_eq!(words[333], f64::from(team && direct), "{spec} team={team}");
+        }
+    }
+}
+
+#[test]
 fn equipment_mode_selects_boost_without_changing_transform_or_sparse_rows() {
     let mut spec = json!({"boostAccelFactor": 1.75, "transAccelFactor": 1.9});
     let read = |spec: &Value, items| {

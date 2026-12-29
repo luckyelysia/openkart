@@ -1947,7 +1947,9 @@ fn kart_configuration_words(
     a[311] = enabled("instantGaugeRechargeOnDepletion");
     a[325] = enabled("dualBoosterEnabled");
     a[332] = 0.0; // EXTERNAL_TEAM_GAUGE
-    a[333] = 0.0; // TEAM_BOOSTER_DIRECT (room grants come from the team pool)
+
+    // Unit-capacity team karts upgrade their own slots instead of funding the pool.
+    a[333] = f64::from(team_mode && f32_round(a[292]) <= 1.0); // TEAM_BOOSTER_DIRECT
     a[335] = disabled("airborneDriftRequest");
     let classic = mapped["p872Physics"].as_bool().unwrap_or(false);
     a[340] = f64::from(classic);

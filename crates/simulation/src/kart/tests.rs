@@ -165,6 +165,26 @@ mod team_gauge {
     }
 
     #[test]
+    fn direct_conversion_still_advances_received_team_targets() {
+        let mut kart = team_kart(0.);
+        kart.values[kart_word::TEAM_BOOSTER_DIRECT] = 1.;
+        kart.values[kart_word::DRIFT_MAX_GAUGE] = 1.;
+        kart.values[kart_word::TEAM_QUEUE_COUNT] = 1.;
+        kart.values[kart_word::TEAM_QUEUE_FRONT] = 0.5;
+        kart.set(RuntimeField::PendingGauge, 3.);
+        kart.commit_gauge();
+        assert_eq!(kart.n(RuntimeField::CommittedGauge), 1.);
+        assert_eq!(kart.n(RuntimeField::TeamGaugeCharge), 0.);
+        assert_eq!(kart.finish_frame(1000.), 0);
+        assert_eq!(
+            &kart.values[kart_word::SPEED_SLOTS..kart_word::SPEED_SLOTS + 2],
+            &[14., 7.]
+        );
+        assert_eq!(kart.finish_frame(1100.), 0);
+        assert!(kart.n(RuntimeField::TeamGaugeValue) > 0.);
+    }
+
+    #[test]
     fn external_team_gauge_counts_raw_drift_even_with_a_full_personal_gauge() {
         let mut kart = team_kart(0.);
         kart.values[kart_word::DRIFT_MAX_GAUGE] = 1000.;
