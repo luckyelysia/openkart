@@ -501,11 +501,7 @@ impl HudRenderer {
             .map(|finish| now.saturating_sub(finish));
         if let Some(ui) = &mut self.ui {
             ui.story.update(mission, now);
-            self.zone_action_ms = mission
-                .report
-                .zone
-                .as_ref()
-                .and_then(|z| z.action_elapsed());
+            self.zone_action_ms = mission.zone_countdown_ms();
         }
     }
 

@@ -41,6 +41,62 @@ fn story_p3563_stay_priority() -> Result<(), String> {
 }
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn stay_updates_the_last_zone_sample_before_timing_out() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter_maple:8:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    let limit = m.report.limit_ms.unwrap();
+    let observe = |m: &mut Mission, s: &mut HeadlessSession, ms: u32, inside: bool| {
+        s.last.position = m.zone.as_ref().unwrap().test_centers().0;
+        if !inside {
+            s.last.position[0] += 20.;
+        }
+        s.last.revision.simulation += 1;
+        s.last.elapsed_ms = f64::from(ms);
+        s.last.time_ms = s.last.elapsed_ms + 3000.;
+        post_step(Some(m), s)
+    };
+    // Leave during the countdown, stay short of completion, or reach
+    // the hold threshold and the timeout on the same observation.
+    for (inside, previous, held, action, cleared) in [
+        (false, 4500, 0, None, false),
+        (true, 1000, 1001, None, false),
+        (true, 1499, 1500, Some(0), false),
+        (true, 4499, 4500, Some(3000), false),
+        (true, 4500, 4501, Some(3001), true),
+    ] {
+        m.restart()?;
+        s.restart(0.)?;
+        assert!(m.report.zone.is_none() && m.report.passed.is_none());
+        assert_eq!(observe(m, &mut s, limit - previous, false)?, (false, None));
+        assert_eq!(observe(m, &mut s, limit, true)?, (false, None));
+        let before = m.report.zone.as_ref().unwrap();
+        assert_eq!(before.held_ms, previous);
+        assert_eq!(before.counting, previous > 1000);
+        assert_eq!(observe(m, &mut s, limit + 1, inside)?, (true, Some(false)));
+        assert_eq!(m.report.reason, Some("timeout"));
+        assert_eq!(m.report.finish_ms, Some(limit + 1));
+        assert!(!s.last.finished);
+        // Later motion during the result must not replace the last sample.
+        for delta in [17, 33] {
+            let status = m.report.zone.as_ref().unwrap();
+            assert_eq!(status.held_ms, held);
+            assert_eq!(status.counting, inside);
+            assert_eq!(status.action_elapsed(), action);
+            assert_eq!(status.cleared, cleared);
+            assert_eq!(
+                observe(m, &mut s, limit + delta, !inside)?,
+                (false, Some(false))
+            );
+        }
+    }
+    s.try_end()
+}
+
+#[test]
 #[ignore = "requires the P3563 CN client pack"]
 fn story_p3563_stay_markers() -> Result<(), String> {
     let root = std::env::var("OPENKART_P3563_DATA").map_err(|e| e.to_string())?;
@@ -283,4 +339,11 @@ fn story_p3563_stay_moving_road() -> Result<(), String> {
     }
     s.try_end()?;
     Ok(())
+}
+
+#[cfg(feature = "desktop")]
+impl Mission {
+    pub(crate) fn stay_center(&self) -> [f64; 3] {
+        self.zone.as_ref().unwrap().test_centers().0
+    }
 }

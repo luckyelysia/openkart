@@ -15,7 +15,7 @@ impl Ring {
 }
 #[derive(Default)]
 pub(super) struct Zone {
-    use_portals: bool,
+    pub(super) p3563: bool,
     portal: Option<[f64; 3]>,
     projected: bool,
     rings: Vec<Ring>,
@@ -80,9 +80,9 @@ fn portal_target(
 }
 
 impl Zone {
-    pub(super) fn new(use_portals: bool) -> Self {
+    pub(super) fn new(p3563: bool) -> Self {
         Self {
-            use_portals,
+            p3563,
             ..Default::default()
         }
     }
@@ -116,7 +116,7 @@ impl Zone {
             return Err("missing or incomplete destination rings".into());
         }
         self.rings = rings.into_values().collect();
-        if self.use_portals {
+        if self.p3563 {
             let (target, point) = portal_target(graph, &self.rings)?;
             self.target = target;
             self.portal = Some(point);
@@ -131,7 +131,7 @@ impl Zone {
         self.projected = false;
         self.anchor = 0;
         self.counting = false;
-        if self.use_portals {
+        if self.p3563 {
             return;
         }
         // Packs without authored target selection retain the seeded fallback.

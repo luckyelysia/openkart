@@ -315,6 +315,15 @@ pub(super) fn post_step<E: RaceEngine>(
 }
 
 impl Mission {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn zone_countdown_ms(&self) -> Option<u32> {
+        // Result feedback replaces the countdown in the same action slot.
+        if self.report.passed.is_some() && self.zone.as_ref()?.p3563 {
+            return None;
+        }
+        self.report.zone.as_ref()?.action_elapsed()
+    }
+
     pub(crate) fn awaiting_story_lap(&self) -> bool {
         self.lap_crossing_clock.is_some() && self.report.passed.is_none()
     }
@@ -527,7 +536,9 @@ impl Mission {
             return Ok(false);
         }
         // Check the previous deadline before a gate can grant additional time.
-        if self.report.expired(time) {
+        // Stay samples the destination before resolving the deadline.
+        // Report::resolve still gives a timeout priority over a completed hold.
+        if self.report.expired(time) && !self.zone.as_ref().is_some_and(|z| z.p3563) {
             if self.fleet.is_some() && !self.actors.is_empty() {
                 self.rider_results.push((1, FinishOutcome::BeatTarget));
             }

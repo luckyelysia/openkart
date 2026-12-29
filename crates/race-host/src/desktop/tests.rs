@@ -1040,3 +1040,61 @@ fn finish_clock(
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn stay_timeout_replaces_the_visible_countdown() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    let mut app = story_desktop("chapter_camelot:15:0", "camelot_S02")?;
+    let draw = |app: &mut Desktop| -> Result<bool, String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app.draw_candidate(|| now)?.is_none());
+        Ok(app
+            .world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .hud
+            .stay_countdown_visible())
+    };
+    for _ in 0..2 {
+        assert!(!draw(&mut app)?);
+        let m = app.race.as_mut().unwrap().story.as_mut().unwrap();
+        let s = app.session.as_mut().unwrap();
+        let limit = f64::from(m.report.limit_ms.unwrap());
+        while s.last.elapsed_ms < limit - 1600. {
+            let dt = (limit - 1600. - s.last.elapsed_ms).min(64.);
+            s.advance(app.clock.step_fixed(dt), &[])?;
+            s.last.position = m.stay_center();
+            s.last.position[0] += 25.;
+            assert!(!crate::story::post_step(Some(m), s)?.0);
+        }
+        for _ in 0..25 {
+            s.advance(app.clock.step_fixed(64.), &[])?;
+            s.last.position = m.stay_center();
+            assert!(!crate::story::post_step(Some(m), s)?.0);
+        }
+        assert_eq!(s.last.elapsed_ms, limit);
+        assert!(draw(&mut app)?);
+        let s = app.session.as_mut().unwrap();
+        s.advance(app.clock.step_fixed(16.), &[])?;
+        s.last.position = app
+            .race
+            .as_ref()
+            .unwrap()
+            .story
+            .as_ref()
+            .unwrap()
+            .stay_center();
+        assert!(!draw(&mut app)?);
+        let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
+        assert_eq!(report.reason, Some("timeout"));
+        assert_eq!(report.zone.as_ref().unwrap().held_ms, 1616);
+        assert!(!app.session.as_ref().unwrap().last.finished);
+        app.restart_race()?;
+    }
+    Ok(())
+}
