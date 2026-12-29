@@ -252,3 +252,20 @@ fn free_story_cloud_changes_at_level_three_without_an_extra_draw() {
         Some(Cloud2)
     );
 }
+
+#[test]
+fn story_request_breaks_progress_ties_by_assignment_order() {
+    let cars = [racer(0, 20.), racer(1, 10.), racer(2, 0.)];
+    let actor = |keys: [ProgressKeys; 3]| {
+        let mut ai = StoryAi::new(2, false, "Booster");
+        let mut seed = 5;
+        assert!(ai.decide(8, &cars, &mut seed).is_none());
+        ai.publish_standings(&keys);
+        ai.decide(3009, &cars, &mut seed).unwrap().actor
+    };
+    // Roll 13 picks the adjacent NPC. The player has the highest ID.
+    assert_eq!(actor([(1, 2, 0.); 3]), 2);
+    assert_eq!(actor([(1, 2, 0.), (1, 1, 1.), (1, 1, 0.)]), 1);
+    assert_eq!(actor([(1, 2, 0.), (1, 0, 9.), (1, 1, 0.)]), 2);
+    assert_eq!(actor([(1, 2, 0.), (1, 0, 0.), (0, 3, 9.)]), 1);
+}

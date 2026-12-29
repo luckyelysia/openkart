@@ -132,7 +132,7 @@ pub struct ActorBody {
 pub struct RouteObservation {
     section: f64,
     pub lap: f64,
-    local_distance: f64,
+    pub local_distance: f64,
     completed_distance: f64,
     pub distance: f64,
     reset_aux68: f64,

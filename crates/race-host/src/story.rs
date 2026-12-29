@@ -631,6 +631,9 @@ impl Mission {
                         eligible,
                         self.report.items.as_mut().unwrap(),
                     )?;
+                    if racing {
+                        items.publish_standings(session, &opponents)?;
+                    }
                 }
                 self.report.lead_m = opponents
                     .iter()
@@ -1153,7 +1156,7 @@ fn ranking_keys<E: RaceEngine>(
         .and_then(|track| track.sequences.get(section))
         .copied()
         .flatten()
-        .ok_or("missing knockout section sequence")?;
+        .ok_or("missing story section sequence")?;
     Ok((lap, sequence, local_distance as f32))
 }
 

@@ -899,6 +899,40 @@ impl<E: RaceEngine> game::ItemCourse for StoryCourse<'_, E> {
 }
 
 impl StoryItems {
+    pub(super) fn publish_standings<E: RaceEngine>(
+        &mut self,
+        s: &NativeSession<E>,
+        others: &[ScenarioObservation],
+    ) -> Result<(), String> {
+        if !self.p3563_ai_items || self.school {
+            return Ok(());
+        }
+        let Some(ai) = self.game.story_ai.as_mut() else {
+            return Ok(());
+        };
+        // step has already validated the field size. A finished opponent
+        // ends the mission, so only running standings feed another request.
+        let mut keys = [(0, 0, 0.); game::STORY_SEATS];
+        let local = &s.last;
+        keys[0] = ranking_keys(
+            s,
+            local.route_lap,
+            local.section as usize,
+            local.local_distance,
+        )?;
+        for (key, other) in keys[1..].iter_mut().zip(others) {
+            let route = &other.route;
+            *key = ranking_keys(
+                s,
+                route.lap as i32,
+                route.section() as usize,
+                route.local_distance,
+            )?;
+        }
+        ai.publish_standings(&keys[..=others.len()]);
+        Ok(())
+    }
+
     pub fn step<E: RaceEngine>(
         &mut self,
         s: &mut NativeSession<E>,
