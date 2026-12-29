@@ -138,10 +138,8 @@ fn race_feed(data: &std::path::Path, options: RaceOptions, focus: usize) -> Resu
     })
 }
 
-#[test]
-#[ignore = "requires a graphics adapter and P3563"]
-fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
-    const CHILD: &str = "OPENKART_FINISH_MOTION_CHILD";
+fn run_in_child() -> bool {
+    const CHILD: &str = "OPENKART_ROOM_MOTION_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
@@ -153,6 +151,15 @@ fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
             .status()
             .unwrap();
         assert!(status.success());
+        return true;
+    }
+    false
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and P3563"]
+fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
+    if run_in_child() {
         return Ok(());
     }
     let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
@@ -169,7 +176,7 @@ fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
             ..RaceOptions::new(1)
         };
         let feed = race_feed(&data, options.clone(), focus)?;
-        let (returned, motions) = draw_feed(&data, gpu, options, focus, feed)?;
+        let (returned, motions) = draw_feed(&data, gpu, options, focus, feed, |_, _| {})?;
         gpu = returned;
         assert_eq!(motions.len(), 3);
         for (count, motion) in motions.into_iter().enumerate() {
@@ -191,6 +198,7 @@ fn draw_feed(
     options: RaceOptions,
     focus: usize,
     feed: Feed,
+    mut inspect: impl FnMut(&mut BevyRenderer, u32),
 ) -> Result<(BevyRenderer, Vec<[u32; 2]>), String> {
     let (pack, _) =
         RacePack::discover_for_race(data, Region::Cn, Some([TRACK, KART, "bazzi"]), &mut |_| {})?;
@@ -247,6 +255,7 @@ fn draw_feed(
             )
             .map_err(|e| e.to_string())?;
 
+        inspect(g, update.step);
         let world = scene.legacy()?;
         motions.push([
             world.item_driver_motion(g, 0)?,
@@ -369,18 +378,7 @@ fn contact_feed(data: &std::path::Path, options: RaceOptions, items: bool) -> Re
 #[test]
 #[ignore = "requires a graphics adapter and P3563"]
 fn projected_contacts_keep_the_peer_wall_motion_independent() -> Result<(), String> {
-    const CHILD: &str = "OPENKART_CONTACT_FEED_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                std::thread::current().name().unwrap(),
-            ])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+    if run_in_child() {
         return Ok(());
     }
     let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
@@ -397,7 +395,7 @@ fn projected_contacts_keep_the_peer_wall_motion_independent() -> Result<(), Stri
             ..RaceOptions::new(1)
         };
         let feed = contact_feed(&data, options.clone(), items)?;
-        let (returned, motions) = draw_feed(&data, gpu, options, 0, feed)?;
+        let (returned, motions) = draw_feed(&data, gpu, options, 0, feed, |_, _| {})?;
         gpu = returned;
         assert_eq!(motions.len(), if items { 2 } else { 3 });
         for frame in &motions[..2] {
@@ -408,5 +406,93 @@ fn projected_contacts_keep_the_peer_wall_motion_independent() -> Result<(), Stri
             assert_eq!(motions[2][1], 10);
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and P3563"]
+fn projected_transform_completes_on_the_fast_peer_only() -> Result<(), String> {
+    const CHILD: &str = "OPENKART_PROJECTED_TRANSFORM";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                std::thread::current().name().unwrap(),
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return Ok(());
+    }
+    let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let gpu = pollster::block_on(BevyRenderer::offscreen(SIZE, true)).map_err(|e| e.to_string())?;
+
+    let options = RaceOptions {
+        mode: RaceMode::SpeedSolo,
+        speed: crate::SpeedGrade::S4,
+        ..RaceOptions::new(1)
+    };
+    let (id, mut room) = two_seat_room(&data, &options)?;
+    let manifest = room.manifest().clone();
+    room.begin_loading(0)?;
+    for seat in manifest.roster.entries() {
+        room.loaded(0, id, seat.participant, &manifest)?;
+    }
+    let mut updates = vec![];
+    for tick in 1..=304 {
+        let batch = [1, 2].map(|i| {
+            StepInput::from_edges(
+                id,
+                ParticipantId(i),
+                tick - 1,
+                tick - 1,
+                Action::default(),
+                &[],
+            )
+            .unwrap()
+        });
+        if tick >= 260 {
+            let target = room.frames()[1];
+            room.arrange_room_contact(1, target.position, target.forward.map(|v| v * 80.))?;
+        }
+        room.advance(id, tick, &batch)?;
+        if matches!(tick, 259 | 260 | 303 | 304) {
+            let frames = room.frames().to_vec();
+            assert_eq!(frames[1].speed_kmh > 250., tick >= 260);
+            assert!(frames[0].speed_kmh < 1.);
+            updates.push(FieldUpdate {
+                step: room.steps(),
+                frames,
+                receipt: None,
+                status: FieldStatus::default(),
+            });
+        }
+    }
+    let feed = Feed {
+        manifest,
+        updates: updates.into_iter(),
+    };
+    let (_, drawn) = draw_feed(&data, gpu, options, 0, feed, |g, step| {
+        let info: serde_json::Value =
+            serde_json::from_str(&g.scene_resource_stats().unwrap()).unwrap();
+        let view = info["preparedViews"][0]["view"].as_u64().unwrap() as u32;
+        let states = [0, 1].map(|actor| g.map_actor_state(view, actor, 10).unwrap());
+        assert_eq!(states[0][0], 0.);
+        // Room frames are 16 ms apart. The two samples bracketing completion
+        // are 688 and 704 ms after the moving peer entered its transition.
+        let expected = match step {
+            259 => 0.,
+            260 | 303 => {
+                assert_eq!(states[1][2], 700.);
+                1.
+            }
+            304 => 2.,
+            _ => panic!("unexpected draw step {step}"),
+        };
+        assert_eq!(states[1][0], expected, "step={step}");
+    })?;
+    assert_eq!(drawn.len(), 4);
     Ok(())
 }
