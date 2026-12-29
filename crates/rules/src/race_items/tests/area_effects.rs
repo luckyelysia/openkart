@@ -1232,3 +1232,80 @@ fn bomb_water_angel_releases_the_driver_before_the_effect_ends() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn overlapping_cloud_curtains_keep_receiver_and_profile_deadlines_on_grid() -> Result<(), String> {
+    use Item::{Cloud2, DarkCloud2};
+    use ItemMode::{CrossoverIndi, DeathMatchTeam, Ordinary};
+
+    // Two white curtains and a dark curtain share a route plane. Only one
+    // receiver has goggles, and the two receivers are on different teams.
+    for (mode, teams, duration, next) in [
+        (Ordinary, false, 1400, 2928),
+        (Ordinary, true, 1400, 2928),
+        (DeathMatchTeam, true, 1400, 2928),
+        (CrossoverIndi, false, 700, 2224),
+    ] {
+        let mut rules = test_rules(Cloud2);
+        rules.defs.extend(test_rules(DarkCloud2).defs);
+        rules.mode = mode;
+        rules.gear[0].goggles = Some(Goggles {
+            trans: 0.7,
+            cloud_time: 0.35,
+        });
+        let mut cars = field();
+        let mut game = ItemState::for_grid([1, 2, 3], 0, 42);
+        for (i, item) in [Cloud2, Cloud2, DarkCloud2].into_iter().enumerate() {
+            game.cars[i].slot = Some(item);
+            cars[i].team = teams.then_some([1, 1, 2][i]);
+            cars[i].pressed = true;
+        }
+        let mut plane = Routes(|_, _| Ok([0., 0., 0., 0., 0., 1., 0., 1., 0.]));
+        game.tick_on_course(&rules, &cars, 0, 0, 0, &mut plane)?;
+        for car in &mut cars {
+            car.pressed = false;
+        }
+        game.tick_on_course(&rules, &cars, 1504, 94, 0, &mut plane)?;
+        assert_eq!(game.casts.len(), 3);
+        for (now, z) in [
+            (1520, -1.),
+            (next - 16, 1.),
+            (next, -1.),
+            (3520, 1.),
+            (3536, -1.),
+        ] {
+            cars[0].pos[2] = z;
+            cars[2].pos[2] = z;
+            let step = now / 16;
+            game.tick_on_course(&rules, &cars, now, u64::from(step), 0, &mut plane)?;
+            let wire = serde_json::to_vec(&game.presentation()).unwrap();
+            let view: ItemView = serde_json::from_slice(&wire).unwrap();
+            assert!(view.validate(3, step + 1, 0));
+            let screens = |seat, item| {
+                view.cues
+                    .iter()
+                    .filter(|c| {
+                        c.target == seat && c.item == Some(item) && c.phase == "cloudScreen"
+                    })
+                    .map(|c| (c.time, c.cloud_ms))
+                    .collect::<Vec<_>>()
+            };
+            let white = match now {
+                t if t < next => 1520,
+                3520 | 3536 if mode == CrossoverIndi => 3520,
+                _ => next,
+            };
+            assert_eq!(screens(0, Cloud2), [(white, Some(duration))]);
+            // At equality the old cue still blocks a fresh crossing.
+            let full = if now <= 3520 { 1520 } else { 3536 };
+            assert_eq!(screens(2, Cloud2), [(full, None)]);
+            for seat in [0, 2] {
+                assert_eq!(screens(seat, DarkCloud2), [(full, None)]);
+            }
+            if now == 3520 {
+                assert_eq!(view.cloud_screen(2), None);
+            }
+        }
+    }
+    Ok(())
+}
