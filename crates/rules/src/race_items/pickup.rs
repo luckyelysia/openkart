@@ -6,6 +6,7 @@ impl ItemState {
         if prizes.len() != self.ready.len() {
             return Err("Invalid fixed prize count");
         }
+        self.pending_story_cube = None;
         self.story_prizes = prizes.to_vec();
         self.exact_mission_prizes = false;
         Ok(())
@@ -14,6 +15,7 @@ impl ItemState {
     /// Some missions assign one final prize to each cube at stage setup.
     /// It belongs to the cube, regardless of pickup order, rank or cooldown.
     pub fn assign_story_prizes(&mut self, pool: &[Item]) {
+        self.pending_story_cube = None;
         self.story_prizes.clear();
         self.exact_mission_prizes = !pool.is_empty();
         if !pool.is_empty() {
@@ -52,10 +54,20 @@ impl ItemState {
         contacted: &mut [bool; STORY_SEATS],
         new_front: &mut [bool; STORY_SEATS],
     ) -> Result<(), &'static str> {
-        // Story registers the player first. Once in range, that claim survives
-        // later NPC contacts. Keep the normal distance tie-break among NPCs.
-        let player_first = room_deadline.is_none() && self.exact_mission_prizes;
-        let player_claim = |i: usize| player_first && i == 0 && field[i].slot == 0;
+        // The player's slot requests the box before it checks NPC contacts.
+        let player = self.story_player(field, room_deadline);
+        // Only story fleets with a single inventory use staged delivery.
+        // AI requests have already run. Confirm the previous claim even if
+        // the new observation is in the same physics step, then allow a new one.
+        let staged = player.is_some()
+            && self.story_ai.is_some()
+            && field.len() > 1
+            && field[1..].iter().all(|car| car.parameters.capacity == 0);
+        if staged {
+            if let Some(j) = self.pending_story_cube.take() {
+                self.grant_cube(bank, field, 0, j, None, &mut new_front[0])?;
+            }
+        }
         for (j, b) in bank.cubes.iter().enumerate() {
             if self.ready[j] > step {
                 continue;
@@ -67,41 +79,17 @@ impl ItemState {
                 .map(|(i, p)| (i, diff(p.pos, *b)))
                 .filter(|(_, d)| *d <= bank.radius.powi(2))
                 .min_by(|(i, a), (k, b)| {
-                    player_claim(*k)
-                        .cmp(&player_claim(*i))
+                    (player == Some(*k))
+                        .cmp(&(player == Some(*i)))
                         .then_with(|| a.total_cmp(b))
                         .then_with(|| field[*i].slot.cmp(&field[*k].slot))
                 });
             if let Some((i, _)) = winner {
-                // A queued story contact advances the stage stream before the
-                // slot check. The assigned prize itself needs no conversion.
-                let contact_draw =
-                    player_claim(i).then(|| story_ai::story_roll(&mut self.rng, 100));
-                let car = &field[i];
-                let capacity = car.parameters.capacity;
-                let prize = if let Some(index) = self.cars[i].next_slot(capacity) {
-                    // Mission boxes carry the final item. Keep the contact draw,
-                    // but only apply kart conversions to ordinary and lesson prizes.
-                    let fixed = self.story_prizes.get(j);
-                    let (name, chance) = match fixed {
-                        Some(prize) => (
-                            prize.name(),
-                            contact_draw.unwrap_or_else(|| roll(&mut self.rng, 100)),
-                        ),
-                        None => bank.draws.choose(&mut self.rng, field, car),
-                    };
-                    let selected = bank
-                        .bonuses
-                        .get(&bank.karts[i])
-                        .filter(|_| !self.exact_mission_prizes || fixed.is_none())
-                        .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
-                    let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
-                    self.cars[i].insert(item, capacity, room_deadline.unwrap_or_default());
-                    new_front[i] = index == 0;
-                    self.emit(car, car, item, Outcome::Pickup(j as u32), None);
-                    Some(item)
-                } else {
+                let prize = if staged && player == Some(i) {
+                    self.pending_story_cube = Some(j);
                     None
+                } else {
+                    self.grant_cube(bank, field, i, j, room_deadline, &mut new_front[i])?
                 };
                 contacted[i] = true;
                 self.ready[j] = step
@@ -111,5 +99,51 @@ impl ItemState {
             }
         }
         Ok(())
+    }
+
+    fn story_player(&self, field: &[Racer], room_deadline: Option<u32>) -> Option<usize> {
+        (room_deadline.is_none()
+            && self.exact_mission_prizes
+            && field.first().is_some_and(|car| car.slot == 0))
+        .then_some(0)
+    }
+
+    fn grant_cube(
+        &mut self,
+        bank: &ItemRules,
+        field: &[Racer],
+        i: usize,
+        j: usize,
+        room_deadline: Option<u32>,
+        new_front: &mut bool,
+    ) -> Result<Option<Item>, &'static str> {
+        // Advance the story stream before checking capacity, including on rejection.
+        let contact_draw = (self.story_player(field, room_deadline) == Some(i))
+            .then(|| story_ai::story_roll(&mut self.rng, 100));
+        let car = &field[i];
+        let capacity = car.parameters.capacity;
+        let Some(index) = self.cars[i].next_slot(capacity) else {
+            return Ok(None);
+        };
+        // Mission boxes carry the final item. Keep the contact draw,
+        // but only apply kart conversions to ordinary and lesson prizes.
+        let fixed = self.story_prizes.get(j);
+        let (name, chance) = match fixed {
+            Some(prize) => (
+                prize.name(),
+                contact_draw.unwrap_or_else(|| roll(&mut self.rng, 100)),
+            ),
+            None => bank.draws.choose(&mut self.rng, field, car),
+        };
+        let selected = bank
+            .bonuses
+            .get(&bank.karts[i])
+            .filter(|_| !self.exact_mission_prizes || fixed.is_none())
+            .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
+        let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
+        self.cars[i].insert(item, capacity, room_deadline.unwrap_or_default());
+        *new_front = index == 0;
+        self.emit(car, car, item, Outcome::Pickup(j as u32), None);
+        Ok(Some(item))
     }
 }

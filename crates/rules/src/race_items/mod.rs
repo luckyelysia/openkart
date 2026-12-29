@@ -462,6 +462,9 @@ pub struct ItemState {
     story_prizes: Vec<Item>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     exact_mission_prizes: bool,
+    // A story player can claim at most one cube per update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_story_cube: Option<usize>,
     pub rng: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub story_ai: Option<StoryAi>,

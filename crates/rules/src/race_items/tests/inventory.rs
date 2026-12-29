@@ -1102,3 +1102,53 @@ fn full_mission_inventory_consumes_one_contact_draw_per_respawn() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn story_cube_waits_for_the_next_update_after_the_npc_decision() -> Result<(), String> {
+    let mut rules = test_rules(Item::Shield);
+    rules.cube_ms = 2000;
+    rules.cubes = vec![[0.; 3], [0., 0., 10.]];
+    let mut field = [racer(0, 20.), racer(1, 40.)];
+    field[1].parameters = ItemParameters::STORY_NPC;
+    let mut state = ItemState::new(2, 2, 42);
+    state.story_ai = Some(StoryAi::new(4, false, "Shield"));
+    state.assign_story_prizes(&[Item::Shield]);
+    state.tick_story_course(&rules, &field, 8, 0, 0, &mut NoCourse)?;
+    let mut control = state.clone();
+    control.tick_story_course(&rules, &field, 3008, 188, 0, &mut NoCourse)?;
+    control.tick_story_course(&rules, &field, 3016, 188, 0, &mut NoCourse)?;
+
+    let initial = state.rng;
+    field[0] = racer(0, 0.);
+    state.tick_story_course(&rules, &field, 3008, 188, 0, &mut NoCourse)?;
+    assert!(state.ready[0] > 188);
+    assert_eq!(state.rng, initial);
+    assert!(state.events.is_empty());
+    assert!(state.cars[0].slot.is_none());
+
+    // A new observation in the same step confirms the first contact and
+    // may register the next one, even after leaving the first cube.
+    field[0] = racer(0, 10.);
+    state.tick_story_course(&rules, &field, 3016, 188, 0, &mut NoCourse)?;
+    let npc_casts = |s: &ItemState| {
+        s.events
+            .iter()
+            .filter(|e| e.owner == 1 && e.outcome == Outcome::Cast)
+            .map(|e| e.item)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(npc_casts(&control), [Item::Shield]);
+    assert_eq!(npc_casts(&state), npc_casts(&control));
+    let mut expected = control.rng;
+    story_ai::story_roll(&mut expected, 100);
+    assert_eq!(state.rng, expected);
+    assert_eq!(state.cars[0].names().count(), 1);
+    assert!(state.events.iter().any(|e| e.outcome == Outcome::Pickup(0)));
+    assert!(state.ready[1] > 188);
+    state.tick_story_course(&rules, &field, 3048, 190, 0, &mut NoCourse)?;
+    story_ai::story_roll(&mut expected, 100);
+    assert_eq!(state.rng, expected);
+    assert_eq!(state.cars[0].names().count(), 2);
+    assert!(state.events.iter().any(|e| e.outcome == Outcome::Pickup(1)));
+    Ok(())
+}
