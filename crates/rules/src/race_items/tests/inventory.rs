@@ -296,6 +296,63 @@ mod slot_timing {
     }
 
     #[test]
+    fn aiming_frees_a_slot_for_a_pickup_before_release() -> Result<(), String> {
+        for teams in [false, true] {
+            let (mut rules, mut cars, mut game) = setup();
+            if teams {
+                for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                    car.team = Some(team);
+                }
+            }
+            rules.draws = Draws::list(&["shield".into()]);
+            rules.cubes[0] = [0., 0., 2.];
+            let capacity = cars[1].parameters.capacity;
+            assert!(game.cars[1].insert(Item::Rocket, capacity, 0));
+            assert!(game.cars[1].insert(Item::Booster, capacity, 0));
+            assert_eq!(game.cars[1].count(), capacity);
+            let booster = slot_icon(Item::Booster.name());
+            cars[1].pressed = true;
+            cars[1].held = true;
+            tick(true, &mut game, &rules, &cars, 0)?;
+            let view = game.presentation();
+            assert_eq!(view.aim(1), Some(Some(0)));
+            assert_eq!(view.slots[1].0, [booster, -1., -1.]);
+            assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["booster"]);
+
+            // Enter the cube with the button still held, without a new press.
+            cars[1].pressed = false;
+            cars[1].pos = rules.cubes[0];
+            tick(true, &mut game, &rules, &cars, 16)?;
+            assert_eq!(game.events.len(), 1);
+            assert_eq!(game.events[0].outcome, Outcome::Pickup(0));
+            assert_eq!(game.events[0].item, Item::Shield);
+            tick(true, &mut game, &rules, &cars, 32)?;
+            let view = game.presentation();
+            assert_eq!(view.aim(1), Some(Some(0)));
+            assert_eq!(view.pickups[1], Some(Item::Shield.slot_id()));
+            assert_eq!(view.slots[1].0, [booster, -1., -1.]);
+            let icons = [booster, slot_icon(Item::Shield.name()), -1.];
+            tick(true, &mut game, &rules, &cars, 528)?;
+            assert!(game.casts.is_empty());
+            assert_eq!(game.presentation().slots[1].0, icons);
+
+            cars[1].held = false;
+            tick(true, &mut game, &rules, &cars, 544)?;
+            let view = game.presentation();
+            assert_eq!(view.aim(1), None);
+            assert_eq!(view.slots[1].0, icons);
+            assert_eq!(
+                game.cars[1].names().collect::<Vec<_>>(),
+                ["booster", "shield"]
+            );
+            assert_eq!(game.casts.len(), 1);
+            let shot = &game.casts[0];
+            assert_eq!((shot.item, shot.owner, shot.target), (Item::Rocket, 1, 0));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pickup_notice_blinks_through_the_usable_deadline_and_replays() -> Result<(), String> {
         let (rules, mut cars, mut game) = setup();
         tick(true, &mut game, &rules, &cars, 100)?;
