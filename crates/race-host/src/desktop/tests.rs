@@ -486,6 +486,8 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         })
         .collect();
     assert_eq!(terminal, ["finished", "settled"]);
+    // A slow offscreen draw must not consume the result window under test.
+    *app.story_result_at.as_mut().expect("result clock") = Instant::now();
     draw(&mut app)?;
     app.story_result_at = Some(Instant::now() - Duration::from_millis(960));
     draw(&mut app)?;
