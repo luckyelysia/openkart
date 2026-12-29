@@ -319,8 +319,10 @@ fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(
 
     struct Curtain;
     impl ItemCourse for Curtain {
-        fn cloud_frame(&mut self, _: usize) -> Result<[f64; 9], &'static str> {
-            Ok([0., 0., 0., 0., 0., 1., 0., 1., 0.])
+        fn cloud_frame(&mut self, owner: usize) -> Result<[f64; 9], &'static str> {
+            // Seat 0 crosses both curtains. Seat 2 crosses only the white one.
+            let x = if owner == 2 { 10. } else { 0. };
+            Ok([x, 0., 0., 0., 0., 1., 0., 1., 0.])
         }
         fn ahead(&mut self, _: usize, _: f64) -> Result<Point, &'static str> {
             unreachable!()
@@ -339,6 +341,12 @@ fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(
     let target = gpu
         .port_image(800, 600, &[1001, 1001, 1006, 1006], &[], true)
         .map_err(msg)?;
+    // A nonblack background makes a dark curtain distinguishable from no draw.
+    let background = [0.2, 0.45, 0.9, 1.];
+    let clear = FramePass::Clear.port_row(target, 0, [800, 600]).unwrap();
+    gpu.port_frame(0., &clear, &background, &[0; 256], target, &[], 4)
+        .map_err(msg)?;
+    let (_, empty) = gpu.read_presented_rgba(target).map_err(msg)?;
     let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(Path::new(&data), crate::Region::Cn)?;
     for team in [false, true] {
@@ -356,6 +364,9 @@ fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(
         let mut media = load(Purpose::Display)?.media;
         let mut screens = ItemScreens::default();
         screens.load(&mut gpu, &mut client, session, &media);
+        let mut second = ItemScreens::default();
+        second.load(&mut gpu, &mut client, session, &media);
+        let single = second.panels[0].ok_or("missing second driver's curtain")?;
         let white = screens.panels[0].ok_or("missing regular curtain")?;
         let dark = screens.panels[1].ok_or("missing dark curtain")?;
         rules.gear[0].goggles = Some(openkart_rules::race_items::Goggles::default());
@@ -382,8 +393,10 @@ fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(
             .div_ceil(16)
             * 16;
         cars[0].pos[2] = 1.;
+        cars[2].pos = [-15., 0., 1.];
         state.tick_on_course(&rules, &cars, start, (start / 16).into(), 0, &mut Curtain)?;
         cars[0].pos[2] = -1.;
+        cars[2].pos[2] = -1.;
         let crossing = start + 16;
         // The team display first samples a snapshot partway through both effects.
         let delay = if team { 320 } else { 0 };
@@ -422,8 +435,17 @@ fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(
                 .map(|row| row[2])
                 .collect::<Vec<_>>();
             assert_eq!(views, expected, "team={team} age={age}");
-            gpu.port_frame(0., &commands, &[0., 0., 0., 1.], &bytes, target, &[], 4)
+            gpu.port_frame(0., &commands, &background, &bytes, target, &[], 4)
                 .map_err(msg)?;
+            if matches!(age, 832 | 1408 | 2000) {
+                let (size, pixels) = gpu.read_presented_rgba(target).map_err(msg)?;
+                assert_eq!(size, [800, 600]);
+                let changed = pixels
+                    .chunks_exact(4)
+                    .zip(empty.chunks_exact(4))
+                    .any(|(a, b)| a[..3] != b[..3]);
+                assert_eq!(changed, age != 2000, "team={team} age={age}");
+            }
             for (view, duration) in [(white, 1400), (dark, 2000)] {
                 let status = gpu.panel_state(view).map_err(msg)?;
                 assert_eq!(
@@ -432,7 +454,24 @@ fn overlapping_room_clouds_keep_both_panels_until_their_own_expiry() -> Result<(
                 );
                 assert_eq!(status[0] != 0., age < duration);
             }
+            media.focus = 2;
+            let visible = age < 2000;
+            assert_eq!(media.view.cloud_screen(2), visible.then_some((0, crossing)));
+            let pixels = draw(
+                &mut gpu,
+                &mut second,
+                &media,
+                &FrameObservation::default(),
+                target,
+                [800, 600],
+                visible.then_some((single, [0, 0, 800, 600])),
+            )?;
+            if age == 832 {
+                assert!(pixels.chunks_exact(4).any(|p| p[..3] != [0; 3]));
+            }
+            media.focus = 0;
         }
+        second.dispose(&mut gpu);
         screens.dispose(&mut gpu);
         for view in [white, dark] {
             assert!(gpu.panel_state(view).is_err());
