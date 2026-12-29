@@ -400,10 +400,14 @@ impl StoryItems {
         }
         story.attack = attack;
         if attack && c.is_p3563() {
-            story.bank.media.story_single_use_cubes = attr(level, "isItemCubeOneTime")
-                .unwrap_or("true")
-                .parse()
-                .map_err(|_| "invalid isItemCubeOneTime")?;
+            // Missing and unrecognized tokens both keep the enabled default.
+            story.bank.media.story_single_use_cubes =
+                attr(level, "isItemCubeOneTime").is_none_or(|value| {
+                    let token = value.trim();
+                    token != "0"
+                        && !token.eq_ignore_ascii_case("false")
+                        && !token.eq_ignore_ascii_case("off")
+                });
         }
         story.target_radius = target_radius;
         story.initial_ammo = ammo;

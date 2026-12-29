@@ -290,18 +290,18 @@ impl RacePack {
                     .next()
                     .is_some_and(|base| attr(base, "levelSpec").is_none())
         });
+        #[cfg(feature = "desktop")]
+        let screen_image = get("isShowScreenImg") == Some("true");
         let mut mission = Mission {
             #[cfg(feature = "desktop")]
             npc_appearances: npc_appearances(NpcVisuals::for_client(c), node, mode, row),
             #[cfg(feature = "desktop")]
             hide_minimap: get("isMinimapHide") == Some("true"),
             #[cfg(feature = "desktop")]
-            screen_image: get("isShowScreenImg") == Some("true"),
+            screen_image,
             #[cfg(feature = "desktop")]
-            screen_result_ms: if c.is_p3563() && attr(mode, "isShowScreenImg") == Some("true") {
-                attr(mode, "screenShowTime")
-                    .map(|value| value.parse().map_err(|_| "invalid screenShowTime"))
-                    .transpose()?
+            screen_result_ms: if screen_image && c.is_p3563() && attr(node, "type") == Some("30") {
+                Some(screen_duration(get("screenShowTime"))?)
             } else {
                 None
             },
@@ -472,6 +472,22 @@ fn ai_paths(c: &mut Client<'_>, track: &str) -> Result<Vec<AiPath>, String> {
         return Err(format!("missing or excessive AI paths for {track}"));
     }
     Ok(paths)
+}
+
+#[cfg(feature = "desktop")]
+fn screen_duration(value: Option<&str>) -> Result<u32, String> {
+    value
+        .unwrap_or("0")
+        .parse()
+        .map_err(|_| "invalid screenShowTime".into())
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn screen_duration_defaults_to_immediate_expiry() {
+    assert_eq!(screen_duration(None), Ok(0));
+    assert_eq!(screen_duration(Some("0")), Ok(0));
+    assert_eq!(screen_duration(Some("3000")), Ok(3000));
 }
 
 // gameSpeed is a protocol channel, distinct from the license-era levelSpec.

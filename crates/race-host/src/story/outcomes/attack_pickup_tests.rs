@@ -79,7 +79,17 @@ fn p3563_attack_cube_lifetime_through_retry() -> Result<(), String> {
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn p3563_attack_cube_lifetime_respects_explicit_flag() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-    for one_time in [false, true] {
+    for (raw, one_time) in [
+        ("false", false),
+        ("true", true),
+        (" 0 ", false),
+        ("1", true),
+        ("OfF", false),
+        ("ON", true),
+        (" FaLsE ", false),
+        ("false!", true),
+        ("", true),
+    ] {
         let (mut pack, catalog) = RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
         let mut mission = pack.story_mission("chapter_tomb:15:0")?;
         // The pack omits this switch. Supply only the level input and run the
@@ -90,7 +100,7 @@ fn p3563_attack_cube_lifetime_respects_explicit_flag() -> Result<(), String> {
         let mode = mission_mode(&drive)?;
         let mut row = rows(mode, "LevelContent").next().unwrap().clone();
         row["attributes"].as_array_mut().unwrap().push(json!({
-            "name": "isItemCubeOneTime", "value": one_time.to_string()
+            "name": "isItemCubeOneTime", "value": raw
         }));
         let source = items::source(&mission.report.kind, mode, &row).unwrap();
         mission.items = Some(items::StoryItems::load(c, source, &mission.track)?);
@@ -103,6 +113,14 @@ fn p3563_attack_cube_lifetime_respects_explicit_flag() -> Result<(), String> {
         s.last.position = bank.rules.cubes[0];
         frame(m, &mut s, 16)?;
         assert_eq!(m.report.items.as_ref().unwrap().collected, 1);
+        let media = &m.items.as_ref().unwrap().bank.media;
+        assert_eq!(
+            media
+                .placement("cube", 0, s.last.elapsed_ms as u32 + cooldown)
+                .is_some(),
+            !one_time,
+            "{raw:?}"
+        );
         frame(m, &mut s, cooldown)?;
         assert_eq!(
             m.report.items.as_ref().unwrap().collected,
