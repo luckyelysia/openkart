@@ -110,15 +110,7 @@ fn room_focus_loss_discards_queued_press_but_releases_submitted_aim() -> Result<
     }
     assert_eq!(world.items().unwrap().cars[0].slot, Some(Item::Rocket));
 
-    let (pack, _) =
-        RacePack::discover_for_race(&data, Region::Cn, Some([track, kart, rider]), &mut |_| {})?;
-    let mut race = Race::load_room_from_pack(pack, track, kart, rider, options, None, &mut |_| {})?;
-    let (tx, rx) = mpsc::channel();
-    race.follow_field(2, Some(0), Controls(tx))?;
-    race.feed.as_mut().unwrap().start()?;
-    let mut app = Desktop::new(Some(race), DesktopOptions::new(800, 600), None, None)?;
-    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
-    app.send_display(RaceDisplayEvent::FramePresented);
+    let (mut app, rx) = item_desktop(&data, track, kart, rider, options)?;
     let poll = |app: &mut Desktop| -> Result<(), String> {
         let feed = app.race.as_mut().unwrap().feed.as_mut().unwrap();
         feed.poll(&mut app.input, None)?;
@@ -152,6 +144,61 @@ fn room_focus_loss_discards_queued_press_but_releases_submitted_aim() -> Result<
     let shot = &state.casts[0];
     assert_eq!((shot.item, shot.owner, shot.target), (Item::Rocket, 0, 1));
     poll(&mut app)?;
+    assert!(rx.try_recv().is_err());
+    Ok(())
+}
+
+fn item_desktop(
+    data: &std::path::Path,
+    track: &str,
+    kart: &str,
+    rider: &str,
+    options: RaceOptions,
+) -> Result<(Desktop, mpsc::Receiver<Action>), String> {
+    let (pack, _) =
+        RacePack::discover_for_race(data, Region::Cn, Some([track, kart, rider]), &mut |_| {})?;
+    let mut race = Race::load_room_from_pack(pack, track, kart, rider, options, None, &mut |_| {})?;
+    let (tx, rx) = mpsc::channel();
+    race.follow_field(2, Some(0), Controls(tx))?;
+    race.feed.as_mut().unwrap().start()?;
+    let mut app = Desktop::new(Some(race), DesktopOptions::new(800, 600), None, None)?;
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.send_display(RaceDisplayEvent::FramePresented);
+    Ok((app, rx))
+}
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn item_room_exit_releases_held_control_before_cancel_or_confirm() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let mut options = RaceOptions::new(1);
+    options.mode = RaceMode::ItemSolo;
+    let (mut app, rx) = item_desktop(&data, "village_R01", "dragonSaberX", "bazzi", options)?;
+    let press = |app: &mut Desktop, key, repeat, now| {
+        app.keyboard_input(PhysicalKey::Code(key), ElementState::Pressed, repeat, now)
+    };
+    assert!(press(&mut app, KeyCode::ControlLeft, false, 10.)?.is_none());
+    app.race
+        .as_mut()
+        .unwrap()
+        .feed
+        .as_mut()
+        .unwrap()
+        .poll(&mut app.input, None)?;
+    assert!(rx.try_recv().unwrap().boost);
+    assert!(press(&mut app, KeyCode::Escape, false, 20.)?.is_none());
+    assert!(app.confirm_leave);
+    assert_eq!(rx.try_recv().unwrap().mask(), 0);
+    assert!(press(&mut app, KeyCode::Enter, true, 30.)?.is_none());
+    assert!(app.confirm_leave);
+    assert!(press(&mut app, KeyCode::Escape, false, 40.)?.is_none());
+    assert!(!app.confirm_leave);
+    assert!(press(&mut app, KeyCode::Escape, false, 50.)?.is_none());
+    assert!(app.confirm_leave);
+    assert!(matches!(
+        press(&mut app, KeyCode::Enter, false, 60.)?,
+        Some(Outcome::Quit)
+    ));
     assert!(rx.try_recv().is_err());
     Ok(())
 }
