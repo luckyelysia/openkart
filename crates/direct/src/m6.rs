@@ -211,6 +211,8 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
     let mut casts = 0;
     let mut hits = 0;
     let mut scanned = false;
+    let mut scan_end = None;
+    let mut expired_after_rejoin = false;
     let mut cursor = 0;
     for t in 0..6000u32 {
         let mut inputs = vec![];
@@ -231,6 +233,11 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                     panic!()
                 };
                 assert_eq!(snap.end, t);
+                let view = &snap.world.as_ref().unwrap().items.as_ref().unwrap().view;
+                let end = scan_end.expect("scan must start before the reconnect");
+                assert!(view.now < end);
+                assert_eq!(view.scanned(i).unwrap().len(), 2);
+                assert!(view.scanned(1).is_none());
                 played.admit(snap.cursor);
                 steering[i] = 0.;
                 *prior = Action::from_mask(snap.held);
@@ -318,6 +325,9 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                 Reliable::Item {
                     id, ref outcome, ..
                 } => {
+                    if *outcome == Effect::Cast {
+                        scan_end = Some(a.items().unwrap().now + 8000);
+                    }
                     casts += usize::from(*outcome == Effect::Cast);
                     hits += usize::from(*outcome == Effect::Hit);
                     id
@@ -347,6 +357,14 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                         panic!()
                     };
                     let view = &snap.world.as_ref().unwrap().items.as_ref().unwrap().view;
+                    // Reconnecting while the scan is active must preserve
+                    // the original deadline, even across a fresh baseline.
+                    if let Some(end) = scan_end {
+                        assert_eq!(view.scanned(0).is_some(), view.now < end);
+                        if i == 0 && (end..end + 48).contains(&view.now) {
+                            expired_after_rejoin = true;
+                        }
+                    }
                     if let Some(slots) = view.scanned(0) {
                         assert_eq!(slots.len(), 2);
                         assert!(view.scanned(1).is_none());
@@ -369,6 +387,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
         expected.ranked.len(), expected.teams
     );
     assert!(drift && contacts > 0);
+    assert!(expired_after_rejoin);
     assert_eq!((taps, casts, hits, scanned), (1, 1, 1, true));
     let receipt = MemoryResults::default().commit(results)?;
     a.acknowledge(receipt.clone())?;
