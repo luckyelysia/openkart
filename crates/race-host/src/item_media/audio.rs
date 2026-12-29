@@ -182,11 +182,20 @@ pub(super) fn bind(
             sounds.insert(key(name, "guard") + ":target", path);
         }
     }
-    // P3563 Water Fly and Rocket play at launch for both drivers. Keep
+    // These P3563 projectiles play at launch for both drivers. Keep
     // the approach event for the HUD without aliasing the launch sound.
     if (rocket || root.ends_with("Fly") || matches!(root, "honeyBee" | "snowman"))
         && root != "lionMaskRocket"
-        && !(ordinary_p3563_room_display && matches!(name, "waterFly" | "rocket"))
+        && !(ordinary_p3563_room_display
+            && matches!(
+                name,
+                "waterFly"
+                    | "rocket"
+                    | "snowWaterFly"
+                    | "infectedWaterFly"
+                    | "waterbombFly"
+                    | "honeyBee"
+            ))
         && !has_phase(sounds, name, "warn")
     {
         if let Some(path) = sounds.get(name).cloned() {

@@ -142,16 +142,50 @@ fn room_rocket_target_hears_launch_once_before_approach() -> Result<(), String> 
 }
 
 #[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_snow_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::SnowWaterFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_infected_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::InfectedWaterFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_bomb_fly_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::WaterbombFly, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_bee_target_hears_launch_once_before_approach() -> Result<(), String> {
+    check_launch_sound(Item::HoneyBee, 0, "/firing.ogg")
+}
+
+#[cfg(feature = "desktop")]
 fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
     for team in [false, true] {
+        let sender = match item {
+            Item::Rocket | Item::WaterFly => 1,
+            _ => ItemTables::water_fly_sender(&mut client, team, item)?,
+        };
+        let mut cars = field();
+        let cube = if sender == 1 { [1e5; 3] } else { cars[1].pos };
         let mut load = |purpose| {
             RaceItems::field_for_grid(
                 &mut client,
                 "village_R01",
-                vec![1; 3],
-                &[[1e5; 3]],
+                vec![1, sender, 1],
+                &[cube],
                 team,
                 purpose,
             )
@@ -159,8 +193,7 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
         let rules = load(Purpose::Grid)?.rules;
         let mut media = load(Purpose::Display)?.media;
         media.focus = 0;
-        let mut cars = field();
-        if item == Item::Rocket {
+        if matches!(item, Item::Rocket | Item::WaterbombFly) {
             cars[2].active = false;
         }
         if team {
@@ -168,14 +201,35 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
                 car.team = Some(id);
             }
         }
-        let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), 42);
-        state.cars[1].slot = Some(item);
+        let seed = if sender == 1 {
+            42
+        } else {
+            (1..10000)
+                .find(|&candidate| {
+                    let mut rng = candidate;
+                    rules.draws.choose(&mut rng, &cars, &cars[1]).0 == "waterFly"
+                })
+                .ok_or("missing water fly draw")?
+        };
+        let mut state = ItemState::for_grid([1, 2, 3], rules.cubes.len(), seed);
+        if sender == 1 {
+            state.cars[1].slot = Some(item);
+        } else {
+            state.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+            assert_eq!(state.cars[1].slot, Some(item));
+        }
+        let first = if sender == 1 { 0 } else { 500u32.div_ceil(16) };
+        for step in 1..first {
+            state.tick_on_course(&rules, &cars, step * 16, step.into(), 0, &mut NoCourse)?;
+            media.accept_view(state.presentation(), step * 16);
+            media.cues.clear();
+        }
         let mut warned = false;
         for step in 0..release + rules.defs[item.name()].use_ms.div_ceil(16) {
-            let now = step * 16;
+            let now = (step + first) * 16;
             cars[1].pressed = step == 0;
             cars[1].held = step < release;
-            state.tick_on_course(&rules, &cars, now, step.into(), 0, &mut NoCourse)?;
+            state.tick_on_course(&rules, &cars, now, (step + first).into(), 0, &mut NoCourse)?;
             let view = state.presentation();
             let current = |phase| {
                 view.cues.iter().any(|cue| {
@@ -186,7 +240,12 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
                         && cue.phase == phase
                 })
             };
-            assert_eq!(current("use"), step == release);
+            assert_eq!(
+                current("use"),
+                step == release,
+                "{item:?} {now} {:?}",
+                view.cues
+            );
             warned |= current("warn");
             media.accept_view(view, now);
             let cues = std::mem::take(&mut media.cues);
