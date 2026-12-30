@@ -297,6 +297,9 @@ pub struct Accessories {
     pub pet_water_bomb: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pet_snow_bomb: Option<u32>,
+    /// A successful snow defense still shows after a normal shield is spent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub snow_pet_after_shield: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pet_water_fly: Option<u32>,
     pub lucci_ufo: u32,

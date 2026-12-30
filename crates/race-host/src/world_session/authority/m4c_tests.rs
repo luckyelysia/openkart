@@ -13,6 +13,7 @@ mod rank_distance;
 mod rank_room;
 mod retired_objects;
 mod room_cube_admission;
+mod snow_pet;
 mod water_pet_overlap;
 
 fn tap(t: u64, i: u64) -> StepInput {

@@ -140,3 +140,29 @@ fn pack_specific_rules_affect_admission_without_a_resistance_row() -> Result<(),
     assert_ne!(original, rules_fingerprint(&rules, &motion)?);
     Ok(())
 }
+
+#[test]
+fn snow_pet_guard_changes_admission_only_when_enabled() -> Result<(), String> {
+    use openkart_rules::race_items::{test_fixtures::test_rules, Item};
+    let mut rules = test_rules(Item::SnowBomb);
+    let mut motion = MotionBank::default();
+    motion
+        .0
+        .insert(Item::SnowBomb.name().into(), Default::default());
+    rules.gear[1].pet_snow_bomb = Some(30);
+    let previous = rules_fingerprint(&rules, &motion)?;
+    assert!(!std::str::from_utf8(&previous)
+        .unwrap()
+        .contains("snow_pet_after_shield"));
+    rules.gear[1].snow_pet_after_shield = true;
+    let current = rules_fingerprint(&rules, &motion)?;
+    assert_ne!(previous, current);
+    assert_eq!(
+        std::str::from_utf8(&current)
+            .unwrap()
+            .matches("snow_pet_after_shield")
+            .count(),
+        1
+    );
+    Ok(())
+}
