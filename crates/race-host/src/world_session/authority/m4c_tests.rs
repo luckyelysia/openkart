@@ -5,6 +5,7 @@ use super::super::{
 };
 use super::*;
 use crate::{session::Action, InputEdge};
+mod barricade_room;
 mod guard_order_tests;
 mod kart_rewards;
 #[cfg(feature = "desktop")]
