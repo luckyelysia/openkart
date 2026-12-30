@@ -1145,6 +1145,10 @@ impl WorldScene {
         Ok(())
     }
 
+    pub(crate) fn restart_story_orbit(&self, renderer: &mut BevyRenderer) -> Result<(), String> {
+        renderer.restart_story_orbit(self.view).map_err(msg)
+    }
+
     pub(crate) fn update_story(
         &mut self,
         renderer: &mut BevyRenderer,

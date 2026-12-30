@@ -2117,6 +2117,7 @@ impl Desktop {
                     .map_err(|e| e.to_string())?;
             }
             if replace_clear {
+                world.legacy()?.restart_story_orbit(&mut session.engine)?;
                 if let Some(Sound::Bank(audio)) = self.audio.as_mut() {
                     audio.replace_checkpoint_clear();
                 }

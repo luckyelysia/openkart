@@ -905,7 +905,21 @@ fn checkpoint_dual_result_keeps_the_loss_through_both_presentations() -> Result<
         );
         assert_eq!(rider.0, motion);
         assert_eq!(music, (Some(outcome), true));
+        // Both verdicts use the first orbit sample on the same frozen car.
+        // Let the display clock move between them to avoid a cached frame.
+        if i < 2 {
+            let evidence: serde_json::Value =
+                serde_json::from_str(&world.race_vehicle_evidence(&session.engine)?)
+                    .map_err(|e| e.to_string())?;
+            let (mode, eye): (u32, [f64; 3]) =
+                serde_json::from_value(evidence["camera"].clone()).map_err(|e| e.to_string())?;
+            assert_eq!(mode, 2);
+            let [x, y, z] = session.last.position;
+            let radius = (eye[0] - x).hypot(eye[1] - y - 1.).hypot(eye[2] - z);
+            assert!((radius - 16.).abs() < 0.001, "orbit sample {i}: {radius}");
+        }
         if i == 0 {
+            session.last.time_ms += 3.;
             // A slow first draw must not exhaust the following failure hold.
             app.story_result_at = Some(Instant::now() - Duration::from_millis(5001));
         }
