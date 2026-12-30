@@ -77,6 +77,8 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
         assert_eq!(b.lines.len(), 2);
         assert_eq!(b.scores.is_some(), teams && !items);
         let mut room = Results {
+            native_mode: Some(mode),
+            slot: Some(0),
             native_pages: true,
             details_by_seat: vec![
                 crate::ResultDetail::default(),
@@ -121,6 +123,12 @@ fn room_receipt_binds_original_results_in_all_four_modes() -> Result<(), String>
         assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
         assert_eq!(attrs[&(b.root, "visible")], "false");
         assert!(!room.advance(Results::RACE_OVER_MS));
+        if !items {
+            assert_eq!(room.page(), None);
+            assert!(b.patch(&room, &mut attrs, &mut offsets).is_none());
+            assert_eq!(attrs[&(b.root, "visible")], "false");
+            assert!(!room.advance(16.));
+        }
         let roll = b.patch(&room, &mut attrs, &mut offsets);
         assert_eq!(offsets[&b.list.id], -702.);
         // Ask NativeUI for the pack's own left/center and right/center

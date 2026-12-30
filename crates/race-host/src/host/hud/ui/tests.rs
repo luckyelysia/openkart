@@ -2011,7 +2011,7 @@ fn ui_fallback_without_mq_game_final_keeps_live_team_cards_and_crossing() -> Res
     room_notice::Bindings::bind(&mut doc, &fonts)?;
     assert!(doc.lap_action_nodes.contains_key("winner"));
     let mut room = Results::default();
-    room.bind_presentation(false, true, client.is_p3563());
+    room.bind_presentation(false, true, client.is_p3563().then_some(mode));
     room.first_crossing = Some(true);
     assert_eq!((room.live_names, room.crossing_cue()), (true, Some(true)));
     let mut live = [None; 8];

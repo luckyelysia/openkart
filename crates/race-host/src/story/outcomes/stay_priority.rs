@@ -347,3 +347,70 @@ impl Mission {
         self.zone.as_ref().unwrap().test_centers().0
     }
 }
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_p3563_stay_boundary_restarts_only_after_leaving() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (pack, catalog) = RacePack::discover(root.as_ref(), Region::Cn, &mut |_| {})?;
+    let mut race = load(pack, &catalog, "chapter_camelot2:9:0", None)?;
+    let mut s = race.start_headless(race.start_slot())?;
+    let m = race.story.as_mut().unwrap();
+    // Both offsets are representable at this portal. The second distinguishes
+    // accumulation in track coordinates from accumulation in display axes.
+    for (attempt, offset) in [
+        [13., 1. / 1024., 0.],
+        [10., 8947., 9857.].map(|v| v / 1024.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if attempt > 0 {
+            m.restart()?;
+            s.restart(0.)?;
+        }
+        for tick in 0..=200 {
+            s.advance(f64::from(tick * TICK_MS), &[])?;
+            assert!(!post_step(Some(m), &mut s)?.0);
+        }
+        let [x, y, z] = m.zone.as_ref().unwrap().test_centers().0;
+        let edge = [x + offset[0], y + offset[1], z + offset[2]];
+        let outside = [x + 13., y + 1. / 256., z];
+        for p in [edge, outside] {
+            assert_eq!(p, p.map(|v| f64::from(v as f32)));
+        }
+        let start = s.last.elapsed_ms as u32 + 1;
+        for (delta, position, held, counting) in [
+            (0, outside, 0, false),
+            (1001, [x, y, z], 1001, true),
+            (1500, edge, 1500, true),
+            (1501, outside, 0, false),
+            (2501, edge, 1000, false),
+            (2502, edge, 1001, true),
+            (6001, edge, 4500, true),
+            (6002, edge, 4501, true),
+        ] {
+            s.last.revision.simulation += 1;
+            s.last.elapsed_ms = f64::from(start + delta);
+            s.last.time_ms = s.last.elapsed_ms + 3000.;
+            s.last.position = position;
+            let result = post_step(Some(m), &mut s)?;
+            let status = m.report.zone.as_ref().unwrap();
+            assert_eq!(
+                (status.held_ms, status.counting),
+                (held, counting),
+                "{attempt} {delta}"
+            );
+            assert_eq!(
+                result,
+                if delta == 6002 {
+                    (true, Some(true))
+                } else {
+                    (false, None)
+                }
+            );
+        }
+        assert_eq!(m.report.reason, Some("heldZone"));
+    }
+    s.try_end()
+}

@@ -378,3 +378,55 @@ fn m4b_native_contact_audio_peak_does_not_trigger_wall_motion() -> Result<(), St
     assert_eq!([hit[0], strength[0]], [0., 0.]);
     Ok(())
 }
+
+#[test]
+#[ignore = "P3563 and isolated ghost storage"]
+fn m4b_repeated_contacts_keep_step_and_opponent_identity() -> Result<(), String> {
+    let mut world = start("village_R01", 3, true)?;
+    let base = world.checkpoint()?;
+    let first = world.grid.frames()[0];
+    // A new closing impulse is a new raw event, even for the same pair.
+    // Separate the third car and move it into the pair for one step only.
+    let mut original = None;
+    for _ in 0..2 {
+        world.restore(&base)?;
+        assert!(world.contact_events().is_empty());
+        let mut contacts = Vec::new();
+        for offset in 0..=33 {
+            let other = match offset {
+                0 | 1 | 31 | 32 => Some(1),
+                2 => Some(2),
+                _ => None,
+            };
+            for i in 0..3 {
+                let closing = other == Some(i);
+                let gap = if closing { 1. } else { 3. * i as f64 };
+                world.grid.contact_fixture(
+                    i,
+                    std::array::from_fn(|k| first.position[k] + first.right[k] * gap),
+                    first.right.map(|v| if closing { -10. * v } else { 0. }),
+                )?;
+            }
+            let tick = 210 + offset;
+            world.advance(&script(tick, 3))?;
+            let frame = world.grid.frames()[0];
+            assert_eq!(frame.crashes, first.crashes);
+            let hits = world.contact_events();
+            if let Some(slot) = other {
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].slots, [0, slot as u8]);
+                assert_eq!(u64::from(hits[0].step), tick);
+                assert_eq!(hits[0].id >> 32, tick);
+                contacts.push((hits[0], frame.time_ms));
+            } else {
+                assert!(hits.is_empty());
+            }
+        }
+        assert_eq!(contacts[3].1 - contacts[0].1, 496.);
+        assert_eq!(contacts[4].1 - contacts[0].1, 512.);
+        if let Some(saved) = original.replace(contacts.clone()) {
+            assert_eq!(contacts, saved);
+        }
+    }
+    Ok(())
+}

@@ -521,6 +521,15 @@ fn room_frames(
     peers: impl Iterator<Item = Result<PreparedRace, String>>,
     short_turn: bool,
 ) -> Result<(Manifest, Vec<FieldUpdate>), String> {
+    rocket_frames(prepared, peers, short_turn, false)
+}
+
+fn rocket_frames(
+    prepared: &mut PreparedRace,
+    peers: impl Iterator<Item = Result<PreparedRace, String>>,
+    short_turn: bool,
+    extra: bool,
+) -> Result<(Manifest, Vec<FieldUpdate>), String> {
     let mut grid = pair(prepared, peers, None)?;
     // The second driver leads. The first collects a rocket and fires at step 284.
     grid.enable_items(88, BOXES.to_vec())?;
@@ -528,7 +537,13 @@ fn room_frames(
     let race_id = manifest.roster.race();
     let mut updates = Vec::new();
     let mut previous = [Action::default(); 2];
-    for tick in 1..=if short_turn { 276 } else { 555 } {
+    for tick in 1..=if short_turn {
+        276
+    } else if extra {
+        300
+    } else {
+        555
+    } {
         if tick == 284 {
             let view = grid.items().unwrap().presentation();
             assert_eq!(
@@ -545,7 +560,7 @@ fn room_frames(
                 let mut edges = [InputEdge::default(); 8];
                 let held = Action {
                     right: short_turn && car.slot == 0 && (243..=260).contains(&tick),
-                    swap: car.slot == 0 && tick == 284,
+                    swap: car.slot == 0 && (tick == 284 || (extra && tick == 282)),
                     forward: tick > 204 - u64::from(car.slot) * 9,
                     ..Action::default()
                 };
@@ -596,7 +611,17 @@ fn desktop_queues_the_room_rocket_once_for_each_driver() -> Result<(), String> {
     crate::tests::run_item_gpu_test(check_rocket_audio)
 }
 
+#[test]
+#[ignore = "requires offscreen desktop GPU, P3563 and isolated ghost storage"]
+fn desktop_queues_both_launches_in_one_room_update() -> Result<(), String> {
+    crate::tests::run_item_gpu_test(|| check_rocket_queue(true))
+}
+
 fn check_rocket_audio() -> Result<(), String> {
+    check_rocket_queue(false)
+}
+
+fn check_rocket_queue(extra: bool) -> Result<(), String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let (track, kart, character) = ("village_R01", "dragonSaberX", "bazzi");
     let mut options = RaceOptions::new(1);
@@ -610,13 +635,49 @@ fn check_rocket_audio() -> Result<(), String> {
         Region::Cn,
         None,
     )?;
-    let (manifest, updates) = room_frames(&mut prepared, std::iter::empty(), false)?;
+    if extra {
+        // An opening rocket followed by the actual pickup on the straight.
+        prepared.session_for_grid(0, &mut [])?;
+        let (spec, _) = prepared
+            .0
+            .legacy_mut()?
+            .preparation
+            .as_mut()
+            .unwrap()
+            .driving_fixture();
+        spec["startItemId"] = 7.into();
+    }
+    let (manifest, updates) = rocket_frames(&mut prepared, std::iter::empty(), false, extra)?;
+    if extra {
+        let view = updates
+            .iter()
+            .find(|u| u.step == 285)
+            .unwrap()
+            .status
+            .item_view
+            .as_ref()
+            .unwrap();
+        let launches: Vec<_> = view
+            .active
+            .iter()
+            .filter(|row| {
+                row.item == crate::items::Item::Rocket
+                    && row.owner == 0
+                    && row.target == 1
+                    && row.phase == "use"
+            })
+            .collect();
+        assert_eq!(launches.len(), 2);
+        assert_ne!(launches[0].cast, launches[1].cast);
+    }
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen([480, 270], true)).map_err(|e| e.to_string())?;
     for seat in [1, 0] {
         let frames = updates
             .iter()
-            .filter(|u| matches!(u.step, 282 | 284 | 285 | 288 | 300))
+            .filter(|u| {
+                matches!(u.step, 282 | 285 | 288 | 300) || u.step == if extra { 279 } else { 284 }
+            })
             .cloned()
             .collect::<Vec<_>>();
         assert_eq!(frames.len(), 5);
@@ -658,7 +719,16 @@ fn check_rocket_audio() -> Result<(), String> {
         assert_eq!(app.ticks, 300);
         let mut expected = vec![];
         if seat == 0 {
-            expected.push((284, "rocket-aiming".to_owned()));
+            if extra {
+                expected.push((282, "rocket-aiming".to_owned()));
+                expected.push((285, "rocket".to_owned()));
+                expected.push((285, "rocket-aiming".to_owned()));
+            } else {
+                expected.push((284, "rocket-aiming".to_owned()));
+            }
+        }
+        if extra && seat == 1 {
+            expected.push((285, "rocket".to_owned()));
         }
         expected.push((285, "rocket".to_owned()));
         assert_eq!(observed, expected, "seat={seat}");

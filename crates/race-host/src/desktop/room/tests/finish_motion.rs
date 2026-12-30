@@ -289,6 +289,19 @@ fn draw_feed(
             world.item_driver_motion(g, 0)?,
             world.item_driver_motion(g, 1)?,
         ]);
+        if ranks.is_some() && feed.items.is_none() {
+            let room = scene.room();
+            assert!(room.native_pages);
+            assert!(!room.advance(crate::desktop::room::Results::RACE_OVER_MS - 1.));
+            assert_eq!(room.page(), None);
+            // Expiry and dispatch are separate updates, even on a late frame.
+            assert!(!room.advance(if focus == 0 { 1. } else { 33. }));
+            assert_eq!(room.page(), None);
+            assert!(!room.advance(16.));
+            assert_eq!(room.page(), Some((false, 1.)));
+            assert!(!room.advance(125.));
+            assert_eq!(room.page(), Some((false, 0.5)));
+        }
     }
     app.release_candidate();
     Ok((app.entry_renderer.take().unwrap(), motions))
