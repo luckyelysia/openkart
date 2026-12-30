@@ -13,20 +13,34 @@ pub(super) struct DashboardClock {
     simulation: u32,
     tick: u32,
     draft_on: bool,
+    display_speed: f64,
 }
 
 impl DashboardClock {
+    fn read(obs: &FrameObservation) -> Self {
+        Self {
+            generation: obs.revision.generation,
+            simulation: obs.revision.simulation,
+            tick: obs.dashboard.frame_tick_ms,
+            draft_on: obs.dashboard.draft_on,
+            display_speed: obs.dashboard.display_speed,
+        }
+    }
+
     fn sampling(self, previous: Option<Self>, paused: bool) -> (bool, bool, bool) {
         let reset = previous
             .is_some_and(|last| self.generation != last.generation || self.tick < last.tick);
         let emit_edges =
             !paused && previous.is_none_or(|last| reset || self.simulation != last.simulation);
-        // A network correction can replace the indicator at the same
+        // A network correction can replace speed or draft at the same
         // committed step. Repaint it without replaying a booster animation.
-        let draft_changed = !paused && previous.is_some_and(|last| self.draft_on != last.draft_on);
+        let corrected = !paused
+            && previous.is_some_and(|last| {
+                self.draft_on != last.draft_on || self.display_speed != last.display_speed
+            });
         (
             reset,
-            previous.is_none() || reset || emit_edges || draft_changed,
+            previous.is_none() || reset || emit_edges || corrected,
             emit_edges,
         )
     }
@@ -1487,12 +1501,7 @@ impl UiHud {
         participant_progress: &ParticipantProgress,
         room: &crate::desktop::room::Results,
     ) -> Result<bool, String> {
-        let dashboard_clock = DashboardClock {
-            generation: obs.revision.generation,
-            simulation: obs.revision.simulation,
-            tick: obs.dashboard.frame_tick_ms,
-            draft_on: obs.dashboard.draft_on,
-        };
+        let dashboard_clock = DashboardClock::read(obs);
         let (reset, sample_dashboard, emit_edges) =
             dashboard_clock.sampling(self.dashboard_clock, presentation.timing.paused);
         if reset {
