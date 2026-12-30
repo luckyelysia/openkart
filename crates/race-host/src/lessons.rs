@@ -675,6 +675,14 @@ impl Session {
             _ => None,
         }
     }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn reorder_start_ms(&self) -> Option<u32> {
+        match &self.simulation {
+            Simulation::SchoolItems(field) => field.reorder_start_ms(),
+            _ => None,
+        }
+    }
+
     /// A used item can leave the slot empty while its card count is still visible.
     #[cfg(feature = "desktop")]
     pub(crate) fn changer_count(&self) -> Option<u8> {

@@ -145,7 +145,7 @@ impl State {
             self.goal = true;
             self.swaps -= 1;
             // Reordering is blocked through the last animation millisecond.
-            self.busy_until = Some(now + 350);
+            self.busy_until = Some(now + openkart_race_hud::slots::REORDER_MS);
             std::mem::swap(front, &mut self.reserve);
         }
         if change && front.take().is_some() {
@@ -389,6 +389,13 @@ impl Field {
             cubes.reset();
         }
         Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn reorder_start_ms(&self) -> Option<u32> {
+        self.state
+            .busy_until
+            .map(|end| end - openkart_race_hud::slots::REORDER_MS)
     }
 
     pub(super) fn cards(&self) -> Option<u8> {

@@ -17,7 +17,16 @@ pub(super) fn bitmap_uv(node: &Node, hovered: bool) -> Option<&str> {
         None
     };
     state_rect
-        .or_else(|| node.a(if hovered { "focusedUv" } else { "ordinaryUv" }))
+        .or_else(|| {
+            // FocusCard binds ordinaryUv to state 0 (enter), focusedUv to
+            // state 1 (leave/enable). Buttons use the opposite convention.
+            let focused = if node.kind == "FocusCard" {
+                !hovered
+            } else {
+                hovered
+            };
+            node.a(if focused { "focusedUv" } else { "ordinaryUv" })
+        })
         .or_else(|| node.a("uvRect"))
 }
 

@@ -169,6 +169,39 @@ pub struct SlotLayout {
     pub uv_pixels: Rect,
 }
 
+pub const REORDER_MS: u32 = 350;
+const TRAVEL_MS: u32 = 200;
+
+/// The inventory has already rotated. Carry each frame and its item
+/// from their old slot, then pulse around the destination's center.
+fn modern_reorder(from: SlotLayout, to: SlotLayout, progress: f64) -> SlotLayout {
+    let elapsed = (progress.clamp(0., 1.) * f64::from(REORDER_MS)).round() as u32;
+    let (frame, icon) = if elapsed <= TRAVEL_MS {
+        let t = f64::from(elapsed) / f64::from(TRAVEL_MS);
+        let arc = (20. * (t * std::f64::consts::PI).sin()).trunc();
+        let dy = if from.frame.x > to.frame.x { arc } else { -arc };
+        let travel = |a, b| offset_rect(interpolate_rect(a, b, t), 0., dy);
+        (travel(from.frame, to.frame), travel(from.icon, to.icon))
+    } else {
+        let half = (REORDER_MS - TRAVEL_MS) / 2;
+        let percent = (elapsed - TRAVEL_MS).min(REORDER_MS - elapsed) * 15 / half;
+        let growth = f64::from(percent) / 100.;
+        let dx = to.frame.width * growth / 2.;
+        let dy = to.frame.height * growth / 2.;
+        let frame = rounded_edges(to.frame, -dx, -dy, dx, dy);
+        // The item's near inset stays fixed. Its far inset scales with the panel.
+        let right = dx - (to.icon.x - to.frame.x) * growth;
+        let bottom = dy - (to.icon.y - to.frame.y) * growth;
+        let icon = rounded_edges(to.icon, -dx, -dy, right, bottom);
+        (frame, icon)
+    };
+    SlotLayout {
+        frame,
+        icon,
+        uv_pixels: from.uv_pixels,
+    }
+}
+
 /// Lays out every visible slot for the given style.
 pub fn slot_layouts(
     style: SlotStyle,
@@ -183,33 +216,41 @@ pub fn slot_layouts_with(
     count: usize,
     reorder_progress: Option<f64>,
 ) -> Vec<SlotLayout> {
+    let layout = |index| {
+        let slot = if index == 0 {
+            defs.current
+        } else {
+            defs.reserve
+        };
+        let frame = match style {
+            SlotStyle::Modern => gameplay_slot_rect(defs, index, count),
+            SlotStyle::Classic => classic_slot_rect(defs, index, count),
+        };
+        let icon = match style {
+            SlotStyle::Modern => gameplay_item_rect(defs, index, count),
+            SlotStyle::Classic => classic_item_rect(defs, index, count),
+        };
+        SlotLayout {
+            frame,
+            icon,
+            uv_pixels: slot.uv_pixels,
+        }
+    };
     (0..count)
         .map(|index| {
-            let slot = if index == 0 {
-                defs.current
-            } else {
-                defs.reserve
-            };
-            let frame = match style {
-                SlotStyle::Modern => gameplay_slot_rect(defs, index, count),
-                SlotStyle::Classic => classic_slot_rect(defs, index, count),
-            };
-            let mut icon = match style {
-                SlotStyle::Modern => gameplay_item_rect(defs, index, count),
-                SlotStyle::Classic => classic_item_rect(defs, index, count),
-            };
+            let mut to = layout(index);
             if let Some(progress) = reorder_progress.filter(|_| count == 2) {
-                let other = match style {
-                    SlotStyle::Modern => gameplay_item_rect(defs, 1 - index, count),
-                    SlotStyle::Classic => classic_item_rect(defs, 1 - index, count),
-                };
-                icon = interpolate_rect(other, icon, slot_reorder_curve(progress.clamp(0.0, 1.0)));
+                let from = layout(1 - index);
+                if style == SlotStyle::Modern {
+                    return modern_reorder(from, to, progress);
+                }
+                to.icon = interpolate_rect(
+                    from.icon,
+                    to.icon,
+                    slot_reorder_curve(progress.clamp(0., 1.)),
+                );
             }
-            SlotLayout {
-                frame,
-                icon,
-                uv_pixels: slot.uv_pixels,
-            }
+            to
         })
         .collect()
 }
@@ -328,6 +369,25 @@ mod tests {
             ),
             Rect::new(5.0, 10.0, 20.0, 25.0)
         );
+    }
+
+    #[test]
+    fn modern_swap_carries_both_frames_on_opposing_arcs_then_pulses() {
+        let sample = |ms| slot_layouts(SlotStyle::Modern, 2, Some(f64::from(ms) / 350.));
+        let normal = slot_layouts(SlotStyle::Modern, 2, None);
+        assert_eq!(sample(0), [normal[1], normal[0]]);
+        let mid = sample(100);
+        assert_eq!(mid[0].frame, Rect::new(65., 4., 82., 82.));
+        assert_eq!(mid[1].frame, Rect::new(65., 44., 82., 82.));
+        assert_eq!(mid[0].icon, Rect::new(69., 8., 74., 74.));
+        assert_eq!(mid[1].icon, Rect::new(69., 48., 74., 74.));
+        for i in 0..2 {
+            assert_eq!(sample(200)[i].frame, normal[i].frame);
+            let peak = sample(275)[i];
+            assert!((peak.frame.width - normal[i].frame.width * 1.15).abs() < 0.0001);
+            assert!((peak.icon.x - peak.frame.x - 4.).abs() < 0.0001);
+            assert_eq!(sample(350)[i].icon, normal[i].icon);
+        }
     }
 
     #[test]

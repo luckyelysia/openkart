@@ -517,18 +517,60 @@ fn mount_school(
     Ok((app, course))
 }
 
+fn draw_school(app: &mut Desktop, delta: u64) -> Result<(), String> {
+    let start = Instant::now();
+    app.pacing = FramePacing::new(start);
+    assert!(app
+        .draw_candidate(|| start + Duration::from_millis(delta))?
+        .is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_swap_moves_the_mounted_slots() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, course) = mount_school(&data, 8, dir.path(), false)?;
+    draw_school(&mut app, 0)?;
+    draw_school(&mut app, 3488)?;
+    // Both presses land before the next draw. The second is blocked
+    // and must not restart the motion or spend another card.
+    app.input.press(KeyCode::KeyS, false, 3520.);
+    app.input.release(KeyCode::KeyS, 3536.);
+    app.input.press(KeyCode::KeyS, false, 3552.);
+    for (delta, front_y, reserve_y, front_width) in [
+        (128, 5., 43., 81.6),        // 96 ms into travel
+        (0, 5., 43., 81.6),          // redraw
+        (176, 17.56, 18.96, 104.88), // 272 ms, settling
+        (80, 24., 24., 92.),         // 352 ms, at rest
+    ] {
+        draw_school(&mut app, delta)?;
+        let lesson = app.lesson.as_ref().unwrap();
+        assert_eq!(lesson.session.cards(), Some(4));
+        let s = app.session.as_mut().unwrap();
+        let hud = &app.world.as_mut().unwrap().legacy()?.hud;
+        hud.check_school_hud(&course, &s.last, 1, Some(4));
+        assert_eq!(s.last.slots, [5., 13., -1.]);
+        let [key, card, front, reserve, first, second] = hud.school_swap_bounds(&mut s.engine)?;
+        assert_eq!(key, [209., 28., 34., 34.]);
+        assert_eq!(card, [243., 28., 34., 34.]);
+        assert!((front[1] - front_y).abs() < 0.001);
+        assert!((reserve[1] - reserve_y).abs() < 0.001);
+        assert!((front[2] - front_width).abs() < 0.001);
+        for (item, frame) in [(first, front), (second, reserve)] {
+            assert!((item[0] - frame[0] - 4.).abs() < 0.001);
+            assert!((item[1] - frame[1] - 4.).abs() < 0.001);
+        }
+    }
+    app.release_candidate();
+    Ok(())
+}
+
 fn check_turn_camera(step: u8) -> Result<(), String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = mount_school(&data, step, dir.path(), false)?;
-    let draw = |app: &mut Desktop, delta: u64| -> Result<(), String> {
-        let start = Instant::now();
-        app.pacing = FramePacing::new(start);
-        assert!(app
-            .draw_candidate(|| start + Duration::from_millis(delta))?
-            .is_none());
-        Ok(())
-    };
     let camera = |app: &mut Desktop| {
         app.world
             .as_mut()
@@ -536,25 +578,25 @@ fn check_turn_camera(step: u8) -> Result<(), String> {
             .legacy()?
             .follow_camera(&app.session.as_ref().unwrap().engine)
     };
-    draw(&mut app, 0)?;
+    draw_school(&mut app, 0)?;
     assert!(app.input.logical("forward", true, 3000.));
-    draw(&mut app, 4480)?;
+    draw_school(&mut app, 4480)?;
     assert!(app.input.logical("left", true, 4496.));
     for _ in 0..16 {
-        draw(&mut app, 16)?;
+        draw_school(&mut app, 16)?;
     }
     // Two draws of one turning pose. The host substep remainder goes
     // from 1 ms to 0 ms without a new lesson tick.
-    draw(&mut app, 17)?;
+    draw_school(&mut app, 17)?;
     let first = camera(&mut app)?;
     let ticks = app.ticks;
     assert_eq!(app.clock.accumulator_ms(), 1.);
     assert_eq!(app.lesson.as_ref().unwrap().hint.is_some(), step == 6);
-    draw(&mut app, 9)?;
+    draw_school(&mut app, 9)?;
     assert_eq!(ticks, app.ticks);
     assert_eq!(app.clock.accumulator_ms(), 0.);
     assert_eq!(first, camera(&mut app)?, "camera moved on a repeated pose");
-    draw(&mut app, 6)?;
+    draw_school(&mut app, 6)?;
     assert_eq!(app.ticks, ticks + 1);
     assert_ne!(first, camera(&mut app)?, "camera froze on the next pose");
     app.release_candidate();
