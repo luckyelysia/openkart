@@ -2805,3 +2805,101 @@ impl super::HudRenderer {
             .find_map(|(&icon, &id)| (id == image).then_some(icon))
     }
 }
+
+fn check_dual_speed_correction(confirmed: bool) {
+    use openkart_race_hud::dashboard::Dashboard;
+
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&dir)).unwrap();
+    let pack = client.resource_version().unwrap().to_owned();
+    let path = "gui_/tachometer/dual/tacho.bml";
+    let doc = vehicle_document(
+        &[],
+        &mut client,
+        &pack,
+        true,
+        Some(path),
+        0,
+        None,
+        VehicleHudArt::default(),
+        &[],
+    )
+    .unwrap();
+    let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
+    let run = |forecast| {
+        let mut hud = RaceHud::new(
+            HudStyle::Modern,
+            Default::default(),
+            Default::default(),
+            vec![],
+        );
+        hud.bind_dashboard(
+            Dashboard::bind(&doc.source, Some(path), &[])
+                .unwrap()
+                .unwrap(),
+        );
+        let mut obs = FrameObservation::default();
+        obs.dashboard.auto_charge_low_speed = 160.;
+        obs.dashboard.dual_booster_state = Some(0);
+        let mut last = None;
+        let mut requests = Vec::new();
+        // Both histories have identical committed speeds and draw counts.
+        let next = if confirmed { 300. } else { 109. };
+        for (step, speed_kmh) in [(250, 9.), (250, forecast), (251, next), (252, 109.)] {
+            let frame = crate::RolloutFrame {
+                speed_kmh,
+                time_ms: 10000. + f64::from(step) * 16.,
+                phase: 2,
+                ..Default::default()
+            };
+            obs.project(&frame, step, false);
+            let clock = DashboardClock::read(&obs);
+            let (_, sample, edges) = clock.sampling(last, false);
+            let plan = hud
+                .plan_solo_sampled(
+                    HudInput::default(),
+                    sample.then_some(&obs.dashboard),
+                    &layout,
+                    HudPresentation::new(Default::default(), true, Default::default()),
+                    Default::default(),
+                    edges,
+                )
+                .unwrap();
+            if sample {
+                last = Some(clock);
+            }
+            if !edges {
+                assert!(plan.dashboard_plays.is_empty());
+            }
+            if step > 250 {
+                requests.push(
+                    plan.dashboard_plays
+                        .into_iter()
+                        .map(|p| p.name)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+        requests
+    };
+    let reference = run(109.);
+    if confirmed {
+        assert!(reference[0].iter().any(|p| p == "xgen_bg2"));
+        assert!(reference[1].iter().any(|p| p == "xgen_bg3"));
+    } else {
+        assert!(reference.iter().all(Vec::is_empty));
+    }
+    assert_eq!(run(300.), reference);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn dual_speed_correction_preserves_confirmed_transition() {
+    check_dual_speed_correction(true);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn dual_speed_correction_rejection_has_no_reverse_transition() {
+    check_dual_speed_correction(false);
+}
