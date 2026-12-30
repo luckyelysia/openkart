@@ -323,7 +323,9 @@ impl RaceVehiclePlan {
         let animation = KartAnimationPlan {
             paths: transform::paths(kart_directory),
             objects: KART_CHANNELS.iter().map(|name| object(name)).collect(),
-            p872_transform: options.grade <= 3,
+            p872_transform: visual["p872Transform"]
+                .as_bool()
+                .unwrap_or(options.grade <= 3),
             custom_transform_on_dual: visual["customTransformOnDual"] == true,
             auto_charge: visual["isTransformAutoCharge"] == true,
             charge_speed: resource_number(&visual["autoChargeLowSpeed"]).unwrap_or(0.),

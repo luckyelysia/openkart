@@ -390,9 +390,17 @@ fn speed_inventory_obeys_the_stage_on_the_grid_and_after_retry() -> Result<(), S
 fn school_transform_reaches_the_driving_grid() -> Result<(), String> {
     let data = data(false);
     let dir = tempfile::tempdir().unwrap();
-    // An explicit transform-capable kart. Do not change the course's default selection.
-    let (mut session, prepared) =
-        Session::prepare_session(&data, dir.path(), Id::School(7), "practiceV1", "dao")?;
+    let course = list(&data)?
+        .into_iter()
+        .find(|c| c.key == Id::School(7))
+        .unwrap();
+    let (mut session, prepared) = Session::prepare_session(
+        &data,
+        dir.path(),
+        course.key,
+        course.school_kart.as_deref().unwrap(),
+        "dao",
+    )?;
     let prepared = prepared.unwrap();
     let (_, mapped) = prepared
         .0

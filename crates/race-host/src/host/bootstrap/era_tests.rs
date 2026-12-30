@@ -416,6 +416,7 @@ fn era_pack_stock_rows_are_scoped_to_the_selected_channels() -> Result<(), Strin
             None,
             &Default::default(),
             &meta,
+            false,
         )?;
         Ok::<_, String>((identity.unwrap().0, config.spec))
     };

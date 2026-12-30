@@ -536,6 +536,14 @@ impl Course {
         }
         let mut race = PreparedRace::load(data, &self.track, kart, character, options, Region::Cn)?;
         if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
+            // The practice model has no shop row. Keep the course identity
+            // for both inventory and driving, without retagging a CLI override.
+            if self.school_kart.as_deref() == Some(kart) {
+                if let Some(id) = self.school_kart_id {
+                    race.0.loadout.kart_item_id = Some(id);
+                    pack.kart_identity = Some((id, kart.to_owned()));
+                }
+            }
             let preparation = pack
                 .preparation
                 .as_mut()

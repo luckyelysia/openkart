@@ -77,11 +77,12 @@ fn catalogs() -> Result<(), String> {
         assert_eq!(school(step).limit_ms, Some(ms));
     }
     assert_eq!(school(1).school_item_slots, Some(1));
-    assert_eq!(school(1).school_kart.as_deref(), Some("practice7item"));
-    assert_eq!(school(3).school_kart.as_deref(), Some("practice7speed"));
+    assert!(new
+        .iter()
+        .all(|c| c.school_kart_id == Some(0) && c.school_kart.as_deref() == Some("practiceV1")));
+    assert!(old.iter().all(|c| c.school_kart.is_none()));
     assert!(school(3).wrong_way_off);
     assert!(school(4).hide_minimap && school(4).hide_timer);
-    assert_eq!(school(21).school_kart.as_deref(), Some("practice7speed"));
     assert!(!school(21).hide_timer);
     assert_eq!(school(21).limit_ms, Some(95300));
     assert_eq!(school(35).limit_ms, Some(113380));
@@ -148,14 +149,24 @@ fn school_admission() -> Result<(), String> {
                 race
             }
         };
-        let (spec, _) = race
-            .0
-            .legacy()?
+        assert_eq!(race.0.effective_kart_item_id(), Some(0), "school-{step}");
+        let legacy = race.0.legacy()?;
+        let model = legacy.visuals.as_ref().unwrap().kart.root();
+        assert_eq!(
+            model.rsplit('/').next(),
+            Some("practiceV1"),
+            "school-{step}"
+        );
+        assert_eq!(legacy.kart_identity.as_ref().unwrap().0, 0);
+        let (spec, mapped) = legacy
             .preparation
             .as_ref()
             .unwrap()
             .driving_parameters()
             .unwrap();
+        assert_eq!(spec["driftMaxGauge"], 3860., "school-{step}");
+        assert_eq!(spec["normalBoosterTime"], 2900., "school-{step}");
+        assert_eq!(mapped["dualBoosterEnabled"], true, "school-{step}");
         let normal = spec["boostAccelFactor"].as_f64().unwrap();
         let expected = if matches!(kind, Kind::Ranked | Kind::Devil) {
             [
@@ -416,6 +427,7 @@ fn grade_cache_must_agree_with_exam_records() {
         kind: Kind::Timed,
         grade: Some(4),
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: false,
         hide_minimap: false,
@@ -462,6 +474,7 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
         kind: Kind::Timed,
         grade: None,
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: false,
         hide_minimap: false,
@@ -513,6 +526,7 @@ fn speed_booster_course(p2626: bool) -> Course {
         kind: Kind::SpeedBoosterUse,
         grade: None,
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: false,
         hide_minimap: false,
@@ -653,6 +667,7 @@ fn change_requires_both_receipt_and_finish_before_timeout() -> Result<(), String
         kind: Kind::ChangeItem,
         grade: None,
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: false,
         hide_minimap: false,
@@ -862,6 +877,7 @@ fn legacy_writes_preserve_modern_school_and_exam_records() {
         kind: Kind::ChangeItem,
         grade: None,
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: false,
         hide_minimap: false,

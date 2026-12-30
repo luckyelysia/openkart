@@ -626,9 +626,10 @@ For scripts, use the displayed
 `exam-XX` (hexadecimal) or `school-N` (decimal) with `--check` to prepare the
 session and desktop scene without running the GPU or writing progress. Omit
 `--check` to play. Selectors for karts and characters are exact IDs. Explicit
-values take priority. P3563 uses the item or speed kart from the client’s
-`reformedRiderSchool` settings before profile and YAML defaults. Other courses
-use profile and YAML defaults, falling back to `practiceR4` for exams or
+values take priority. P3563 reads the player's `kartId` from the course before
+profile and YAML defaults. A missing or zero ID uses `practiceKart.kartName`
+(`practiceV1` in the CN pack). Duel opponents have their own equipment.
+Other courses use profile and YAML defaults, falling back to `practiceR4` for exams or
 `monster10` for school. The fallback rider is `dao`.
 The course line includes the selected kart ID. Some older courses have no
 persistent grade or progress.
