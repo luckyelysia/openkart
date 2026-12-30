@@ -413,7 +413,7 @@ fn story_desktop(selector: &str, track: &str) -> Result<Desktop, String> {
         speed: mission.resolve_speed(&catalog, None)?,
         ..RaceOptions::new(mission.laps)
     };
-    let mut race = mission.load_race(
+    let race = mission.load_race(
         pack.with_records(Records::Disabled),
         "marathonXUN",
         "bazzi",
@@ -422,8 +422,11 @@ fn story_desktop(selector: &str, track: &str) -> Result<Desktop, String> {
         None,
         &mut |_| {},
     )?;
+    mount_offscreen_race(race, [960, 540])
+}
+
+fn mount_offscreen_race(mut race: Race, size: [u32; 2]) -> Result<Desktop, String> {
     let client = race.scene_client()?;
-    let size = [960, 540];
     let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
     let mut app = Desktop::new(
         Some(race),
@@ -1276,6 +1279,109 @@ fn stay_timeout_replaces_the_visible_countdown() -> Result<(), String> {
         assert!(!app.session.as_ref().unwrap().last.finished);
         app.restart_race()?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn static_time_attack_escape_keeps_only_live_backlog() -> Result<(), String> {
+    use crate::{RaceMode, RaceOptions, RacePack, Records, Region};
+    use ElementState::{Pressed, Released};
+    use KeyCode::{ArrowUp, Escape};
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let ids = ["tomb_R01", "dragonSaberX", "bazzi"];
+    let (pack, _) = RacePack::discover_for_race(&data, Region::Cn, Some(ids), &mut |_| {})?;
+    let race = Race::load_from_pack(
+        pack.with_records(Records::Disabled),
+        ids[0],
+        ids[1],
+        ids[2],
+        RaceOptions {
+            mode: RaceMode::TimeAttack,
+            ..RaceOptions::new(1)
+        },
+        None,
+        None,
+        &mut |_| {},
+    )?;
+    let mut app = mount_offscreen_race(race, [480, 270])?;
+    assert!(!app.session.as_ref().unwrap().step_track_scene);
+    let key = |app: &mut Desktop, code, state| -> Result<(), String> {
+        assert!(app
+            .keyboard_input(PhysicalKey::Code(code), state, false, 0.)?
+            .is_none());
+        Ok(())
+    };
+    let draw = |app: &mut Desktop, dt| -> Result<(), String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app
+            .draw_candidate(|| now + Duration::from_millis(dt))?
+            .is_none());
+        Ok(())
+    };
+    let mut reference = Vec::new();
+    for paused in [false, true] {
+        if paused {
+            app.restart_race()?;
+            app.send_display(RaceDisplayEvent::RaceRestarted);
+        }
+        draw(&mut app, 0)?;
+        for _ in 0..48 {
+            if app.session.as_ref().unwrap().last.phase == 2 {
+                break;
+            }
+            draw(&mut app, 500)?;
+        }
+        assert_eq!(app.session.as_ref().unwrap().last.phase, 2);
+        key(&mut app, ArrowUp, Pressed)?;
+        draw(&mut app, 100)?;
+        key(&mut app, ArrowUp, Released)?;
+        draw(&mut app, 100)?;
+        let mut trace = Vec::new();
+        // Repeat with 201 ms of legitimate debt, including a partial substep.
+        for backlog in [0., 201.] {
+            if backlog > 0. {
+                draw(&mut app, 701)?;
+            }
+            assert_eq!(app.clock.accumulator_ms(), backlog);
+            let start = app.clock.sim_ms();
+            let elapsed = app.session.as_ref().unwrap().last.elapsed_ms;
+            if paused {
+                key(&mut app, Escape, Pressed)?;
+                key(&mut app, Escape, Released)?;
+                assert!(app.pause_menu_open());
+                draw(&mut app, 700)?;
+                assert_eq!(app.session.as_ref().unwrap().last.phase, 5);
+                key(&mut app, Escape, Pressed)?;
+                key(&mut app, Escape, Released)?;
+                assert!(!app.pause_menu_open());
+            }
+            let frozen = (app.clock.sim_ms() - start, app.clock.accumulator_ms());
+            draw(&mut app, 16)?;
+            let last = &app.session.as_ref().unwrap().last;
+            assert_eq!(last.phase, 2);
+            trace.push((
+                frozen,
+                app.clock.sim_ms() - start,
+                last.elapsed_ms - elapsed,
+                app.clock.accumulator_ms(),
+            ));
+        }
+        if paused {
+            assert_eq!(trace, reference);
+        } else {
+            assert_eq!(
+                trace,
+                [((0., 0.), 16., 16., 0.), ((0., 201.), 216., 216., 1.)]
+            );
+            reference = trace;
+        }
+    }
+    app.release_candidate();
     Ok(())
 }
 

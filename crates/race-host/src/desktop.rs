@@ -1961,10 +1961,11 @@ impl Desktop {
                 )?;
             }
         } else if !advance_clock
-            // A paused field must not submit a course packet. Story timers
-            // also need to exclude long pauses from the catch-up budget on
-            // static tracks, even when there is no track packet to submit.
-            || (session.last.phase == 5 && (session.step_track_scene || race.story.is_some()))
+            // Keep paused wall time out of the local driving accumulator.
+            // Existing catch-up time belongs to the next live draw. Moving
+            // tracks must also avoid submitting a paused course packet.
+            || (session.last.phase == 5
+                && (session.step_track_scene || (!following && self.lesson.is_none())))
             || (self.story_result_at.is_some()
                 && (!session.last.finished
                     || race
