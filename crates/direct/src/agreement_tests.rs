@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            241, 173, 230, 236, 184, 156, 169, 214, 206, 28, 118, 1, 193, 176, 196, 142, 15, 241,
-            242, 225, 220, 140, 182, 61, 210, 225, 121, 173, 246, 221, 115, 192
+            9, 151, 12, 32, 39, 175, 83, 197, 178, 85, 23, 201, 44, 173, 140, 215, 133, 138, 198,
+            159, 29, 157, 52, 92, 188, 190, 18, 62, 69, 74, 189, 202
         ]
     );
     let packet = encode(race, &wire)?;
@@ -67,6 +67,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert!(bad.check(&m).unwrap_err().contains("rules digest"));
     for (path, value) in [
         ("/physics", json!(1)),
+        ("/physics", json!(5)),
         ("/kart_draft", json!(false)),
         ("/mode", json!("infinite-boost")),
         ("/speed", json!("s1")),
@@ -134,18 +135,20 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
     let addr = ep.local_addr()?;
     let mut incoming = transport::listen(ep, race);
     let pin = transport::fingerprint(&cert);
-    for (seat, reason) in [
-        (0, "rules.items.seed"),
-        (1, "rules.items.seed"),
-        (0, "rules.items.revision"),
-        (1, "rules.items.revision"),
-        (0, "rules.physics"),
-        (1, "rules.physics"),
+    for (seat, reason, physics) in [
+        (0, "rules.items.seed", None),
+        (1, "rules.items.seed", None),
+        (0, "rules.items.revision", None),
+        (1, "rules.items.revision", None),
+        (0, "rules.physics", Some(1)),
+        (0, "rules.physics", Some(5)),
+        (1, "rules.physics", Some(1)),
+        (1, "rules.physics", Some(5)),
     ] {
         let mut ticket = transport::Ticket::new(seat)?;
         let mut peer = m.clone();
-        if reason == "rules.physics" {
-            peer.rules.physics = 1;
+        if let Some(revision) = physics {
+            peer.rules.physics = revision;
         } else if reason == "rules.items.revision" {
             peer.rules.items.as_mut().unwrap().revision = 49;
         } else {

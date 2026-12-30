@@ -551,11 +551,13 @@ mod tests {
             transport::fingerprint(&transport::random()?)
         ));
         let pending = Pending::from(r.as_ref());
-        let mut obsolete = (*r).clone();
-        obsolete.manifest.rules.physics = 1;
-        let error = Wal::open(&path)?.commit(Arc::new(obsolete)).err().unwrap();
-        assert!(error.to_string().contains("rules.physics"));
-        assert_eq!(std::fs::metadata(&path)?.len(), 0);
+        for physics in [1, 5] {
+            let mut obsolete = (*r).clone();
+            obsolete.manifest.rules.physics = physics;
+            let error = Wal::open(&path)?.commit(Arc::new(obsolete)).err().unwrap();
+            assert!(error.to_string().contains("rules.physics"));
+            assert_eq!(std::fs::metadata(&path)?.len(), 0);
+        }
         Wal::open(&path)?.stage(&pending)?;
         let mut wal = Wal::open(&path)?;
         assert_eq!(
@@ -588,13 +590,17 @@ mod tests {
             .remove("first_finish_steps");
         let mut stale = serde_json::to_value(&pending)?;
         stale["manifest"]["rules"]["laps"] = serde_json::json!(99);
-        let mut previous = Pending::from(r.as_ref());
-        previous.manifest.rules.physics = 1;
-        previous.manifest.rules_digest = previous.manifest.rules.digest();
+        let historic = |physics| {
+            let mut previous = Pending::from(r.as_ref());
+            previous.manifest.rules.physics = physics;
+            previous.manifest.rules_digest = previous.manifest.rules.digest();
+            serde_json::to_value(previous)
+        };
         for (bad, reason) in [
             (old, "first_finish_steps"),
             (stale, "rules digest"),
-            (serde_json::to_value(previous)?, "rules.physics"),
+            (historic(1)?, "rules.physics"),
+            (historic(5)?, "rules.physics"),
         ] {
             let body = serde_json::to_string(&bad)?;
             let line = format!("{} {body}\n", transport::fingerprint(body.as_bytes()));

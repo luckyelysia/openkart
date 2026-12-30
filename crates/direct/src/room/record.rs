@@ -468,15 +468,17 @@ fn recording_checks_rules_independently_of_file_checksum() -> Outcome<()> {
         decode_record(bytes.as_bytes())
     };
     read(&record)?.agreement.check(&m)?;
-    // A recording produced before the grid fix has a valid checksum and
-    // rules digest but must fail before loading a course or replaying inputs.
-    record.agreement.rules.physics = 1;
-    record.agreement.rules_digest = record.agreement.rules.digest();
-    assert!(read(&record)
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("rules.physics"));
+    // Reject older driving rules before loading a course, even when the
+    // recording checksum and agreement digest are both valid.
+    for physics in 0..openkart_race_host::match_rules::PHYSICS_REVISION {
+        record.agreement.rules.physics = physics;
+        record.agreement.rules_digest = record.agreement.rules.digest();
+        assert!(read(&record)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("rules.physics"));
+    }
     record.agreement = Agreement::from(&m);
     record.agreement.rules.contact = Some(2);
     record.agreement.rules_digest = record.agreement.rules.digest();

@@ -47,6 +47,56 @@ fn candidate(identity: &CompetitionIdentity, millis: i64) -> Vec<u8> {
     encode_ksv_bytes(&info, 1500.).unwrap()
 }
 
+fn save_time_attack(identity: &CompetitionIdentity, root: &Path, millis: i64) -> SavedBest {
+    let samples = GhostPlayback::from_ksv_bytes(&candidate(identity, millis))
+        .unwrap()
+        .flat_words()
+        .to_vec();
+    BestRecorder::new(identity.clone(), "village_R01")
+        .save_in(root, millis, Ok(samples))
+        .unwrap()
+}
+
+#[test]
+fn driving_revision_isolates_time_attack_bests() {
+    let temp = TempDir::new("driving-revision");
+    let current = competition()
+        .with_driving_rules(crate::Era::Peak)
+        .with_root(Some(temp.path().to_owned()));
+    let mut previous = current.clone();
+    previous.physics = Some(5);
+    let old = save_time_attack(&previous, temp.path(), 1000);
+    assert!(old.new_record && old.ghost_saved);
+    let files =
+        |path: &Path| [path.to_owned(), path.with_extension("json")].map(|p| fs::read(p).unwrap());
+    let original = files(&old.path);
+    assert!(current.read_best_record().unwrap().0.is_none());
+    assert!(current.load_best().unwrap().is_none());
+    assert!(current
+        .import(&old.path)
+        .err()
+        .unwrap()
+        .contains("physics version"));
+
+    // The faster run under the previous rules must not win either comparison.
+    let first = save_time_attack(&current, temp.path(), 2000);
+    assert_ne!(old.path, first.path);
+    assert!(first.new_record && first.ghost_saved);
+    let slower = save_time_attack(&current, temp.path(), 2500);
+    assert!(!slower.record_written && !slower.ghost_saved);
+    assert_eq!(slower.best_time_ms, 2000);
+    for (identity, time) in [(&previous, 1000), (&current, 2000)] {
+        let (record, issues) = identity.read_best_record().unwrap();
+        assert!(issues.is_empty());
+        assert_eq!(record.unwrap().best_time_ms, time);
+        assert_eq!(
+            identity.load_best().unwrap().unwrap().best_time_ms(),
+            i64::from(time)
+        );
+    }
+    assert_eq!(files(&old.path), original);
+}
+
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn best_retry_reloads_saved_runs_and_releases_bad_playback() {
@@ -76,7 +126,13 @@ fn best_retry_reloads_saved_runs_and_releases_bad_playback() {
         options.ghost = ghost;
         Race::load_with_options(&pack, "village_R01", "dragonSaberX", "bazzi", options).unwrap()
     };
+    let mut previous = load(GhostMode::Off).competition.clone();
+    previous.physics = Some(5);
+    let saved = save_time_attack(&previous, Path::new(&root), 1000);
+    assert!(saved.new_record && saved.ghost_saved);
     let mut race = load(GhostMode::Best);
+    assert!(race.current_best_ms.is_none());
+    assert!(race.previous_best_ms.is_none());
     assert!(race.ghost_playback.is_none());
     assert_eq!(race.start_slot(), 0);
     let path = race.competition.path().unwrap();

@@ -264,6 +264,11 @@ launches and the timing of team effects. Automatic targeting uses vehicle IDs
 to break ties in grid races. Physics revision 5 changes map mine rearming and the last
 eligible landing recovery update.
 
+Physics revision 6 changes launch input handling, drift and reverse rounding,
+rail landing events, reverse lap crossings and course recovery. Revision 5
+personal bests and tagged ghosts remain on disk and do not compete with
+revision 6 runs.
+
 Physics revision 3 adds multiplayer drafting. The required boolean
 `kart_draft` follows `physics` and records the primary kart's draft capability.
 Drivers and spectators must match the host's physics revision. Use a matching
@@ -272,7 +277,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `f1ade6ecb89ca9d6ce1c7601c1b0c48e0ff1f2e1dc8cb63dd2e179adf6dd73c0`.
+has digest `09970c2027af53c5b25517c92cad8cd7858ac69f1d9d345cbcbe123e454abdca`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

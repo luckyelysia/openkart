@@ -8,8 +8,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Map mine rearming and landing recovery deadlines.
-pub const PHYSICS_REVISION: u16 = 5;
+/// Launch input, drift rounding, rail landings, lap crossings and course recovery.
+pub const PHYSICS_REVISION: u16 = 6;
 /// Revision 3 clears the nonclassic drift tail even on separating overlaps.
 pub const CONTACT_REVISION: u16 = 3;
 /// Releasing Forward cannot trigger a start boost in ordinary P3563 item rooms.
@@ -236,7 +236,7 @@ pub(crate) fn sample(policy: Policy) -> MatchRules {
 #[test]
 fn published_component_revisions() {
     assert_eq!(ITEM_REVISION, 50);
-    assert_eq!(PHYSICS_REVISION, 5);
+    assert_eq!(PHYSICS_REVISION, 6);
     assert_eq!(CONTACT_REVISION, 3);
     assert_eq!(TEAM_REVISION, 2);
 }
