@@ -174,6 +174,12 @@ try {
         $candidatePath = Get-ReleaseBinary
     }
 
+    # Both paths produce a staged openkart.exe. Probe it before replacing either program.
+    $installedVersion = (& $candidatePath --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($installedVersion)) {
+        Stop-Installer "candidate CLI could not report its version: $candidatePath"
+    }
+
     try {
         [IO.Directory]::CreateDirectory($InstallDir) | Out-Null
     }
@@ -195,7 +201,8 @@ try {
         [IO.File]::Copy($program, $stagedPath, $false)
         try {
             if ([IO.File]::Exists($targetPath)) {
-                [IO.File]::Replace($stagedPath, $targetPath, $null)
+                # Pass a null backup name, not an empty path, on Windows PowerShell.
+                [IO.File]::Replace($stagedPath, $targetPath, [NullString]::Value)
             }
             else {
                 [IO.File]::Move($stagedPath, $targetPath)
@@ -205,11 +212,6 @@ try {
         catch {
             Stop-Installer "could not replace '$targetPath'. Close any running OpenKart process and try again. Details: $($_.Exception.Message)"
         }
-    }
-
-    $installedVersion = (& $targetPath --version | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($installedVersion)) {
-        Stop-Installer "installed file could not report its version: $targetPath"
     }
 
     if ($NoPath) { return }

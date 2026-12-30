@@ -194,10 +194,10 @@ fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/openkart-install.XXXXXX") ||
   fail 'could not create a temporary directory'
-replacement=
+stage_dir=
 cleanup() {
-  if [ -n "$replacement" ]; then
-    rm -f "$replacement"
+  if [ -n "$stage_dir" ]; then
+    rm -rf "$stage_dir"
   fi
   rm -rf "$tmp_dir"
 }
@@ -212,24 +212,30 @@ else
 fi
 
 mkdir -p "$install_dir" || fail "could not create install directory: $install_dir"
-install_program() {
-  target_path="$install_dir/$2"
-  [ ! -d "$target_path" ] || fail "install target is a directory: $target_path"
-  replacement=$(mktemp "$install_dir/.openkart.XXXXXX") ||
-    fail "could not stage the executable in $install_dir"
-  cp "$1" "$replacement" || fail 'could not stage the executable'
-  chmod 0755 "$replacement" || fail 'could not mark the executable as runnable'
-  mv -f "$replacement" "$target_path" || fail "could not replace $target_path"
-  replacement=
+# Stage on the destination filesystem: TMPDIR may be mounted noexec.
+stage_dir=$(mktemp -d "$install_dir/.openkart.XXXXXX") ||
+  fail "could not stage executables in $install_dir"
+stage_program() {
+  [ ! -d "$install_dir/$2" ] || fail "install target is a directory: $install_dir/$2"
+  cp "$1" "$stage_dir/$2" || fail 'could not stage the executable'
+  chmod 0755 "$stage_dir/$2" || fail 'could not mark the executable as runnable'
 }
+stage_program "$candidate" openkart
+installed_version=$("$stage_dir/openkart" --version) ||
+  fail 'candidate CLI could not report its version'
+case $installed_version in
+  *[![:space:]]*) ;;
+  *) fail 'candidate CLI could not report its version' ;;
+esac
+
 server_candidate="${candidate%/*}/direct-server"
 if [ -f "$server_candidate" ]; then
-  install_program "$server_candidate" direct-server
+  stage_program "$server_candidate" direct-server
+  mv -f "$stage_dir/direct-server" "$install_dir/direct-server" ||
+    fail "could not replace $install_dir/direct-server"
 fi
-install_program "$candidate" openkart
-
-installed_version=$("$target_path" --version) ||
-  fail "installed file could not run: $target_path"
+target_path="$install_dir/openkart"
+mv -f "$stage_dir/openkart" "$target_path" || fail "could not replace $target_path"
 printf 'Installed %s at %s\n' "$installed_version" "$target_path"
 case ":${PATH:-}:" in
   *":$install_dir:"*) ;;

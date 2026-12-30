@@ -1,10 +1,15 @@
 """Exercise the native installer with local fixtures."""
 
+import hashlib
+import io
 import os
+import platform
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -161,6 +166,95 @@ class InstallerTests(unittest.TestCase):
                 expected.append(f"{RELEASES}/download/{tag}/SHA256SUMS.txt")
                 self.assertIn(b"could not download", stderr)
             self.assertEqual(self.server.requests, expected, result.stderr)
+
+    def test_release_preflight(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            if WINDOWS:
+                # A real console executable lets PowerShell observe both stdout and exit code.
+                source = root / "version.cs"
+                source.write_text("""
+using System;
+public class VersionProbe {
+    public static int Main(string[] args) {
+        if (args.Length != 1 || args[0] != "--version") return 2;
+        Console.WriteLine(Environment.GetEnvironmentVariable("TEST_VERSION"));
+        return int.Parse(Environment.GetEnvironmentVariable("TEST_EXIT"));
+    }
+}
+""")
+                subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                                "Add-Type -Path version.cs -OutputAssembly probe.exe "
+                                "-OutputType ConsoleApplication"], cwd=root, check=True)
+                player = (root / "probe.exe").read_bytes()
+            else:
+                player = b'#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "$TEST_VERSION"\nexit "$TEST_EXIT"\n'
+
+            for mode in ("nonzero", "empty", "checksum", "pair", "legacy"):
+                with self.subTest(mode=mode):
+                    self.check_archive(root / mode, player, mode)
+
+    def check_archive(self, root, player, mode):
+        dest = root / "install dir"
+        dest.mkdir(parents=True)
+        tmp = root / "temp"
+        tmp.mkdir()
+        suffix = ".exe" if WINDOWS else ""
+        cli = dest / ("openkart" + suffix)
+        server = dest / ("direct-server" + suffix)
+        cli.write_bytes(b"old CLI")
+        server.write_bytes(b"old server")
+        programs = {cli.name: player}
+        if mode != "legacy":
+            programs[server.name] = b"new server"
+
+        stream = io.BytesIO()
+        if WINDOWS:
+            name = "openkart-v1.2-x86_64-pc-windows-msvc.zip"
+            with zipfile.ZipFile(stream, "w") as archive:
+                for filename, contents in programs.items():
+                    archive.writestr(filename, contents)
+            command = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                       "-File", str(ROOT / "install.ps1"), "-NoPath", "-BaseUrl", self.host]
+        else:
+            target = "x86_64-unknown-linux-gnu"
+            if platform.system() == "Darwin":
+                arch = "aarch64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
+                target = arch + "-apple-darwin"
+            prefix = "openkart-v1.2-" + target
+            name = prefix + ".tar.gz"
+            with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+                for filename, contents in programs.items():
+                    entry = tarfile.TarInfo(prefix + "/" + filename)
+                    entry.size = len(contents)
+                    archive.addfile(entry, io.BytesIO(contents))
+            command = ["sh", str(ROOT / "install.sh"), "--base-url", self.host]
+
+        data = stream.getvalue()
+        digest = "0" * 64 if mode == "checksum" else hashlib.sha256(data).hexdigest()
+        self.server.requests = []
+        self.server.routes = {
+            "/SHA256SUMS.txt": (200, None, f"{digest}  {name}\n".encode()),
+            "/" + name: (200, None, data),
+        }
+        env = dict(os.environ, HOME=str(root), TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp),
+                   OPENKART_VERSION="v1.2", OPENKART_INSTALL_DIR=str(dest),
+                   TEST_EXIT="127" if mode == "nonzero" else "0",
+                   TEST_VERSION="  " if mode == "empty" else "openkart 1.2",
+                   NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        result = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=40)
+        self.assertEqual(self.server.requests, ["/SHA256SUMS.txt", "/" + name], result.stderr)
+        self.assertEqual(set(dest.iterdir()), {cli, server})
+        self.assertFalse(list(tmp.glob("openkart-*")))
+        if mode in ("pair", "legacy"):
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(cli.read_bytes(), player)
+            self.assertEqual(server.read_bytes(), b"new server" if mode == "pair" else b"old server")
+        else:
+            self.assertEqual((cli.read_bytes(), server.read_bytes()), (b"old CLI", b"old server"))
+            self.assertNotEqual(result.returncode, 0)
+            message = b"SHA-256 mismatch" if mode == "checksum" else b"could not report"
+            self.assertIn(message, b" ".join(result.stderr.split()))
 
     def test_api_and_pinned_version(self):
         self.check_install(api=200)
