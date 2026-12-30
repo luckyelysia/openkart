@@ -2,6 +2,9 @@
 use super::*;
 use std::{io, sync::mpsc};
 
+#[cfg(test)]
+mod projection_tests;
+
 // Neither a pasted line nor the underlying I/O message is safe to echo.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ConsoleError {
