@@ -711,6 +711,18 @@ fn presentation_keeps_only_the_latest_frame_but_never_a_predicted_result() -> Ou
     assert_eq!(shown.frames[1].slots, frame.slots);
     assert_eq!(shown.frames[1].elapsed_ms, frame.elapsed_ms);
     assert!(client.poll()?.is_none());
+
+    // The local display may cross a speed threshold twice on one baseline.
+    for speed in [300., 299.99] {
+        predicted.speed_kmh = speed;
+        sink.forecast(2, 13, &[predicted]);
+        sink.flush()?;
+        let corrected = client.poll()?.unwrap();
+        assert_eq!(corrected.step, shown.step);
+        assert_eq!(corrected.frames[0], frame);
+        assert_eq!(corrected.frames[1].time_ms, frame.time_ms);
+        assert_eq!(corrected.frames[1].speed_kmh, speed);
+    }
     let result = Finish {
         steps: 5,
         ranked: vec![],

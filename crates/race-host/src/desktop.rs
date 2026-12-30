@@ -1961,9 +1961,10 @@ impl Desktop {
                 )?;
             }
         } else if !advance_clock
-            // A paused local grid must not submit a new course packet or
-            // accumulate wall time for a jump on resume.
-            || (session.step_track_scene && session.last.phase == 5)
+            // A paused field must not submit a course packet. Story timers
+            // also need to exclude long pauses from the catch-up budget on
+            // static tracks, even when there is no track packet to submit.
+            || (session.last.phase == 5 && (session.step_track_scene || race.story.is_some()))
             || (self.story_result_at.is_some()
                 && (!session.last.finished
                     || race
@@ -2117,6 +2118,7 @@ impl Desktop {
                     .map_err(|e| e.to_string())?;
             }
             if replace_clear {
+                world.legacy()?.restart_story_orbit(&mut session.engine)?;
                 if let Some(Sound::Bank(audio)) = self.audio.as_mut() {
                     audio.replace_checkpoint_clear();
                 }

@@ -648,7 +648,7 @@ impl SoloRaceHud {
             presentation.timing.time_ms,
             refresh || returned_live,
         )?;
-        let plan = self.hud.plan_solo_sampled(
+        let plan = self.hud.plan_solo_frame(
             observation.input(presentation, rank.as_ref()),
             dashboard,
             &layout,
@@ -742,7 +742,7 @@ impl SoloRaceHud {
             frame.animation_time_ms,
             refresh,
         )?;
-        let plan = preview.hud.plan_solo_sampled(
+        let plan = preview.hud.plan_solo_frame(
             observation.input(presentation, rank.as_ref()),
             observation.dashboard.as_ref().filter(|_| sample_dashboard),
             &layout,

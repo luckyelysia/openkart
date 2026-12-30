@@ -663,6 +663,27 @@ impl RaceHud {
 
     pub fn plan_solo_sampled(
         &mut self,
+        input: HudInput,
+        dashboard_input: Option<&crate::tachometer::Input>,
+        layout: &DisplayLayout,
+        presentation: crate::presentation::HudPresentation,
+        nodes: crate::presentation::HudPresentationNodes,
+        emit_edges: bool,
+    ) -> Result<HudFramePlan, String> {
+        // A corrected live sample belongs to a step we already presented.
+        // Leave animation history at the last committed sample. Paused initial
+        // draws and resets still need the complete dashboard.
+        let mut sample = dashboard_input;
+        if !emit_edges && !presentation.timing.paused && !self.dashboard_patches.is_empty() {
+            if let Some((dashboard, correction)) = self.dashboard.as_ref().zip(sample.take()) {
+                dashboard.correct_readout(correction, &mut self.dashboard_patches)?;
+            }
+        }
+        self.plan_solo_frame(input, sample, layout, presentation, nodes, emit_edges)
+    }
+
+    pub(crate) fn plan_solo_frame(
+        &mut self,
         mut input: HudInput,
         dashboard_input: Option<&crate::tachometer::Input>,
         layout: &DisplayLayout,

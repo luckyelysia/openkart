@@ -905,7 +905,21 @@ fn checkpoint_dual_result_keeps_the_loss_through_both_presentations() -> Result<
         );
         assert_eq!(rider.0, motion);
         assert_eq!(music, (Some(outcome), true));
+        // Both verdicts use the first orbit sample on the same frozen car.
+        // Let the display clock move between them to avoid a cached frame.
+        if i < 2 {
+            let evidence: serde_json::Value =
+                serde_json::from_str(&world.race_vehicle_evidence(&session.engine)?)
+                    .map_err(|e| e.to_string())?;
+            let (mode, eye): (u32, [f64; 3]) =
+                serde_json::from_value(evidence["camera"].clone()).map_err(|e| e.to_string())?;
+            assert_eq!(mode, 2);
+            let [x, y, z] = session.last.position;
+            let radius = (eye[0] - x).hypot(eye[1] - y - 1.).hypot(eye[2] - z);
+            assert!((radius - 16.).abs() < 0.001, "orbit sample {i}: {radius}");
+        }
         if i == 0 {
+            session.last.time_ms += 3.;
             // A slow first draw must not exhaust the following failure hold.
             app.story_result_at = Some(Instant::now() - Duration::from_millis(5001));
         }
@@ -1262,5 +1276,147 @@ fn stay_timeout_replaces_the_visible_countdown() -> Result<(), String> {
         assert!(!app.session.as_ref().unwrap().last.finished);
         app.restart_race()?;
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    use ElementState::{Pressed, Released};
+    use KeyCode::{ArrowUp, Enter, Escape};
+
+    let mut app = story_desktop("chapter_tomb:3:0", "tomb_R01")?;
+    let key = |app: &mut Desktop, code, state, repeat| -> Result<(), String> {
+        assert!(app
+            .keyboard_input(PhysicalKey::Code(code), state, repeat, 0.)?
+            .is_none());
+        Ok(())
+    };
+    let draw = |app: &mut Desktop, dt: u64| -> Result<(), String> {
+        let now = Instant::now();
+        app.pacing = FramePacing::new(now);
+        assert!(app
+            .draw_candidate(|| now + Duration::from_millis(dt))?
+            .is_none());
+        Ok(())
+    };
+    let snapshot = |app: &Desktop| {
+        let last = &app.session.as_ref().unwrap().last;
+        let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
+        (
+            last.time_ms,
+            last.elapsed_ms,
+            last.position,
+            last.speed_kmh,
+            report.lead_m,
+            report.distance_m,
+            report.collisions,
+            report.checkpoints,
+            report.finish_ms,
+            report.reason,
+        )
+    };
+    let mut reference = Vec::new();
+    for attempt in 0..2 {
+        draw(&mut app, 0)?;
+        draw(&mut app, 100)?;
+        assert_eq!(app.session.as_ref().unwrap().last.phase, 1);
+        assert!(app.story_result_at.is_none());
+        let countdown = snapshot(&app);
+        key(&mut app, Escape, Pressed, false)?;
+        key(&mut app, Escape, Released, false)?;
+        assert_eq!(app.session.as_ref().unwrap().last.phase, 1);
+        assert_eq!(snapshot(&app), countdown);
+        for _ in 0..24 {
+            if app.session.as_ref().unwrap().last.phase == 2 {
+                break;
+            }
+            draw(&mut app, 500)?;
+        }
+        assert_eq!(app.session.as_ref().unwrap().last.phase, 2);
+        key(&mut app, ArrowUp, Pressed, false)?;
+        draw(&mut app, 100)?;
+        assert!(app.input.action_state[2]);
+        let driving = snapshot(&app);
+        assert!(driving.5.is_some() && driving.8.is_none());
+        eprintln!(
+            "ESC13 driving {attempt} dynamic={} sim={} {driving:?}",
+            app.session.as_ref().unwrap().step_track_scene,
+            app.clock.sim_ms()
+        );
+        if attempt == 1 {
+            key(&mut app, Escape, Pressed, false)?;
+            assert!(app.pause_menu_open());
+            key(&mut app, Escape, Pressed, true)?;
+            key(&mut app, Escape, Released, false)?;
+            assert!(app.input.keys.is_empty() && app.input.pending_edges.is_empty());
+            assert_eq!(app.input.action_state, [false; 8]);
+            key(&mut app, ArrowUp, Released, false)?;
+            // The uninterrupted run has already established a natural lost-contact deadline.
+            let held_wall_ms = reference.len() as u64 * 250 + 1000;
+            for delta in [250, held_wall_ms, 16] {
+                draw(&mut app, delta)?;
+                let frozen = snapshot(&app);
+                eprintln!(
+                    "ESC13 paused +{delta} sim={} backlog={} phase={} {frozen:?}",
+                    app.clock.sim_ms(),
+                    app.clock.accumulator_ms(),
+                    app.session.as_ref().unwrap().last.phase
+                );
+                assert!(app.pause_menu_open());
+                assert_eq!(frozen, driving);
+                assert!(app.story_result_at.is_none());
+            }
+            key(&mut app, Escape, Pressed, false)?;
+            key(&mut app, Escape, Released, false)?;
+            assert!(!app.pause_menu_open());
+            assert_eq!(app.session.as_ref().unwrap().last.phase, 2);
+            assert_eq!(app.input.action_state, [false; 8]);
+        } else {
+            key(&mut app, ArrowUp, Released, false)?;
+        }
+        // Compare each active draw with the same inputs on the uninterrupted run.
+        let mut trace = Vec::new();
+        for _ in 0..160 {
+            draw(&mut app, 250)?;
+            let sample = snapshot(&app);
+            trace.push(sample);
+            if app.story_result_at.is_some() {
+                break;
+            }
+        }
+        let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
+        assert_eq!(
+            (report.passed, report.reason),
+            (Some(false), Some("lostContact"))
+        );
+        if attempt == 0 {
+            reference = trace;
+        } else {
+            eprintln!(
+                "ESC13 first={:?} last={:?} samples={}",
+                trace.first(),
+                trace.last(),
+                trace.len()
+            );
+            assert_eq!(trace.len(), reference.len());
+            for (i, (a, b)) in trace.iter().zip(&reference).enumerate() {
+                assert_eq!(a, b, "effective sample {i}");
+            }
+        }
+        key(&mut app, Enter, Pressed, false)?;
+        assert!(app.story_result_at.is_none());
+        assert_eq!(app.clock.sim_ms(), 0.);
+        assert_eq!(app.clock.accumulator_ms(), 0.);
+        let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
+        assert!(
+            report.passed.is_none() && report.distance_m.is_none() && report.finish_ms.is_none()
+        );
+    }
+    draw(&mut app, 0)?;
+    app.release_candidate();
     Ok(())
 }

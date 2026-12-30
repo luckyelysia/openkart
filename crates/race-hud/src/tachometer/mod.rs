@@ -81,7 +81,12 @@ impl Commands {
             source_tick_ms: time,
         });
     }
-    fn speed(&mut self, i: &Input, xun: bool, pad: bool) -> Result<&'static str, String> {
+    pub(crate) fn speed(
+        &mut self,
+        i: &Input,
+        xun: bool,
+        pad: bool,
+    ) -> Result<&'static str, String> {
         if !i.display_speed.is_finite()
             || i.display_speed < 0.
             || !i.auto_charge_low_speed.is_finite()

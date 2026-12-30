@@ -511,6 +511,67 @@ impl Dashboard {
             .collect()
     }
 
+    // A replacement for an already presented step may change the readout,
+    // but must not advance the owner's animation state or consume its edges.
+    pub(crate) fn correct_readout(
+        &self,
+        input: &Input,
+        retained: &mut Vec<NodePatch>,
+    ) -> Result<(), String> {
+        let mut set = |key: &str, kind: AttributeKind, value: String| {
+            let Some(&node) = self.ids.get(key) else {
+                return;
+            };
+            if let Some(p) = retained
+                .iter_mut()
+                .find(|p| p.node == node && p.kind == kind)
+            {
+                p.value = value;
+            } else {
+                retained.push(NodePatch { node, kind, value });
+            }
+        };
+        match &self.owner {
+            Owner::Mq => {
+                let (speed, gauge) = crate::mq_speed_text(input.display_speed);
+                set("kmh", AttributeKind::Text, speed);
+                set("speedGauge", AttributeKind::Text, gauge);
+            }
+            Owner::Bike(_) => {
+                set(
+                    "kmh",
+                    AttributeKind::Text,
+                    crate::format_speed_text(input.display_speed),
+                );
+                set(
+                    "hand",
+                    AttributeKind::DefaultValue,
+                    input.display_speed.to_string(),
+                );
+            }
+            Owner::Nine { .. } | Owner::X(_) | Owner::Flat(_) => {
+                let mut c = Commands::default();
+                c.speed(
+                    input,
+                    self.ids.contains_key("kmh3"),
+                    matches!(self.owner, Owner::Nine { .. }),
+                )?;
+                for (name, visible) in c.visibility {
+                    set(&name, AttributeKind::Visible, visible.to_string());
+                }
+                for (name, text) in c.text {
+                    set(&name, AttributeKind::Text, text);
+                }
+                set(
+                    "draft/on",
+                    AttributeKind::Visible,
+                    input.draft_on.to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn plan(
         &mut self,
         input: &Input,
@@ -694,6 +755,42 @@ mod tests {
         assert!(patches
             .iter()
             .any(|p| p.node == 3 && p.kind == AttributeKind::Visible && p.value == "true"));
+    }
+
+    #[test]
+    fn changing_speed_and_draft_does_not_restart_the_nine_sweep() {
+        let path = "gui_/tachometer/nine/tacho.bml";
+        let rows = json!({"nodes":[
+            {"id":1,"attrs":[["name","kmh"],["hudSourceTemplate",path]]},
+            {"id":2,"attrs":[["name","kmh2"],["hudSourceTemplate",path]]},
+            {"id":3,"attrs":[["name","sideEffect"],["hudSourceTemplate",path]]},
+            {"id":4,"attrs":[["name","draft"],["hudSourceTemplate",path]],"children":[5]},
+            {"id":5,"attrs":[["name","on"]]}
+        ]});
+        let mut d = Dashboard::bind(&rows, Some(path), &[]).unwrap().unwrap();
+        let mut input = Input {
+            display_speed: 100.,
+            auto_charge_low_speed: 80.,
+            frame_tick_ms: 10,
+            ..Default::default()
+        };
+        let (mut patches, _) = d.plan(&input, false).unwrap();
+        for draft in [true, false] {
+            input.draft_on = draft;
+            input.display_speed = 79.9;
+            d.correct_readout(&input, &mut patches).unwrap();
+            assert!(patches
+                .iter()
+                .any(|p| p.node == 1 && p.kind == AttributeKind::Text && p.value == "079"));
+            assert!(patches.iter().any(|p| p.node == 5
+                && p.kind == AttributeKind::Visible
+                && p.value == draft.to_string()));
+        }
+        input.display_speed = 100.;
+        input.frame_tick_ms = 410;
+        let (_, plays) = d.plan(&input, false).unwrap();
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays[0].name, "sideEffect");
     }
 
     #[test]

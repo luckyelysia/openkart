@@ -16,6 +16,16 @@ impl BevyRenderer {
         participants.projected_fleet = actors;
         Ok(())
     }
+    /// A replacement story verdict starts a new orbit on the same frozen pose.
+    pub fn restart_story_orbit(&mut self, view: u32) -> Result<(), RuntimeError> {
+        let mut world = self.main_world()?;
+        let model = world_scene::get_model_mut(&mut world, view)
+            .ok_or_else(|| RuntimeError::message("missing story view"))?;
+        model.instance.race_camera.reset();
+        model.instance.race_camera_frame.clear();
+        Ok(())
+    }
+
     pub fn map_story_fleet(&mut self, view: u32, id: u32, time: u32) -> Result<(), RuntimeError> {
         self.map_story_fleet_result(view, id, time, Vec::new())
     }
