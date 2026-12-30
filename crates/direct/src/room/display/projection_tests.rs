@@ -64,6 +64,7 @@ fn accepted_projection_matrix() -> Outcome<()> {
         "equal",
         "legacy",
         "slot",
+        "uid",
         "last",
         "cooldown",
         "contact",
@@ -110,6 +111,10 @@ fn accepted_projection_matrix() -> Outcome<()> {
         }
         let different = |v: Option<u8>| if v == Some(10) { Some(8) } else { Some(10) };
         match case {
+            "uid" => {
+                assert!(it.cars[0].slot.is_some() && it.cars[0].item_uid.is_none());
+                it.cars[0].item_uid = std::num::NonZeroU32::new(u32::MAX);
+            }
             "slot" => {
                 it.cars[0].slot = if it.cars[0].slot == Some(Item::Shield) {
                     Some(Item::Banana)
