@@ -1094,8 +1094,15 @@ fn school_target_media_keeps_the_series_iron_separate_from_rocket_targets() -> R
 fn school_slot_key_never_fires_or_holds_an_item() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
     let data = pack(3563);
+    let courses = crate::lessons::list(&data)?;
     for step in [4, 5, 9, 11] {
-        let mut s = Session::enter(&data, dir.path(), Id::School(step), "practiceV1", "dao")?;
+        let id = Id::School(step);
+        let kart = courses
+            .iter()
+            .find(|course| course.key == id)
+            .and_then(|course| course.school_kart.as_deref())
+            .ok_or("Missing school kart")?;
+        let mut s = Session::enter(&data, dir.path(), id, kart, "dao")?;
         let opening = s.observe(DRIVER)?.slots[0];
         assert!(opening >= 0.);
         for tick in 1..=215 {
