@@ -81,8 +81,20 @@ impl ItemState {
         outcome: Outcome,
         cast: Option<u64>,
     ) -> u64 {
+        self.record_event(owner, target, item, outcome, cast, None)
+    }
+    pub(super) fn record_event(
+        &mut self,
+        owner: &Racer,
+        target: &Racer,
+        item: Item,
+        outcome: Outcome,
+        cast: Option<u64>,
+        item_uid: Option<std::num::NonZeroU32>,
+    ) -> u64 {
         let id = (self.step << 32) | (self.offset + self.events.len()) as u64;
         self.events.push(ItemEvent {
+            item_uid,
             id,
             owner: owner.slot,
             target: target.slot,

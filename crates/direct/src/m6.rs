@@ -21,12 +21,14 @@ fn m6_event_cursor_across_baseline() -> Outcome<()> {
                 owner: 0,
                 target: 1,
                 item: Prize::Rocket,
+                item_uid: None,
                 outcome: Effect::Hit,
                 cast: Some(7 << 32),
             },
         ),
     ] {
         let bytes = encode(race, &event)?;
+        assert!(!std::str::from_utf8(&bytes)?.contains("item_uid"));
         assert!(decode::<Reliable>(RaceId(10), &bytes).is_err());
         for first in [true, false] {
             let received = decode::<Reliable>(race, &bytes)?;
@@ -53,15 +55,36 @@ fn authoritative_item_variants_are_preserved_on_the_reliable_stream() -> Outcome
         Prize::DinoEggRocket,
         Prize::Magnet,
     ] {
-        let event = Reliable::Item {
+        let uid = std::num::NonZeroU32::new(0x8000_0001);
+        let event = Reliable::from(&openkart_race_host::items::ItemEvent {
             id: 7 << 32,
             owner: 1,
             target: 0,
             item,
-            outcome: Effect::Cast,
+            item_uid: uid,
+            outcome: openkart_race_host::items::Outcome::Cast,
             cast: None,
-        };
+        });
+        assert!(matches!(event, Reliable::Item { item_uid, .. } if item_uid == uid));
         assert_eq!(decode::<Reliable>(race, &encode(race, &event)?)?, event);
+    }
+    Ok(())
+}
+
+#[test]
+fn inventory_uid_is_optional_on_the_wire() -> Outcome<()> {
+    let race = RaceId(42);
+    for uid in [0, 1, u32::MAX] {
+        let slot = crate::Inventory {
+            slot: Some(Prize::Shield),
+            item_uid: std::num::NonZeroU32::new(uid),
+            shield_until: 0,
+            hit_until: 0,
+        };
+        let bytes = encode(race, &slot)?;
+        let wire: serde_json::Value = decode(race, &bytes)?;
+        assert_eq!(wire.get("item_uid").is_some(), uid != 0);
+        assert_eq!(decode::<crate::Inventory>(race, &bytes)?, slot);
     }
     Ok(())
 }

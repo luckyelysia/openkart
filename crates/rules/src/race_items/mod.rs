@@ -91,6 +91,9 @@ pub struct ItemParameters {
     pub capacity: usize,
     pub boost_ms: u32,
     pub animal_ms: u32,
+    /// Selected for this driver before the room countdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opening: Option<(Item, u32)>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     story_ex: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -103,6 +106,7 @@ impl ItemParameters {
         capacity: 0,
         boost_ms: 3000,
         animal_ms: 0,
+        opening: None,
         story_ex: false,
         reduce_rocket: false,
     };
@@ -142,6 +146,7 @@ impl ItemParameters {
             capacity: slots as usize,
             boost_ms: boost as u32,
             animal_ms: animal as u32,
+            opening: None,
             story_ex: false,
             reduce_rocket: false,
         })
@@ -394,6 +399,9 @@ pub enum Outcome {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct ItemEvent {
+    /// Item instance consumed by this use, independent of event and cast IDs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_uid: Option<std::num::NonZeroU32>,
     pub id: u64,
     pub owner: u8,
     pub target: u8,
@@ -410,6 +418,10 @@ pub struct Inventory {
     // Held separately so pickups and the next slot survive release.
     #[serde(skip_serializing_if = "Option::is_none")]
     held_item: Option<Item>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held_uid: Option<std::num::NonZeroU32>,
+    #[serde(skip_serializing_if = "Inventory::no_item_uids")]
+    item_uids: [Option<std::num::NonZeroU32>; 3],
     pub slot: Option<Item>,
     reserve: [Option<Item>; 2],
     // Absolute race times in queue order, independent of a held shot.

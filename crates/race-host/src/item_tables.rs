@@ -16,6 +16,7 @@ mod opening;
 pub(crate) use gear::{Rider, RiderTable};
 
 pub(crate) struct ItemTables {
+    pub focus_opening: bool,
     pub mode: ItemMode,
     pub bonuses: BTreeMap<u16, Bonus>,
     pub accessories: RiderTable,
@@ -75,6 +76,7 @@ impl ItemTables {
         }
 
         Ok(Self {
+            focus_opening: false,
             mode: match game_type {
                 "CrossoverIndi" | "72" | "0x48" => ItemMode::CrossoverIndi,
                 "DeathMatchTeam" => ItemMode::DeathMatchTeam,

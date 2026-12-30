@@ -497,6 +497,90 @@ mod slot_timing {
     }
 
     #[test]
+    fn a_zero_uid_selection_skips_only_its_own_kart_draw() {
+        let mut rules = test_rules(Item::Booster);
+        rules.karts = vec![0, 0];
+        rules.bonuses.entry(0).or_default().opening = vec![Item::Rocket, Item::Shield];
+        let mut drivers = [racer(0, 0.).parameters; 2];
+        drivers[0].opening = Some((Item::Booster, 0));
+        let mut mixed = ItemState::new(2, 0, 42);
+        let mut fallback = ItemState::new(1, 0, 42);
+        mixed.grant_grid_openings(&rules, &drivers);
+        fallback.grant_opening_items(&rules);
+        assert_eq!(mixed.cars[0].slot, Some(Item::Booster));
+        assert_eq!(mixed.cars[0].front_uid(), None);
+        assert!(fallback.cars[0].slot.is_some());
+        assert_eq!(mixed.cars[1].slot, fallback.cars[0].slot);
+        assert_ne!(fallback.rng, 42);
+        assert_eq!(mixed.rng, fallback.rng);
+    }
+
+    #[test]
+    fn selected_opening_keeps_its_uid_through_aim_and_a_new_pickup() -> Result<(), String> {
+        let (mut rules, mut cars, mut game) = setup();
+        rules.draws = Draws::list(&["booster".into()]);
+        rules.cubes[0][0] = 10.;
+        let uid = 0x8000_002a;
+        let mut drivers = cars.each_ref().map(|c| c.parameters);
+        drivers[1].opening = Some((Item::Rocket, uid));
+        game.grant_grid_openings(&rules, &drivers);
+        let expected = std::num::NonZeroU32::new(uid);
+        assert_eq!(game.cars[1].front_uid(), expected);
+        cars[1].pressed = true;
+        cars[1].held = true;
+        tick(true, &mut game, &rules, &cars, 0)?;
+        assert_eq!(game.cars[1].front_uid(), None);
+        assert_eq!(game.cars[1].held_uid, expected);
+        rules.cubes[0] = cars[1].pos;
+        cars[1].pressed = false;
+        tick(true, &mut game, &rules, &cars, 16)?;
+        assert_eq!(game.cars[1].slot, Some(Item::Booster));
+        assert_eq!(game.events[0].item_uid, None);
+        cars[1].held = false;
+        for cancel in [true, false] {
+            let mut end = game.clone();
+            cars[1].cancel = cancel;
+            tick(true, &mut end, &rules, &cars, 32)?;
+            assert_eq!(end.cars[1].held_uid, None);
+            assert_eq!(end.events.len(), usize::from(!cancel));
+            if !cancel {
+                assert_eq!(end.events[0].item_uid, expected);
+                assert_eq!(end.events[0].outcome, Outcome::Cast);
+            }
+            cars[1].cancel = false;
+            cars[1].pressed = true;
+            tick(true, &mut end, &rules, &cars, 528)?;
+            assert_eq!(end.events[0].item, Item::Booster);
+            assert_eq!(end.events[0].item_uid, None);
+            cars[1].pressed = false;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_instance_moves_with_its_slot_and_full_grants_do_not_retry() {
+        let rules = test_rules(Item::Booster);
+        let mut game = ItemState::new(2, 0, 42);
+        let mut drivers = [racer(0, 0.).parameters; 2];
+        drivers[0].opening = Some((Item::Booster, 17));
+        drivers[1].opening = Some((Item::Rocket, 23));
+        drivers[1].capacity = 1;
+        for car in &mut game.cars {
+            car.insert(Item::Shield, 1, 0);
+        }
+        game.grant_grid_openings(&rules, &drivers);
+        for car in &mut game.cars {
+            assert_eq!(car.front_uid(), None);
+            car.pop();
+        }
+        game.grant_grid_openings(&rules, &drivers);
+        assert_eq!(game.cars[0].slot, Some(Item::Booster));
+        assert_eq!(game.cars[0].front_uid().unwrap().get(), 17);
+        assert_eq!(game.cars[1].slot, None);
+        assert_eq!(game.rng, 42);
+    }
+
+    #[test]
     fn opening_is_immediate_and_never_refills_after_use() -> Result<(), String> {
         let (mut rules, mut cars, mut game) = setup();
         rules.karts[1] = 1;

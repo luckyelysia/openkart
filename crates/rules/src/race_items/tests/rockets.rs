@@ -199,13 +199,17 @@ fn double_rocket_cannot_hit_the_only_target_twice() -> Result<(), String> {
     let mut cars = [racer(0, 20.), racer(1, 0.)];
     cars[1].pressed = true;
     let mut game = ItemState::new(2, 0, 0);
-    game.cars[1].slot = Some(Item::Rocket);
+    let mut drivers = cars.each_ref().map(|car| car.parameters);
+    drivers[1].opening = Some((Item::Rocket, u32::MAX));
+    game.grant_grid_openings(&bank, &drivers);
     game.cars[0].shield_until = 200;
     game.tick(&bank, &cars, 0, 0, 0, fixed_destination)?;
     assert_eq!(
         game.events.iter().map(|e| e.outcome).collect::<Vec<_>>(),
         [Outcome::Cast, Outcome::Miss]
     );
+    assert_eq!(game.events[0].item_uid, std::num::NonZeroU32::new(u32::MAX));
+    assert_eq!(game.events[1].item_uid, None);
     assert_eq!(game.casts.len(), 1);
     assert_eq!(game.doubles, 0);
     cars[1].pressed = false;
@@ -213,6 +217,7 @@ fn double_rocket_cannot_hit_the_only_target_twice() -> Result<(), String> {
     for state in [&mut game, &mut replay] {
         state.tick(&bank, &cars, 1504, 94, 0, fixed_destination)?;
         assert_eq!(state.events[0].outcome, Outcome::Blocked);
+        assert_eq!(state.events[0].item_uid, None);
         assert_eq!(state.cars[0].shield_expiry(), 0);
         state.tick(&bank, &cars, 1664, 104, 0, fixed_destination)?;
         assert!(state.events.is_empty());

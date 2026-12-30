@@ -928,8 +928,30 @@ pub(super) fn ghost_driver(
     let (options, presentation, kart) = opponent_driver(client, kart_root, modern_layout)?;
     Ok((options, presentation, kart.grade.unwrap_or_default() as u16))
 }
+
+fn selected_opening(
+    spec: &Value,
+) -> Result<Option<(openkart_rules::race_items::Item, u32)>, &'static str> {
+    let read = |name: &str| match &spec[name] {
+        Value::Null => Ok(0),
+        value => value
+            .as_f64()
+            .filter(|v| v.fract() == 0. && (0.0..=u32::MAX as f64).contains(v))
+            .map(|v| v as u32)
+            .ok_or("Invalid opening item parameter"),
+    };
+    let id = read("startItemId")?;
+    if id == 0 {
+        return Ok(None);
+    }
+    let item =
+        openkart_rules::race_items::Item::from_item_id(id).ok_or("Unsupported opening item ID")?;
+    Ok(Some((item, read("startItemUid")?)))
+}
+
 #[cfg(feature = "desktop")]
 pub(crate) struct PeerKart {
+    pub opening: Option<openkart_rules::race_items::Item>,
     pub engine_grade: u16,
     pub options: DriverActorOptions,
     pub presentation: Value,
@@ -950,6 +972,11 @@ pub(crate) fn peer_kart(race: &mut crate::Race) -> Result<PeerKart, String> {
         .and_then(|p| p.kart.take())
         .ok_or("Missing prepared peer kart")?;
     Ok(PeerKart {
+        opening: if config.item_room {
+            selected_opening(&config.spec)?.map(|(item, _)| item)
+        } else {
+            None
+        },
         single_rear_wheel: single_rear_wheel(&config.driver_options, &config.mapped),
         options: config.driver_options,
         presentation: config.presentation,
@@ -1625,6 +1652,8 @@ fn prepared<T>(
 #[derive(Clone)]
 struct KartConfiguration {
     #[cfg(feature = "desktop")]
+    item_room: bool,
+    #[cfg(feature = "desktop")]
     engine_grade: u16,
     #[cfg(feature = "desktop")]
     driving_grade: u16,
@@ -1872,6 +1901,8 @@ fn configure_race_kart(
     );
 
     Ok(KartConfiguration {
+        #[cfg(feature = "desktop")]
+        item_room: p3563_launcher && mode.is_item(),
         #[cfg(feature = "desktop")]
         engine_grade: grade as u16,
         #[cfg(feature = "desktop")]
@@ -3316,6 +3347,17 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
                 p.item_booster_time,
                 p.animal_booster_time,
             )
+            .and_then(|mut parameters| {
+                if mode.is_item()
+                    && story.is_none()
+                    && !ranked
+                    && !cache.lesson_hints
+                    && client.is_p3563()
+                {
+                    parameters.opening = selected_opening(&spec)?;
+                }
+                Ok(parameters)
+            })
         },
         story_track: (ranked || story_track.is_some()).then(|| {
             use openkart_rules::ai::V;

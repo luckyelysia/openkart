@@ -312,8 +312,14 @@ use super::game::{should_warn, Cast};
 #[cfg(all(test, feature = "desktop"))]
 impl super::RaceItems {
     pub(crate) fn all_item_cues(client: &mut Client<'_>) -> Result<Self, String> {
-        let mut bank =
-            Self::for_field(client, "desert_I01", vec![0], false, super::Purpose::Story)?;
+        let mut bank = Self::for_field(
+            client,
+            "desert_I01",
+            vec![0],
+            false,
+            super::Purpose::Story,
+            &[],
+        )?;
         bank.load_all_gear(client)?;
         // Boosters play via the kart's propulsion audio. All other pickups,
         // kart conversions and chained rewards should have their own cue.

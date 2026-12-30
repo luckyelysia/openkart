@@ -4,6 +4,26 @@ use openkart_race_engine::HeadlessRaceHost;
 use std::path::PathBuf;
 
 #[test]
+fn opening_item_kind_gates_the_instance_number() {
+    use openkart_rules::race_items::Item;
+    for spec in [json!({}), json!({"startItemId":0, "startItemUid":42})] {
+        assert_eq!(selected_opening(&spec), Ok(None));
+    }
+    assert_eq!(
+        selected_opening(&json!({"startItemId":39, "startItemUid":0})),
+        Ok(Some((Item::CokeRocketWorldCup, 0)))
+    );
+    for spec in [
+        json!({"startItemId":0x107}),
+        json!({"startItemId":7, "startItemUid":-1}),
+        json!({"startItemId":7, "startItemUid":1.5}),
+        json!({"startItemId":7, "startItemUid":4294967296_u64}),
+    ] {
+        assert!(selected_opening(&spec).is_err());
+    }
+}
+
+#[test]
 fn graded_identity_is_not_rebound_by_a_display_overlay() {
     let row = |id: &str, grade: &str| {
         std::sync::Arc::new(json!({

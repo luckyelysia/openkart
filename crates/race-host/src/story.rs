@@ -17,6 +17,8 @@ pub(crate) mod hud;
 pub(crate) mod items;
 pub(crate) mod pilot;
 #[cfg(test)]
+mod room_opening;
+#[cfg(test)]
 use assembly::mission_limit;
 pub use audit::audit;
 #[cfg(test)]

@@ -1102,6 +1102,82 @@ fn item_start_boost_in_story_and_direct() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
+fn selected_openings_are_per_driver_in_solo_and_team_rooms() -> Result<(), String> {
+    use items::{Item, Outcome};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for (team, peer_uid) in [(false, 42), (true, 42), (true, 0)] {
+        let mode = RaceMode::grid(true, team);
+        let make = |id: u32, uid: u32| {
+            let mut race = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_I01",
+                "DolphintubeXUN",
+                "bazzi",
+                RaceOptions {
+                    mode,
+                    ..RaceOptions::new(1)
+                },
+                Region::Cn,
+                None,
+            )?;
+            race.session_for_grid(0, &mut [])?;
+            let (spec, _) = race
+                .0
+                .legacy_mut()?
+                .preparation
+                .as_mut()
+                .unwrap()
+                .driving_fixture();
+            spec["startItemId"] = id.into();
+            spec["startItemUid"] = uid.into();
+            Ok::<_, String>(race)
+        };
+        let seats = if team {
+            roster(2).with_teams(vec![1, 2])?
+        } else {
+            roster(2)
+        };
+        let mut primary = make(6, 0xf000_0001)?;
+        primary.0.request_digests();
+        let mut room = primary.world_with_peers(
+            seats,
+            POLICY,
+            Some("fixture".into()),
+            std::iter::once(make(10, peer_uid)),
+        )?;
+        room.enable_items(123, vec![[1e5; 3]])?;
+        assert!(room.items().unwrap().cars.iter().all(|c| c.slot.is_none()));
+        for tick in 0..205 {
+            room.advance(&script(tick, 2))?;
+        }
+        let state = room.items().unwrap();
+        assert_eq!(state.rng, 123);
+        assert_eq!(state.cars[0].slot, Some(Item::Booster));
+        assert_eq!(state.cars[1].slot, Some(Item::Shield));
+        for (car, uid) in state.cars.iter().zip([0xf000_0001, peer_uid]) {
+            assert_eq!(car.front_uid(), std::num::NonZeroU32::new(uid));
+        }
+        let saved = room.checkpoint()?;
+        for _ in 0..2 {
+            room.restore(&saved)?;
+            room.advance(&script(205, 2))?;
+            let state = room.items().unwrap();
+            for (i, uid) in [0xf000_0001, peer_uid].into_iter().enumerate() {
+                let event = state
+                    .events
+                    .iter()
+                    .find(|e| e.owner as usize == i && e.outcome == Outcome::Cast)
+                    .unwrap();
+                assert_eq!(event.item_uid, std::num::NonZeroU32::new(uid));
+                assert_eq!(state.cars[i].front_uid(), None);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
 fn opening_items_on_first_countdown_number_survive_rewind() -> Result<(), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();

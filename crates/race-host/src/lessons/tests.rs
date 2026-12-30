@@ -1,3 +1,4 @@
+mod room_opening;
 use super::*;
 
 fn data(exam: bool) -> PathBuf {

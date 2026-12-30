@@ -9,13 +9,14 @@ impl ItemState {
         owner: usize,
         item: Item,
         d: &Definition,
+        uid: Option<std::num::NonZeroU32>,
     ) {
         let car = &field[owner];
         let Some(use_end) = self.now.checked_add(d.use_ms) else {
             self.history.deadline_overflow = true;
             return;
         };
-        let id = self.emit(car, car, item, Outcome::Cast, None);
+        let id = self.record_event(car, car, item, Outcome::Cast, None, uid);
         let launch = Cast {
             id,
             owner,

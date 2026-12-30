@@ -23,6 +23,7 @@ impl From<&items::ItemEvent> for Reliable {
             owner: e.owner,
             target: e.target,
             item: e.item,
+            item_uid: e.item_uid,
             cast: e.cast,
             outcome: match e.outcome {
                 Pickup(i) => Effect::Pickup(i),
@@ -37,6 +38,8 @@ impl From<&items::ItemEvent> for Reliable {
 #[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
 pub struct Inventory {
     pub slot: Option<Prize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_uid: Option<std::num::NonZeroU32>,
     pub shield_until: u64,
     pub hit_until: u64,
 }
@@ -78,6 +81,7 @@ impl World {
                     .iter()
                     .map(|c| Inventory {
                         slot: c.slot,
+                        item_uid: c.front_uid(),
                         shield_until: c.shield_expiry(),
                         hit_until: c.hit_until,
                     })

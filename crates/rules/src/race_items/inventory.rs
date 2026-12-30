@@ -1,6 +1,14 @@
 use super::*;
 
 impl Inventory {
+    pub fn front_uid(&self) -> Option<std::num::NonZeroU32> {
+        self.item_uids[0]
+    }
+
+    pub(super) fn no_item_uids(uids: &[Option<std::num::NonZeroU32>; 3]) -> bool {
+        *uids == [None; 3]
+    }
+
     /// Direct snapshots expose the combined protection window.
     pub fn shield_expiry(&self) -> u64 {
         self.shield_until
@@ -19,6 +27,15 @@ impl Inventory {
     }
     // Always write the item and its absolute deadline together. Zero is immediate.
     pub(super) fn insert(&mut self, item: Item, capacity: usize, usable_at: u32) -> bool {
+        self.insert_instance(item, capacity, usable_at, 0)
+    }
+    pub(super) fn insert_instance(
+        &mut self,
+        item: Item,
+        capacity: usize,
+        usable_at: u32,
+        uid: u32,
+    ) -> bool {
         let Some(index) = self.next_slot(capacity) else {
             return false;
         };
@@ -28,6 +45,7 @@ impl Inventory {
             self.reserve[index - 1] = Some(item);
         }
         self.usable_at[index] = usable_at;
+        self.item_uids[index] = std::num::NonZeroU32::new(uid);
         true
     }
     pub(super) fn front_ready(&self, now: u32) -> bool {
@@ -36,6 +54,7 @@ impl Inventory {
     pub(super) fn pop(&mut self) {
         self.slot = self.reserve[0];
         self.reserve = [self.reserve[1], None];
+        self.item_uids = [self.item_uids[1], self.item_uids[2], None];
         self.usable_at = [self.usable_at[1], self.usable_at[2], 0];
     }
     pub(super) fn items(&self) -> impl Iterator<Item = Item> {

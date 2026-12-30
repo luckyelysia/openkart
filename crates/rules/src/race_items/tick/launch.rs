@@ -49,6 +49,7 @@ impl ItemState {
                 std::mem::take(&mut self.cars[i].secondary_aim),
             ];
             let held = self.cars[i].held_item.take();
+            let held_uid = self.cars[i].held_uid.take();
             let Some(item) = direct.map(|l| l.item).or(held).or(self.cars[i].slot) else {
                 continue;
             };
@@ -72,6 +73,13 @@ impl ItemState {
             if direct.is_none() && item.booster() && !car.booster_ready {
                 continue;
             }
+            let mut uid = if direct.is_some() {
+                None
+            } else if held.is_some() {
+                held_uid
+            } else {
+                self.cars[i].front_uid()
+            };
             // These conversions have resources and an aiming handler, but
             // the ordinary room's front-slot action only consumes them.
             if ordinary_room
@@ -80,7 +88,7 @@ impl ItemState {
                 && matches!(item, Item::CokeRocket | Item::CokeRocketWorldCup)
             {
                 self.cars[i].pop();
-                self.emit(car, car, item, Outcome::Miss, None);
+                self.record_event(car, car, item, Outcome::Miss, None, uid.take());
                 continue;
             }
             let bonus = bank.bonuses.get(&bank.karts[i]);
@@ -115,6 +123,7 @@ impl ItemState {
                         }
                     }
                     self.cars[i].held_item = Some(item);
+                    self.cars[i].held_uid = uid;
                     [self.cars[i].aim, self.cars[i].secondary_aim] = aims;
                     continue;
                 }
@@ -164,7 +173,7 @@ impl ItemState {
             }
             if targets.is_empty() {
                 self.cars[i].pop();
-                self.emit(car, car, item, Outcome::Miss, None);
+                self.record_event(car, car, item, Outcome::Miss, None, uid.take());
                 continue;
             }
             let route = item.destination(
@@ -196,7 +205,7 @@ impl ItemState {
                 }
             }
             if item.booster() {
-                let id = self.emit(car, car, item, Outcome::Cast, None);
+                let id = self.record_event(car, car, item, Outcome::Cast, None, uid.take());
                 self.signal_at(item, "use", i, i, now, Some(id));
                 actions.push(if item == Item::AnimalBooster {
                     Action::AnimalBoost(i, car.parameters.animal_ms)
@@ -224,7 +233,7 @@ impl ItemState {
                 if item != Item::SlotLock && car.team.is_some() {
                     first_team_devil.get_or_insert(self.casts.len());
                 }
-                self.launch_interference(field, i, item, d);
+                self.launch_interference(field, i, item, d, uid);
                 continue;
             }
             // Each valid trap has an independent lifetime. A failed road
@@ -244,11 +253,13 @@ impl ItemState {
             } else if let Some(sites) = sites.as_ref() {
                 targets.resize(sites.len(), targets[0]);
             }
+            // Consume the instance once, including when a single shot fans out.
             // A pulse is one use. Only actual rescues publish recipient hits.
-            let pulse = (item == Item::Emp).then(|| self.emit(car, car, item, Outcome::Cast, None));
+            let pulse = (item == Item::Emp)
+                .then(|| self.record_event(car, car, item, Outcome::Cast, None, uid.take()));
             for (shot, k) in targets.into_iter().enumerate() {
                 let Some(k) = k else {
-                    self.emit(car, car, item, Outcome::Miss, None);
+                    self.record_event(car, car, item, Outcome::Miss, None, uid.take());
                     continue;
                 };
                 let site = sites.as_ref().map(|sites| sites[shot]);
@@ -262,8 +273,9 @@ impl ItemState {
                 } else {
                     destination
                 };
-                let id =
-                    pulse.unwrap_or_else(|| self.emit(car, &field[k], item, Outcome::Cast, None));
+                let id = pulse.unwrap_or_else(|| {
+                    self.record_event(car, &field[k], item, Outcome::Cast, None, uid.take())
+                });
                 let start = now;
                 let impact = start
                     .checked_add(d.use_ms)

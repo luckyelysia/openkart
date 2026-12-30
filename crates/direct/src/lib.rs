@@ -242,6 +242,8 @@ pub enum Reliable {
         owner: u8,
         target: u8,
         item: Prize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_uid: Option<std::num::NonZeroU32>,
         outcome: Effect,
         cast: Option<u64>,
     },

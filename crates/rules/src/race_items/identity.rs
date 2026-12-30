@@ -1,9 +1,9 @@
-//! Canonical race item names and slot textures, in enum declaration order.
+//! Canonical race item names and numeric IDs, in enum declaration order.
 //! Texture IDs can be shared, so they cannot be used to recover an Item.
 use serde::{Deserialize, Serialize, Serializer};
 
 macro_rules! items {
-    ($($kind:ident => ($name:literal, $slot:literal)),+ $(,)?) => {
+    ($($kind:ident => ($name:literal, $id:literal)),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Item { $($kind),+ }
 
@@ -16,8 +16,19 @@ macro_rules! items {
                 match name { $($name => Some(Self::$kind),)+ _ => None }
             }
 
+            pub const fn item_id(self) -> u8 {
+                match self { $(Self::$kind => $id),+ }
+            }
+
+            pub fn from_item_id(id: u32) -> Option<Self> {
+                match id { $($id => Some(Self::$kind),)+ _ => None }
+            }
+
             pub const fn slot_id(self) -> u8 {
-                match self { $(Self::$kind => $slot),+ }
+                match self {
+                    Self::CokeRocketWorldCup => Self::CokeRocket.item_id(),
+                    _ => self.item_id(),
+                }
             }
 
             #[cfg(test)]
@@ -39,7 +50,7 @@ items! {
     CandyRocket => ("candyRocket", 102),
     CokeBomb => ("cokeBomb", 20),
     CokeRocket => ("cokeRocket", 30),
-    CokeRocketWorldCup => ("cokeRocketWorldCup", 30),
+    CokeRocketWorldCup => ("cokeRocketWorldCup", 39),
     DeliveryRocket => ("deliveryRocket", 131),
     DinoClawRocket => ("dinoClawRocket", 108),
     DinoEggRocket => ("dinoEggRocket", 107),
@@ -144,6 +155,7 @@ mod tests {
     #[test]
     fn item_names_round_trip_even_when_textures_are_shared() {
         for &item in Item::ALL {
+            assert_eq!(Item::from_item_id(item.item_id().into()), Some(item));
             assert_eq!(Item::parse(item.name()), Some(item));
             assert_eq!(slot_icon(item.name()), f64::from(item.slot_id()));
             if item != Item::WaterbombFly {
@@ -154,6 +166,9 @@ mod tests {
         assert!(!Item::ALL.iter().any(|item| item.slot_id() == 60));
         assert_eq!(Item::CokeRocket.slot_id(), 30);
         assert_eq!(Item::CokeRocketWorldCup.slot_id(), 30);
+        assert_eq!(Item::from_item_id(39), Some(Item::CokeRocketWorldCup));
+        assert_eq!(Item::from_item_id(30), Some(Item::CokeRocket));
+        assert_eq!(Item::from_item_id(0x107), None);
         assert_eq!(Item::DuckMine.slot_id(), 45);
         assert_eq!(Item::TigerGhost.slot_id(), 101);
         assert_eq!(Item::WaterbombFly.slot_id(), 120);
