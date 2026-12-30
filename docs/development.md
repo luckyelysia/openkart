@@ -257,11 +257,20 @@ With an offscreen GPU and the P3563 variables above, run the school scene
 sweep and the early victory test. The sweep launches a fresh process per
 course, draws the scene, and reports every failed course. Set
 `OPENKART_TEST_SCHOOL=4` to repeat a single course. The pickup and missile
-tests also check the verdict after driving or firing.
+tests also check the verdict after driving or firing. Run the pause test
+once per process. Course 8 checks the card display, 15 starts with other
+drivers, and 21 has a recorded rival. The tutorial test uses a temporary
+profile and separate processes to check advancement, retry and exit.
 
 ```sh
 cargo test --locked -p openkart-race-host --features desktop --lib -- \
   school_scene knockout_victory_before_crossing --ignored --test-threads=1
+for step in 8 15 21; do
+  OPENKART_TEST_SCHOOL="$step" cargo test --locked -p openkart-race-host \
+    --features desktop --lib -- school_pause_and_grid_after_reset --ignored
+done
+cargo test --locked -p openkart-race-host --features desktop --lib -- \
+  school_tutorial_sequence --ignored
 ```
 
 The story probes supply scripted observations. Check actual steering and

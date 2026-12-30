@@ -717,6 +717,57 @@ fn player_can_check_courses_and_reselect_blocked_story_without_writes() {
         let checked = command(pack).args([id, "--check"]).output().unwrap();
         assert_ok(&checked);
         assert!(stdout(&checked).contains("ready"));
+        if id == "school-1" {
+            assert!(stderr(&checked).contains("kart=practice7item"));
+            let requested = command(pack)
+                .args([id, "--check", "--kart", "practice7speed"])
+                .output()
+                .unwrap();
+            assert_ok(&requested);
+            assert!(stderr(&requested).contains("kart=practice7speed"));
+            let list = command(pack).arg("--json").output().unwrap();
+            assert_ok(&list);
+            let rows: Vec<serde_json::Value> = serde_json::from_slice(&list.stdout).unwrap();
+            assert_eq!(rows.len(), 42);
+            let intro = rows
+                .iter()
+                .filter_map(|row| Some((row["id"].as_str()?, row["tutorial_order"].as_u64()?)))
+                .collect::<Vec<_>>();
+            assert_eq!(intro, [("school-1", 1), ("school-2", 2)]);
+            let mut sequence = command(pack)
+                .args([
+                    "play",
+                    "--check",
+                    "--kart",
+                    "practice7speed",
+                    "--character",
+                    "dao",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            sequence
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"tutorial\n")
+                .unwrap();
+            let result = sequence.wait_with_output().unwrap();
+            assert_ok(&result);
+            assert_eq!(
+                stdout(&result).lines().collect::<Vec<_>>(),
+                ["school-1 ready", "school-2 ready"]
+            );
+            assert_eq!(stderr(&result).matches("kart=practice7speed").count(), 2);
+        } else {
+            assert!(!command(pack)
+                .args(["tutorial", "--check"])
+                .status()
+                .unwrap()
+                .success());
+        }
         let mut chooser = command(pack)
             .args(["play", "--check"])
             .stdin(Stdio::piped())
@@ -740,6 +791,9 @@ fn player_can_check_courses_and_reselect_blocked_story_without_writes() {
         assert_eq!(stdout(&result).trim(), format!("{id} ready"));
         let menu = String::from_utf8(result.stderr).unwrap();
         assert!(menu.contains("invalid selection"));
+        if id == "school-1" {
+            assert!(menu.contains("kart=practice7item"));
+        }
         if id == "exam-25" {
             assert_eq!(menu.matches("Select row number").count(), 3);
         }

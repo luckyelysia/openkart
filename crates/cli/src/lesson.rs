@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
-    /// Omit to list courses. Use play to choose in the terminal or pass a course ID.
-    #[arg(value_name = "play|exam-XX|school-N")]
+    /// List courses, play a course ID, or follow the introductory tutorial.
+    #[arg(value_name = "play|exam-XX|school-N|tutorial")]
     course: Option<String>,
+    /// One window per child process. Report only the current attempt to the tutorial.
+    #[arg(long, hide = true, requires = "course", conflicts_with = "check")]
+    tutorial_step: bool,
     /// Local Data directory containing aaa.pk.
     #[arg(long)]
     client: Option<PathBuf>,
@@ -44,6 +47,8 @@ pub(super) struct Entry {
     pub supported: bool,
     pub saved: bool,
     pub completed_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tutorial_order: Option<usize>,
 }
 
 pub(super) fn rows(courses: &[Course], dir: &Path) -> Result<Vec<Entry>, String> {
@@ -57,6 +62,7 @@ pub(super) fn rows(courses: &[Course], dir: &Path) -> Result<Vec<Entry>, String>
             supported: c.kind != Kind::Unsupported,
             saved: c.saves_progress(),
             completed_ms: saved.completion_ms(c),
+            tutorial_order: None,
         })
         .collect())
 }
@@ -97,7 +103,14 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
     let courses = lessons::list(data)?;
     let directory = progress::directory(&config.config_path, profile, data)?;
     let Some(id) = args.course else {
-        let entries = rows(&courses, &directory)?;
+        let mut entries = rows(&courses, &directory)?;
+        for (order, &key) in lessons::Tutorial::load(data)?.steps().iter().enumerate() {
+            let row = entries
+                .iter_mut()
+                .find(|row| row.id == selector(key))
+                .ok_or("Unknown introductory course")?;
+            row.tutorial_order = Some(order + 1);
+        }
         if args.json {
             return crate::write_summary(io::stdout().lock(), &entries);
         }
@@ -115,6 +128,34 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
         }
         return Ok(());
     };
+    if id.eq_ignore_ascii_case("tutorial") {
+        let sequence = lessons::Tutorial::load(data)?;
+        if sequence.steps().is_empty() || args.tutorial_step {
+            return Err(crate::player_text("unavailable").into());
+        }
+        // A second event loop cannot run in the same process. Re-enter the
+        // ordinary lesson command with the original profile and overrides.
+        sequence.run(|key| {
+            let mut child = crate::play::call::cli(config_path, &["lesson", &selector(key)])?;
+            child.arg("--client").arg(data);
+            if let Some(path) = profile {
+                child.arg("--profile").arg(path);
+            }
+            if let Some(kart) = &args.kart {
+                child.arg("--kart").arg(kart);
+            }
+            if let Some(character) = &args.character {
+                child.arg("--character").arg(character);
+            }
+            if args.check {
+                crate::play::call::run(child.arg("--check"))?;
+                Ok(true)
+            } else {
+                crate::play::call::json(child.arg("--tutorial-step"))
+            }
+        })?;
+        return Ok(());
+    }
     let course = courses
         .iter()
         .find(|c| selector(c.key).eq_ignore_ascii_case(&id))
@@ -144,12 +185,24 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
     request.audio.ensure_supported()?;
     let options =
         launch::desktop_options(&request, request.video.antialiasing.ensure_supported()?)?;
-    eprintln!("{} · {} · {}", id, course.title, course.track);
+    let kart = kart.as_deref().unwrap_or(default_kart);
+    eprintln!("{id} · {} · {} · kart={kart}", course.title, course.track);
+    if args.tutorial_step {
+        let passed = lessons::Session::launch_tutorial_step(
+            data,
+            &directory,
+            course.key,
+            kart,
+            character.as_deref().unwrap_or("dao"),
+            options,
+        )?;
+        return crate::write_summary(io::stdout().lock(), &passed);
+    }
     lessons::Session::launch(
         data,
         &directory,
         course.key,
-        kart.as_deref().unwrap_or(default_kart),
+        kart,
         character.as_deref().unwrap_or("dao"),
         options,
         args.check,

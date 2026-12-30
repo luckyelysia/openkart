@@ -9,6 +9,8 @@
   "multiplayer": "需要多人比赛记录，不能单独开跑 / multiplayer history required",
   "missing": "此关暂不可用 / unavailable",
   "last": "重玩上次关卡 / resume",
+  "tutorial": "连续教学 / introductory tutorial",
+  "tutorial_courses": "输入左侧序号或完整课程 ID，输入 tutorial 连续教学 / Select row number, course ID or tutorial (q 退出 / quit)",
   "courses": "输入左侧序号或完整课程 ID / Select row number or course ID (q 退出 / quit)",
   "no_courses": "当前资源包没有课程 / No courses in this pack",
   "steps": "Select step ID / 选关 (b 返回, q 退出)",

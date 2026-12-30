@@ -345,7 +345,7 @@ pub(super) fn lessons(
             eprintln!("{}", crate::player_text("no_courses"));
             return Ok(());
         }
-        let rows: Vec<_> = entries
+        let mut rows: Vec<_> = entries
             .iter()
             .map(|e| Row {
                 id: e.id.clone(),
@@ -353,10 +353,21 @@ pub(super) fn lessons(
                 blocked: (!e.supported).then(|| crate::player_text("unavailable").into()),
             })
             .collect();
+        // Keep all original course numbers and the cursor, including filters.
+        let prompt = if entries.iter().any(|e| e.tutorial_order.is_some()) {
+            rows.push(Row {
+                id: "tutorial".into(),
+                label: text("tutorial").into(),
+                blocked: None,
+            });
+            text("tutorial_courses")
+        } else {
+            text("courses")
+        };
         let Choice::Pick(i) = cursor
             .pick(
                 &rows,
-                crate::player_text("courses"),
+                prompt,
                 false,
                 None,
                 &mut io::stdin().lock(),

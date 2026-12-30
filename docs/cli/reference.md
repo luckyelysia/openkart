@@ -630,7 +630,18 @@ values take priority. P3563 uses the item or speed kart from the client’s
 `reformedRiderSchool` settings before profile and YAML defaults. Other courses
 use profile and YAML defaults, falling back to `practiceR4` for exams or
 `monster10` for school. The fallback rider is `dao`.
-Some older courses have no persistent grade or progress.
+The course line includes the selected kart ID. Some older courses have no
+persistent grade or progress.
+
+Use `openkart lesson tutorial` or enter `tutorial` in the lesson picker for
+the introductory group. The P3563 CN group runs `school-1` and `school-2` in
+separate windows with the same profile and explicit overrides. Use
+`openkart lesson tutorial --check` to prepare both without saving progress.
+Only a pass in the current attempt advances the group. Retry or exit on
+failure. Closing the window ends the sequence.
+
+During a P3563 school run, Esc pauses or resumes the lesson. Once the
+five-second result animation ends, press Enter to retry or Esc to exit.
 
 Course records and story history live under `~/.openkart/progress/`. The folder
 key combines the pack index digest and the profile path, or the config path
