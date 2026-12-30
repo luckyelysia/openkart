@@ -30,6 +30,13 @@ fn school_retire_contact_after_a_duel_crossing_cannot_cancel_the_goal() -> Resul
         ..sample(1000, None)
     };
     let crossing = RolloutFrame { lap: 3, ..contact };
+    let reset = RolloutFrame {
+        retire_contact: None,
+        ..contact
+    };
+    run.advance(&reset, false)?;
+    run.advance(&reset, false)?;
+    assert_eq!(run.verdict(), None);
     run.advance(&contact, false)?;
     assert_eq!(run.verdict(), None);
     run.advance(&crossing, false)?;
@@ -125,13 +132,6 @@ fn check_verdict(course: &OutRun) -> Result<(), String> {
         ),
         (sample(limit + 1, None), false),
         (crossing, true),
-        (
-            RolloutFrame {
-                left_course: true,
-                ..crossing
-            },
-            false,
-        ),
         (
             RolloutFrame {
                 phase: 4,
@@ -276,8 +276,18 @@ fn session_rewinds_both_clocks_and_rejects_unfinished_drivers() -> Result<(), St
             ..sample(limit, Some(limit - 1))
         };
         for (withdraw, boundary, delay) in [(true, false, 0), (false, true, 0), (false, false, 1)] {
+            if boundary {
+                let contact = RolloutFrame {
+                    left_course: true,
+                    retire_contact: Some(true),
+                    ..sample(limit - 16, None)
+                };
+                assert!(s
+                    .accept_driver(contact, idle, false, false)?
+                    .verdict
+                    .is_none());
+            }
             let driver = RolloutFrame {
-                left_course: boundary,
                 lap: crossing.lap,
                 ..sample(limit + delay, Some(limit))
             };

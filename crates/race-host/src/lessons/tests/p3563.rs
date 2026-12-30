@@ -9,7 +9,7 @@ fn school_retire_contact_shares_the_committed_lap_and_cannot_reopen_a_result() -
     let dir = tempfile::tempdir().unwrap();
     let course = list(&data)?
         .into_iter()
-        .find(|c| c.kind == Kind::Timed)
+        .find(|c| c.key == Id::School(12))
         .unwrap();
     let mut s = Session::enter(
         &data,
@@ -30,17 +30,21 @@ fn school_retire_contact_shares_the_committed_lap_and_cannot_reopen_a_result() -
     };
     let idle = Action::default();
     for lap in [approach, crossed] {
-        for contact in [Some(true), None] {
-            s.retry()?;
-            let first = s.accept_driver(sample(lap, contact), idle, false, false)?;
-            assert!(!first.verdict.unwrap().passed);
-            assert_eq!(
-                Progress::read(dir.path()).unwrap().completion_ms(&course),
-                None
-            );
-        }
+        s.retry()?;
+        let first = s.accept_driver(sample(lap, Some(true)), idle, false, false)?;
+        assert!(!first.verdict.unwrap().passed);
+        assert_eq!(
+            Progress::read(dir.path()).unwrap().completion_ms(&course),
+            None
+        );
     }
     s.retry()?;
+    // A fall or a reset road also sets the generic out-of-course flag.
+    assert_eq!(
+        s.accept_driver(sample(approach, None), idle, false, false)?
+            .verdict,
+        None
+    );
     // A non-primary or transient retire contact is still latched by generic
     // physics. The school only examines the final primary contact.
     let before = s.accept_driver(sample(approach, Some(false)), idle, false, false)?;
@@ -125,6 +129,7 @@ fn solo_gates_join_the_course_clock_booster_and_first_clear() -> Result<(), Stri
             let crossing = RolloutFrame {
                 phase: 3,
                 left_course: left,
+                retire_contact: left.then_some(true),
                 result_booster_count: u32::from(boost && objective),
                 finish_ms: (ms > limit).then_some(f64::from(limit)),
                 ..frame(ms, crossed)
@@ -507,7 +512,7 @@ fn card_lesson_media_projects_both_slots_then_the_magnet_and_retry() -> Result<(
                     },
                     !swap && tick == 220,
                 )?;
-                session.project_items(&mut media, &frame.driver);
+                session.project_items(&mut media, &frame.driver)?;
                 assert_eq!(
                     media.view.slots[0],
                     (frame.driver.slots, frame.driver.slot_disabled)

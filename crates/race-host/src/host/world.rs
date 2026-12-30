@@ -323,7 +323,14 @@ impl PreparedRider {
     }
 }
 
+struct ReplayVehicle {
+    plan: RaceVehiclePlan,
+    boosters: Vec<BoosterSource>,
+    clips: Vec<ResourceAsset>,
+}
+
 struct PreparedDriver {
+    replay_vehicle: Option<ReplayVehicle>,
     kart: Option<ResourceAsset>,
     character: Option<ResourceAsset>,
     kart_texture: PreparedTexture,
@@ -334,6 +341,7 @@ struct PreparedDriver {
 }
 
 struct LoadedDriver {
+    replay_vehicle: Option<ReplayVehicle>,
     kart: Option<ResourceAsset>,
     character: Option<ResourceAsset>,
     actor: DriverAppearance,
@@ -342,6 +350,7 @@ struct LoadedDriver {
 impl PreparedDriver {
     fn upload(self, uploader: &mut TextureUploader<'_, '_>) -> Result<LoadedDriver, String> {
         Ok(LoadedDriver {
+            replay_vehicle: self.replay_vehicle,
             kart: self.kart,
             character: self.character,
             actor: self.rider.upload(
@@ -900,6 +909,7 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
+    duel: bool,
     result_sent: bool,
     #[cfg(test)]
     draws: std::ops::Range<usize>,
@@ -2066,13 +2076,42 @@ impl WorldScene {
                         .map(|(_, bytes)| ResourceAsset::new("model", bytes))
                         .transpose()
                         .map_err(msg)?;
-                    let mut driver_options = if ghost_kart.is_some() {
-                        super::bootstrap::ghost_driver(
+                    let mut replay_vehicle = None;
+                    let mut driver_options = if let Some(model) = &ghost_kart {
+                        let (options, presentation, grade) = super::bootstrap::ghost_driver(
                             uploader.client,
                             ghost_kart_root,
                             boot.modern_layout,
-                        )?
-                        .0
+                        )?;
+                        if duel {
+                            let shared = uploader.client.shared_kart_folder(
+                                ghost_kart_root,
+                                presentation["addModelFolder"].as_str(),
+                            )?;
+                            let mut plan = vehicle_effects(
+                                model,
+                                ghost_kart_root,
+                                shared.as_deref(),
+                                &presentation,
+                                grade,
+                                options.motorcycle,
+                                None,
+                            )?;
+                            plan.shadow = None;
+                            plan.drift = None;
+                            let (_, boosters, clips) = uploader.race_vehicle_resources(
+                                &plan,
+                                shared.as_deref(),
+                                &mut BTreeSet::new(),
+                                true,
+                            )?;
+                            replay_vehicle = Some(ReplayVehicle {
+                                plan,
+                                boosters,
+                                clips,
+                            });
+                        }
+                        options
                     } else {
                         boot.driver_options.clone()
                     };
@@ -2135,6 +2174,7 @@ impl WorldScene {
                         None => resolve(story_uniform.filter(|&id| id != 0))?,
                     };
                     Ok::<_, String>(PreparedDriver {
+                        replay_vehicle,
                         kart: ghost_kart,
                         character: replacement.or(base),
                         kart_texture,
@@ -2182,6 +2222,31 @@ impl WorldScene {
                     }
                 })
                 .collect::<Vec<_>>();
+            // Upload the replay vehicle sources before the first actor seals the view.
+            let mut recordings = Vec::new();
+            if let Some(playback) = &ghost {
+                let metadata = playback.recorded_metadata();
+                for (index, (words, player)) in playback.drivers().enumerate() {
+                    let recorded = metadata.as_ref().filter(|_| index == 0);
+                    let story_uniform = playback.story_opponent_uniform_at(index);
+                    // A missing optional NPC costume falls back to the authored
+                    // rider, just like a live story driver.
+                    let npc = story_uniform
+                        .filter(|_| story.is_some() && uploader.client.is_p3563())
+                        .map(|id| {
+                            (
+                                index,
+                                NpcAppearance {
+                                    uniform: std::num::NonZeroU16::new(id),
+                                    ..Default::default()
+                                },
+                            )
+                        });
+                    let (appearance, paint, required_layers) =
+                        load_driver(&mut uploader, player, recorded, story_uniform, npc);
+                    recordings.push((index, words, player, appearance, paint, required_layers));
+                }
+            }
             let mut grid;
             (driver_actor, nodes, driving_root, grid) = mount_grid(&mut uploader, &scripted)?;
             let scripted_actors = if decorated {
@@ -2191,10 +2256,11 @@ impl WorldScene {
             };
             equipped_peers = grid;
             driving_mounts = vec![(driver_actor, driving_root)];
-            let mount_driver = |uploader: &mut TextureUploader<'_, '_>,
-                                driver: Option<&LoadedDriver>,
-                                style: DriverStyle,
-                                mini: bool| {
+            let mut participant_effects = Vec::new();
+            let mut mount_driver = |uploader: &mut TextureUploader<'_, '_>,
+                                    driver: Option<&LoadedDriver>,
+                                    style: DriverStyle,
+                                    mini: bool| {
                 let mount = match style {
                     DriverStyle::Racer => BevyRenderer::map_driver_actor,
                     DriverStyle::Ghost => BevyRenderer::map_ghost_driver_actor,
@@ -2225,6 +2291,27 @@ impl WorldScene {
                 let actor = &driver.actor;
                 let refs: Vec<_> = actor.clips.iter().collect();
                 let [body, suit, face] = actor.textures;
+                if let Some(vehicle) = &driver.replay_vehicle {
+                    let (id, nodes) = uploader
+                        .renderer
+                        .map_race_driver_actor(
+                            view,
+                            driver.kart.as_ref().unwrap_or(&kart),
+                            driver.character.as_ref().unwrap_or(&character),
+                            &refs,
+                            &actor.motions,
+                            [toon, body, suit, face],
+                            selected,
+                            Some((&vehicle.plan.animation, &vehicle.clips)),
+                        )
+                        .map_err(msg)?;
+                    for source in &vehicle.boosters {
+                        source
+                            .append_participant(&mut participant_effects, id, &nodes)
+                            .map_err(msg)?;
+                    }
+                    return Ok(id);
+                }
                 mount(
                     uploader.renderer,
                     view,
@@ -2280,27 +2367,9 @@ impl WorldScene {
                     hidden: false,
                 });
             }
-            if let Some(playback) = ghost {
+            if let Some(playback) = &ghost {
                 let style = DriverStyle::for_replay(story, duel);
-                let metadata = playback.recorded_metadata();
-                for (index, (words, player)) in playback.drivers().enumerate() {
-                    let recorded = metadata.as_ref().filter(|_| index == 0);
-                    let story_uniform = playback.story_opponent_uniform_at(index);
-                    // A missing optional NPC costume falls back to the authored
-                    // rider, just like a live story driver.
-                    let npc = story_uniform
-                        .filter(|_| story.is_some() && uploader.client.is_p3563())
-                        .map(|id| {
-                            (
-                                index,
-                                NpcAppearance {
-                                    uniform: std::num::NonZeroU16::new(id),
-                                    ..Default::default()
-                                },
-                            )
-                        });
-                    let (appearance, paint, required_layers) =
-                        load_driver(&mut uploader, player, recorded, story_uniform, npc);
+                for (index, words, player, appearance, paint, required_layers) in recordings {
                     let tint = paint.map(|p| p.rank);
                     #[cfg(test)]
                     let first_draw = uploader.renderer.map_state(view, 0).map_err(msg)?[1] as usize;
@@ -2319,7 +2388,7 @@ impl WorldScene {
                         boot.session,
                         &boot.section_surfaces,
                         words,
-                        &playback,
+                        playback,
                     )?;
                     bindings.extend([ghost_actor, progress.owner, 2]);
                     let name = if duel {
@@ -2335,6 +2404,7 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
+                        duel,
                         result_sent: false,
                         #[cfg(test)]
                         draws: first_draw
@@ -2347,10 +2417,17 @@ impl WorldScene {
                     });
                 }
             }
-            uploader
-                .renderer
-                .map_race_participants(view, boot.race, &drivers, &bindings)
-                .map_err(msg)?;
+            if drivers.is_empty() && !participant_effects.is_empty() {
+                uploader
+                    .renderer
+                    .map_participants(view, &bindings, &participant_effects, "[]")
+                    .map_err(msg)?;
+            } else {
+                uploader
+                    .renderer
+                    .map_race_participants(view, boot.race, &drivers, &bindings)
+                    .map_err(msg)?;
+            }
         } else {
             (driver_actor, nodes, driving_root, equipped_peers) = mount_grid(&mut uploader, &[])?;
             driving_mounts = vec![(driver_actor, driving_root)];
@@ -2878,6 +2955,18 @@ impl WorldScene {
             if ghost.retired {
                 // Keep the board slot stable without advancing either replay owner.
                 progress.replay(ghost.progress.last_distance, None);
+                continue;
+            }
+            if ghost.duel && obs.phase < 2 {
+                // Elapsed race time is clamped to zero until GO. Sampling GO
+                // here would already latch the launch gesture and exhaust.
+                let replay = &ghost.progress;
+                let t = obs.countdown_start_ms.map_or(0., |start| {
+                    let go = start + openkart_race_hud::presentation::COUNTDOWN_MS;
+                    (replay.sampler.effective_time_ms(0.) + obs.time_ms - go).max(0.)
+                });
+                renderer.ghost_owner_sample(replay.owner, t).map_err(msg)?;
+                progress.replay(replay.last_distance, None);
                 continue;
             }
             ghost

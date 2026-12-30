@@ -193,10 +193,10 @@ impl Run {
         client: &mut Client<'_>,
         race: &Race,
     ) -> Result<(), String> {
-        let course = self.session.course();
         if self.items.is_none() {
             self.items = self.session.load_item_media(client)?;
         }
+        let course = self.session.course();
         if course.kind != lessons::Kind::Devil || self.items.is_some() {
             return Ok(());
         }
@@ -352,7 +352,7 @@ impl Run {
                 if let Some(view) = self.session.devil_view() {
                     project_devil(items, view, &frame.driver);
                 } else {
-                    self.session.project_items(items, &frame.driver);
+                    self.session.project_items(items, &frame.driver)?;
                 }
             }
             for cue in frame.cues {

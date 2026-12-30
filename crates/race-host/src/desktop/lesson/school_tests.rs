@@ -567,6 +567,34 @@ fn school_swap_moves_the_mounted_slots() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_duel_launch() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = mount_school(&data, 21, dir.path(), false)?;
+    for delta in [0, 1808, 1088, 240, 400] {
+        draw_school(&mut app, delta)?;
+        let s = app.session.as_mut().unwrap();
+        let scene = app.world.as_mut().unwrap().legacy()?;
+        let motion = scene.replay_motion(&mut s.engine)?;
+        let started = s.last.phase == 2;
+        assert_eq!(motion, if started { 14 } else { 3 });
+        let evidence: serde_json::Value =
+            serde_json::from_str(&scene.race_vehicle_evidence(&s.engine)?).unwrap();
+        let mounts = evidence["participantBoosters"].as_array().unwrap();
+        assert!(!mounts.is_empty());
+        assert_eq!(
+            mounts
+                .iter()
+                .any(|m| m["visible"] == true && m["indices"].as_u64().unwrap() > 0),
+            started
+        );
+    }
+    app.release_candidate();
+    Ok(())
+}
+
 fn check_turn_camera(step: u8) -> Result<(), String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let dir = tempfile::tempdir().unwrap();

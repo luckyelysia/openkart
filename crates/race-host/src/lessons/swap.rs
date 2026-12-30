@@ -135,7 +135,7 @@ impl State {
         };
         let classic = exam || matches!(&self.task, Task::Devil(script) if script.classic_clock());
         let frame = CourseFrame {
-            left_course: left || driver.left_course,
+            left_course: left || super::course_retirement(driver, !classic),
             // School checks the committed lap on the update clock. A stored
             // crossing can belong to the preceding fraction of the tick.
             now_ms: driver.elapsed_ms as u32,

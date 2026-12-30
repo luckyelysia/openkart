@@ -27,6 +27,7 @@ pub(super) struct Field {
     parameters: ItemParameters,
     route: Vec<Option<&'static str>>,
     launcher: [f64; 16],
+    stage_actor: Option<Racer>,
     wave: Vec<[f64; 3]>,
     state: State,
 }
@@ -39,8 +40,13 @@ struct State {
 }
 
 impl State {
-    fn new(exercise: Exercise, roster: &Roster, cubes: usize) -> Self {
-        let mut items = ItemState::for_grid(roster.entries().iter().map(|e| e.vehicle.0), cubes, 0);
+    fn new(exercise: Exercise, roster: &Roster, cubes: usize, stage_actor: bool) -> Self {
+        let ids = roster
+            .entries()
+            .iter()
+            .map(|e| e.vehicle.0)
+            .chain(stage_actor.then_some(0));
+        let mut items = ItemState::for_grid(ids, cubes, 0);
         items.cars[0].slot = match exercise {
             Exercise::Shield => Some(Item::Shield),
             Exercise::Booster => Some(Item::Booster),
@@ -130,7 +136,14 @@ impl Field {
         client: &mut Client<'_>,
         track: &str,
     ) -> Result<crate::item_media::ItemMedia, String> {
-        self.bank.lesson_media(client, track)
+        let mut media = self.bank.lesson_media(client, track)?;
+        if let Some(actor) = &self.stage_actor {
+            // Like a fixed target, the invisible launcher is neither a racer
+            // nor a rear-view opponent. Keep its own pose for attached effects.
+            media.positions[1] = actor.pos;
+            media.poses[1] = actor.anchor;
+        }
+        Ok(media)
     }
 
     #[cfg(feature = "desktop")]
@@ -218,10 +231,16 @@ impl Field {
             Exercise::Team => Draws::list(&[Item::Emp.name().to_owned()]),
             _ => Draws::list(&[]),
         };
+        let scripted =
+            course.p3563_school() && matches!(exercise, Exercise::Escape | Exercise::Shield);
+        let mut karts = vec![kart; count as usize];
+        if scripted {
+            karts.push(0);
+        }
         let (mut bank, _) = RaceItems::from_tables(
             &mut client,
             &course.track,
-            vec![kart; count as usize],
+            karts,
             team,
             Purpose::Grid,
             tables,
@@ -262,7 +281,8 @@ impl Field {
         } else {
             Vec::new()
         };
-        let state = State::new(exercise, &roster, bank.rules.cubes.len());
+        let stage_actor = scripted.then(|| targets::Target::at_driver(&f).racer(0, false));
+        let state = State::new(exercise, &roster, bank.rules.cubes.len(), scripted);
         Ok(Self {
             grid,
             initial,
@@ -275,6 +295,7 @@ impl Field {
             parameters,
             route,
             launcher,
+            stage_actor,
             wave,
             state,
         })
@@ -282,7 +303,12 @@ impl Field {
 
     pub(super) fn retry(&mut self) -> Result<(), String> {
         self.grid.restore(&self.initial)?;
-        self.state = State::new(self.exercise, &self.roster, self.bank.rules.cubes.len());
+        self.state = State::new(
+            self.exercise,
+            &self.roster,
+            self.bank.rules.cubes.len(),
+            self.stage_actor.is_some(),
+        );
         Ok(())
     }
 
@@ -360,7 +386,7 @@ impl Field {
                         c.end = c.end.min(now);
                     }
                 }
-                let cars = frames
+                let mut cars = frames
                     .iter()
                     .enumerate()
                     .map(|(i, f)| Racer {
@@ -379,6 +405,9 @@ impl Field {
                         balloon: None,
                     })
                     .collect::<Vec<_>>();
+                if let Some(actor) = &self.stage_actor {
+                    cars.push(Racer { ..*actor });
+                }
                 let actions =
                     items.tick_story_course(&self.bank.rules, &cars, now, step, offset, route)?;
                 actions
@@ -419,7 +448,7 @@ impl Field {
                     .map_or(driver.finish_ms.is_some(), |laps| driver.lap > laps),
                 elapsed_ms,
                 self.limit,
-                left || driver.left_course,
+                left || course_retirement(&driver, self.school_laps.is_some()),
             )
             .map(|passed| Verdict { passed, elapsed_ms });
         Ok(Frame {
@@ -506,7 +535,10 @@ impl Field {
                         pos
                     },
                     target,
-                    owner: target,
+                    owner: self
+                        .stage_actor
+                        .as_ref()
+                        .map_or(target, |actor| actor.slot as usize),
                     launched: false,
                     warned: false,
                     hit: false,
@@ -544,11 +576,22 @@ impl Field {
             }
         }
         for event in &self.state.items.events {
+            // Scripted attacks report the recipient to the lesson. The
+            // projectile, sound and release gesture retain their true owner.
+            let slot = if self
+                .stage_actor
+                .as_ref()
+                .is_some_and(|actor| actor.slot == event.owner)
+            {
+                event.target
+            } else {
+                event.owner
+            };
             let index = self
                 .roster
                 .entries()
                 .iter()
-                .position(|e| e.slot == event.owner)
+                .position(|e| e.slot == slot)
                 .ok_or("Unknown item owner")?;
             if let Some(name) =
                 self.state

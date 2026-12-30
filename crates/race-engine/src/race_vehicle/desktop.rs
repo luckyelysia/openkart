@@ -488,6 +488,22 @@ pub struct BoosterSource {
     flags: u8,
 }
 
+impl BoosterSource {
+    /// Bind a replay participant to its own exhaust sockets. The participant
+    /// timeline reads the same booster source layout as a local kart.
+    pub fn append_participant(
+        &self,
+        rows: &mut Vec<f64>,
+        actor: u32,
+        nodes: &std::collections::BTreeMap<u16, u32>,
+    ) -> Result<(), RuntimeError> {
+        rows.push(actor.into());
+        append_boosters(rows, std::slice::from_ref(self), |id| {
+            nodes.get(&id).copied()
+        })
+    }
+}
+
 impl BoosterPlan {
     pub fn source_binding(
         &self,

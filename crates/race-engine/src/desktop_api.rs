@@ -244,6 +244,12 @@ impl HeadlessRaceHost {
         }
     }
 
+    pub fn lock_driver_motion(&mut self, session: u32, race: u32) -> Result<(), RuntimeError> {
+        crate::race_lifecycle::closed::with_driver(&mut self.world, session, race, |driver| {
+            driver.motion_lock(true)
+        })
+    }
+
     pub fn set_reset_target(
         &mut self,
         session: u32,
@@ -431,6 +437,15 @@ impl HeadlessRaceHost {
         Ok(crate::physics_observation::read(
             &mut self.world,
             |physics| Ok(physics.left_course()),
+        )?)
+    }
+
+    /// Read the same primary road contact as the static driving grid.
+    pub fn retire_contact(&mut self, session: u32) -> Result<Option<bool>, RuntimeError> {
+        crate::simulation::validate(&self.world, session)?;
+        Ok(crate::physics_observation::read(
+            &mut self.world,
+            |physics| Ok(physics.retire_contact()),
         )?)
     }
 

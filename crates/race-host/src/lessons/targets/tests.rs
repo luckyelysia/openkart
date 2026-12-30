@@ -123,6 +123,12 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
             let mut cast = None;
             let mut hit = false;
             let mut end = None;
+            #[cfg(feature = "desktop")]
+            let (mut media, mut lifted) = {
+                let data = pack(3563);
+                let mut client = Client::open_with_region(&data, Region::Cn)?;
+                (s.load_item_media(&mut client)?.unwrap(), false)
+            };
             for tick in 1..800 {
                 let o = s.observe(DRIVER)?;
                 let x = o.ahead[1].or(o.ahead[0]).unwrap_or_default()[0];
@@ -141,6 +147,14 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
                     false,
                     false,
                 )?;
+                #[cfg(feature = "desktop")]
+                if !magnet {
+                    s.project_items(&mut media, &frame.driver)?;
+                    let target = &field(&s).layout.targets[0];
+                    if let Some((pose, _)) = media.placement("target", 0, media.view.now) {
+                        lifted |= pose[13] > target.pos[1] + 0.1;
+                    }
+                }
                 let f = field(&s);
                 for e in &f.items.events {
                     assert!(frame.verdict.is_none());
@@ -179,6 +193,14 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
                     end = Some(v);
                     break;
                 }
+            }
+            #[cfg(feature = "desktop")]
+            if !magnet {
+                assert_eq!(lifted, success);
+                assert_eq!(
+                    media.placement("target", 0, media.view.now).is_none(),
+                    success
+                );
             }
             assert_eq!(hit, success);
             assert_eq!(cast.is_some(), !magnet || success);
@@ -1029,7 +1051,7 @@ fn school_target_media_follows_the_aim_shot_hit_and_retry() -> Result<(), String
             },
             false,
         )?;
-        session.project_items(&mut media, &frame.driver);
+        session.project_items(&mut media, &frame.driver)?;
         assert_eq!(media.view.slots[0].0, frame.driver.slots);
         locked |= media.view.aim(0) == Some(Some(1));
         in_flight |= media.placement("rocket", 0, media.view.now).is_some();
@@ -1041,10 +1063,20 @@ fn school_target_media_follows_the_aim_shot_hit_and_retry() -> Result<(), String
     }
     assert!(locked && in_flight);
     assert!(session.verdict().is_some_and(|v| v.passed));
+    session.lock_driver_motion()?;
+    let mut lifted = false;
+    for _ in 1..=200 {
+        let f = session.advance_finish()?;
+        session.project_items(&mut media, &f)?;
+        if let Some((pose, _)) = media.placement("target", 0, media.view.now) {
+            lifted |= pose[13] > m[13] + 1.;
+        }
+    }
+    assert!(lifted);
     assert!(media.placement("target", 0, media.view.now).is_none());
     reset(&mut session)?;
     media.reset();
-    session.project_items(&mut media, &field(&session).driver());
+    session.project_items(&mut media, &field(&session).driver())?;
     assert_eq!(media.placement("target", 0, 0), expected);
     assert_eq!(media.view.aim(0), None);
     assert!(media.view.active.is_empty());
@@ -1059,7 +1091,7 @@ fn school_target_media_keeps_the_series_iron_separate_from_rocket_targets() -> R
     let mut client = Client::open_with_region(&data, Region::Cn)?;
     let dir = tempfile::tempdir().unwrap();
     for (step, model, count) in [(5, "iron", 1), (11, "target", 1), (20, "target2", 5)] {
-        let session = open(step, dir.path())?;
+        let mut session = open(step, dir.path())?;
         let media = session.load_item_media(&mut client)?.unwrap();
         assert_eq!(
             media.models["target"],
