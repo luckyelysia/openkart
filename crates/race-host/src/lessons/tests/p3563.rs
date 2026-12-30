@@ -519,3 +519,98 @@ fn card_lesson_media_projects_both_slots_then_the_magnet_and_retry() -> Result<(
     }
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn card_timeout_releases_steering_and_keeps_the_lesson_slots() -> Result<(), String> {
+    let data = data(false);
+    let dir = tempfile::tempdir().unwrap();
+    let courses = list(&data)?;
+    for step in [8, 19] {
+        let course = courses.iter().find(|c| c.key == Id::School(step)).unwrap();
+        let mut session = Session::enter(
+            &data,
+            dir.path(),
+            course.key,
+            course.school_kart.as_deref().unwrap(),
+            "dao",
+        )?;
+        let limit = course.limit_ms.unwrap();
+        let mut held = Action::default();
+        let mut remaining = limit;
+        let mut frame = session.advance_local(held, false)?;
+        for tick in 2..600 {
+            // Use a card on the grid, then drive only the last second so
+            // the timeout arrives while accelerating into a left turn.
+            held = Action {
+                forward: remaining <= 1000,
+                left: remaining <= 160,
+                swap: step == 8 && tick == 220,
+                ..Default::default()
+            };
+            frame = session.advance_local(held, step == 19 && tick == 220)?;
+            remaining = limit.saturating_sub(frame.driver.elapsed_ms as u32);
+            if frame.verdict.is_some() {
+                break;
+            }
+        }
+        let verdict = frame.verdict.unwrap();
+        assert!(!verdict.passed && verdict.elapsed_ms > limit);
+        assert!(held.left && held.forward && frame.driver.speed_kmh > 0.);
+        let slots = if step == 8 {
+            [5., 13., -1.]
+        } else {
+            [5., -1., -1.]
+        };
+        assert_eq!(frame.driver.slots, slots);
+        let cards = if step == 8 { 4 } else { 0 };
+        assert_eq!(session.changer_count(), Some(cards));
+
+        // Compare the same physics checkpoint under an explicit key-up
+        // packet and no edges. Both paths run the real grid.
+        let race = session.roster().race();
+        let Simulation::SchoolItems(field) = &mut session.simulation else {
+            unreachable!()
+        };
+        let grid = &mut field.grid;
+        let saved = grid.checkpoint()?;
+        let mut coast = |release: bool| -> Result<RolloutFrame, String> {
+            grid.restore(&saved)?;
+            let mut prior = held;
+            for _ in 0..8 {
+                let now = u64::from(grid.revision().simulation);
+                let action = if release { Action::default() } else { held };
+                let mut edges = [InputEdge::default(); 8];
+                let input = StepInput::from_edges(
+                    race,
+                    DRIVER,
+                    now,
+                    now,
+                    action,
+                    action.edges(prior, &mut edges),
+                )?;
+                grid.advance(std::iter::once(input.frame()))?;
+                prior = action;
+            }
+            Ok(grid.frames()[0])
+        };
+        let released = coast(true)?;
+        let latched = coast(false)?;
+        assert_ne!(released.forward, latched.forward, "school-{step}");
+        grid.restore(&saved)?;
+        let mut result = frame.driver;
+        for _ in 0..8 {
+            result = session.advance_finish()?;
+            assert_eq!(result.slot_count, frame.driver.slot_count);
+            assert_eq!(result.slots, slots);
+            assert_eq!(result.slot_disabled, frame.driver.slot_disabled);
+            assert_eq!(session.changer_count(), Some(cards));
+            assert_eq!(session.verdict(), Some(verdict));
+        }
+        assert_eq!(result.forward, released.forward, "school-{step}");
+        assert_eq!(result.velocity, released.velocity, "school-{step}");
+        assert_eq!(result.position, released.position, "school-{step}");
+    }
+    Ok(())
+}

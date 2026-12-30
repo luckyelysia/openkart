@@ -135,6 +135,108 @@ mod tests {
     use openkart_race_hud::finish::FinishStage;
 
     #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn school_end_missile_releases_the_driver_and_keeps_the_judged_slots() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let mut run = Run::new(Box::new(lessons::Session::enter(
+            data.as_ref(),
+            dir.path(),
+            lessons::Id::School(4),
+            "paragonV1",
+            "dao",
+        )?));
+        for hit in [false, true] {
+            let mut trace = Vec::new();
+            let mut end_tick = 0;
+            for control in [false, true] {
+                run.retry(0.)?;
+                let mut input = DesktopInput::new(Default::default());
+                let mut clock = SimulationClock::new();
+                let mut display = NormalRaceDisplay::new(false).with_result_confirmation();
+                display.event(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+                display.event(RaceDisplayEvent::FramePresented);
+                let mut ticks = 0;
+                // Omit the missile or start the same short steering run
+                // earlier to leave time for real key-up events.
+                let shift = if control && !hit { 32 } else { 0 };
+                let mut finish = None;
+                for tick in 1..2200u32 {
+                    let at = f64::from(tick * crate::TICK_MS);
+                    let step = tick + shift;
+                    let driving = !control || step <= end_tick;
+                    input.logical(
+                        "forward",
+                        driving && step >= if hit { 186 } else { 2000 },
+                        at,
+                    );
+                    input.logical(
+                        "right",
+                        driving
+                            && if hit {
+                                (201..250).contains(&step)
+                            } else {
+                                step >= 2055
+                            },
+                        at,
+                    );
+                    input.logical("boost", hit && !control && (211..219).contains(&step), at);
+                    if finish.is_some() {
+                        display.event(RaceDisplayEvent::FinishPresented {
+                            stage: FinishStage::Finish,
+                            results_visible: false,
+                            lifecycle_complete: false,
+                            cue_complete: false,
+                            settlement_complete: true,
+                        });
+                    }
+                    let frame = run
+                        .present(&mut display, &mut clock, &mut input, &mut ticks, 16.)?
+                        .unwrap();
+                    if control {
+                        assert!(!run.finished());
+                        if step >= end_tick {
+                            let index = (step - end_tick) as usize;
+                            let expected: &RolloutFrame = &trace[index];
+                            assert_eq!(frame.position, expected.position, "hit={hit} step={index}");
+                            assert_eq!(frame.velocity, expected.velocity, "hit={hit} step={index}");
+                            assert_eq!(frame.forward, expected.forward, "hit={hit} step={index}");
+                            if index + 1 == trace.len() {
+                                break;
+                            }
+                        }
+                    } else if let Some(v) = run.session.verdict() {
+                        assert_eq!(v.passed, hit);
+                        assert_eq!(v.elapsed_ms, if hit { 2008 } else { 30008 });
+                        let first = finish.get_or_insert_with(|| {
+                            end_tick = tick;
+                            frame
+                        });
+                        assert_eq!(frame.phase, 3);
+                        assert_eq!(frame.elapsed_ms, f64::from(v.elapsed_ms));
+                        assert_eq!(frame.finish_ms, hit.then_some(frame.elapsed_ms));
+                        assert_eq!(ticks, end_tick);
+                        assert_eq!(frame.slot_count, 1);
+                        assert_eq!(frame.slots, first.slots);
+                        assert_eq!(frame.slot_disabled, first.slot_disabled);
+                        assert_eq!(
+                            run.session.progress().completion_ms(run.course()),
+                            hit.then_some(2008)
+                        );
+                        trace.push(frame);
+                        if trace.len() == 17 {
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(trace.len(), 17);
+                assert_ne!(trace[0].position, trace[16].position);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn motion_follows_the_verdict_even_without_a_crossing_or_after_a_failed_crossing() {
         for (passed, finish_ms, expected) in [
             (true, None, FinishOutcome::BeatTarget),

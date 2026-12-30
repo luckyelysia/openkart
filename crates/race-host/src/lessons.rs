@@ -257,6 +257,40 @@ fn driving_input(
     }
 }
 
+// The grid latches key edges even when the lesson has ended before the line.
+// Release only the local driver's controls, without advancing the item resolver.
+#[cfg(feature = "desktop")]
+fn coast_grid(
+    grid: &mut StaticGrid,
+    roster: &Roster,
+    previous: &mut Action,
+    item_keys: bool,
+) -> Result<(), String> {
+    let step = u64::from(grid.revision().simulation);
+    let mut edges = [InputEdge::default(); 8];
+    let neutral = Action::default();
+    let input = driving_input(
+        roster.race(),
+        DRIVER,
+        step,
+        neutral,
+        neutral.edges(*previous, &mut edges),
+        &[],
+    )?;
+    let mut frame = input.frame().clone();
+    if item_keys {
+        frame
+            .edges
+            .retain(|e| !crate::action::uses_item(e.action as u32));
+    }
+    let mut passive = frame.clone();
+    passive.edges.clear();
+    let local = roster.index(roster.race(), DRIVER)?;
+    grid.advance((0..grid.frames().len()).map(|i| if i == local { &frame } else { &passive }))?;
+    *previous = neutral;
+    Ok(())
+}
+
 // Both single-driver grids need one committed countdown pose for retry.
 fn initial_input(roster: &Roster) -> Result<StepInput, &'static str> {
     StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])
@@ -748,21 +782,32 @@ impl Session {
     /// a finish line. Skip objectives, prizes and progress writes.
     #[cfg(feature = "desktop")]
     pub(crate) fn advance_finish(&mut self) -> Result<crate::RolloutFrame, String> {
-        let race = self.roster().race();
-        let grid = match &mut self.simulation {
-            // The solo queue releases held input when packets stop arriving.
-            Simulation::Solo { world, .. } => return Ok(world.advance(&[])?[0]),
-            Simulation::Ranked(field) => return field.advance_finish(),
-            Simulation::Items(field) => &mut field.grid,
-            Simulation::SchoolItems(field) => &mut field.grid,
-            Simulation::Targets(field) => &mut field.grid,
-            Simulation::Swap(field) => &mut field.grid,
-        };
-        let step = u64::from(grid.revision().simulation);
-        let input = StepInput::from_edges(race, DRIVER, step, step, Action::default(), &[])?;
-        let count = grid.frames().len();
-        grid.advance(std::iter::repeat_n(input.frame(), count))?;
-        Ok(grid.frames()[0])
+        match &mut self.simulation {
+            Simulation::Solo { world, .. } => {
+                let step = u64::from(world.steps());
+                let mut edges = [InputEdge::default(); 8];
+                let neutral = Action::default();
+                let input = driving_input(
+                    world.roster().race(),
+                    DRIVER,
+                    step,
+                    neutral,
+                    neutral.edges(self.attempt.previous, &mut edges),
+                    &[],
+                )?;
+                let mut driver = world.advance(&[input])?[0];
+                self.attempt.previous = neutral;
+                if let Some(slots) = self.course.school_item_slots {
+                    driver.slot_count = slots;
+                }
+                Ok(driver)
+            }
+            Simulation::Ranked(field) => field.advance_finish(),
+            Simulation::Items(field) => field.advance_finish(),
+            Simulation::SchoolItems(field) => field.advance_finish(),
+            Simulation::Targets(field) => field.advance_finish(),
+            Simulation::Swap(field) => field.advance_finish(),
+        }
     }
 
     /// The local grid supplies its own boundary contact on each committed frame.

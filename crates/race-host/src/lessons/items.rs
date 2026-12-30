@@ -299,6 +299,18 @@ impl Field {
         driver
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn advance_finish(&mut self) -> Result<crate::RolloutFrame, String> {
+        let local = self.roster.index(self.roster.race(), DRIVER)?;
+        super::coast_grid(
+            &mut self.grid,
+            &self.roster,
+            &mut self.state.previous[local],
+            true,
+        )?;
+        Ok(self.driver(local))
+    }
+
     pub(super) fn advance(
         &mut self,
         local: Action,

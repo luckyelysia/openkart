@@ -331,6 +331,17 @@ impl Field {
         observe_driver(&self.roster, participant, self.driver(), &mut self.grid)
     }
 
+    #[cfg(feature = "desktop")]
+    pub(super) fn advance_finish(&mut self) -> Result<crate::RolloutFrame, String> {
+        super::coast_grid(
+            &mut self.grid,
+            &self.roster,
+            &mut self.state.previous,
+            !matches!(&self.task, Task::Devil(script) if script.timed()),
+        )?;
+        Ok(self.driver())
+    }
+
     pub(super) fn advance(
         &mut self,
         action: Action,
