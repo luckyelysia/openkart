@@ -56,6 +56,7 @@ pub(super) struct Display {
     pub(super) output: Option<native::FrameSink>,
     pub(super) steering: Option<f32>,
     grid: Option<Authority>,
+    saw_pickup_prefix: bool,
     held: [u8; 8],
     guesses: BTreeMap<u32, [f64; 3]>,
 }
@@ -96,6 +97,7 @@ impl Display {
             action: Action::default(),
             steering: None,
             grid: Some(grid),
+            saw_pickup_prefix: false,
             held: [0; 8],
             guesses: BTreeMap::new(),
         })
@@ -207,6 +209,11 @@ impl Display {
         } else {
             println!("view={}", serde_json::to_string(s)?);
         }
+        self.saw_pickup_prefix |= s
+            .world
+            .as_ref()
+            .and_then(|w| w.items.as_ref())
+            .is_some_and(|items| items.view.pickup_prefix.is_some());
         if seat == 0 {
             return Ok(());
         }
@@ -233,12 +240,29 @@ impl Display {
                     remote.draft != local.draft
                         || TeamNitroState::for_frame(remote) != TeamNitroState::for_frame(local)
                 })
-                || s.world.as_ref() != Some(&World::capture(a))
+                || !self.matches_world(World::capture(a), s.world.as_ref())
             {
                 self.disable("baseline mismatch or late join");
             }
         }
         Ok(())
+    }
+
+    fn matches_world(&self, mut local: World, remote: Option<&World>) -> bool {
+        let Some(remote) = remote else { return false };
+        if &local == remote {
+            return true;
+        }
+        // Older hosts omit the optional earlier notice panels. Strip only
+        // that field from this temporary capture until the host sends it.
+        if !self.saw_pickup_prefix {
+            if let (Some(ours), Some(theirs)) = (&mut local.items, &remote.items) {
+                if theirs.view.pickup_prefix.is_none() && ours.view.pickup_prefix.take().is_some() {
+                    return &local == remote;
+                }
+            }
+        }
+        false
     }
 
     pub fn forecast(&mut self, driver: &FollowDriver, seat: u8) -> Outcome<()> {
@@ -304,6 +328,7 @@ fn test_keyboard() -> (mpsc::SyncSender<Transition>, Display) {
         output: None,
         steering: None,
         grid: None,
+        saw_pickup_prefix: false,
         held: [0; 8],
         guesses: BTreeMap::new(),
     };
@@ -383,3 +408,6 @@ fn reset_tap_survives_a_lost_packet_without_changing_held_controls() -> Outcome<
     assert!(!seat.receive(&lost));
     Ok(())
 }
+
+#[cfg(test)]
+mod notices;
