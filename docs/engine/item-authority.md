@@ -26,6 +26,16 @@ display keeps that cursor. A fresh race clears it. An empty list means no
 throw for these two items. Other items and modes keep their cue dispatch.
 Paired missiles share one driver motion and keep a sound per projectile.
 
+In ordinary P3563 individual and team item rooms, both the sender and the
+target hear the launch sound at release. The target still gets the approach
+HUD prompt. The [audio bindings](../../crates/race-host/src/item_media/audio.rs)
+do not reuse the launch clip for that warning. This applies to `waterFly`,
+`snowWaterFly`, `infectedWaterFly`, `waterbombFly`, `honeyBee`, `rocket`,
+`goldRocket`, `candyRocket`, `dinoEggRocket` and `foxTailRocket`.
+
+Spectators hear launch and hit sounds for the selected kart. They skip
+aiming, range, lock, misfire and approach cues. Live spectator audio still needs a listening test.
+
 For a cold reconnect, the desktop client stores the race ID and the last
 consumed action serial for each original grid slot beside the invitation.
 The client appends `.openkart-<server fingerprint>-<seat>.actions` to the
