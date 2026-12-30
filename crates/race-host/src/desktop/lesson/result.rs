@@ -8,10 +8,11 @@ pub(super) struct Presentation {
     frame: RolloutFrame,
     outcome: FinishOutcome,
     age_ms: f64,
+    duration_ms: u32,
 }
 
 impl Presentation {
-    fn new(mut frame: RolloutFrame, verdict: lessons::Verdict) -> Self {
+    fn new(mut frame: RolloutFrame, verdict: lessons::Verdict, school: bool) -> Self {
         // A crossing can still fail the exercise. A drill can also succeed
         // before a crossing. Neither gets to override the course verdict.
         let outcome = if verdict.passed {
@@ -34,7 +35,12 @@ impl Presentation {
             frame,
             outcome,
             age_ms: 0.,
+            duration_ms: if school { 5000 } else { 3000 },
         }
+    }
+
+    pub(super) fn complete(&self) -> bool {
+        self.age_ms.floor() > f64::from(self.duration_ms)
     }
 
     fn advance(&mut self, delta_ms: f64) -> RolloutFrame {
@@ -45,8 +51,7 @@ impl Presentation {
         let age = self.age_ms.floor();
         frame.time_ms += age;
         frame.reset_kart_action = false;
-        // Same strict boundary as the native finish-to-results transition.
-        if age > 3000. {
+        if self.complete() {
             frame.phase = 4;
         }
         frame
@@ -79,7 +84,10 @@ impl Run {
         };
         self.hint = None;
         display.stage_finish_event();
-        let result = self.result.insert(Presentation::new(frame, verdict));
+        let school = self.course().p3563_school();
+        let result = self
+            .result
+            .insert(Presentation::new(frame, verdict, school));
         Ok(Some(result.frame))
     }
 
@@ -132,6 +140,7 @@ mod tests {
                     passed,
                     elapsed_ms: 1500,
                 },
+                false,
             );
             assert_eq!(r.outcome, expected);
             assert_eq!(r.frame.camera_mode, 2);
@@ -196,7 +205,7 @@ mod tests {
             .present(&mut display, &mut clock, &mut input, &mut ticks, 16.)?
             .is_none());
         let mut frame = finish;
-        for _ in 0..200 {
+        for delta in [500.; 10].into_iter().chain([1.]) {
             display.event(RaceDisplayEvent::FinishPresented {
                 stage: FinishStage::Finish,
                 results_visible: false,
@@ -205,14 +214,14 @@ mod tests {
                 settlement_complete: true,
             });
             frame = run
-                .present(&mut display, &mut clock, &mut input, &mut ticks, 16.)?
+                .present(&mut display, &mut clock, &mut input, &mut ticks, delta)?
                 .unwrap();
-            if frame.phase == 4 {
-                break;
+            if delta == 500. {
+                assert_eq!(frame.phase, 3);
             }
         }
         assert_eq!(frame.phase, 4);
-        assert!(frame.time_ms > finish.time_ms + 3000.);
+        assert_eq!(frame.time_ms, finish.time_ms + 5001.);
         assert_eq!(frame.position, finish.position);
         assert_eq!(frame.finish_ms, finish.finish_ms);
         assert_eq!(frame.elapsed_ms, finish.elapsed_ms);
@@ -221,6 +230,84 @@ mod tests {
         run.retry(0.)?;
         assert!(run.result.is_none());
         assert!(!run.finished());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn school_timeout_holds_exit_and_retry_until_after_five_seconds() -> Result<(), String> {
+        use crate::desktop::{
+            Desktop, DesktopOptions, ElementState, KeyCode, Outcome, PhysicalKey,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let id = lessons::Id::School(4);
+        let course = lessons::list(&data)?
+            .into_iter()
+            .find(|c| c.key == id)
+            .unwrap();
+        let kart = course.school_kart.as_deref().unwrap();
+        let (session, prepared) =
+            lessons::Session::prepare_session(&data, dir.path(), id, kart, "dao")?;
+        let race = match prepared {
+            Some(race) => race.0,
+            None => session.course().prepare(&data, kart, "dao")?.0,
+        };
+        let mut app = Desktop::for_lesson(race, Box::new(session), DesktopOptions::new(800, 600))?;
+        app.display
+            .event(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+        app.display.event(RaceDisplayEvent::FramePresented);
+        let draw = |app: &mut Desktop, delta| {
+            app.lesson.as_mut().unwrap().present(
+                &mut app.display,
+                &mut app.clock,
+                &mut app.input,
+                &mut app.ticks,
+                delta,
+            )
+        };
+        for _ in 0..240 {
+            draw(&mut app, 500.)?;
+            if app.lesson.as_ref().unwrap().finished() {
+                break;
+            }
+        }
+        let verdict = app.lesson.as_ref().unwrap().session.verdict().unwrap();
+        assert!(!verdict.passed);
+        let press = |app: &mut Desktop, key| {
+            app.keyboard_input(PhysicalKey::Code(key), ElementState::Pressed, false, 0.)
+        };
+        for i in 0..=10 {
+            assert!(!app
+                .lesson
+                .as_ref()
+                .unwrap()
+                .title()
+                .contains("Enter: retry"));
+            assert_eq!(press(&mut app, KeyCode::Escape)?, None);
+            assert_eq!(press(&mut app, KeyCode::Enter)?, None);
+            assert_eq!(
+                app.lesson.as_ref().unwrap().session.verdict(),
+                Some(verdict)
+            );
+            app.display.event(RaceDisplayEvent::FinishPresented {
+                stage: FinishStage::Finish,
+                results_visible: false,
+                lifecycle_complete: false,
+                cue_complete: false,
+                settlement_complete: true,
+            });
+            let frame = draw(&mut app, if i == 10 { 1. } else { 500. })?.unwrap();
+            assert_eq!(frame.phase, if i == 10 { 4 } else { 3 });
+        }
+        assert!(app
+            .lesson
+            .as_ref()
+            .unwrap()
+            .title()
+            .contains("Enter: retry"));
+        assert_eq!(press(&mut app, KeyCode::Escape)?, Some(Outcome::Finished));
         Ok(())
     }
 }

@@ -128,6 +128,13 @@ impl Desktop {
             return Ok(None);
         }
         match state {
+            _ if self
+                .lesson
+                .as_ref()
+                .is_some_and(lesson::Run::holding_result) =>
+            {
+                Ok(None)
+            }
             _ if self.lesson.as_ref().is_some_and(lesson::Run::finished) => {
                 match failure_key(state, repeat, key) {
                     Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),

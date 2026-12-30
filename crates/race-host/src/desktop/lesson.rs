@@ -215,6 +215,10 @@ impl Run {
         self.session.verdict().is_some()
     }
 
+    pub(super) fn holding_result(&self) -> bool {
+        self.course().p3563_school() && self.result.as_ref().is_some_and(|r| !r.complete())
+    }
+
     fn summary(&self) -> String {
         let Some(result) = self.session.verdict() else {
             return String::new();
@@ -230,6 +234,9 @@ impl Run {
     pub(super) fn title(&self) -> String {
         let course = self.session.course();
         let mut title = format!("{} · {}", course.title, course.track);
+        if self.holding_result() {
+            return self.summary();
+        }
         if self.finished() {
             return format!("{} · Enter: retry · Esc: exit", self.summary());
         }
