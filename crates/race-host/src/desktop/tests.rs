@@ -1285,10 +1285,28 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
     if ran_in_fresh_process() {
         return Ok(());
     }
+
+    check_story_pause("chapter_tomb:3:0", "tomb_R01", false, "lostContact")
+}
+
+#[test]
+#[ignore = "requires the CN P3563 pack and an offscreen GPU"]
+fn story_dynamic_pause_keeps_the_moving_road_in_sync() -> Result<(), String> {
+    if ran_in_fresh_process() {
+        return Ok(());
+    }
+    check_story_pause("chapter_camelot2:9:0", "camelot_S06", true, "timeout")
+}
+
+fn check_story_pause(
+    selector: &str,
+    track: &str,
+    moving: bool,
+    failure: &str,
+) -> Result<(), String> {
     use ElementState::{Pressed, Released};
     use KeyCode::{ArrowUp, Enter, Escape};
-
-    let mut app = story_desktop("chapter_tomb:3:0", "tomb_R01")?;
+    let mut app = story_desktop(selector, track)?;
     let key = |app: &mut Desktop, code, state, repeat| -> Result<(), String> {
         assert!(app
             .keyboard_input(PhysicalKey::Code(code), state, repeat, 0.)?
@@ -1303,8 +1321,17 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
             .is_none());
         Ok(())
     };
-    let snapshot = |app: &Desktop| {
-        let last = &app.session.as_ref().unwrap().last;
+    let snapshot = |app: &mut Desktop| {
+        let session = app.session.as_mut().unwrap();
+        assert_eq!(session.step_track_scene, moving);
+        let center = moving.then(|| {
+            let handle = session.story_track.as_ref().unwrap().moving_roads[0];
+            session
+                .engine
+                .simulation_read(session.session, 5, 1, handle, 15, 3)
+                .unwrap()
+        });
+        let last = &session.last;
         let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
         (
             last.time_ms,
@@ -1317,6 +1344,8 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
             report.checkpoints,
             report.finish_ms,
             report.reason,
+            center,
+            app.clock.sim_ms(),
         )
     };
     let mut reference = Vec::new();
@@ -1325,11 +1354,11 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
         draw(&mut app, 100)?;
         assert_eq!(app.session.as_ref().unwrap().last.phase, 1);
         assert!(app.story_result_at.is_none());
-        let countdown = snapshot(&app);
+        let countdown = snapshot(&mut app);
         key(&mut app, Escape, Pressed, false)?;
         key(&mut app, Escape, Released, false)?;
         assert_eq!(app.session.as_ref().unwrap().last.phase, 1);
-        assert_eq!(snapshot(&app), countdown);
+        assert_eq!(snapshot(&mut app), countdown);
         for _ in 0..24 {
             if app.session.as_ref().unwrap().last.phase == 2 {
                 break;
@@ -1340,8 +1369,11 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
         key(&mut app, ArrowUp, Pressed, false)?;
         draw(&mut app, 100)?;
         assert!(app.input.action_state[2]);
-        let driving = snapshot(&app);
-        assert!(driving.5.is_some() && driving.8.is_none());
+        let driving = snapshot(&mut app);
+        assert!(driving.8.is_none());
+        if !moving {
+            assert!(driving.5.is_some());
+        }
         eprintln!(
             "ESC13 driving {attempt} dynamic={} sim={} {driving:?}",
             app.session.as_ref().unwrap().step_track_scene,
@@ -1355,11 +1387,11 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
             assert!(app.input.keys.is_empty() && app.input.pending_edges.is_empty());
             assert_eq!(app.input.action_state, [false; 8]);
             key(&mut app, ArrowUp, Released, false)?;
-            // The uninterrupted run has already established a natural lost-contact deadline.
+            // The uninterrupted run has already established a natural failure deadline.
             let held_wall_ms = reference.len() as u64 * 250 + 1000;
             for delta in [250, held_wall_ms, 16] {
                 draw(&mut app, delta)?;
-                let frozen = snapshot(&app);
+                let frozen = snapshot(&mut app);
                 eprintln!(
                     "ESC13 paused +{delta} sim={} backlog={} phase={} {frozen:?}",
                     app.clock.sim_ms(),
@@ -1380,20 +1412,20 @@ fn story_trace_escape_freezes_then_resumes_the_same_pursuit() -> Result<(), Stri
         }
         // Compare each active draw with the same inputs on the uninterrupted run.
         let mut trace = Vec::new();
-        for _ in 0..160 {
+        for _ in 0..200 {
             draw(&mut app, 250)?;
-            let sample = snapshot(&app);
+            let sample = snapshot(&mut app);
             trace.push(sample);
             if app.story_result_at.is_some() {
                 break;
             }
         }
         let report = &app.race.as_ref().unwrap().story.as_ref().unwrap().report;
-        assert_eq!(
-            (report.passed, report.reason),
-            (Some(false), Some("lostContact"))
-        );
+        assert_eq!((report.passed, report.reason), (Some(false), Some(failure)));
         if attempt == 0 {
+            if moving {
+                assert!(trace.iter().any(|sample| sample.10 != driving.10));
+            }
             reference = trace;
         } else {
             eprintln!(
