@@ -205,8 +205,7 @@ impl Attempt {
         let frame = CourseFrame {
             now_ms: elapsed as u32,
             limit_ms: self.limit_ms.into(),
-            left_course: driver.left_course
-                && (self.defer_retirement || driver.retire_contact.is_none()),
+            left_course: self.defer_retirement && driver.left_course,
             checkpoint_failed: withdrawal_failed || (driver.phase >= 3 && !crossed),
             checkpoint_complete: crossed,
             ..Default::default()

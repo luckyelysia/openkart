@@ -2292,7 +2292,10 @@ impl Desktop {
             self.settlement_complete = race.other_drivers() == 0 || race.ranks.is_some();
         }
         let obs = finished_obs;
-        let render_remainder_ms = if capture {
+        // Lessons project a committed 16 ms pose. The host's 2 ms remainder
+        // can wrap between redraws of that same pose, sending the follow
+        // camera backwards in time and saturating its unsigned delta.
+        let render_remainder_ms = if capture || self.lesson.is_some() {
             0.
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())

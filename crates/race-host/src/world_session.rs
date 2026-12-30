@@ -235,6 +235,11 @@ impl PreparedRace {
 }
 
 impl WorldSession {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn lock_driver_motion(&mut self) -> Result<(), String> {
+        Ok(self.grid.lock_primary_motion()?)
+    }
+
     pub(crate) fn bind_school_resources(&mut self, race: &mut PreparedRace) -> Result<(), String> {
         let crate::RaceSource::Legacy(legacy) = &mut race.0.source else {
             return Ok(());

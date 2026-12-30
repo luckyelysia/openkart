@@ -68,7 +68,7 @@ openkart config init --client "/path/to/Data"
 openkart config set --client "/path/to/Data"
 ```
 
-`openkart lesson` 列出本包的课程、不可用项和首次通过用时。用 `openkart lesson play` 在终端输入左侧序号或完整课程 ID，选到不可用项可以重选，输入 `q` 退出。也可直接传课程 ID 启动，或者用 `--check` 先准备场景。预检不创建图形设备，也不验证所有贴图。驾照考试使用十六进制编号，驾校使用十进制编号。P872 默认车为 `practiceR4`，P3563 优先使用客户端 `reformedRiderSchool` 配置中的道具车或竞速车，默认角色为 `dao`。可用 `--kart` 和 `--character` 指定准确 ID，优先于档案和配置中的默认值。
+`openkart lesson` 列出本包的课程、不可用项和首次通过用时。用 `openkart lesson play` 在终端输入左侧序号或完整课程 ID，选到不可用项可以重选，输入 `q` 退出。也可直接传课程 ID 启动，或者用 `--check` 先准备场景。预检不创建图形设备，也不验证所有贴图。驾照考试使用十六进制编号，驾校使用十进制编号。P872 默认车为 `practiceR4`，P3563 使用课程中玩家的 `kartId`，缺省或为零时读取 `practiceKart.kartName`（国服为 `practiceV1`），默认角色为 `dao`。可用 `--kart` 和 `--character` 指定准确 ID，优先于档案和配置中的默认值。
 
 用 `openkart lesson tutorial` 或在选课菜单输入 `tutorial` 可连续学习国服 P3563 第 1、2 课。两课分别开窗，沿用同一档案和显式指定的赛车、角色。只有本次通过才会继续，失败后可重试或退出。关闭窗口结束连续教学。预检会显示选定的车辆。
 

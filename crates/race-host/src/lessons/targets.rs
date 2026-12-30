@@ -658,7 +658,7 @@ impl Field {
             .advance(
                 finished,
                 elapsed_ms,
-                left || driver.left_course,
+                left || course_retirement(&driver, school),
                 if driver.phase >= 2 {
                     &self.items.events
                 } else {
@@ -716,11 +716,55 @@ impl Field {
         Ok(media)
     }
 
-    pub(super) fn item_view(&self, media: &mut ItemMedia) -> game::ItemView {
+    pub(super) fn item_view(
+        &mut self,
+        media: &mut ItemMedia,
+        now: u32,
+    ) -> Result<game::ItemView, String> {
+        let mut view = self.items.presentation();
+        // A successful hit can end the exercise on this very tick. The
+        // objective is frozen but its already started effects still age.
+        view.now = now;
+        view.active.retain(|row| now < row.until);
         for (i, visible) in media.targets.iter_mut().enumerate() {
             *visible = !self.script.removed(i);
+            media.poses[i + 1] = self.layout.targets[i].anchor;
         }
-        self.items.presentation()
+        for row in &view.active {
+            let Some(index) = row
+                .target
+                .checked_sub(1)
+                .filter(|&i| i < media.targets.len())
+            else {
+                continue;
+            };
+            if !matches!(row.phase.as_str(), "hit" | "small" | "sub") {
+                continue;
+            }
+            let ItemReaction::Hit {
+                motion: Some((scene, node)),
+                life_ms,
+                ..
+            } = self.bank.motion.command(
+                row.item,
+                &row.phase,
+                row.at,
+                row.until.saturating_sub(row.at),
+            )
+            else {
+                continue;
+            };
+            let age = now.saturating_sub(row.at);
+            if age < life_ms {
+                let sample = self.grid.sample_item_motion(scene, node, age)?;
+                media.poses[row.target] = openkart_simulation::app_runtime::matrix_multiply(
+                    self.layout.targets[index].anchor,
+                    sample,
+                );
+                media.targets[index] = true;
+            }
+        }
+        Ok(view)
     }
 }
 

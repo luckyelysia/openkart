@@ -555,6 +555,37 @@ impl StaticGrid {
         self.advance_item_interactions(inputs, active, |_, _, _, _| Vec::new())
     }
 
+    /// A scripted verdict can precede the finish gate. Apply the same lock
+    /// as the ordinary finish event without producing another race result.
+    pub fn lock_primary_motion(&mut self) -> core::Result<()> {
+        if self.failed {
+            return Err("Rebuild failed grid");
+        }
+        let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
+        let (mut first, _, _) = owners
+            .get_mut(self.owner)
+            .map_err(|_| "Missing grid owner")?;
+        kernel.with_vehicle(self.primary, |k| {
+            first
+                .driver
+                .as_mut()
+                .ok_or("Missing grid car")?
+                .with_kernel(k)
+                .motion_lock(true)
+        })
+    }
+
+    /// Static recipients use the same installed hit controller as grid cars.
+    pub fn sample_item_motion(
+        &mut self,
+        scene: u32,
+        node: u32,
+        age_ms: u32,
+    ) -> core::Result<[f64; 16]> {
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        core::Kernel::scene_sample_authored_motion(&mut kernel, scene, node, age_ms.into())
+    }
+
     /// Install an immutable item motion before the first step. Every kart samples
     /// the same source by age, so a checkpoint never needs external asset IDs.
     pub fn install_item_motion(

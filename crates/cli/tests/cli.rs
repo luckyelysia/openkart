@@ -718,7 +718,7 @@ fn player_can_check_courses_and_reselect_blocked_story_without_writes() {
         assert_ok(&checked);
         assert!(stdout(&checked).contains("ready"));
         if id == "school-1" {
-            assert!(stderr(&checked).contains("kart=practice7item"));
+            assert!(stderr(&checked).contains("kart=practiceV1"));
             let requested = command(pack)
                 .args([id, "--check", "--kart", "practice7speed"])
                 .output()
@@ -792,7 +792,7 @@ fn player_can_check_courses_and_reselect_blocked_story_without_writes() {
         let menu = String::from_utf8(result.stderr).unwrap();
         assert!(menu.contains("invalid selection"));
         if id == "school-1" {
-            assert!(menu.contains("kart=practice7item"));
+            assert!(menu.contains("kart=practiceV1"));
         }
         if id == "exam-25" {
             assert_eq!(menu.matches("Select row number").count(), 3);

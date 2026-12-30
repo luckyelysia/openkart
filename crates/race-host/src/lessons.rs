@@ -396,6 +396,17 @@ fn impact(motion: &MotionBank, cast: &Cast, now: u32) -> (usize, ItemReaction) {
     )
 }
 
+// Reset roads and low falls request recovery. Only the committed primary
+// retirement surface ends a modern school attempt. Keep the coarse contact
+// latch for earlier packs and license exams.
+fn course_retirement(driver: &crate::RolloutFrame, modern_school: bool) -> bool {
+    if modern_school {
+        driver.retire_contact == Some(true)
+    } else {
+        driver.left_course
+    }
+}
+
 // Stationary actors can receive hits, but only the driver has a grid body.
 fn driver_reactions(
     actions: Vec<ItemAction>,
@@ -536,6 +547,14 @@ impl Course {
         }
         let mut race = PreparedRace::load(data, &self.track, kart, character, options, Region::Cn)?;
         if let crate::RaceSource::Legacy(pack) = &mut race.0.source {
+            // The practice model has no shop row. Keep the course identity
+            // for both inventory and driving, without retagging a CLI override.
+            if self.school_kart.as_deref() == Some(kart) {
+                if let Some(id) = self.school_kart_id {
+                    race.0.loadout.kart_item_id = Some(id);
+                    pack.kart_identity = Some((id, kart.to_owned()));
+                }
+            }
             let preparation = pack
                 .preparation
                 .as_mut()
@@ -667,6 +686,14 @@ impl Session {
             _ => None,
         }
     }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn reorder_start_ms(&self) -> Option<u32> {
+        match &self.simulation {
+            Simulation::SchoolItems(field) => field.reorder_start_ms(),
+            _ => None,
+        }
+    }
+
     /// A used item can leave the slot empty while its card count is still visible.
     #[cfg(feature = "desktop")]
     pub(crate) fn changer_count(&self) -> Option<u8> {
@@ -710,14 +737,14 @@ impl Session {
 
     #[cfg(feature = "desktop")]
     pub(crate) fn load_item_media(
-        &self,
+        &mut self,
         client: &mut crate::assets::Client<'_>,
     ) -> Result<Option<crate::item_media::ItemMedia>, String> {
         if !client.is_p3563() {
             return Ok(None);
         }
         let track = &self.course.track;
-        let media = match &self.simulation {
+        let mut media = match &self.simulation {
             Simulation::Items(field) => field.media(client, track)?,
             Simulation::Ranked(field) => field.items.bank.lesson_media(client, track)?,
             Simulation::SchoolItems(field)
@@ -729,21 +756,22 @@ impl Session {
             }
             Simulation::Targets(field) => {
                 let mut media = field.media(client, track)?;
-                self.project_items(&mut media, &field.driver());
+                self.project_items(&mut media, &field.driver())?;
                 media
             }
             _ => return Ok(None),
         };
+        media.school = self.course.p3563_school();
         Ok(Some(media))
     }
 
     #[cfg(feature = "desktop")]
     pub(crate) fn project_items(
-        &self,
+        &mut self,
         media: &mut crate::item_media::ItemMedia,
         driver: &crate::RolloutFrame,
-    ) {
-        let view = match &self.simulation {
+    ) -> Result<(), String> {
+        let view = match &mut self.simulation {
             Simulation::Items(field) => field.item_view(),
             Simulation::SchoolItems(field) => {
                 let mut view = field.item_view();
@@ -757,13 +785,14 @@ impl Session {
                 media.poses.clone_from(&source.poses);
                 source.view.clone()
             }
-            Simulation::Targets(field) => field.item_view(media),
-            _ => return,
+            Simulation::Targets(field) => field.item_view(media, driver.time_ms as u32)?,
+            _ => return Ok(()),
         };
         media.positions[0] = driver.position;
         media.poses[0] = kart_pose(driver.position, driver.right, driver.forward, driver.up);
         let now = view.now;
         media.accept_view(view, now);
+        Ok(())
     }
 
     #[cfg(feature = "desktop")]
@@ -776,6 +805,19 @@ impl Session {
             Simulation::SchoolItems(field) => Some(field.item_view()),
             _ => None,
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn lock_driver_motion(&mut self) -> Result<(), String> {
+        let grid = match &mut self.simulation {
+            Simulation::Solo { world, .. } => return world.lock_driver_motion(),
+            Simulation::Ranked(field) => return field.lock_driver_motion(),
+            Simulation::Items(field) => &mut field.grid,
+            Simulation::SchoolItems(field) => &mut field.grid,
+            Simulation::Swap(field) => &mut field.grid,
+            Simulation::Targets(field) => &mut field.grid,
+        };
+        Ok(grid.lock_primary_motion()?)
     }
 
     /// Continue the driver's motion after a verdict, even in drills without
@@ -943,13 +985,7 @@ impl Session {
         change_pressed: bool,
         left_course: bool,
     ) -> Result<Frame, String> {
-        let boundary = if self.course.p3563_school() && self.course.kind == Kind::Timed {
-            // The timed school judges the final primary contact, not the
-            // generic latch accumulated over the physics substeps.
-            driver.retire_contact.unwrap_or(driver.left_course)
-        } else {
-            driver.left_course
-        };
+        let boundary = course_retirement(&driver, self.course.p3563_school());
         self.attempt.previous = action;
         if let Simulation::Solo {
             opponent: Some(run),

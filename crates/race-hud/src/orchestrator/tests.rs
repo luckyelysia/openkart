@@ -225,6 +225,20 @@ fn lock_overlays_follow_frames_and_preserve_underlying_faces_during_blinks() {
     assert_eq!(find(&plan, 301, AttributeKind::Visible), Some("false"));
     assert_eq!(find(&plan, 120, AttributeKind::Visible), Some("true"));
     assert_eq!(find(&plan, 311, AttributeKind::Visible), Some("true"));
+    // The lock travels with its slot, which starts on the right.
+    assert_eq!(
+        find(&plan, 311, AttributeKind::WindowRect),
+        Some("106 24 198 116")
+    );
+    input.slot_reordered = false;
+    input.time_ms = 100.;
+    let plan = hud.plan(&input, &layout).unwrap();
+    assert_eq!(
+        find(&plan, 311, AttributeKind::WindowRect),
+        Some("65 44 147 126")
+    );
+    input.time_ms = 351.;
+    let plan = hud.plan(&input, &layout).unwrap();
     assert_eq!(
         find(&plan, 311, AttributeKind::WindowRect),
         Some("24 24 96 96")

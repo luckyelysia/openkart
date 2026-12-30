@@ -212,7 +212,9 @@ impl Actor {
         self.previous = self.shared.state.position.course();
         let release = base as f64 - self.source.start_tick as f64;
         // Unfreezing a school car stamps its motion clock at release.
-        if (now as f64) < release || (config.school_team() && now as f64 == release) {
+        if (now as f64) < release
+            || ((config.school_team() || config.exam == "school-22") && now as f64 == release)
+        {
             self.last = Some(now);
             return Ok(());
         }

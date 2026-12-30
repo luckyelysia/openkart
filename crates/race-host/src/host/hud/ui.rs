@@ -546,6 +546,7 @@ pub(super) fn load_ui_hud(
 pub(super) struct SchoolCards {
     parent: u32,
     count: u8,
+    reorder_start_ms: Option<u32>,
     digits: u32,
     icons: [u32; 2],
 }
@@ -555,6 +556,7 @@ impl HudRenderer {
         if let Some(cards) = self.ui.as_mut().and_then(|ui| ui.school_cards.as_mut()) {
             if let Some(count) = lesson.changer_count() {
                 cards.count = count;
+                cards.reorder_start_ms = lesson.reorder_start_ms();
             }
         }
     }
@@ -1151,7 +1153,10 @@ fn build_ui_hud(
             .filter_map(|row| {
                 use openkart_race_hud::document::row_attr;
                 let name = row_attr(row, "name")?;
-                if name != "digit" && !name.starts_with("story") {
+                if name != "digit"
+                    && !name.starts_with("story")
+                    && !name.starts_with("openkartSlot")
+                {
                     return None;
                 }
                 Some((
@@ -1169,6 +1174,7 @@ fn build_ui_hud(
             Some(SchoolCards {
                 parent: hud_node(&doc.source, "item")?,
                 count: 0,
+                reorder_start_ms: None,
                 digits: hud_node(&doc.source, "changerNum")?,
                 icons: [
                     hud_node(&doc.source, "keyDisp")?,
@@ -1624,6 +1630,7 @@ impl UiHud {
             rank: progress[0].1,
             lap: participant_progress.observed_lap.unwrap_or(obs.lap),
             slot_lock: participant_progress.slot_lock,
+            slot_reorder_start_ms: self.school_cards.as_ref().and_then(|c| c.reorder_start_ms),
             ..obs.hud_input(presentation, total_laps)
         };
         let dashboard = sample_dashboard.then(|| {
@@ -1977,6 +1984,28 @@ include!("ui/tests.rs");
 // Observe the committed patches after the real tree has accepted them.
 #[cfg(test)]
 impl HudRenderer {
+    pub(crate) fn school_swap_bounds(
+        &self,
+        renderer: &mut BevyRenderer,
+    ) -> Result<[[f64; 4]; 6], String> {
+        let ui = self.ui.as_ref().unwrap();
+        let cards = ui.school_cards.as_ref().unwrap();
+        let geometry = renderer.ui_tree_geometry(ui.tree_id).map_err(msg)?;
+        let bounds = |node| {
+            openkart_native_ui::host_tree::decode_geometry_bounds(&geometry, node)
+                .unwrap_or_else(|| panic!("missing school HUD geometry for {node}"))
+        };
+        Ok([
+            cards.icons[0],
+            cards.icons[1],
+            ui.test_nodes["openkartSlot0Frame"].0,
+            ui.test_nodes["openkartSlot1Frame"].0,
+            ui.test_nodes["openkartSlot0Item5"].0,
+            ui.test_nodes["openkartSlot1Item13"].0,
+        ]
+        .map(bounds))
+    }
+
     pub(crate) fn check_school_hud(
         &self,
         course: &crate::lessons::Course,

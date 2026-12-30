@@ -148,6 +148,11 @@ impl Participants {
         }
     }
 
+    pub(crate) fn booster_sources(&self) -> impl Iterator<Item = usize> + '_ {
+        self.effects
+            .iter()
+            .flat_map(|(_, timeline)| timeline.sources())
+    }
     pub(super) fn contains(&self, actor: usize) -> bool {
         self.bindings.iter().any(|row| row.actor as usize == actor)
     }

@@ -649,6 +649,29 @@ mod retained_paint_tests {
     }
 
     #[test]
+    fn slot_changer_key_uses_the_single_cell_when_enabled() {
+        let mut world = World::new();
+        let source = json!({"root":1,"nodes":[{
+            "id":1,"kind":"FocusCard","attrs":[
+                ["leftTopWH","0 0 34 34"],["texture","changer"],
+                ["focusedUv","0 0 34 34"],["ordinaryUv","0 0 72 34"],["disableUv","72 0 106 34"]
+            ],"children":[],"meta":{"images":{"changer":"changer"},"imageSizes":{"changer":[256,128]}}
+        }]});
+        let handle = create_desktop(&mut world, &source.to_string()).unwrap();
+        for (enabled, hover, uv) in [
+            (true, 0, [0., 34.]),
+            (true, 1, [0., 72.]),
+            (false, 0, [72., 106.]),
+        ] {
+            let patch = json!({"nodes":[{"id":1,"attrsPatch":{"enable":enabled.to_string()}}]});
+            crate::tree::patch(&mut world, handle, &patch.to_string()).unwrap();
+            let paint = draw_focus_card(&mut world, handle, hover, &[("changer", 1, [256, 128])]);
+            let vertices = crate::quads::expand(&paint.batches()[0].bytes).unwrap();
+            assert_eq!([vertices[2] * 256., vertices[14] * 256.], uv);
+        }
+    }
+
+    #[test]
     fn original_focus_card_uses_disable_uv_when_disabled() {
         let mut node = Node::parse(&json!({"id":1,"kind":"FocusCard","attrs":[
             ["focusedUv","34 0 72 34"],["ordinaryUv","34 0 72 34"],

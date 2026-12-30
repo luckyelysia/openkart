@@ -380,7 +380,12 @@ impl Insets {
         if media.spectator || !media.targets.is_empty() || media.focus >= 8 {
             return;
         }
-        self.stress.warning = Warning::observe(&media.view, media.focus);
+        // The school stage does not arm the rear-view warning channel.
+        self.stress.warning = if media.school {
+            Warning::default()
+        } else {
+            Warning::observe(&media.view, media.focus)
+        };
         self.cuts.observe(&media.view, media.focus, clock);
         self.cuts.team = media.teams;
         self.field = [None; 8];
@@ -487,6 +492,15 @@ mod tests {
             ..row
         });
         assert_eq!(select(&view), Some((1, false)));
+        let mut media = crate::item_media::ItemMedia::default();
+        media.view = view.clone();
+        media.focus = 4;
+        let mut insets = Insets::default();
+        insets.observe(&media, 0);
+        assert_eq!(insets.stress.warning.fly_remaining, Some(1000));
+        media.school = true;
+        insets.observe(&media, 0);
+        assert_eq!(insets.stress.warning.fly_remaining, None);
         view.active[1].target = 1;
         assert_eq!(select(&view), Some((1, true)));
         view.now = 1000;

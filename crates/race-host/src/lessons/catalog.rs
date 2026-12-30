@@ -45,6 +45,7 @@ pub struct Course {
     pub grade: Option<u8>,
     pub(crate) wrong_way_off: bool,
     pub school_kart: Option<String>,
+    pub(super) school_kart_id: Option<u16>,
     pub(crate) school_item_slots: Option<u32>,
     pub(crate) hide_minimap: bool,
     pub(crate) hide_timer: bool,
@@ -301,6 +302,7 @@ fn parse(
         }
         .into(),
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: attr(row, "wrongWayOff").is_some_and(|v| v.eq_ignore_ascii_case("true")),
         hide_minimap: attr(row, "hideMiniMap").is_some_and(|v| v.eq_ignore_ascii_case("true")),
@@ -368,6 +370,7 @@ fn p2626_course(key: Id, row: &Value, locale: &Value) -> Result<Course, String> 
         grade: None,
         title: attr(locale, "name").ok_or("Missing lesson title")?.into(),
         school_kart: None,
+        school_kart_id: None,
         school_item_slots: None,
         wrong_way_off: attr(row, "wrongWayOff").is_some_and(|v| v.eq_ignore_ascii_case("true")),
         hide_minimap: attr(row, "hideMiniMap").is_some_and(|v| v.eq_ignore_ascii_case("true")),
@@ -432,6 +435,26 @@ pub(super) fn load(
     )
 }
 
+fn school_vehicle(
+    client: &mut Client<'_>,
+    rule: &Value,
+    practice: &str,
+) -> Result<(u16, String), String> {
+    // The runner selects the exercise. The player's kart comes from the course.
+    let id = attr(rule, "kartId")
+        .unwrap_or("0")
+        .parse::<u16>()
+        .map_err(|_| "Invalid school kartId")?;
+    if id == 0 {
+        return Ok((0, practice.to_owned()));
+    }
+    let paints = crate::discovery::PaintTable::load(client);
+    let name = paints
+        .actor_name(crate::AssetKind::Kart, u32::from(id))
+        .ok_or_else(|| format!("Unknown school kartId {id}"))?;
+    Ok((id, crate::assets::token(name)?.to_owned()))
+}
+
 pub(super) fn load_client(
     mut client: Client<'_>,
     selected: Option<Id>,
@@ -459,23 +482,16 @@ pub(super) fn load_client(
     } else {
         return Err("Unsupported lesson catalog".into());
     };
-    // The CN school selects its own two vehicles, independently of the
-    // ordinary practice kart and the rider's time-attack preferences.
-    let config = client
-        .is_p3563()
-        .then(|| document(&mut client, "zeta_/cn/content/config.xml"))
-        .transpose()?;
-    let school_karts = config
-        .as_ref()
-        .map(|doc| {
-            rows(doc, "content")
-                .find(|node| {
-                    attr(node, "name") == Some("reformedRiderSchool")
-                        && attr(node, "enable") == Some("true")
-                })
-                .ok_or("Missing P3563 school vehicle settings")
-        })
-        .transpose()?;
+    let practice_kart = if client.is_p3563() {
+        let config = document(&mut client, "zeta_/cn/content/config.xml")?;
+        let name = rows(&config, "content")
+            .find(|row| attr(row, "name") == Some("practiceKart"))
+            .and_then(|row| attr(row, "kartName"))
+            .ok_or("Missing P3563 practice kart")?;
+        Some(crate::assets::token(name)?.to_owned())
+    } else {
+        None
+    };
     let rules = document(&mut client, rules)?;
     let locale = document(&mut client, locale)?;
     let (tag, field) = if legacy_pack.is_some() {
@@ -539,20 +555,13 @@ pub(super) fn load_client(
             continue;
         }
         let mut course = parse(key, rule, item, legacy_pack)?;
-        if let Some(settings) = school_karts {
+        if let Some(practice) = &practice_kart {
             course.school_item_slots = attr(rule, "itemSlotCnt")
                 .map(|_| number(rule, "itemSlotCnt"))
                 .transpose()?;
-            let field = match course.kind {
-                Kind::Timed | Kind::SpeedBoosterUse | Kind::OutRun => "speedKartName",
-                _ => "itemKartName",
-            };
-            course.school_kart = Some(
-                crate::assets::token(
-                    attr(settings, field).ok_or_else(|| format!("Missing school {field}"))?,
-                )?
-                .to_owned(),
-            );
+            let (id, model) = school_vehicle(&mut client, rule, practice)?;
+            course.school_kart_id = Some(id);
+            course.school_kart = Some(model);
         }
         if course.kind == Kind::OutRun {
             if selected.is_some_and(|id| id != key) {
@@ -591,4 +600,22 @@ pub(super) fn load_client(
         return Err("Incomplete lesson catalog".into());
     }
     Ok((courses, opponent))
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_vehicle_resolves_the_player_independently_of_the_runner() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+    let mut resolve = |value: &str| {
+        let rule = serde_json::json!({"attributes":[
+            {"name":"id","value":"21"},
+            {"name":"kartId","value":value}
+        ]});
+        school_vehicle(&mut client, &rule, "practice")
+    };
+    assert_eq!(resolve("0")?, (0, "practice".into()));
+    assert_eq!(resolve("1555")?, (1555, "DolphintubeXUN".into()));
+    assert!(resolve("65536").is_err());
+    Ok(())
 }

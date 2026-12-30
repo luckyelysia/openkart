@@ -56,6 +56,15 @@ impl BevyRenderer {
                 }));
             }
         }
+        let participant_boosters = model.instance.participants.as_ref().into_iter()
+            .flat_map(|p| p.booster_sources())
+            .map(|source| {
+                let submitted = model.instance.draws.iter().enumerate()
+                    .filter(|(_, draw)| draw.source.scene() == Some(source))
+                    .map(|(draw, _)| gpu.submitted_indices(draw))
+                    .sum::<u32>();
+                serde_json::json!({"visible":model.instance.sources[source].visible, "indices":submitted})
+            }).collect::<Vec<_>>();
         let wind =
             world_scene::local_wind_draw(model.instance).map(|draw| gpu.submitted_indices(draw));
         let blur = gpu.blur.as_ref().map(|blur| {
@@ -65,7 +74,7 @@ impl BevyRenderer {
                 .collect::<Vec<_>>()
         });
         Ok(serde_json::json!({
-            "shadowIndices": shadow, "driftIndices": drift, "boosters": booster_sources,
+            "shadowIndices": shadow, "driftIndices": drift, "boosters": booster_sources, "participantBoosters": participant_boosters,
             "zetAirIndices": wind, "boostBlurOpacity": blur,
             "vehicleFX": world_scene::local_vehicle_evidence(model.instance, |draw| gpu.submitted_indices(draw)),
             "kartAnimationSlot": actor.kart_animation_slot(),

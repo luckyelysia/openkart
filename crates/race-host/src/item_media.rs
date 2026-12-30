@@ -90,6 +90,8 @@ pub(crate) struct ItemMedia {
     pub cubes: Vec<Cube>,
     pub story_single_use_cubes: bool,
     pub targets: Vec<bool>,
+    #[cfg(feature = "desktop")]
+    pub school: bool,
     pub positions: Vec<Point>,
     pub view: ItemView,
     pub poses: Vec<[f64; 16]>,

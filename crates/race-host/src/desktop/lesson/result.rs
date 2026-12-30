@@ -96,7 +96,13 @@ impl Run {
                 return Ok(None);
             };
             result.drive_to(&mut self.session, result.age_ms + step)?;
-            return Ok(Some(result.advance(step)));
+            let frame = result.advance(step);
+            if self.session.course().kind == lessons::Kind::Targets {
+                if let Some(items) = &mut self.items {
+                    self.session.project_items(items, &frame)?;
+                }
+            }
+            return Ok(Some(frame));
         }
         if !display.plan().input_active {
             return Ok(None);
@@ -111,6 +117,9 @@ impl Run {
         self.hint = None;
         display.stage_finish_event();
         let school = self.session.course().p3563_school();
+        if school {
+            self.session.lock_driver_motion()?;
+        }
         let result = self
             .result
             .insert(Presentation::new(frame, verdict, school));
@@ -195,6 +204,11 @@ mod tests {
                         .unwrap();
                     if control {
                         assert!(!run.finished());
+                        if step == end_tick {
+                            // The reference drive has no verdict. Apply the
+                            // normal finish lock at the matching physical tick.
+                            run.session.lock_driver_motion()?;
+                        }
                         if step >= end_tick {
                             let index = (step - end_tick) as usize;
                             let expected: &RolloutFrame = &trace[index];
@@ -231,6 +245,7 @@ mod tests {
                 }
                 assert_eq!(trace.len(), 17);
                 assert_ne!(trace[0].position, trace[16].position);
+                assert!(trace[16].speed_kmh < trace[0].speed_kmh);
             }
         }
         Ok(())
@@ -354,7 +369,7 @@ mod tests {
             .map(|i| (frame.position[i] - finish.position[i]) * finish.velocity[i])
             .sum();
         assert!(forward_travel > 0., "stalled at the finish");
-        assert!(frame.speed_kmh < finish.speed_kmh);
+        assert!(frame.speed_kmh < 0.1);
 
         assert_eq!(frame.finish_ms, finish.finish_ms);
         assert_eq!(frame.elapsed_ms, finish.elapsed_ms);

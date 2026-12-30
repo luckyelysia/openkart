@@ -1737,6 +1737,7 @@ fn configure_race_kart(
     equipment: Option<&super::race_equipment::ResolvedRaceEquipment>,
     cosmetics: &super::cosmetics::RaceCosmetics,
     meta: &crate::assets::KartPresentationMetadata,
+    lesson: bool,
 ) -> Result<KartConfiguration, String> {
     let param_tree = load_kart_parameter_tree(client, kart_root)?;
     let driving_grade = driving_identity.driving_grade;
@@ -1779,6 +1780,9 @@ fn configure_race_kart(
     let (baseline_channel, baseline_speed) = speed.baseline_channel_in(client.region());
     let stock = stock_era(era, resource_version, driving_identity)?;
     let p3563_launcher = client.is_p3563();
+    // Slot zero uses the practice defaults and has no catalog footprint.
+    let practice = lesson && p3563_launcher && matches!(kart_identity, Some((0, _)));
+    let kart_identity = kart_identity.filter(|_| !practice);
     let mut spec = parameters::validated_driver_spec(
         &json!({
             "parameters": param_tree,
@@ -1788,6 +1792,7 @@ fn configure_race_kart(
             "drivingGrade": driving_grade,
             "sharedStartTime": era.resolve(driving_grade)? == Era::Classic,
             "p3563Launcher": p3563_launcher,
+            "p3563Practice": practice,
         }),
         era,
     )?;
@@ -1915,9 +1920,13 @@ fn configure_race_kart(
             "drivingGrade": driving_grade,
             "inputProfile": driving_identity.input_profile,
             "resourceVersion": resource_version,
+            "p3563Practice": practice,
         }),
         era,
     )?;
+    if practice {
+        presentation["p872Transform"] = mapped["p872Transform"].clone();
+    }
 
     let driving_parameters = KartRuntimeParameters::from_spec(&spec);
     if p2626_room
@@ -2669,6 +2678,7 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
             equipment,
             cosmetics,
             &kart_presentation,
+            cache.lesson_hints,
         )
     };
     let KartConfiguration {
@@ -3558,6 +3568,7 @@ pub(super) fn equipment_configuration(
         equipment,
         cosmetics,
         &meta,
+        false,
     )?;
     let ([half_width, half_length], _) = kart_graph_footprint(graph, &config.spec);
     let (words, flags) = kart_configuration_words(

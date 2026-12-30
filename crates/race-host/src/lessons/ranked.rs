@@ -96,6 +96,16 @@ fn start(
     race: &mut PreparedRace,
     step: u8,
 ) -> Result<(HeadlessSession, u32, Vec<ScenarioObservation>), String> {
+    // The release phase restamps the NPC clock before each update.
+    // Motion begins when the countdown enters the next phase.
+    start_with_lead(race, step, if step == 15 { 2000 } else { 3000 })
+}
+
+fn start_with_lead(
+    race: &mut PreparedRace,
+    step: u8,
+    lead_ms: i32,
+) -> Result<(HeadlessSession, u32, Vec<ScenarioObservation>), String> {
     let grid = seats(step);
     let mut s = race.session_for_grid(grid[0], &mut [])?;
     let track = s.story_track.take().ok_or("Missing school course")?;
@@ -124,11 +134,7 @@ fn start(
             ActorSource {
                 speed: if partner { 52. } else { 55. },
                 accel: 20.,
-                start_tick: if step == 15 {
-                    3000
-                } else {
-                    COUNTDOWN_MS as i32
-                },
+                start_tick: lead_ms,
                 start_slot: Some(slot.into()),
                 team: u32::from(!partner),
                 mass: 100.,
@@ -362,6 +368,10 @@ impl Field {
             .project_driver_pose(s.session, s.race, &mut frame)
             .map_err(|e| e.to_string())?;
         frame.left_course = s.engine.left_course(s.session).map_err(|e| e.to_string())?;
+        frame.retire_contact = s
+            .engine
+            .retire_contact(s.session)
+            .map_err(|e| e.to_string())?;
         frame.small_boost_ready = s.last.small_boost_ready.unwrap_or_default();
         Ok(frame)
     }
@@ -472,6 +482,14 @@ impl Field {
     }
 
     #[cfg(feature = "desktop")]
+    pub(super) fn lock_driver_motion(&mut self) -> Result<(), String> {
+        let s = &mut self.session;
+        s.engine
+            .lock_driver_motion(s.session, s.race)
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(feature = "desktop")]
     pub(super) fn advance_finish(&mut self) -> Result<RolloutFrame, String> {
         self.advance_driver(Action::default(), &[])?;
         self.driver()
@@ -534,7 +552,7 @@ fn judge(
     lost: bool,
 ) -> Result<Option<Verdict>, String> {
     let frame = CourseFrame {
-        left_course: left || driver.left_course,
+        left_course: left || super::course_retirement(driver, true),
         // Standings and timeout must refer to the same fleet tick.
         now_ms: driver.elapsed_ms as u32,
         limit_ms: limit.into(),

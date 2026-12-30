@@ -63,6 +63,8 @@ pub struct HudInput {
     pub slot_lock: Option<crate::slots::SlotLockOverlay>,
     pub gauge_full: bool,
     pub slot_reordered: bool,
+    /// Projected inventories can commit a swap several steps before a draw.
+    pub slot_reorder_start_ms: Option<u32>,
     pub slot_window_start_ms: f64,
     pub slot_count: usize,
     pub rank: u32,
@@ -90,6 +92,7 @@ impl Default for HudInput {
             slot_lock: None,
             gauge_full: false,
             slot_reordered: false,
+            slot_reorder_start_ms: None,
             slot_window_start_ms: -1.,
             slot_count: 2,
             rank: 1,
@@ -910,9 +913,11 @@ impl RaceHud {
         if input.slot_reordered {
             self.reorder_start = Some(input.time_ms);
         }
-        let progress = self
-            .reorder_start
-            .map(|start| (input.time_ms - start) / 350.)
+        let progress = input
+            .slot_reorder_start_ms
+            .map(f64::from)
+            .or(self.reorder_start)
+            .map(|start| (input.time_ms - start) / f64::from(crate::slots::REORDER_MS))
             .filter(|v| (0.0..=1.0).contains(v));
         let layouts =
             slot_layouts_with(self.slot_style, self.slot_definitions, slot_count, progress);

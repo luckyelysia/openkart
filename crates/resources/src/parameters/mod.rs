@@ -129,12 +129,21 @@ fn static_driver_spec(input: &Value) -> Result<(Value, &str, f64)> {
         let fields = baseline.fields_json();
         let speed_only = input["speedOnly"].as_bool().unwrap_or(baseline.drift_only);
         if input["p3563Launcher"].as_bool() == Some(true) {
-            crate::body_spec::launcher_body_spec(
-                attributes,
-                &fields,
-                speed_only,
-                parameters["body"]["name"].is_null(),
-            )?
+            // The zero-ID practice slot gets constructor physics even if
+            // its display model also supplies a BodyParam.
+            if input["p3563Practice"] == true {
+                let mut defaults =
+                    crate::body_spec::launcher_body_spec(&json!([]), &fields, speed_only, true)?;
+                defaults["boostAccelFactorOnlyItem"] = 1.5.into();
+                defaults
+            } else {
+                crate::body_spec::launcher_body_spec(
+                    attributes,
+                    &fields,
+                    speed_only,
+                    parameters["body"]["name"].is_null(),
+                )?
+            }
         } else {
             crate::body_spec::body_spec(
                 attributes,
@@ -198,6 +207,7 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
                     "engineGrade": grade,
                     "drivingGrade": input["drivingGrade"].as_f64().unwrap_or(grade),
                     "resourceVersion": resource_version,
+                    "p3563Practice": input["p3563Practice"],
                 }),
                 selection,
             )?;
@@ -511,6 +521,34 @@ pub fn apply_for_era(operation: &str, input: &Value, selection: Era) -> Result<V
 #[cfg(test)]
 mod capability_gate_tests {
     use super::*;
+
+    #[test]
+    fn practice_physics_is_independent_of_the_display_body() {
+        let mut input = json!({
+            "speedType":7, "version":"cn", "engineGrade":0, "p3563Launcher":true,
+            "p3563Practice":true, "presentation":{},
+            "parameters":{"body":{"name":"BodyParam","attributes":[
+                {"name":"DriftMaxGauge","value":"99"},
+                {"name":"NormalBoosterTime","value":"100"},
+                {"name":"BoostAccelFactorOnlyItem","value":"1.9"},
+                {"name":"defaultExceedType","value":"3"}
+            ]}}
+        });
+        let practice = validated_driver_spec(&input, Era::Modern).unwrap();
+        assert_eq!(practice["driftMaxGauge"], 3860.);
+        assert_eq!(practice["normalBoosterTime"], 2900.);
+        assert_eq!(practice["boostAccelFactorOnlyItem"], 1.5);
+        assert_eq!(practice["defaultExceedType"], 0.);
+        let mapped = apply_for_era("staticDriverParameters", &input, Era::Modern).unwrap();
+        assert_eq!(mapped["spec"], practice);
+        assert_eq!(mapped["physicsParams"]["dualBoosterEnabled"], true);
+        input["p3563Practice"] = false.into();
+        let regular = validated_driver_spec(&input, Era::Modern).unwrap();
+        assert_eq!(regular["driftMaxGauge"], 4399.);
+        assert_eq!(regular["normalBoosterTime"], 3100.);
+        assert_eq!(regular["boostAccelFactorOnlyItem"], f64::from(1.9_f32));
+        assert_eq!(regular["defaultExceedType"], 3.);
+    }
 
     #[test]
     fn unmodified_spec_keeps_static_validation_order_and_defers_input_profile() {

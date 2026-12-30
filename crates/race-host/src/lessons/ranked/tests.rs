@@ -17,17 +17,17 @@ fn replay(step: u8, t: u32) -> Action {
     let pulse = t % 4 < 2;
     match step {
         15 => Action {
-            forward: held(&[438, 1138]),
+            forward: held(&[438, 1351]),
             left: held(&[
                 471, 472, 484, 486, 508, 510, 532, 534, 566, 567, 613, 614, 854, 866, 881, 884,
                 913, 915,
             ]),
             right: held(&[
-                1, 455, 731, 733, 849, 853, 869, 875, 891, 895, 948, 967, 978, 989, 998, 1005,
+                2, 456, 731, 733, 849, 853, 869, 875, 891, 895, 948, 967, 978, 989, 998, 1005,
                 1014, 1020, 1029, 1034, 1045, 1050, 1061, 1066, 1078, 1083, 1094, 1099, 1110, 1115,
                 1125, 1129, 1136, 1138,
             ]),
-            boost: held(&[650, 651, 1136, 1137]),
+            boost: held(&[712, 713, 1320, 1321]),
             ..Default::default()
         },
         22 => Action {
@@ -53,7 +53,7 @@ fn replay(step: u8, t: u32) -> Action {
                 605, 684, 789, 862, 984, 1038, 1192, 1278, 1373, 1445, 1554, 1620, 1732, 1787,
                 1801, 1808,
             ]),
-            boost: held(&[1055, 1224, 1803, 1820]),
+            boost: held(&[1055, 1067]),
             instant_boost: pulse
                 && held(&[
                     440, 565, 660, 756, 777, 789, 841, 984, 1036, 1373, 1424, 1556, 1604, 1732,
@@ -82,7 +82,7 @@ fn replay(step: u8, t: u32) -> Action {
                 605, 684, 789, 862, 984, 1038, 1192, 1278, 1373, 1445, 1554, 1620, 1732, 1787,
                 1801, 1809, 1890, 1906,
             ]),
-            boost: held(&[853, 854, 1784, 1785, 1890, 1905]),
+            boost: held(&[853, 854, 1784, 1785, 1803, 1825]),
             instant_boost: pulse
                 && held(&[
                     440, 565, 660, 756, 777, 789, 841, 984, 1036, 1373, 1424, 1556, 1604, 1732,
@@ -141,6 +141,7 @@ fn exact_deadlines_and_failures() -> Result<(), String> {
             );
         }
         frame.left_course = true;
+        frame.retire_contact = Some(true);
         assert_eq!(
             judge(&frame, limit, false, true, false)?,
             Some(Verdict {
@@ -149,6 +150,7 @@ fn exact_deadlines_and_failures() -> Result<(), String> {
             })
         );
         frame.left_course = false;
+        frame.retire_contact = None;
         // An interpolated solo finish is not the standings deadline.
         frame.finish_ms = Some(f64::from(limit));
         assert_eq!(judge(&frame, limit, false, false, false)?, None);
@@ -223,25 +225,29 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                         assert!(f.actors[2].speed > 27.5);
                     }
                 }
-                if tick == 250 {
-                    assert_eq!(f.actors[0].speed == 0., step == 15);
+                let release_tick = if step == 15 { 312 } else { 250 };
+                if tick == release_tick {
+                    assert!(f.actors.iter().all(|a| a.speed == 0.));
+                }
+                if tick == release_tick + 1 {
+                    assert!(f.actors.iter().all(|a| (a.speed - 0.32).abs() < 0.001));
                 }
                 if tick == 437 {
                     assert!(frame.driver.phase < 2);
                     assert_eq!(frame.driver.elapsed_ms, 0.);
                     assert_eq!(frame.driver.position.map(|n| n as f32), start);
                     assert!(f.actors.iter().all(|a| a.speed > 0.));
-                    if step == 26 {
-                        assert_eq!(
-                            f.items
-                                .game
-                                .casts
-                                .iter()
-                                .filter(|c| c.item == Item::Mine)
-                                .count(),
-                            3
-                        );
-                    }
+                }
+                if step == 26 && matches!(tick, 437 | 500) {
+                    assert_eq!(
+                        f.items
+                            .game
+                            .casts
+                            .iter()
+                            .filter(|c| c.item == Item::Mine)
+                            .count(),
+                        if tick == 437 { 0 } else { 3 }
+                    );
                 }
                 if tick == 438 {
                     assert_eq!(frame.driver.elapsed_ms, 8.);
@@ -315,12 +321,12 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                                 .iter()
                                 .filter(|&&e| e == (Item::Rocket, Hit, 1))
                                 .count(),
-                            2
+                            1
                         );
                     }
                     26 => {
                         assert_eq!(field(&s).stats.reduced_hits, 1);
-                        assert!(events.contains(&(Item::Banana, Blocked, 0)));
+                        assert!(events.contains(&(Item::Angel, Cast, 1)));
                         assert!(events.contains(&(Item::Rocket, Hit, 3)));
                     }
                     _ => unreachable!(),
@@ -332,6 +338,58 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
         assert_eq!(s.observe(DRIVER)?.position, start);
         assert_eq!(s.observe(ParticipantId(2))?.position, npc);
         assert_eq!(s.verdict(), None);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn earlier_release_exercises_double_hit_and_trap_defense() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    for step in [22, 26] {
+        let mut s = Session::enter(&data, dir.path(), Id::School(step), "paragonV1", "dao")?;
+        // Trigger an earlier NPC launch so the second rocket has an opponent
+        // ahead and the banana is already on the road when the driver arrives.
+        let Simulation::Ranked(f) = &mut s.simulation else {
+            unreachable!()
+        };
+        (f.session, f.fleet, f.actors) = start_with_lead(&mut f.race, step, COUNTDOWN_MS as i32)?;
+        let mut events = vec![];
+        for tick in 1..=3500 {
+            let mut action = replay(step, tick);
+            action.boost = if step == 22 {
+                (1055..1224).contains(&tick) || (1803..1820).contains(&tick)
+            } else {
+                matches!(tick, 853 | 1784 | 1890..=1904)
+            };
+            let frame = s.advance(action, false, false)?;
+            events.extend(
+                field(&s)
+                    .items
+                    .game
+                    .events
+                    .iter()
+                    .map(|e| (e.item, e.outcome, e.target)),
+            );
+            if let Some(v) = frame.verdict {
+                assert!(v.passed);
+                break;
+            }
+        }
+        assert!(s.verdict().is_some());
+        if step == 22 {
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|&&e| e == (Item::Rocket, Outcome::Hit, 1))
+                    .count(),
+                2
+            );
+        } else {
+            assert!(events.contains(&(Item::Banana, Outcome::Blocked, 0)));
+            assert!(events.contains(&(Item::Rocket, Outcome::Hit, 3)));
+        }
     }
     Ok(())
 }

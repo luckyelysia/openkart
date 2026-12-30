@@ -77,7 +77,13 @@ fn retry(s: &mut Session) -> Result<(), String> {
     assert_eq!(f.state.script, Script::new(f.exercise));
     assert_eq!(
         f.state.items,
-        State::new(f.exercise, &f.roster, f.bank.rules.cubes.len()).items
+        State::new(
+            f.exercise,
+            &f.roster,
+            f.bank.rules.cubes.len(),
+            f.stage_actor.is_some()
+        )
+        .items
     );
     Ok(())
 }
@@ -231,10 +237,30 @@ fn escape(s: &mut Session) -> Result<(), String> {
         let mut hits = Vec::new();
         let mut armed = std::collections::BTreeSet::new();
         let mut wave = false;
+        #[cfg(feature = "desktop")]
+        let mut media = if s.course().p3563_school() {
+            let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+            let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
+            s.load_item_media(&mut client)?
+        } else {
+            None
+        };
         for tick in 1..1300 {
             let mut a = drive(s, 1, tick, alternate)?;
             a.forward = tick >= throttle;
             let f = s.advance(a, false, false)?;
+            #[cfg(feature = "desktop")]
+            if let Some(m) = &mut media {
+                s.project_items(m, &f.driver)?;
+                assert!(m.school);
+                assert_eq!(m.take_released(0).next(), None);
+                for row in &m.view.active {
+                    if row.phase == "use" {
+                        assert_eq!((row.owner, row.target), (1, 0));
+                        assert_eq!(m.poses[row.owner], launcher);
+                    }
+                }
+            }
             let q = field(s);
             if q.grid.gate_events().iter().any(|e| e.pass.gate == 2) {
                 assert!(!wave);

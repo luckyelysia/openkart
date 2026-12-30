@@ -80,8 +80,13 @@ pub(super) fn map(input: &Value, selection: Era) -> Result<Value> {
 
     let era = selection.resolve(driving_grade)?;
     let wide = matches!(era, Era::WidePack | Era::Wide);
-    let dual = matches!(era, Era::Dual | Era::Modern) && driving_grade >= 7.;
-    let instant = era == Era::Modern && driving_grade >= 8.;
+    // P3563 accepts kart ID zero before looking up the engine grade. Its
+    // instant gauge uses the supplied gauge capacity, including on depletion.
+    let practice = era == Era::Modern && input["p3563Practice"] == true;
+    let dual = practice || (matches!(era, Era::Dual | Era::Modern) && driving_grade >= 7.);
+    let instant = era == Era::Modern
+        && (driving_grade >= 8.
+            || (practice && p["instAccelGaugeLength"].as_f64().is_some_and(|v| v > 0.)));
 
     // Draft fields follow the requested policy and engine grade, even when the
     // driving grade selects a different camera and recovery profile.

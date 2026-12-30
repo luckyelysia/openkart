@@ -145,7 +145,7 @@ impl State {
             self.goal = true;
             self.swaps -= 1;
             // Reordering is blocked through the last animation millisecond.
-            self.busy_until = Some(now + 350);
+            self.busy_until = Some(now + openkart_race_hud::slots::REORDER_MS);
             std::mem::swap(front, &mut self.reserve);
         }
         if change && front.take().is_some() {
@@ -236,6 +236,7 @@ pub(super) struct Field {
     pub(super) bank: RaceItems,
     cubes: Option<school_cubes::Cubes>,
     kind: Kind,
+    modern_school: bool,
     limit: u32,
     state: State,
 }
@@ -377,6 +378,7 @@ impl Field {
             bank,
             cubes,
             kind,
+            modern_school: card_drill,
             limit: course.limit_ms.ok_or("Missing school deadline")?,
             state: State::new(kind),
         })
@@ -389,6 +391,13 @@ impl Field {
             cubes.reset();
         }
         Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn reorder_start_ms(&self) -> Option<u32> {
+        self.state
+            .busy_until
+            .map(|end| end - openkart_race_hud::slots::REORDER_MS)
     }
 
     pub(super) fn cards(&self) -> Option<u8> {
@@ -536,7 +545,12 @@ impl Field {
         )?;
         state.previous = action;
         let f = self.grid.frames()[0];
-        let verdict = judge(&f, self.limit, prior, left)?;
+        let verdict = judge(
+            &f,
+            self.limit,
+            prior,
+            left || super::course_retirement(&f, self.modern_school),
+        )?;
         let mut cues = Vec::new();
         if self.kind == Kind::Items(Exercise::Shield) && verdict.is_none() && f.phase == 2 {
             let now = f.time_ms as u32;
@@ -580,7 +594,7 @@ fn judge(
     left: bool,
 ) -> Result<Option<Verdict>, &'static str> {
     let frame = CourseFrame {
-        left_course: left || f.left_course,
+        left_course: left,
         now_ms: f.elapsed_ms as u32,
         limit_ms: limit.into(),
         checkpoint_complete: f.lap > 1,

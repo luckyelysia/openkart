@@ -323,7 +323,9 @@ impl RaceVehiclePlan {
         let animation = KartAnimationPlan {
             paths: transform::paths(kart_directory),
             objects: KART_CHANNELS.iter().map(|name| object(name)).collect(),
-            p872_transform: options.grade <= 3,
+            p872_transform: visual["p872Transform"]
+                .as_bool()
+                .unwrap_or(options.grade <= 3),
             custom_transform_on_dual: visual["customTransformOnDual"] == true,
             auto_charge: visual["isTransformAutoCharge"] == true,
             charge_speed: resource_number(&visual["autoChargeLowSpeed"]).unwrap_or(0.),
@@ -484,6 +486,22 @@ pub struct BoosterSource {
     pub kind: u8,
     pub local: [f64; 16],
     flags: u8,
+}
+
+impl BoosterSource {
+    /// Bind a replay participant to its own exhaust sockets. The participant
+    /// timeline reads the same booster source layout as a local kart.
+    pub fn append_participant(
+        &self,
+        rows: &mut Vec<f64>,
+        actor: u32,
+        nodes: &std::collections::BTreeMap<u16, u32>,
+    ) -> Result<(), RuntimeError> {
+        rows.push(actor.into());
+        append_boosters(rows, std::slice::from_ref(self), |id| {
+            nodes.get(&id).copied()
+        })
+    }
 }
 
 impl BoosterPlan {
