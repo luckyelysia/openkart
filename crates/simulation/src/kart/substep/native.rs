@@ -741,6 +741,51 @@ mod tests {
     }
 
     #[test]
+    fn gauge_drain_skips_locked_slots_and_still_fires_without_space() {
+        use kart_word::{
+            DRIFT_MAX_GAUGE, GAUGE_RATIO, SLOT_DISABLED, SPEED_SLOTS, SPEED_SLOT_COUNT,
+        };
+        let mut step = fresh_step();
+        let mut kart = fresh_kart();
+        let mut phase = PhysicsPhase {
+            kart: &mut kart,
+            step: &mut step,
+        };
+        phase.kart.values[DRIFT_MAX_GAUGE] = 1000.;
+        phase.kart.values[SPEED_SLOT_COUNT] = 2.;
+        phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3].fill(-1.);
+        phase.kart.values[SLOT_DISABLED] = 1.;
+        phase.kart.mode[mode_word::MODE_GAUGE_FACTOR] = 5.;
+        phase.kart.values[GROUNDED] = 1.;
+        phase.kart.set(RuntimeField::LocalForwardSpeed, 30.);
+        phase.kart.set(RuntimeField::LocalRightSpeed, 35.);
+        for _ in 0..2 {
+            phase.kart.flags[Flag::DriftGaugeWindow as usize] = 1;
+            phase.add_gauge(0.9);
+            phase.kart.drift_gauge(0.05, false);
+            // The HUD includes pending drift energy before the slot can be filled.
+            assert!(!phase.refresh_inventory().unwrap());
+            assert_eq!(phase.kart.values[GAUGE_RATIO], 1.);
+            phase.commit_gauge();
+            assert!(phase.refresh_inventory().unwrap());
+            assert_eq!(phase.kart.values[GAUGE_RATIO], 0.);
+            assert!(!phase.refresh_inventory().unwrap());
+            exact(
+                &phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3],
+                &[-1., 6., -1.],
+            );
+        }
+        phase.kart.values[SLOT_DISABLED] = 0.;
+        phase.kart.mode[mode_word::POLICY_ENABLED] = 1.;
+        phase.add_gauge(1.);
+        assert!(phase.refresh_inventory().unwrap());
+        exact(
+            &phase.kart.values[SPEED_SLOTS..SPEED_SLOTS + 3],
+            &[5., 6., -1.],
+        );
+    }
+
+    #[test]
     fn conditional_team_charge_preserves_rejected_and_disabled_words() {
         let mut step = fresh_step();
         let mut kart = fresh_kart();

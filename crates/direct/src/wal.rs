@@ -551,7 +551,7 @@ mod tests {
             transport::fingerprint(&transport::random()?)
         ));
         let pending = Pending::from(r.as_ref());
-        for physics in [1, 5] {
+        for physics in [1, 5, 6] {
             let mut obsolete = (*r).clone();
             obsolete.manifest.rules.physics = physics;
             let error = Wal::open(&path)?.commit(Arc::new(obsolete)).err().unwrap();

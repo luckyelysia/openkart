@@ -64,7 +64,7 @@ fn driving_revision_isolates_time_attack_bests() {
         .with_driving_rules(crate::Era::Peak)
         .with_root(Some(temp.path().to_owned()));
     let mut previous = current.clone();
-    previous.physics = Some(5);
+    previous.physics = Some(6);
     let old = save_time_attack(&previous, temp.path(), 1000);
     assert!(old.new_record && old.ghost_saved);
     let files =
@@ -127,7 +127,7 @@ fn best_retry_reloads_saved_runs_and_releases_bad_playback() {
         Race::load_with_options(&pack, "village_R01", "dragonSaberX", "bazzi", options).unwrap()
     };
     let mut previous = load(GhostMode::Off).competition.clone();
-    previous.physics = Some(5);
+    previous.physics = Some(6);
     let saved = save_time_attack(&previous, Path::new(&root), 1000);
     assert!(saved.new_record && saved.ghost_saved);
     let mut race = load(GhostMode::Best);

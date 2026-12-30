@@ -154,6 +154,7 @@ pub struct Step {
     pub(crate) io: [f64; 64],
     frame_positions: [f64; 1503],
     frame_active: bool,
+    charge_surface: bool,
     remaining_ms: f64,
     pub(crate) triangles: Arc<Vec<f64>>,
     owned_moving_triangles: Arc<[TriangleDescriptor]>,
@@ -190,6 +191,7 @@ pub(crate) fn fresh_step() -> Step {
         io: [0.0; 64],
         frame_positions: [0.0; 1503],
         frame_active: false,
+        charge_surface: false,
         remaining_ms: 0.0,
         triangles: Arc::default(),
         owned_moving_triangles: Arc::default(),
@@ -871,6 +873,9 @@ impl Step {
                     k.speed_gauge(self.dt, self.full);
                     k.drift_infinite_update(self.dt);
                     k.refill(self.dt, uint(k.n(RuntimeField::CurrentUpdateMs)));
+                    if self.charge_surface {
+                        k.booster_charge();
+                    }
                     if self.full {
                         k.full3d(self.dt);
                         k.end_substep(self.dt, true);
@@ -1097,6 +1102,9 @@ impl Step {
         resume: u32,
     ) -> i32 {
         let result = if resume == 0 {
+            if !self.busy {
+                self.latch_charge_surface(kart);
+            }
             self.begin_in(environment, kart, delta)
                 .and_then(|_| self.resume_in(environment, kart))
         } else {
@@ -1165,6 +1173,7 @@ impl Step {
                 return -40;
             }
             s.frame_active = true;
+            s.latch_charge_surface(k);
             s.remaining_ms = milliseconds;
             s.io[step_word::SAVED_POSITION_COUNT] = 0.0;
             s.io[step_word::OFF_COURSE_CONTACT] = 0.0;
@@ -1652,6 +1661,49 @@ mod contact_policy_tests {
             }
             assert_eq!(step.step_in(&mut road, &mut kart, 0., 1), -31);
             assert_eq!(frame.frame_in(&mut track, &mut driver, 0., 1), -41);
+        }
+    }
+
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
+    #[test]
+    fn bcharge_uses_the_last_contact_for_all_slices_of_the_next_frame() {
+        for outer in [false, true] {
+            let (mut step, mut kart, mut road) = seamless_booster_fixture();
+            step.io[step_word::SEAMLESS_BOOST_REQUEST] = 0.;
+            step.io[step_word::PRIMARY_WHEEL_TRIANGLE] = -1.;
+            Arc::make_mut(&mut step.roads)[12] = 11.;
+            kart.values[kart_word::RIGHT] = 1.;
+            kart.values[kart_word::FORWARD_Z] = 1.;
+            kart.values[kart_word::UP_Y] = 1.;
+            kart.values[kart_word::MASS] = 100.;
+            kart.values[kart_word::DRIFT_MAX_GAUGE] = 6.;
+            kart.values[kart_word::MAX_ELAPSED_MS] = 16.;
+            kart.values[kart_word::CLOCK_MS] = 100.;
+            // Five milliseconds produce two full slices and a one-ms tail.
+            // Leaving the strip on the first slice still earns all three charges.
+            for (now, contact, expected) in [
+                (105., true, 0.),
+                (110., false, f(4.8)),
+                (115., false, f(4.8)),
+                (120., true, f(4.8)),
+                (125., true, 6.),
+            ] {
+                road.misses = if contact { 0..0 } else { 0..usize::MAX };
+                if outer {
+                    let mut packet = [0.; frame_word::HEADER_WORDS];
+                    packet[frame_word::TIME] = now;
+                    outer_frame::advance_in(&mut step, &mut kart, &mut road, &packet, |_| Ok(()))
+                        .unwrap();
+                } else {
+                    assert_eq!(step.frame_in(&mut road, &mut kart, 5., 0), 0);
+                }
+                assert_eq!(kart.values[GROUNDED] != 0., contact);
+                assert_eq!(
+                    kart.n(RuntimeField::CommittedGauge),
+                    expected,
+                    "{outer} {now}"
+                );
+            }
         }
     }
 

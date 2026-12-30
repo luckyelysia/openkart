@@ -338,7 +338,7 @@ The current recording format is 2. Use the corresponding older build for
 version 1 recordings and journals lacking structured rules.
 
 Protocol v4 and recording format v2 have independent versions. Verification and
-journal recovery also check the physics revision (6) and the revisions of enabled
+journal recovery also check the physics revision (7) and the revisions of enabled
 rules for contact (3), items (50) and teams (2). Keep the original files and use
 the matching build and assets for older revisions. Recovery checks finishes in
 step order, then by crossing time within a step, retaining published ranks on

@@ -412,13 +412,23 @@ impl Kart {
     }
     #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn start_button_boost(&mut self) -> u32 {
-        if self.n(RuntimeField::DriftLifecycleB50) <= 0.0
-            || self.values[kart_word::GRIP_MODE] != 0.0
-        {
+        if self.values[kart_word::GRIP_MODE] != 0.0 {
+            return 0;
+        }
+        self.consume_button_boost(self.values[kart_word::DRIFT_BOOST_TICK])
+    }
+    #[cfg(feature = "app-world")]
+    pub(crate) fn start_swapped_reverse_boost(&mut self) {
+        // Reverse under swapped controls uses the fixed half-second window,
+        // even on karts with a custom forward boost or grip mode.
+        self.consume_button_boost(0.);
+    }
+    #[cfg(any(feature = "app-world", not(feature = "bevy-ecs")))]
+    fn consume_button_boost(&mut self, tick: f64) -> u32 {
+        if self.n(RuntimeField::DriftLifecycleB50) <= 0.0 {
             return 0;
         }
         self.set(RuntimeField::DriftLifecycleB50, 0.0);
-        let tick = self.values[kart_word::DRIFT_BOOST_TICK];
         self.set(
             RuntimeField::DriftLifecycleB44,
             if tick != 0.0 {
@@ -1058,21 +1068,8 @@ impl Kart {
             RuntimeField::CommittedGauge,
             f(self.n(RuntimeField::CommittedGauge) - maximum),
         );
-        let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
-        for i in 0..count {
-            if self.values[kart_word::SPEED_SLOTS + i] == -1.0 {
-                self.values[kart_word::SPEED_SLOTS + i] = if self.mode[mode_word::POLICY_ENABLED]
-                    != 0.
-                    && self.mode[mode_word::MODE_GAUGE_FACTOR] == 5.
-                {
-                    5.
-                } else {
-                    6.
-                };
-                break;
-            }
-        }
-        self.recount_boosters();
+        // The gauge drains even when all slots are occupied or locked.
+        self.grant_booster();
         // The shared queue settles in finish_frame, before this inventory pass.
         // Include a newly earned slot in that same conversion, never a later
         // grant during the still-visible team animation.

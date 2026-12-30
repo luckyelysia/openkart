@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            9, 151, 12, 32, 39, 175, 83, 197, 178, 85, 23, 201, 44, 173, 140, 215, 133, 138, 198,
-            159, 29, 157, 52, 92, 188, 190, 18, 62, 69, 74, 189, 202
+            231, 211, 128, 234, 38, 64, 208, 199, 217, 222, 197, 16, 52, 111, 227, 215, 221, 170,
+            114, 157, 52, 140, 190, 247, 143, 181, 3, 36, 68, 205, 89, 211
         ]
     );
     let packet = encode(race, &wire)?;
@@ -68,6 +68,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     for (path, value) in [
         ("/physics", json!(1)),
         ("/physics", json!(5)),
+        ("/physics", json!(6)),
         ("/kart_draft", json!(false)),
         ("/mode", json!("infinite-boost")),
         ("/speed", json!("s1")),
@@ -144,6 +145,8 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
         (0, "rules.physics", Some(5)),
         (1, "rules.physics", Some(1)),
         (1, "rules.physics", Some(5)),
+        (0, "rules.physics", Some(6)),
+        (1, "rules.physics", Some(6)),
     ] {
         let mut ticket = transport::Ticket::new(seat)?;
         let mut peer = m.clone();

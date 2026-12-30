@@ -84,7 +84,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             })?,
             4 if forward_reverse_swapped => {
                 self.kernel.physics(|p| {
-                    p.start_button_boost();
+                    p.kart_mut().start_swapped_reverse_boost();
                     Ok(())
                 })?;
             }

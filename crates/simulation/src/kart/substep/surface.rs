@@ -1,6 +1,16 @@
 use super::*;
 
 impl Step {
+    // A charge strip is sampled from the last wheel contact once per frame.
+    // The first wheel query of this frame will replace that contact.
+    pub(super) fn latch_charge_surface(&mut self, k: &Kart) {
+        let triangle = self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32;
+        self.charge_surface = self.configured
+            && k.values[GROUNDED] != 0.
+            && triangle >= 0
+            && self.road(self.road_id(triangle)).kind == 11.;
+    }
+
     pub(super) fn apply_surface(&mut self, k: &mut Kart) {
         let road = self.road(self.road_id(self.io[step_word::PRIMARY_WHEEL_TRIANGLE] as i32));
         let grounded =
@@ -38,9 +48,6 @@ impl Step {
             };
             put(&mut k.values, kart_word::CONTACT_MOTION, target);
             k.road_consumers(self.dt, kind);
-            if road.kind == 11.0 {
-                k.booster_charge();
-            }
         } else if !self.full {
             k.air();
             k.flags[Flag::ActiveDrift as usize] = 0;

@@ -130,6 +130,33 @@ fn instant_acceleration_uses_its_own_key_and_inclusive_gauge_threshold() {
 }
 
 #[test]
+fn swapped_reverse_uses_fixed_boost_even_with_forward_grip_restrictions() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    for (code, swapped, grip, expected) in [
+        (2, false, 0., [0.125, 0., 2.]),
+        (2, false, 1., [0., 0.25, 0.]),
+        (4, true, 0., [0.5, 0., 2.]),
+        (4, true, 1., [0.5, 0., 2.]),
+    ] {
+        core::with_kernel(&mut world, |kernel| {
+            let mut driver = raw.with_kernel(kernel);
+            driver.put(kart_word::DRIFT_BOOST_TICK, &[125.])?;
+            driver.put(kart_word::GRIP_MODE, &[grip])?;
+            driver.put(RuntimeField::DriftLifecycleB44.word(), &[0., 0.25, 0.])?;
+            let held = [1., 0., 0., 0., 0., 0., 0., 166.];
+            driver.driving_command(code, 0., &held, false, swapped)?;
+            assert_eq!(
+                driver.values(RuntimeField::DriftLifecycleB44.word(), 3)?,
+                expected
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
 fn start_booster_preserves_remaining_time_on_a_second_forward_press() {
     let mut world = World::new();
 

@@ -428,6 +428,7 @@ pub(crate) fn advance_in(
     );
     let accel = k.n(RuntimeField::LiveForwardAccel);
     let drag = k.n(RuntimeField::LiveDragFactor);
+    s.latch_charge_surface(k);
     if k.values[GROUNDED] != 0. {
         // The last wheel sample owns grip and jump forces for this frame.
         // The substeps still sample their own drag and contact surfaces.
