@@ -388,7 +388,20 @@ impl TrackPhase<'_> {
         }
         io[map_io::TICK] = time;
         io[map_io::NEXT_PHASE] = argument;
-        let result = track_map_state(self.state, command as u32, id);
+        let result = match command {
+            MapCommand::ContactPolicy | MapCommand::RegisterWaterContact => {
+                let recipient = 1u8
+                    .checked_shl(argument as u32)
+                    .ok_or("Invalid grid actor")?;
+                super::events_and_map::track_map_state_for(
+                    self.state,
+                    command as u32,
+                    id,
+                    recipient,
+                )
+            }
+            _ => track_map_state(self.state, command as u32, id),
+        };
         if result < 0 {
             Err("Native map-item rule rejected")
         } else {

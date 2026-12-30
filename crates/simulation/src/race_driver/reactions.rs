@@ -101,7 +101,7 @@ struct Hit {
     life_ms: u32,
     anchor: [f64; 16],
     motion: Option<(u32, u32)>,
-    spin: bool,
+    kind: MapItemKind,
     escape: Option<WaterEscape>,
     strokes: u32,
     forward: Option<f64>,
@@ -308,58 +308,73 @@ impl<K: Kernel> DriverKernel<'_, K> {
                 spin,
                 escape,
                 recovery,
-            } => {
-                if life_ms == 0 || self.item_contact_state()? != (true, false) {
-                    return Ok(None);
-                }
-                let after_boost_ms = match recovery {
-                    Some((ms, grades))
-                        if self.kernel.physics(|p| Ok(grades.accepts(p.values())))? =>
-                    {
-                        Some(ms)
-                    }
-                    _ => None,
-                };
-                let anchor = self.kart_anchor(!spin)?;
-                let hit = Hit {
-                    at,
-                    life_ms,
-                    anchor,
-                    motion,
-                    spin,
-                    escape,
-                    after_boost_ms,
-                    strokes: 0,
-                    forward: None,
-                };
-                let first = if let Some((scene, node)) = motion {
-                    Some(self.kernel.scene_sample_authored_motion(scene, node, 0.)?)
+            } => self.start_hit(
+                at,
+                life_ms,
+                motion,
+                if spin {
+                    MapItemKind::Banana
                 } else {
-                    None
-                };
-                self.cancel(false)?;
-                if !spin {
-                    self.put(kart_word::GROUNDED, &[0.])?;
-                    self.put(kart_word::VELOCITY, &[0.; 6])?;
-                }
-                self.map_item_affect(spin, true)?;
-                if let Some(sample) = first {
-                    self.sample_hit(hit, sample)?;
-                }
-                self.reactions.hit = Some(hit);
-                self.reactions.recovery = Recovery::default();
-                Ok(Some(anchor))
-            }
+                    MapItemKind::Generic
+                },
+                escape,
+                recovery,
+            ),
         }
     }
 
-    fn sample_hit(&mut self, hit: Hit, sample: [f64; 16]) -> Result<()> {
-        let kind = if hit.spin {
-            MapItemKind::Banana
-        } else {
-            MapItemKind::Generic
+    pub(super) fn start_hit(
+        &mut self,
+        at: u32,
+        life_ms: u32,
+        motion: Option<(u32, u32)>,
+        kind: MapItemKind,
+        escape: Option<WaterEscape>,
+        recovery: Option<(u32, super::RecoveryGrades)>,
+    ) -> Result<Option<[f64; 16]>> {
+        let spin = kind == MapItemKind::Banana;
+        if life_ms == 0 || self.item_contact_state()? != (true, false) {
+            return Ok(None);
+        }
+        let after_boost_ms = match recovery {
+            Some((ms, grades)) if self.kernel.physics(|p| Ok(grades.accepts(p.values())))? => {
+                Some(ms)
+            }
+            _ => None,
         };
-        self.apply_affect_sample(hit.anchor, sample, kind as u32)
+        let anchor = self.kart_anchor(!spin)?;
+        let hit = Hit {
+            at,
+            life_ms,
+            anchor,
+            motion,
+            kind,
+            escape,
+            after_boost_ms,
+            strokes: 0,
+            forward: None,
+        };
+        let first = if let Some((scene, node)) = motion {
+            Some(self.kernel.scene_sample_authored_motion(scene, node, 0.)?)
+        } else {
+            None
+        };
+        self.cancel(false)?;
+        if !spin {
+            self.put(kart_word::GROUNDED, &[0.])?;
+            self.put(kart_word::VELOCITY, &[0.; 6])?;
+        }
+        self.map_item_affect(spin, true)?;
+        if let Some(sample) = first {
+            self.sample_hit(hit, sample)?;
+        }
+        self.reactions.hit = Some(hit);
+        self.reactions.recovery = Recovery::default();
+        Ok(Some(anchor))
+    }
+
+    fn sample_hit(&mut self, hit: Hit, sample: [f64; 16]) -> Result<()> {
+        self.apply_affect_sample(hit.anchor, sample, hit.kind as u32)
     }
 
     fn add_drag(&mut self, until: u32, source: DragSource) -> Result<()> {
@@ -420,7 +435,7 @@ impl<K: Kernel> DriverKernel<'_, K> {
             if escaped || age >= f64::from(hit.life_ms) {
                 // Keep the final physical height. Gravity takes over from this
                 // position instead of snapping the kart back to its origin.
-                self.map_item_affect(hit.spin, false)?;
+                self.map_item_affect(hit.kind == MapItemKind::Banana, false)?;
                 let state = &mut self.driver.reactions;
                 state.hit = None;
                 if let Some(life) = hit.after_boost_ms {

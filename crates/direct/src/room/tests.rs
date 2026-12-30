@@ -1014,3 +1014,77 @@ fn create_private_parents_but_never_reuse_a_room() -> Outcome<()> {
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn placed_item_speed_rooms_reach_racing() -> Outcome<()> {
+    let p3563 = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for track in [
+        "tomb_I09",
+        "brodi_I02",
+        "factory_I01",
+        "factory_I04",
+        "factory_I05",
+        "ice_S02",
+        "abyss_I02",
+        "desert_I08",
+        "gold_I06",
+        "factory_D01",
+        "factory_I02",
+        "factory_I03",
+        "ice_I10",
+        "pirate_I05",
+        "factory_I01:track_rvs",
+        "factory_I02:track_rvs",
+        "factory_I03:track_rvs",
+        "factory_I04:track_crz",
+    ] {
+        check_placed_item_room(&Rules::default(), &p3563, track)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P872 and isolated ghost storage"]
+fn early_placed_item_speed_rooms_reach_racing() -> Outcome<()> {
+    let p872 = std::env::var_os("OPENKART_TEST_P872_DATA").unwrap();
+    let rules = Rules::default().with_defaults("practiceR4", "bazzi");
+    for track in [
+        "desert_I08",
+        "factory_A04",
+        "factory_A04:track_rvs_d",
+        "factory_C001",
+        "factory_I01",
+        "factory_I01:track_rvs",
+        "factory_I02",
+        "factory_I02:track_rvs",
+        "factory_I03",
+        "factory_I03:track_rvs",
+        "factory_I04",
+        "factory_I04:track_rvs",
+        "factory_I05",
+        "gold_I06",
+        "pirate_I05",
+    ] {
+        check_placed_item_room(&rules, &p872, track)?;
+    }
+    Ok(())
+}
+
+fn check_placed_item_room(rules: &Rules, data: &std::ffi::OsStr, track: &str) -> Outcome<()> {
+    let race = RaceId(42);
+    let (_, mut room) = preflight(rules, Source::legacy(data), track, 2, race)?;
+    let manifest = room.manifest().clone();
+    assert_eq!(manifest.rules.mode, RaceMode::SpeedSolo);
+    assert_eq!(manifest.track, track);
+    record::start_loaded(&mut room, &manifest)?;
+    let Phase::Countdown { go } = room.phase() else {
+        panic!("expected countdown")
+    };
+    for now in 1..=go + 1 {
+        room.advance(race, now, &[])?;
+    }
+    assert_eq!(room.phase(), Phase::Racing);
+    assert!(room.frames().iter().all(|f| f.phase == 2));
+    Ok(())
+}

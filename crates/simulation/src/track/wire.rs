@@ -303,7 +303,7 @@ pub(super) enum MapField {
     PhaseStart = 3,
     EffectActive = 4,
     EffectStart = 5,
-    WaterContactRegistered = 6,
+    WaterRecipients = 6,
     ContactReserved = 7,
     Kind = 8,
 }

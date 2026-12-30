@@ -468,7 +468,12 @@ impl Driver {
         self.require_route_listeners()?;
         // With no peers there is no fork. The sole driver retains and
         // advances its own map items on the original scene.
-        if !positions.is_empty() && self.maps.iter().any(|item| !item.is_force_zone()) {
+        if !positions.is_empty()
+            && self
+                .maps
+                .iter()
+                .any(|item| item.kind() == crate::track::MapItemKind::Generic)
+        {
             return Err("Unsupported grid course: personal map effect");
         }
         if self.actor != 0

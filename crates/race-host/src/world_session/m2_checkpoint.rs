@@ -287,25 +287,19 @@ fn m4a_dynamic_branches() -> Result<(), String> {
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
 fn m4a_zone_fixture_on_moving_road() -> Result<(), String> {
-    // The stock factory course has bananas. Do not reinterpret them as zones.
-    let mut factory = load("factory_I02")?;
-    assert!(factory
-        .world_session(roster(2), POLICY, None)
-        .err()
-        .unwrap()
-        .contains("personal map effect"));
-    let rows = factory
-        .0
-        .legacy_mut()
-        .unwrap()
-        .preparation
-        .as_mut()
-        .unwrap()
-        .map_fixture();
-    assert_eq!(rows.len(), 3);
-    assert!(rows.iter().all(|r| r["kind"] == "banana"));
-    for n in [2, 8] {
-        let mut prepared = load("desert_I01")?;
+    for (track, kind, n) in [
+        ("desert_I01", "forceZone", 2),
+        ("desert_I01", "forceZone", 8),
+        ("tomb_I09", "waterMine", 2),
+        ("tomb_I09", "waterMine", 8),
+        ("factory_I02", "banana", 2),
+        ("factory_I02", "banana", 8),
+        ("desert_I08", "mine", 2),
+        ("desert_I08", "mine", 8),
+        ("abyss_I02", "mineHidden", 2),
+        ("abyss_I02", "mineHidden", 8),
+    ] {
+        let mut prepared = load(track)?;
         let mut probe = prepared.world_session(roster(n), POLICY, None)?;
         for tick in 0..270 {
             probe.advance(&script(tick, n))?;
@@ -319,12 +313,18 @@ fn m4a_zone_fixture_on_moving_road() -> Result<(), String> {
             .as_mut()
             .unwrap()
             .map_fixture();
-        assert!(rows.is_empty());
-        rows.push(serde_json::json!({
-            "kind":"forceZone",
-            "name":"test-zone",
-            "transform":{"position":[x,-z,y],"basis":[[1,0,0],[0,1,0],[0,0,1]]}
-        }));
+        // Place the course item on the last kart's path so the hit is deterministic.
+        if kind == "forceZone" {
+            assert!(rows.is_empty());
+            rows.push(serde_json::json!({"kind":kind,"name":"test-zone"}));
+        } else {
+            assert!(!rows.is_empty() && rows.iter().all(|r| r["kind"] == kind));
+            rows.truncate(1);
+            rows[0]["renderRootObjectId"] = serde_json::Value::Null;
+        }
+        rows[0]["transform"] = serde_json::json!({
+            "position":[x,-z,y],"basis":[[1,0,0],[0,1,0],[0,0,1]]
+        });
         let mut world = prepared.world_session(roster(n), POLICY, None)?;
         assert_eq!(world.grid.course_fixture()[2], 1);
         for tick in 0..240 {

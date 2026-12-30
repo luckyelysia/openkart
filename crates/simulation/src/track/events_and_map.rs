@@ -158,6 +158,11 @@ pub(super) fn track_event_geometry_count_state(w: &mut World, id: u32, count: u3
 }
 
 pub(super) fn track_map_state(w: &mut World, op: u32, id: u32) -> i32 {
+    // The single-driver wire format uses bit zero.
+    track_map_state_for(w, op, id, 1)
+}
+
+pub(super) fn track_map_state_for(w: &mut World, op: u32, id: u32, recipient: u8) -> i32 {
     let World { maps, io, .. } = w;
     let Some(mut guard) = maps.get_mut(id as usize) else {
         return -1;
@@ -225,7 +230,7 @@ pub(super) fn track_map_state(w: &mut World, op: u32, id: u32) -> i32 {
             m.state[MapField::HasPhaseStart] = 1.0;
             m.state[MapField::PhaseStart] = now as f64;
             if io[map_io::NEXT_PHASE] == 1.0 {
-                m.state[MapField::WaterContactRegistered] = 0.0;
+                m.state[MapField::WaterRecipients] = 0.0;
             }
             0
         }
@@ -250,7 +255,7 @@ pub(super) fn track_map_state(w: &mut World, op: u32, id: u32) -> i32 {
             }
             m.state[MapField::Tick] = now as f64;
             if water && phase == 2.0 {
-                if m.state[MapField::WaterContactRegistered] == 0.0 {
+                if m.state[MapField::WaterRecipients] as u8 & recipient == 0 {
                     1
                 } else {
                     0
@@ -264,7 +269,9 @@ pub(super) fn track_map_state(w: &mut World, op: u32, id: u32) -> i32 {
             }
         }
         7 => {
-            m.state[MapField::WaterContactRegistered] = 1.0;
+            // One explosion can affect multiple karts, each at most once.
+            m.state[MapField::WaterRecipients] =
+                f64::from(m.state[MapField::WaterRecipients] as u8 | recipient);
             0
         }
         8 => {
@@ -298,7 +305,7 @@ pub(super) fn track_map_state(w: &mut World, op: u32, id: u32) -> i32 {
         }
         12 => {
             m.state[MapField::ContactReserved] = 0.0;
-            m.state[MapField::WaterContactRegistered] = 0.0;
+            m.state[MapField::WaterRecipients] = 0.0;
             0
         }
         13 => {

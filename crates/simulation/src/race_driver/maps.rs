@@ -423,26 +423,108 @@ impl Item {
         Ok(distance <= radius && (!orientation || align > 0.5))
     }
     pub fn slot13<K: Kernel>(&mut self, driver: &mut MapContext<'_, K>, time: f64) -> Result<()> {
-        if self.pending.is_some() {
+        if self.probe(driver, time, 0)? {
+            let water = self.kind == MapItemKind::WaterMine;
+            if water {
+                self.call(driver.kernel(), MapCommand::RegisterWaterContact, 0., 0.)?;
+            }
+            self.contact(driver, time, water)?;
+        }
+        Ok(())
+    }
+
+    // A banana or mine binds one kart and leaves Set immediately. A water
+    // blast stays available to other karts. In both cases the recipient
+    // owns the motion, input edges and release clock.
+    pub(super) fn grid_hit<K: Kernel>(
+        &mut self,
+        driver: &mut DriverKernel<'_, K>,
+        time: f64,
+    ) -> Result<()> {
+        let (phase, escape, recovery) = match self.kind {
+            MapItemKind::Banana | MapItemKind::Mine => (2, None, None),
+            MapItemKind::HiddenMine => (2, None, Some((3, RecoveryGrades::uniform(0)))),
+            MapItemKind::WaterMine => (
+                3,
+                Some(WaterEscape::Bomb),
+                Some((8, RecoveryGrades::uniform(1))),
+            ),
+            _ => return Err("Invalid personal map hit"),
+        };
+        let (life, recovery) = driver.kernel.route(|track| {
+            let recovery = match recovery {
+                Some((index, grades)) => Some((track.map_lifetime(self.id, index)? as u32, grades)),
+                None => None,
+            };
+            Ok((track.map_lifetime(self.id, phase)? as u32, recovery))
+        })?;
+        let anchor = driver.start_hit(
+            crate::app_runtime::number_word(time),
+            life,
+            self.affect_scene.map(|scene| (scene, self.fired)),
+            self.kind,
+            escape,
+            recovery,
+        )?;
+        if anchor.is_none() {
             return Ok(());
         }
-        let decision = self.call(driver.kernel(), MapCommand::ContactPolicy, time, 0.)?;
+        if self.kind == MapItemKind::WaterMine {
+            self.call(
+                driver.kernel,
+                MapCommand::RegisterWaterContact,
+                0.,
+                f64::from(driver.actor),
+            )?;
+        } else {
+            let d = &mut driver.driver;
+            self.transition(
+                &mut MapContext {
+                    kernel: driver.kernel,
+                    events: &mut d.events,
+                    affect_basis: &mut d.affect_basis,
+                    interaction: &d.interaction,
+                },
+                2,
+                time,
+            )?;
+        }
+        self.contact_token = self.contact_token.wrapping_add(1).max(1);
+        Ok(())
+    }
+
+    /// Resolve field transitions and force zones. Return true for a personal hit.
+    pub(super) fn probe<K: Kernel>(
+        &mut self,
+        driver: &mut MapContext<'_, K>,
+        time: f64,
+        actor: u32,
+    ) -> Result<bool> {
+        if self.pending.is_some() {
+            return Ok(false);
+        }
+        let decision = self.call(
+            driver.kernel(),
+            MapCommand::ContactPolicy,
+            time,
+            f64::from(actor),
+        )?;
         let can_affect = !driver.flag(Flag::FullPhysicsBypass)? && *driver.interaction;
         if decision == 1 {
-            if can_affect && self.overlaps(driver, self.water_radius, false)? {
-                self.call(driver.kernel(), MapCommand::RegisterWaterContact, 0., 0.)?;
-                self.contact(driver, time, true)?;
-            }
-            return Ok(());
+            return Ok(can_affect && self.overlaps(driver, self.water_radius, false)?);
         }
         if decision & 2 == 0
             || !self.overlaps(driver, self.radius, decision & 8 != 0)?
             || decision & 4 != 0 && driver.flag(Flag::DriveSteeringSuppressed)?
         {
-            return Ok(());
+            return Ok(false);
         }
         if can_affect && decision & 16 != 0 {
-            return self.contact(driver, time, false);
+            if !self.is_force_zone() {
+                return Ok(true);
+            }
+            self.contact(driver, time, false)?;
+            return Ok(false);
         }
         let phase = self.call(
             driver.kernel(),
@@ -454,7 +536,7 @@ impl Item {
         if phase == 2 && decision & 8 != 0 {
             self.begin(driver, time)?;
         }
-        Ok(())
+        Ok(false)
     }
     fn contact<K: Kernel>(
         &mut self,
@@ -577,6 +659,132 @@ mod tests {
             pending: None,
             hit: None,
         }
+    }
+
+    #[test]
+    fn grid_banana_spins_one_kart_then_rearms() -> Result<()> {
+        check_single_recipient(MapItemKind::Banana)
+    }
+
+    #[test]
+    fn grid_mine_rearms_on_release() -> Result<()> {
+        check_single_recipient(MapItemKind::Mine)
+    }
+
+    #[test]
+    fn grid_hidden_mine_waits_for_after_boost_before_rearming() -> Result<()> {
+        check_single_recipient(MapItemKind::HiddenMine)
+    }
+
+    fn check_single_recipient(kind: MapItemKind) -> Result<()> {
+        let mut world = World::new();
+        let mut state = map_fixture(&mut world);
+        core::in_world(&mut world, || {
+            assert_eq!(crate::kart::substep::simulation_configure(1, 1, 0), 0);
+        });
+        let primary = state.get_mut(&mut world).primary_vehicle()?;
+        let fork = core::fork_vehicle(&mut world, primary, 1)?;
+        let mut kernel = state.get_mut(&mut world);
+        kernel.buffer(3, 10, 0, 8, 1, Some(&[kind as u32 as f64]))?;
+        // Distinct Affect and AfterBoost lengths make a skipped phase visible.
+        kernel.buffer(3, 11, 0, 2, 2, Some(&[100., 50.]))?;
+        put_with(&mut kernel, kart_word::UP, &[0., 1., 0.])?;
+        kernel.with_vehicle(fork, |k| put_with(k, kart_word::UP, &[0., 1., 0.]))?;
+        let mut first = Driver::new_with(&mut kernel, &[0.; 38], 0, None)?;
+        first.maps.push(Item { kind, ..item(0) });
+        let mut course = GridCourse::take(&mut first, 2);
+        let mut peer = first.clone();
+        peer.actor = 1;
+        course.zones(&mut kernel, &mut first, 100., false)?;
+        course.zones(&mut kernel, &mut first, 100., true)?;
+        kernel.with_vehicle(fork, |k| course.zones(k, &mut peer, 100., true))?;
+        assert_eq!(course.zone_contact(0), Some((1, 0)));
+        assert!(first.item_stunned() && !peer.item_stunned());
+        assert_eq!(
+            flag_with(&mut kernel, Flag::DriveSteeringSuppressed)?,
+            kind == MapItemKind::Banana
+        );
+        assert_eq!(
+            flag_with(&mut kernel, Flag::FullPhysicsBypass)?,
+            kind != MapItemKind::Banana
+        );
+        for at in [199., 200.] {
+            first.with_kernel(&mut kernel).map_handlers(at, false)?;
+            course.zones(&mut kernel, &mut first, at, false)?;
+            assert_eq!(first.item_stunned(), at < 200.);
+        }
+        assert!(!flag_with(&mut kernel, Flag::FullPhysicsBypass)?);
+        assert!(!flag_with(&mut kernel, Flag::DriveSteeringSuppressed)?);
+        if kind == MapItemKind::HiddenMine {
+            assert_eq!(kernel.route(|t| t.map_observation(0))?.phase, 3.);
+            kernel.with_vehicle(fork, |k| course.zones(k, &mut peer, 249., true))?;
+            assert!(!peer.item_stunned());
+            course.zones(&mut kernel, &mut first, 250., false)?;
+        }
+        assert_eq!(kernel.route(|t| t.map_observation(0))?.phase, 1.);
+        kernel.with_vehicle(fork, |k| course.zones(k, &mut peer, 250., true))?;
+        assert_eq!(course.zone_contact(0), Some((2, 1)));
+        assert!(!first.item_stunned() && peer.item_stunned());
+        Ok(())
+    }
+
+    #[test]
+    fn grid_water_mine_rearms_without_transferring_a_hit_or_escape_inputs() -> Result<()> {
+        let mut world = World::new();
+        let mut state = map_fixture(&mut world);
+        core::in_world(&mut world, || {
+            assert_eq!(crate::kart::substep::simulation_configure(1, 1, 0), 0);
+        });
+        let primary = state.get_mut(&mut world).primary_vehicle()?;
+        let fork = core::fork_vehicle(&mut world, primary, 1)?;
+        let mut kernel = state.get_mut(&mut world);
+        kernel.buffer(3, 10, 0, 8, 1, Some(&[2.]))?;
+        // Keep the blast active beyond the earliest escape to exercise deduplication.
+        kernel.buffer(3, 11, 0, 2, 4, Some(&[1500., 2000., 0., 300.]))?;
+        let mut first = Driver::new_with(&mut kernel, &[0.; 38], 0, None)?;
+        first.maps.push(item(0));
+        let mut course = GridCourse::take(&mut first, 2);
+        let mut peer = first.clone();
+        peer.actor = 1;
+        let mut step = |kernel: &mut KernelParams,
+                        time,
+                        first: &mut Driver,
+                        peer: &mut Driver|
+         -> Result<()> {
+            for probe in [false, true] {
+                course.zones(kernel, first, time, probe)?;
+                kernel.with_vehicle(fork, |k| course.zones(k, peer, time, probe))?;
+            }
+            Ok(())
+        };
+        step(&mut kernel, 100., &mut first, &mut peer)?;
+        assert!(!first.item_stunned() && peer.item_stunned());
+        // The other kart is in range on a later pass of the same explosion.
+        step(&mut kernel, 150., &mut first, &mut peer)?;
+        assert!(first.item_stunned() && peer.item_stunned());
+        kernel.with_vehicle(fork, |k| {
+            let mut d = peer.with_kernel(k);
+            for i in 0..11 {
+                d.map_press(i % 2, 700. + f64::from(i));
+            }
+            d.map_handlers(1099., false)?;
+            assert!(d.item_stunned());
+            d.map_handlers(1100., false)?;
+            assert!(!d.item_stunned() && !d.flag(Flag::FullPhysicsBypass)?);
+            Ok(())
+        })?;
+        step(&mut kernel, 1150., &mut first, &mut peer)?;
+        assert!(!peer.item_stunned(), "the same blast must not hit twice");
+        let mut d = first.with_kernel(&mut kernel);
+        d.map_handlers(1150., false)?;
+        assert!(d.item_stunned() && d.flag(Flag::FullPhysicsBypass)?);
+        d.map_handlers(2150., false)?;
+        assert!(!d.item_stunned() && !d.flag(Flag::FullPhysicsBypass)?);
+        // The next Set clears the old recipients.
+        step(&mut kernel, 2200., &mut first, &mut peer)?;
+        assert!(peer.item_stunned());
+        assert_eq!(course.zone_contact(0), Some((3, 1)));
+        Ok(())
     }
 
     #[test]

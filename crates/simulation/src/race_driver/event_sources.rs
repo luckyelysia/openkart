@@ -459,7 +459,7 @@ impl GridCourse {
     }
 
     /// One temporal pass per item on its last recipient, then a separate
-    /// ordered contact pass. Personal mines and water recovery are not admitted.
+    /// ordered contact pass. Personal hits advance with the receiving driver.
     pub fn zones<K: Kernel>(
         &mut self,
         kernel: &mut K,
@@ -467,16 +467,18 @@ impl GridCourse {
         time: f64,
         probe: bool,
     ) -> Result<()> {
-        let mut context = super::maps::MapContext {
-            kernel,
-            events: &mut driver.events,
-            affect_basis: &mut driver.affect_basis,
-            interaction: &driver.interaction,
-        };
         for (item, owner) in &mut self.zones {
+            let mut context = super::maps::MapContext {
+                kernel,
+                events: &mut driver.events,
+                affect_basis: &mut driver.affect_basis,
+                interaction: &driver.interaction,
+            };
             if probe {
                 let token = item.contact_token;
-                item.slot13(&mut context, time)?;
+                if item.probe(&mut context, time, driver.actor)? {
+                    item.grid_hit(&mut driver.with_kernel(kernel), time)?;
+                }
                 if item.contact_token != token {
                     *owner = driver.actor as usize;
                 }
