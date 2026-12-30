@@ -242,6 +242,10 @@ public class VersionProbe {
                    TEST_EXIT="127" if mode == "nonzero" else "0",
                    TEST_VERSION="  " if mode == "empty" else "openkart 1.2",
                    NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        if WINDOWS:
+            # Python may inherit PowerShell Core's module path from the CI shell.
+            # Let Windows PowerShell discover its own Get-FileHash and Expand-Archive.
+            env.pop("PSMODULEPATH", None)
         result = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=40)
         self.assertEqual(self.server.requests, ["/SHA256SUMS.txt", "/" + name], result.stderr)
         self.assertEqual(set(dest.iterdir()), {cli, server})
