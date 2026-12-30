@@ -601,6 +601,7 @@ mod tests {
             (stale, "rules digest"),
             (historic(1)?, "rules.physics"),
             (historic(5)?, "rules.physics"),
+            (historic(6)?, "rules.physics"),
         ] {
             let body = serde_json::to_string(&bad)?;
             let line = format!("{} {body}\n", transport::fingerprint(body.as_bytes()));
