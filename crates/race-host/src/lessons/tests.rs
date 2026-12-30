@@ -88,6 +88,19 @@ fn catalogs() -> Result<(), String> {
     Ok(())
 }
 
+// Read the actual driver after the course has installed its inventory and
+// any late launch overrides. Checking just the initial specification misses both.
+fn school_boost_words(s: &mut Session) -> Result<[f64; 5], String> {
+    Ok(match &mut s.simulation {
+        Simulation::Solo { world, .. } => world.boost_words_fixture()?,
+        Simulation::Items(f) => f.grid.boost_words_fixture(0)?,
+        Simulation::SchoolItems(f) => f.grid.boost_words_fixture(0)?,
+        Simulation::Swap(f) => f.grid.boost_words_fixture(0)?,
+        Simulation::Targets(f) => f.grid.boost_words_fixture(0)?,
+        Simulation::Ranked(f) => ranked::tests::boost_words(f)?,
+    })
+}
+
 #[test]
 #[ignore = "requires P3563 CN school pack"]
 fn school_admission() -> Result<(), String> {
@@ -95,7 +108,7 @@ fn school_admission() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
     let courses = list(&data)?;
     for step in 1..=42 {
-        let session = Session::enter(
+        let session = Session::prepare_session(
             &data,
             dir.path(),
             Id::School(step),
@@ -122,7 +135,56 @@ fn school_admission() -> Result<(), String> {
             21 | 23 | 29 | 32 | 34 | 36 | 38 | 40 | 42 => Kind::OutRun,
             _ => Kind::Timed,
         };
-        let mut s = session.map_err(|e| format!("school {step}: {e}"))?;
+        let (mut s, race) = session.map_err(|e| format!("school {step}: {e}"))?;
+        let race = match race {
+            Some(race) => race,
+            None => {
+                let course = s.course();
+                // The ranked field owns its race. Bootstrap a second grid
+                // with the same course selection to materialize its kart spec.
+                let mut race =
+                    course.prepare(&data, course.school_kart.as_deref().unwrap(), "dao")?;
+                race.session_for_grid(0, &mut [])?;
+                race
+            }
+        };
+        let (spec, _) = race
+            .0
+            .legacy()?
+            .preparation
+            .as_ref()
+            .unwrap()
+            .driving_parameters()
+            .unwrap();
+        let normal = spec["boostAccelFactor"].as_f64().unwrap();
+        let expected = if matches!(kind, Kind::Ranked | Kind::Devil) {
+            [
+                spec["startForwardAccelItem"].as_f64().unwrap(),
+                spec["startBoosterTimeItem"].as_f64().unwrap(),
+                if kind == Kind::Ranked {
+                    spec["boostAccelFactorOnlyItem"].as_f64().unwrap_or(normal)
+                } else {
+                    normal
+                },
+            ]
+        } else {
+            [
+                spec["startForwardAccelSpeed"].as_f64().unwrap(),
+                spec["startBoosterTimeSpeed"].as_f64().unwrap(),
+                normal,
+            ]
+        }
+        .map(|n| n as f32);
+        let validate = |s: &mut Session| -> Result<(), String> {
+            let [force, duration, accel, _, _] = school_boost_words(s)?;
+            assert_eq!(
+                [force, duration, accel].map(|n| n as f32),
+                expected,
+                "school-{step}"
+            );
+            Ok(())
+        };
+        validate(&mut s)?;
         assert_eq!(s.course().kind, kind);
         assert_eq!(s.cards(), (step == 8).then_some(5));
         assert_eq!(s.inventory().is_some(), step == 19);
@@ -137,6 +199,7 @@ fn school_admission() -> Result<(), String> {
         s.retry()?;
         assert_eq!(s.verdict(), None);
         assert_eq!(s.observe(DRIVER)?.position, initial);
+        validate(&mut s)?;
     }
     assert!(!dir.path().join("lessons-v1.json").exists());
     Ok(())
@@ -167,6 +230,8 @@ fn speed_booster_on_short_course() -> Result<(), String> {
     assert_eq!(empty.slots[0], -1.);
     let crossing = crate::RolloutFrame {
         phase: 3,
+        lap: s.course().laps + 1,
+        elapsed_ms: 25000.,
         finish_ms: Some(25000.),
         ..empty
     };
@@ -177,9 +242,9 @@ fn speed_booster_on_short_course() -> Result<(), String> {
             .passed
     );
 
-    // Delaying the boost until section 27 misses the landing. Retry from the
+    // Delaying the boost until section 28 misses the landing. Retry from the
     // same countdown and spend it earlier to clear the jump and the finish.
-    for (boost_section, pass) in [(27, false), (25, true)] {
+    for (boost_section, pass) in [(28, false), (25, true)] {
         assert!(!dir.path().join("lessons-v1.json").exists());
         s.retry()?;
         assert!(s.verdict().is_none());
@@ -187,19 +252,20 @@ fn speed_booster_on_short_course() -> Result<(), String> {
         let mut drifted = false;
         for tick in 0..1800 {
             let o = s.observe(DRIVER)?;
-            // Aim 80 m ahead, ignoring samples that wrap back to the start.
+            // Aim 75 m ahead, ignoring samples that wrap back to the start.
             let lateral = |i: usize| {
                 o.ahead[i]
                     .filter(|p| p[0].abs() < 110. && p[2].abs() < 110.)
                     .map_or(0., |p| p[0])
             };
             let near = lateral(2);
-            let x = near + 0.6 * (lateral(3) - near);
+            let x = near + 0.5 * (lateral(3) - near);
+            let steer = x.abs() > 6.5;
             let action = Action {
                 forward: tick >= 186,
-                left: x > 6.,
-                right: x < -6.,
-                drift: o.speed_kmh > 100. && x.abs() > 6. && tick % 50 >= 12,
+                left: steer && x > 0.,
+                right: steer && x < 0.,
+                drift: o.speed_kmh > 100. && steer && tick % 50 >= 12,
                 boost: !spent && o.section >= boost_section && tick % 8 == 0,
                 ..Default::default()
             };
@@ -224,6 +290,13 @@ fn speed_booster_on_short_course() -> Result<(), String> {
                     s.progress().completion_ms(s.course()),
                     pass.then_some(result.elapsed_ms)
                 );
+                #[cfg(feature = "desktop")]
+                if pass {
+                    let next = s.advance_finish()?;
+                    assert_ne!(d.position, next.position);
+                    assert_eq!(d.finish_ms, next.finish_ms);
+                    assert_eq!(s.verdict(), Some(result));
+                }
                 break;
             }
         }
@@ -421,6 +494,7 @@ fn grade_and_first_clear_survive_other_lessons_and_invalid_files() -> Result<(),
 fn sample(ms: u32, finish: bool) -> crate::RolloutFrame {
     crate::RolloutFrame {
         elapsed_ms: f64::from(ms),
+        lap: if finish { 2 } else { 1 },
         finish_ms: finish.then_some(f64::from(ms)),
         ..Default::default()
     }
@@ -519,7 +593,7 @@ fn speed_booster_use_on_the_crossing_tick_depends_on_the_school() -> Result<(), 
 }
 
 #[test]
-fn speed_booster_finish_clock_and_lap_gate_depend_on_the_school() -> Result<(), String> {
+fn both_schools_judge_boost_by_route_lap_and_stage_tick() -> Result<(), String> {
     let driver = |left| LessonObservation::from_driver(left, false, false, 0., 0.);
     for p2626 in [false, true] {
         let course = speed_booster_course(p2626);
@@ -534,15 +608,15 @@ fn speed_booster_finish_clock_and_lap_gate_depend_on_the_school() -> Result<(), 
             ..sample(limit - 16, false)
         };
         let left_course = Some((false, limit));
-        for (tick, finish, lap, left, modern, legacy) in [
-            (limit, Some(limit), 2, false, pass, pass),
-            (late, Some(late), 2, false, timeout, timeout),
-            (late, Some(limit), 2, false, pass, timeout),
-            (limit, Some(limit), 1, false, pass, None),
-            (limit, None, 2, false, None, pass),
-            (limit, None, 1, false, None, None),
-            (late, None, 1, false, timeout, timeout),
-            (limit, Some(limit), 2, true, left_course, left_course),
+        for (tick, finish, lap, left, expected) in [
+            (limit, Some(limit), 2, false, pass),
+            (late, Some(late), 2, false, timeout),
+            (late, Some(limit), 2, false, timeout),
+            (limit, Some(limit), 1, false, None),
+            (limit, None, 2, false, pass),
+            (limit, None, 1, false, None),
+            (late, None, 1, false, timeout),
+            (limit, Some(limit), 2, true, left_course),
         ] {
             let mut attempt = Attempt::new(&course);
             attempt.update(&course, &approach, driver(false))?;
@@ -557,7 +631,7 @@ fn speed_booster_finish_clock_and_lap_gate_depend_on_the_school() -> Result<(), 
             attempt.update(&course, &frame, driver(left))?;
             assert_eq!(
                 attempt.result.map(|v| (v.passed, v.elapsed_ms)),
-                if p2626 { legacy } else { modern },
+                expected,
                 "p2626={p2626} tick={tick} finish={finish:?} lap={lap} left={left}"
             );
         }
@@ -866,5 +940,62 @@ fn exam_admission_and_timeouts() -> Result<(), String> {
     Ok(())
 }
 
+// Cross the mounted finish gate with a short segment through its first
+// triangle. Seed only the approach, let the route solver count the lap.
+pub(crate) fn school_crossings(data: &Path, course: &Course) -> Result<(u32, u32), String> {
+    use crate::host::engine::call_sim;
+    let kart = if course.p2626 {
+        "kart_/baramX"
+    } else {
+        course.school_kart.as_deref().unwrap()
+    };
+    let mut race = course.prepare(data, kart, "dao")?;
+    if course.p2626 {
+        assert_eq!(Some(race.0.speed), course.speed);
+    }
+    let mut sim = race.session_for_grid(0, &mut [])?;
+    let id = sim.session;
+    let engine = &mut sim.engine;
+    let mut read = |kind, offset, count| {
+        engine
+            .simulation_read(id, 3, kind, 0, offset, count)
+            .map_err(|e| e.to_string())
+    };
+    // Track ABI: finish section and configured target, then the first
+    // inbound edge and its gate (two triangles, forward vector and flags).
+    let route = read(5, 120, 3)?;
+    assert_eq!(route[2], f64::from(course.laps));
+    let finish = route[0] as u32;
+    let section = read(0, finish * 8, 8)?;
+    assert!(section[6] > 0.);
+    let edge = read(3, section[5] as u32 * 2, 2)?;
+    let gate = read(2, edge[1] as u32 * 22, 22)?;
+    let mut segment = [0.; 6];
+    for i in 0..3 {
+        let p = (gate[i] + gate[i + 3] + gate[i + 6]) / 3.;
+        segment[i] = p - gate[18 + i];
+        segment[i + 3] = p + gate[18 + i];
+    }
+    let mut cross = |lap: u32| -> Result<u32, String> {
+        engine
+            .simulation_write(id, 3, 6, 0, 0, &[edge[0], lap.into()])
+            .map_err(|e| e.to_string())?;
+        engine
+            .simulation_write(id, 3, 4, 0, 0, &segment)
+            .map_err(|e| e.to_string())?;
+        let job = call_sim(engine, id, "track_route_begin", &[0., 2.])?;
+        while call_sim(engine, id, "track_route_step", &[job])? != 0. {}
+        let state = engine
+            .simulation_read(id, 3, 6, 0, 0, 2)
+            .map_err(|e| e.to_string())?;
+        assert_eq!(state[0], route[0], "{}", course.track);
+        Ok(state[1] as u32)
+    };
+    let counts = (cross(course.laps - 1)?, cross(course.laps)?);
+    assert_eq!(counts, (course.laps, course.laps + 1));
+    Ok(counts)
+}
+
 mod p2626;
+mod p3563;
 mod route_hints;

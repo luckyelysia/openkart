@@ -15,10 +15,32 @@ fn open(step: u8, path: &Path) -> Result<Session, String> {
 #[test]
 #[ignore = "requires OPENKART_TEST_P2626_DATA"]
 fn card_drives() -> Result<(), String> {
+    check_card_drives(open, 4600)
+}
+
+fn open_p3563(step: u8, path: &Path) -> Result<Session, String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let c = list(&data)?
+        .into_iter()
+        .find(|c| c.key == Id::School(step))
+        .unwrap();
+    Session::enter(&data, path, c.key, c.school_kart.as_deref().unwrap(), "dao")
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_slot_drills_check_magnet_lock_pull_and_retry() -> Result<(), String> {
+    check_card_drives(open_p3563, 5400)
+}
+
+fn check_card_drives(
+    open_session: impl Fn(u8, &Path) -> Result<Session, String>,
+    swap_limit: u32,
+) -> Result<(), String> {
     for step in [8, 19] {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = open(step, dir.path())?;
-        let limit = if step == 8 { 4600 } else { 4500 };
+        let mut s = open_session(step, dir.path())?;
+        let limit = if step == 8 { swap_limit } else { 4500 };
         assert_eq!(s.course().limit_ms, Some(limit));
         assert_eq!(s.roster().entries().len(), 1);
         let swap = step == 8;
@@ -27,7 +49,8 @@ fn card_drives() -> Result<(), String> {
         } else {
             [13., -1., -1.]
         };
-        for mode in ["use", "wrong", "empty", "only", "simultaneous"] {
+        let mut first_completion = None;
+        for mode in ["wrong", "empty", "only", "simultaneous", "use"] {
             s.retry()?;
             assert_eq!(s.observe(DRIVER)?.slots.map(f64::from), opening);
             assert_eq!(s.cards(), swap.then_some(5));
@@ -102,11 +125,23 @@ fn card_drives() -> Result<(), String> {
                         "{step} {mode} {v:?} pulled={pulled} lap={} finish={:?}",
                         frame.driver.lap, frame.driver.finish_ms
                     );
-                    assert_eq!(v.passed, mode == "use");
-                    assert_eq!(pulled, v.passed);
-                    assert_eq!(frame.driver.lap > 1, v.passed);
-                    assert_eq!(v.elapsed_ms <= limit, v.passed);
-                    if v.passed {
+                    assert_eq!(pulled, mode == "use");
+                    let crossed = frame.driver.lap > 1;
+                    let on_time = v.elapsed_ms <= limit;
+                    if s.course().p3563_school() {
+                        // Swapping or replacing sets the objective. The magnet
+                        // can help reach the line, but isn't part of the verdict.
+                        assert_eq!(v.passed, accepted && crossed && on_time);
+                        assert!(crossed || !on_time);
+                        if pulled {
+                            assert!(v.passed);
+                        }
+                    } else {
+                        assert_eq!(v.passed, pulled);
+                        assert_eq!(crossed, v.passed);
+                        assert_eq!(on_time, v.passed);
+                    }
+                    if crossed {
                         check_crossing(frame.driver, limit)?;
                     }
                     break;
@@ -114,8 +149,23 @@ fn card_drives() -> Result<(), String> {
             }
             assert!(s.verdict().is_some());
             s.save()?;
-            assert_eq!(s.progress().completion_ms(s.course()), None);
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            if let Some(v) = s
+                .verdict()
+                .filter(|v| v.passed && s.course().p3563_school())
+            {
+                first_completion.get_or_insert(v.elapsed_ms);
+            }
+            assert_eq!(s.progress().completion_ms(s.course()), first_completion);
+            if s.course().p3563_school() {
+                assert_eq!(
+                    Progress::read(dir.path())
+                        .unwrap()
+                        .completion_ms(s.course()),
+                    first_completion
+                );
+            } else {
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+            }
         }
     }
     Ok(())
@@ -249,7 +299,7 @@ fn check_crossing(mut f: crate::RolloutFrame, limit: u32) -> Result<(), String> 
 
 #[test]
 fn crossing_reads_only_the_prior_goal_and_current_clock() {
-    for limit in [4600_u32, 4500, 15000, 7000, 9000] {
+    for limit in [4600_u32, 5400, 4500, 15000, 7000, 9000] {
         for now in [limit - 1, limit, limit + 1] {
             for prior in [false, true] {
                 let mut f = crate::RolloutFrame {
@@ -318,6 +368,18 @@ fn swap_animation_blocks_reordering_through_its_last_millisecond() {
 fn repeated_swap_edges_and_retry() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
     let mut s = open(8, dir.path())?;
+    check_swap_edges_and_retry(&mut s)
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn cards_stop_at_zero_and_retry_reopens_the_slots() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open_p3563(8, dir.path())?;
+    check_swap_edges_and_retry(&mut s)
+}
+
+fn check_swap_edges_and_retry(s: &mut Session) -> Result<(), String> {
     for tick in 1..=365 {
         let swap = tick == 222 || (tick >= 220 && (tick - 220) % 24 == 0);
         let frame = s.advance(
@@ -338,8 +400,9 @@ fn repeated_swap_edges_and_retry() -> Result<(), String> {
     }
     s.retry()?;
     assert_eq!(s.cards(), Some(5));
-    assert!(!field(&s).state.goal);
-    assert_eq!(field(&s).state.busy_until, None);
+    assert_eq!(s.observe(DRIVER)?.slots, [13., 5., -1.]);
+    assert!(!field(s).state.goal);
+    assert_eq!(field(s).state.busy_until, None);
     Ok(())
 }
 

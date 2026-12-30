@@ -587,6 +587,7 @@ impl StaticScene {
             obs,
             self.frame_capabilities(),
             None,
+            false,
             (!projected).then_some(record),
         )?;
         // Read committed poses only. Projected fields already supply a focused

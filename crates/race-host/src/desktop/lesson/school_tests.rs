@@ -1,5 +1,16 @@
 use super::*;
 
+fn pickup_input(run: &mut Run, input: &mut DesktopInput, tick: u32, at: f64) -> Result<(), String> {
+    let local = run.session.roster().entries()[0].participant;
+    let row = run.session.observe(local)?;
+    let x = row.ahead[1].or(row.ahead[0]).unwrap_or_default()[0];
+    input.logical("forward", tick >= 186, at);
+    input.logical("boost", tick == 470, at);
+    input.logical("left", x > 2., at);
+    input.logical("right", x < -2., at);
+    Ok(())
+}
+
 pub(super) fn drive_pickup(
     run: &mut Run,
     display: &mut NormalRaceDisplay,
@@ -8,16 +19,10 @@ pub(super) fn drive_pickup(
     ticks: &mut u32,
 ) -> Result<crate::RolloutFrame, String> {
     use openkart_race_engine::race_display_handoff::RaceDisplayEvent;
-    let local = run.session.roster().entries()[0].participant;
     display.event(RaceDisplayEvent::ResourcesReady { attempt: 1 });
     display.event(RaceDisplayEvent::FramePresented);
     for tick in 1..900 {
-        let row = run.session.observe(local)?;
-        let x = row.ahead[1].or(row.ahead[0]).unwrap_or_default()[0];
-        let at = f64::from(tick * crate::TICK_MS);
-        input.logical("forward", tick >= 186, at);
-        input.logical("left", x > 2., at);
-        input.logical("right", x < -2., at);
+        pickup_input(run, input, tick, f64::from(tick * crate::TICK_MS))?;
         let frame = run.present(display, clock, input, ticks, f64::from(crate::TICK_MS))?;
         if run.finished() {
             assert!(run.session.verdict().unwrap().passed);
@@ -87,7 +92,8 @@ fn school_scene() -> Result<(), String> {
     let size = [960, 540];
     let mut gpu =
         pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
-    let (boot, mut world, _) = app.build_candidate(&mut gpu, &mut client)?;
+    let (boot, mut world, bank) = app.build_candidate(&mut gpu, &mut client)?;
+    bank.unwrap().check_school_results(&mut client)?;
     world.offscreen = true;
     let mut run = app.lesson.take().unwrap();
     let mut obs = crate::FrameObservation::default();
@@ -263,4 +269,395 @@ fn school_scene() -> Result<(), String> {
     world.dispose(&mut gpu);
     drop(boot);
     Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_pause_and_grid_after_reset() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let step = std::env::var("OPENKART_TEST_SCHOOL").unwrap_or_else(|_| "4".into());
+    let step = step.parse::<u8>().map_err(|e| e.to_string())?;
+    let id = lessons::Id::School(step);
+    let course = lessons::list(&data)?
+        .into_iter()
+        .find(|c| c.key == id)
+        .unwrap();
+    let kart = course.school_kart.as_deref().unwrap();
+    let (session, prepared) =
+        lessons::Session::prepare_session(&data, dir.path(), id, kart, "dao")?;
+    let race = match prepared {
+        Some(r) => r.0,
+        None => session.course().prepare(&data, kart, "dao")?.0,
+    };
+    let mut app = Desktop::for_lesson(race, Box::new(session), DesktopOptions::new(960, 540))?;
+
+    let size = [960, 540];
+    let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+    let client = app.race.as_mut().unwrap().scene_client()?;
+    app.send_display(RaceDisplayEvent::BeginEntry {
+        previous_owns_simulation: false,
+    });
+    app.mount_candidate(gpu, client)?;
+    app.audio = None;
+    app.clock = SimulationClock::with_max_frame_advance(300000.);
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.world.as_mut().unwrap().legacy()?.offscreen = true;
+    let racers = if course.kind == lessons::Kind::OutRun {
+        2
+    } else {
+        app.lesson
+            .as_ref()
+            .unwrap()
+            .session
+            .roster()
+            .entries()
+            .len()
+    };
+    let draw = |app: &mut Desktop, delta: u64| -> Result<(), String> {
+        let start = Instant::now();
+        app.pacing = FramePacing::new(start);
+        assert!(app
+            .draw_candidate(|| start + Duration::from_millis(delta))?
+            .is_none());
+        let session = app.session.as_mut().unwrap();
+        let scene = app.world.as_mut().unwrap().legacy()?;
+        let cards = app.lesson.as_ref().unwrap().session.changer_count();
+        scene
+            .hud
+            .check_school_hud(&course, &session.last, racers, cards);
+        if session.last.phase == 3 {
+            let result = session.last.finish_outcome.expect("missing lesson result");
+            assert_eq!(
+                scene.rider_motion(&mut session.engine)?.0,
+                result.rider_motion()
+            );
+            if course.kind == lessons::Kind::OutRun {
+                assert_eq!(
+                    scene.replay_motion(&mut session.engine)? == 12,
+                    result == openkart_race_hud::finish::FinishOutcome::MissedTarget
+                );
+            }
+        }
+        Ok(())
+    };
+    let esc = |app: &mut Desktop| {
+        app.keyboard_input(
+            PhysicalKey::Code(KeyCode::Escape),
+            ElementState::Pressed,
+            false,
+            0.,
+        )
+    };
+    let running = if course.kind == lessons::Kind::Ranked {
+        8016
+    } else {
+        4016
+    };
+    draw(&mut app, 0)?;
+    draw(&mut app, running)?;
+    let ticks = app.ticks;
+    let now = app.session.as_ref().unwrap().last.elapsed_ms;
+    assert!(esc(&mut app)?.is_none(), "Esc exited the lesson");
+    assert!(app.pause_menu_open());
+    draw(&mut app, 12000)?;
+    assert_eq!(app.ticks, ticks);
+    assert_eq!(app.session.as_ref().unwrap().last.elapsed_ms, now);
+    assert!(esc(&mut app)?.is_none());
+    assert!(!app.pause_menu_open());
+    draw(&mut app, 16)?;
+    assert_eq!(app.ticks, ticks + 1);
+    if let Some(limit) = course.limit_ms.filter(|&ms| ms > 0) {
+        draw(&mut app, u64::from(limit))?;
+        assert_eq!(
+            app.session.as_ref().unwrap().last.finish_outcome,
+            Some(openkart_race_hud::finish::FinishOutcome::MissedTarget)
+        );
+        draw(&mut app, 5000)?;
+        assert!(!app.session.as_ref().unwrap().last.results_complete);
+        draw(&mut app, 1)?;
+        assert!(app.session.as_ref().unwrap().last.results_complete);
+        assert!(app
+            .keyboard_input(
+                PhysicalKey::Code(KeyCode::Enter),
+                ElementState::Pressed,
+                false,
+                0.
+            )?
+            .is_none());
+        draw(&mut app, 0)?;
+        draw(&mut app, running)?;
+    }
+    assert!(esc(&mut app)?.is_none());
+    assert!(app.pause_input(PauseIntent::Retry)?.is_none());
+    assert_eq!(app.ticks, 0);
+    draw(&mut app, 0)?;
+    draw(&mut app, running)?;
+    assert!(esc(&mut app)?.is_none());
+    assert_eq!(app.pause_input(PauseIntent::Leave)?, Some(Outcome::Quit));
+    app.release_candidate();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_tutorial_sequence() -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let sequence = lessons::Tutorial::load(&data)?;
+    assert_eq!(
+        sequence.steps(),
+        &[lessons::Id::School(1), lessons::Id::School(2)]
+    );
+    if let Some(dir) = std::env::var_os("OPENKART_TEST_TUTORIAL_DIR") {
+        let step = std::env::var("OPENKART_TEST_SCHOOL")
+            .unwrap()
+            .parse::<u8>()
+            .unwrap();
+        let passed = run_tutorial_step(data, step, std::path::Path::new(&dir))?;
+        println!("tutorial_passed={passed}");
+        return Ok(());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let courses = lessons::list(&data)?;
+    // Repeat with the same profile, but leave the first window from pause.
+    // Its previous pass must neither advance to the second step nor be lost.
+    for leave in [false, true] {
+        let mut visited = Vec::new();
+        let completed = sequence.run(|key| {
+            let lessons::Id::School(step) = key else {
+                unreachable!()
+            };
+            visited.push(key);
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "--nocapture",
+                    std::thread::current().name().unwrap(),
+                ])
+                .env("OPENKART_TEST_SCHOOL", step.to_string())
+                .env("OPENKART_TEST_TUTORIAL_DIR", dir.path());
+            if leave {
+                child.env("OPENKART_TEST_TUTORIAL_LEAVE", "1");
+            }
+            let result = child.output().map_err(|e| e.to_string())?;
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "school-{step} {stdout} {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let progress = lessons::Progress::read(dir.path()).unwrap();
+            let expected = if leave {
+                sequence.steps()
+            } else {
+                visited.as_slice()
+            };
+            for course in &courses {
+                assert_eq!(
+                    progress.completion_ms(course).is_some(),
+                    expected.contains(&course.key),
+                    "{:?}",
+                    course.key
+                );
+            }
+            stdout
+                .split_once("tutorial_passed=")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<bool>()
+                .map_err(|e| e.to_string())
+        })?;
+        assert_eq!(completed, !leave);
+        let expected = if leave {
+            &sequence.steps()[..1]
+        } else {
+            sequence.steps()
+        };
+        assert_eq!(visited, expected);
+    }
+    Ok(())
+}
+
+fn run_tutorial_step(data: PathBuf, step: u8, directory: &std::path::Path) -> Result<bool, String> {
+    use openkart_race_hud::finish::FinishOutcome;
+    let id = lessons::Id::School(step);
+    let course = lessons::list(&data)?
+        .into_iter()
+        .find(|c| c.key == id)
+        .unwrap();
+    let size = [640, 360];
+    let mut app = lessons::Session::prepare_desktop(
+        &data,
+        directory,
+        id,
+        course.school_kart.as_deref().unwrap(),
+        "dao",
+        DesktopOptions::new(size[0], size[1]),
+        true,
+    )?;
+    let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
+    let client = app.race.as_mut().unwrap().scene_client()?;
+    app.send_display(RaceDisplayEvent::BeginEntry {
+        previous_owns_simulation: false,
+    });
+    app.mount_candidate(gpu, client)?;
+    app.audio = None;
+    app.clock = SimulationClock::with_max_frame_advance(300000.);
+    app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+    app.world.as_mut().unwrap().legacy()?.offscreen = true;
+    let draw = |app: &mut Desktop, delta: u64| -> Result<Option<Outcome>, String> {
+        let start = Instant::now();
+        app.pacing = FramePacing::new(start);
+        let result = app
+            .draw_candidate(|| start + Duration::from_millis(delta))
+            .unwrap_or_else(|err| panic!("school-{step}, {} ticks, +{delta} ms: {err}", app.ticks));
+        let s = app.session.as_mut().unwrap();
+        assert_eq!(
+            result,
+            (s.last.results_complete && s.last.finish_outcome == Some(FinishOutcome::BeatTarget))
+                .then_some(Outcome::Finished)
+        );
+        let scene = app.world.as_mut().unwrap().legacy()?;
+        let cards = app.lesson.as_ref().unwrap().session.changer_count();
+        scene.hud.check_school_hud(&course, &s.last, 1, cards);
+        if s.last.phase == 3 {
+            let result = s.last.finish_outcome.expect("missing lesson result");
+            assert_eq!(scene.rider_motion(&mut s.engine)?.0, result.rider_motion());
+        }
+        Ok(result)
+    };
+    let key = |app: &mut Desktop, code| {
+        app.keyboard_input(PhysicalKey::Code(code), ElementState::Pressed, false, 0.)
+    };
+    let running = 4016;
+    draw(&mut app, 0)?;
+    draw(&mut app, running)?;
+    let ticks = app.ticks;
+    let now = app.session.as_ref().unwrap().last.elapsed_ms;
+    assert!(
+        key(&mut app, KeyCode::Escape)?.is_none(),
+        "Esc exited the lesson"
+    );
+    assert!(app.pause_menu_open());
+    if std::env::var_os("OPENKART_TEST_TUTORIAL_LEAVE").is_some() {
+        let exit = app.pause_input(PauseIntent::Leave)?.expect("pause exit");
+        app.release_candidate();
+        return Ok(app.tutorial_passed(exit));
+    }
+    draw(&mut app, 12000)?;
+    assert_eq!(app.ticks, ticks);
+    assert_eq!(app.session.as_ref().unwrap().last.elapsed_ms, now);
+    assert!(key(&mut app, KeyCode::Escape)?.is_none());
+    assert!(!app.pause_menu_open());
+    draw(&mut app, 16)?;
+    assert_eq!(app.ticks, ticks + 1);
+    if let Some(limit) = course.limit_ms.filter(|ms| *ms > 0) {
+        draw(&mut app, u64::from(limit))?;
+        assert_eq!(
+            app.session.as_ref().unwrap().last.finish_outcome,
+            Some(FinishOutcome::MissedTarget)
+        );
+        draw(&mut app, 5000)?;
+        assert!(!app.session.as_ref().unwrap().last.results_complete);
+        assert!(key(&mut app, KeyCode::Enter)?.is_none());
+        assert!(app.lesson.as_ref().unwrap().finished());
+        draw(&mut app, 1)?;
+        assert!(app.session.as_ref().unwrap().last.results_complete);
+        assert!(app.pause_menu_open());
+        assert!(!app.lesson.as_ref().unwrap().advance_tutorial());
+        {
+            assert_eq!(key(&mut app, KeyCode::Escape)?, Some(Outcome::Quit));
+            for focus in [PauseIntent::Retry, PauseIntent::Leave, PauseIntent::Retry] {
+                assert!(key(&mut app, KeyCode::ArrowRight)?.is_none());
+                assert_eq!(app.pause_keyboard.focused(), Some(focus));
+            }
+            assert!(key(&mut app, KeyCode::Enter)?.is_none());
+            assert!(app
+                .keyboard_input(
+                    PhysicalKey::Code(KeyCode::Enter),
+                    ElementState::Released,
+                    false,
+                    0.
+                )?
+                .is_none());
+        }
+    } else {
+        assert_eq!(course.kind, lessons::Kind::Driving);
+        assert!(key(&mut app, KeyCode::Escape)?.is_none());
+        assert!(app.pause_input(PauseIntent::Retry)?.is_none());
+    }
+    assert_eq!(
+        lessons::Progress::read(directory)
+            .unwrap()
+            .completion_ms(&course),
+        None
+    );
+    draw(&mut app, 0)?;
+    assert!(!app.session.as_ref().unwrap().last.finished);
+    assert_eq!(app.ticks, 0);
+    if course.kind == lessons::Kind::Driving {
+        let mut direction = 0;
+        for _ in 0..160 {
+            let at = app.clock.sim_ms() + f64::from(TICK_MS);
+            for (name, down) in [
+                ("forward", direction != 1),
+                ("brake", direction == 1),
+                ("right", direction == 2),
+                ("left", direction == 3),
+            ] {
+                assert!(app.input.logical(name, down, at));
+            }
+            draw(&mut app, 32 * u64::from(TICK_MS))?;
+            if app.muted_frame_cues.contains(&LESSON_OK_CUE) {
+                direction += 1;
+            }
+            if app.lesson.as_ref().unwrap().finished() {
+                break;
+            }
+        }
+        assert_eq!(direction, 3);
+    } else {
+        for tick in 1..900 {
+            let at = app.clock.sim_ms() + f64::from(crate::TICK_MS);
+            pickup_input(app.lesson.as_mut().unwrap(), &mut app.input, tick, at)?;
+            draw(&mut app, u64::from(crate::TICK_MS))?;
+            if app.lesson.as_ref().unwrap().finished() {
+                break;
+            }
+        }
+    }
+    let verdict = app
+        .lesson
+        .as_ref()
+        .unwrap()
+        .session
+        .verdict()
+        .expect("no verdict after winning inputs");
+    assert!(verdict.passed, "school-{step} {verdict:?}");
+    assert_eq!(
+        app.session.as_ref().unwrap().last.finish_outcome,
+        Some(FinishOutcome::BeatTarget)
+    );
+    assert!(app.lesson.as_ref().unwrap().hint.is_none());
+    draw(&mut app, 5000)?;
+    assert!(!app.session.as_ref().unwrap().last.results_complete);
+    assert!(key(&mut app, KeyCode::Escape)?.is_none());
+    let automatic = draw(&mut app, 1)?;
+    assert!(app.session.as_ref().unwrap().last.results_complete);
+    assert_eq!(
+        lessons::Progress::read(directory)
+            .unwrap()
+            .completion_ms(&course),
+        Some(verdict.elapsed_ms)
+    );
+    assert!(app.lesson.as_ref().unwrap().advance_tutorial());
+    let outcome = automatic.expect("missing tutorial advance");
+    assert_eq!(outcome, Outcome::Finished);
+    app.release_candidate();
+    Ok(app.tutorial_passed(outcome))
 }

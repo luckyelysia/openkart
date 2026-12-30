@@ -19,7 +19,7 @@ use crate::{
     assets::Client,
     host::{
         audio::{load_track_metadata, MUSIC_THEMES},
-        bootstrap::BootstrappedRace,
+        bootstrap::{race_track_config, BootstrappedRace},
         ghost::{GhostPlayback, GhostSampler},
         hud::HudRenderer,
         race_pet::{FlyingPetAssets, OrdinaryPetAssets, SeatPets},
@@ -900,6 +900,7 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
+    result_sent: bool,
     #[cfg(test)]
     draws: std::ops::Range<usize>,
     actor: u32,
@@ -1074,6 +1075,23 @@ impl WorldScene {
         renderer: &mut BevyRenderer,
         lesson: &mut crate::lessons::Session,
     ) -> Result<(), String> {
+        self.hud.set_school_cards(lesson);
+        // In a school duel the recording supplies the rival's driving pose.
+        // The stage supplies its victory gesture once when the player loses.
+        if lesson.course().p3563_school() && lesson.course().kind == crate::lessons::Kind::OutRun {
+            let rival = self.ghost.first_mut().ok_or("Missing school rival")?;
+            let won = lesson.verdict().is_some_and(|v| !v.passed);
+            if won && !rival.result_sent {
+                renderer
+                    .map_replay_result(
+                        self.view,
+                        rival.progress.owner,
+                        openkart_race_hud::finish::FinishOutcome::BeatTarget,
+                    )
+                    .map_err(msg)?;
+            }
+            rival.result_sent = won;
+        }
         if let Some(inputs) = lesson.sample_school_fleet(&mut self.story_drivers)? {
             renderer
                 .map_projected_fleet(self.view, inputs)
@@ -1447,6 +1465,7 @@ impl WorldScene {
         self.update_retired_recordings(renderer, &[])?;
         self.story_drivers.fill(Default::default());
         self.hud.story_result_age_ms = None;
+        self.hud.school_retry_menu = false;
         self.hud.set_lesson_hint(None);
         self.reticle.reset();
         self.item_aims.fill(false);
@@ -1483,6 +1502,7 @@ impl WorldScene {
             .start_race_decorations(self.view, true)
             .map_err(msg)?;
         for ghost in &mut self.ghost {
+            ghost.result_sent = false;
             ghost.progress.reset(renderer)?;
         }
         Ok(())
@@ -2315,6 +2335,7 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
+                        result_sent: false,
                         #[cfg(test)]
                         draws: first_draw
                             ..uploader.renderer.map_state(view, 0).map_err(msg)?[1] as usize,
@@ -2484,7 +2505,9 @@ impl WorldScene {
                 primary_slot,
                 kart_items_by_seat: &kart_items_by_seat,
                 item_mode: item_media.is_some()
-                    || school.is_some_and(|course| course.kind == crate::lessons::Kind::Driving),
+                    || school.is_some_and(|course| {
+                        !course.p3563_school() && course.kind == crate::lessons::Kind::Driving
+                    }),
                 animal_icon: item_media.and_then(|media| media.animal_icon),
                 story,
                 school,
@@ -2788,6 +2811,7 @@ impl WorldScene {
             obs,
             self.frame_capabilities(),
             self.hud.story_result_age_ms,
+            self.hud.school_retry_menu,
             self.projection.is_none().then_some((new_record, best_ms)),
         )?;
         let pet_clock = frame.pet_clock(obs.revision.generation, obs.countdown_step);
@@ -3100,6 +3124,14 @@ impl WorldScene {
             }));
         }
         Ok(frame.hud.finish)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn replay_motion(&self, renderer: &mut BevyRenderer) -> Result<u32, String> {
+        let state = renderer
+            .map_actor_state(self.view, self.ghost[0].actor, 5)
+            .map_err(msg)?;
+        Ok(state[0] as u32)
     }
 
     #[cfg(any(test, feature = "capture"))]
@@ -3861,13 +3893,8 @@ pub(super) fn read_kart_clips(
     shared_kart: Option<&str>,
 ) -> Result<Vec<(String, ResourceAsset)>, String> {
     let mut clips = Vec::new();
-    for [own, common] in paths {
-        let mut paths = vec![own.clone()];
-        if let Some((shared, (_, file))) = shared_kart.zip(own.rsplit_once('/')) {
-            paths.push(format!("{shared}/{file}"));
-        }
-        paths.push(common.clone());
-        let Some((path, bytes)) = client.find_first(&paths)? else {
+    for pair in paths {
+        let Some((path, bytes)) = client.find_kart_clip(pair, shared_kart)? else {
             break;
         };
         let clip =
@@ -3927,52 +3954,6 @@ pub(super) fn read_vehicle_texture(
         .decode(&bytes)
         .map_err(|err| format!("{path}: {err}"))?;
     Ok((path, layout, rgba))
-}
-
-struct RaceTrackConfig {
-    document: Value,
-    camera_source: bool,
-}
-
-// Weather on the mixed CN layout uses a composite course folder. Keep the
-// camera bound to the same two files beside the actual model as before.
-fn race_track_config(
-    track_root: &str,
-    p2626: bool,
-    mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, String>,
-) -> Result<Option<RaceTrackConfig>, String> {
-    let mut config = None;
-    let mut probe = |root: &str, extension: &str| -> Result<(), String> {
-        let path = format!("{root}/track.{extension}");
-        if let Some(bytes) = read(&path)? {
-            if config.is_some() {
-                return Err(format!("{track_root}: authored track config is ambiguous"));
-            }
-            config = Some(RaceTrackConfig {
-                document: super::bootstrap::parse_xml_bytes(&path, &bytes)?,
-                camera_source: root == track_root && matches!(extension, "bml" | "xml"),
-            });
-        }
-        Ok(())
-    };
-    if p2626 {
-        let (root, id) = track_root.split_once('/').ok_or("invalid track root")?;
-        if !matches!(root, "track_" | "track") {
-            return Err(format!("unexpected track root {track_root}"));
-        }
-        let id = crate::assets::token(id)?;
-        let roots = [format!("track_/{id}"), format!("track/{id}")];
-        for extension in ["bml", "Eml", "kml", "xml"] {
-            for root in &roots {
-                probe(root, extension)?;
-            }
-        }
-    } else {
-        for extension in ["bml", "xml"] {
-            probe(track_root, extension)?;
-        }
-    }
-    Ok(config)
 }
 
 fn parent(path: &str) -> Result<&str, String> {

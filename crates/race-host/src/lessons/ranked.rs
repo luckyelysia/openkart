@@ -456,15 +456,35 @@ impl Field {
         Ok(cues)
     }
 
-    pub(super) fn advance(&mut self, action: Action, left: bool) -> Result<Frame, String> {
+    fn advance_driver(&mut self, action: Action, timed: &[TimedInputEdge]) -> Result<u32, String> {
         let mut edges = [InputEdge::default(); 8];
         let s = &mut self.session;
         let now = s.last.time_ms as u32 + crate::TICK_MS;
-        s.advance(
-            (now - self.origin).into(),
-            action.edges(self.previous, &mut edges),
-        )?;
+        let at = f64::from(now - self.origin);
+        if timed.is_empty() {
+            s.advance(at, action.edges(self.previous, &mut edges))?;
+        } else {
+            let edges = timed_controls(timed, action.edges(self.previous, &mut edges), at);
+            s.advance_timed(at, &edges)?;
+        }
         self.previous = action;
+        Ok(now)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn advance_finish(&mut self) -> Result<RolloutFrame, String> {
+        self.advance_driver(Action::default(), &[])?;
+        self.driver()
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        action: Action,
+        left: bool,
+        timed: &[TimedInputEdge],
+    ) -> Result<Frame, String> {
+        let now = self.advance_driver(action, timed)?;
+        let s = &mut self.session;
         let racing = s.last.phase >= 2;
         let (eligible, interaction) = if racing && !s.last.finished && !s.last.reset_kart_action {
             s.engine
@@ -515,7 +535,8 @@ fn judge(
 ) -> Result<Option<Verdict>, String> {
     let frame = CourseFrame {
         left_course: left || driver.left_course,
-        now_ms: driver.finish_ms.unwrap_or(driver.elapsed_ms) as u32,
+        // Standings and timeout must refer to the same fleet tick.
+        now_ms: driver.elapsed_ms as u32,
         limit_ms: limit.into(),
         checkpoint_complete: won,
         ai_failed: lost,
@@ -564,4 +585,4 @@ impl Session {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

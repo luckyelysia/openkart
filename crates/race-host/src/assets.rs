@@ -1162,6 +1162,19 @@ impl<'a> Client<'a> {
         self.scan_asset_file(kind, id)
     }
 
+    pub(crate) fn find_kart_clip(
+        &mut self,
+        [own, common]: &[String; 2],
+        shared_kart: Option<&str>,
+    ) -> Result<Option<(String, Vec<u8>)>, String> {
+        let mut paths = vec![own.clone()];
+        if let Some((shared, (_, file))) = shared_kart.zip(own.rsplit_once('/')) {
+            paths.push(format!("{shared}/{file}"));
+        }
+        paths.push(common.clone());
+        self.find_first(&paths)
+    }
+
     pub(crate) fn find_first(
         &mut self,
         candidates: &[String],

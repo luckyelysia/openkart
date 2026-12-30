@@ -1,5 +1,5 @@
-//! The lesson grid stops at its verdict. Keep its final pose and race time,
-//! but let the renderer advance the rider, camera and result controls.
+//! Freeze the verdict and its time while the same driver keeps moving
+//! under neutral controls during the course result action.
 use super::{lessons, DesktopInput, NormalRaceDisplay, Run, SimulationClock};
 use crate::{FrameObservation, RolloutFrame};
 use openkart_race_hud::finish::FinishOutcome;
@@ -8,6 +8,7 @@ pub(super) struct Presentation {
     frame: RolloutFrame,
     outcome: FinishOutcome,
     age_ms: f64,
+    next_motion_ms: Option<u32>,
     duration_ms: u32,
 }
 
@@ -20,27 +21,50 @@ impl Presentation {
         } else {
             FinishOutcome::MissedTarget
         };
+        let rolling = school && matches!(frame.phase, 2 | 3);
         // A target hit has no line crossing. Give only the presentation copy
         // a completion time so the normal finish action has a stable origin.
         if verdict.passed && frame.finish_ms.is_none() {
             frame.finish_ms = Some(frame.elapsed_ms);
         }
+        Self::set_finish_pose(&mut frame, outcome);
+        Self {
+            frame,
+            outcome,
+            age_ms: 0.,
+            next_motion_ms: rolling.then_some(crate::TICK_MS),
+            duration_ms: if school { 5000 } else { 3000 },
+        }
+    }
+
+    fn set_finish_pose(frame: &mut RolloutFrame, outcome: FinishOutcome) {
         frame.phase = 3;
         frame.camera_mode = 2;
         frame.wrong_way = false;
         if let Some(rider) = &mut frame.rider {
             rider.finish_motion = outcome.rider_motion();
         }
-        Self {
-            frame,
-            outcome,
-            age_ms: 0.,
-            duration_ms: if school { 5000 } else { 3000 },
+    }
+
+    fn drive_to(&mut self, session: &mut lessons::Session, age_ms: f64) -> Result<(), String> {
+        while let Some(next) = self
+            .next_motion_ms
+            .filter(|&next| f64::from(next) <= age_ms)
+        {
+            let mut pose = session.advance_finish()?;
+            self.next_motion_ms = (next <= self.duration_ms).then_some(next + crate::TICK_MS);
+            pose.time_ms = self.frame.time_ms;
+            pose.elapsed_ms = self.frame.elapsed_ms;
+            pose.finish_ms = self.frame.finish_ms;
+            Self::set_finish_pose(&mut pose, self.outcome);
+            self.frame = pose;
         }
+        Ok(())
     }
 
     pub(super) fn complete(&self) -> bool {
-        self.age_ms.floor() > f64::from(self.duration_ms)
+        let age = self.age_ms.floor();
+        age > f64::from(self.duration_ms)
     }
 
     fn advance(&mut self, delta_ms: f64) -> RolloutFrame {
@@ -68,9 +92,11 @@ impl Run {
         elapsed_ms: f64,
     ) -> Result<Option<RolloutFrame>, String> {
         if let Some(result) = &mut self.result {
-            return Ok(display
-                .finish_step(elapsed_ms, clock.max_frame_advance_ms())
-                .map(|step| result.advance(step)));
+            let Some(step) = display.finish_step(elapsed_ms, clock.max_frame_advance_ms()) else {
+                return Ok(None);
+            };
+            result.drive_to(&mut self.session, result.age_ms + step)?;
+            return Ok(Some(result.advance(step)));
         }
         if !display.plan().input_active {
             return Ok(None);
@@ -84,7 +110,7 @@ impl Run {
         };
         self.hint = None;
         display.stage_finish_event();
-        let school = self.course().p3563_school();
+        let school = self.session.course().p3563_school();
         let result = self
             .result
             .insert(Presentation::new(frame, verdict, school));
@@ -222,7 +248,12 @@ mod tests {
         }
         assert_eq!(frame.phase, 4);
         assert_eq!(frame.time_ms, finish.time_ms + 5001.);
-        assert_eq!(frame.position, finish.position);
+        let forward_travel: f64 = (0..3)
+            .map(|i| (frame.position[i] - finish.position[i]) * finish.velocity[i])
+            .sum();
+        assert!(forward_travel > 0., "stalled at the finish");
+        assert!(frame.speed_kmh < finish.speed_kmh);
+
         assert_eq!(frame.finish_ms, finish.finish_ms);
         assert_eq!(frame.elapsed_ms, finish.elapsed_ms);
         assert_eq!(ticks, final_tick);

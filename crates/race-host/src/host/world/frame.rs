@@ -74,6 +74,7 @@ impl RaceSurface {
         obs: &FrameObservation,
         overlays: FrameCapabilities,
         story_result_age_ms: Option<u32>,
+        finish_menu: bool,
         local_record: Option<(bool, Option<u32>)>,
     ) -> Result<NormalRaceFrame, RuntimeError> {
         let mut frame = renderer.normal_race_frame(
@@ -97,7 +98,10 @@ impl RaceSurface {
                 antialiasing: self.video.antialiasing,
                 hud_screen_visible: true,
                 story_result: story_result_age_ms.zip(obs.finish_outcome),
-                ..Default::default()
+                pause: openkart_race_hud::presentation::PauseMenuInput {
+                    finish_menu,
+                    ..Default::default()
+                },
             },
         )?;
         if let Some(finish) = &mut frame.hud.finish {

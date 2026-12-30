@@ -110,55 +110,6 @@ fn timed_school() -> Result<(), String> {
     Ok(())
 }
 
-// Cross the mounted finish gate with a short segment through its first
-// triangle. Seed only the approach, let the route solver count the lap.
-fn school_crossings(data: &Path, course: &Course) -> Result<(u32, u32), String> {
-    use crate::host::engine::call_sim;
-    let mut race = course.prepare(data, "kart_/baramX", "dao")?;
-    assert_eq!(Some(race.0.speed), course.speed);
-    let mut sim = race.session_for_grid(0, &mut [])?;
-    let id = sim.session;
-    let engine = &mut sim.engine;
-    let mut read = |kind, offset, count| {
-        engine
-            .simulation_read(id, 3, kind, 0, offset, count)
-            .map_err(|e| e.to_string())
-    };
-    // Track ABI: finish section and configured target, then the first
-    // inbound edge and its gate (two triangles, forward vector and flags).
-    let route = read(5, 120, 3)?;
-    assert_eq!(route[2], f64::from(course.laps));
-    let finish = route[0] as u32;
-    let section = read(0, finish * 8, 8)?;
-    assert!(section[6] > 0.);
-    let edge = read(3, section[5] as u32 * 2, 2)?;
-    let gate = read(2, edge[1] as u32 * 22, 22)?;
-    let mut segment = [0.; 6];
-    for i in 0..3 {
-        let p = (gate[i] + gate[i + 3] + gate[i + 6]) / 3.;
-        segment[i] = p - gate[18 + i];
-        segment[i + 3] = p + gate[18 + i];
-    }
-    let mut cross = |lap: u32| -> Result<u32, String> {
-        engine
-            .simulation_write(id, 3, 6, 0, 0, &[edge[0], lap.into()])
-            .map_err(|e| e.to_string())?;
-        engine
-            .simulation_write(id, 3, 4, 0, 0, &segment)
-            .map_err(|e| e.to_string())?;
-        let job = call_sim(engine, id, "track_route_begin", &[0., 2.])?;
-        while call_sim(engine, id, "track_route_step", &[job])? != 0. {}
-        let state = engine
-            .simulation_read(id, 3, 6, 0, 0, 2)
-            .map_err(|e| e.to_string())?;
-        assert_eq!(state[0], route[0], "{}", course.track);
-        Ok(state[1] as u32)
-    };
-    let counts = (cross(course.laps - 1)?, cross(course.laps)?);
-    assert_eq!(counts, (course.laps, course.laps + 1));
-    Ok(counts)
-}
-
 fn check_hints(s: &mut Session, step: u8) -> Result<(), String> {
     let want: &[(usize, &str)] = match step {
         6 => &[

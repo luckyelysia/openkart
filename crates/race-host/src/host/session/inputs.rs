@@ -66,6 +66,25 @@ impl StepInput {
         Self::decode(race, participant, step, seq, held.mask(), &packet)
     }
 
+    pub(crate) fn from_timed_edges(
+        race: RaceId,
+        participant: ParticipantId,
+        step: u64,
+        held: Action,
+        edges: &[super::TimedInputEdge],
+    ) -> Result<Self, &'static str> {
+        let mut packet = Vec::with_capacity(4 + 3 * edges.len());
+        input_packet(
+            &mut packet,
+            step as f64 * f64::from(crate::TICK_MS),
+            false,
+            edges
+                .iter()
+                .map(|e| (e.action, e.down, Some(e.event_at_ms))),
+        );
+        Self::decode(race, participant, step, step, held.mask(), &packet)
+    }
+
     pub fn decode(
         race: RaceId,
         participant: ParticipantId,

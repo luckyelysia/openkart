@@ -18,7 +18,7 @@ fn school_swap_ignores_room_opening_on_retry() -> Result<(), String> {
         .driving_fixture();
     spec["startItemId"] = 10.into();
     spec["startItemUid"] = 0xf000_0001_u32.into();
-    lesson.simulation = Simulation::Swap(Box::new(swap::Field::load(
+    lesson.simulation = Simulation::SchoolItems(Box::new(school_items::Field::load(
         &mut race,
         &data,
         lesson.course(),

@@ -1,4 +1,4 @@
-//! P2626 school inventories and local route events.
+//! School inventories and local route events shared by the card drills.
 //! Only the driver is a grid participant. The other item actor is either
 //! the stationary iron target or the course's independent caster.
 use super::*;
@@ -229,11 +229,11 @@ impl State {
 
 pub(super) struct Field {
     pub(super) roster: Roster,
-    grid: StaticGrid,
+    pub(super) grid: StaticGrid,
     initial: GridCheckpoint,
     actor: Racer,
     parameters: ItemParameters,
-    bank: RaceItems,
+    pub(super) bank: RaceItems,
     cubes: Option<school_cubes::Cubes>,
     kind: Kind,
     limit: u32,
@@ -247,12 +247,15 @@ impl Field {
         course: &Course,
     ) -> Result<Self, String> {
         let mut client = Client::open_with_region(data, Region::Cn)?;
-        if !client.is_p2626()
-            || !course.p2626
+        let card_drill = client.is_p3563()
+            && course.p3563_school()
+            && matches!(course.kind, Kind::Swap | Kind::ChangeItem);
+        let classic =
+            client.is_p2626() && course.p2626 && course.speed == Some(crate::SpeedGrade::S2);
+        if !(card_drill || classic)
             || course.laps != 1
             || race.0.laps != 1
             || race.0.ids[0] != course.track
-            || course.speed != Some(crate::SpeedGrade::S2)
         {
             return Err("Unexpected school item pack or race".into());
         }
@@ -356,8 +359,13 @@ impl Field {
             return Err("Unexpected magnet duration".into());
         }
         let roster = driver_roster()?;
-        let (grid, initial) =
-            prime_grid(session, GridMode::StaticItems, &roster, &mut bank.motion)?;
+        let (grid, initial) = prime_grid(
+            session,
+            GridMode::Static,
+            course.uses_item_start(),
+            &roster,
+            &mut bank.motion,
+        )?;
         let actor =
             iron.unwrap_or_else(|| targets::Target::at_driver(&grid.frames()[0]).racer(0, true));
         Ok(Self {
@@ -398,8 +406,17 @@ impl Field {
     }
 
     #[cfg(feature = "desktop")]
-    pub(super) fn devil_view(&self) -> game::ItemView {
+    pub(super) fn item_view(&self) -> game::ItemView {
         self.state.items.presentation()
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn changer_count(&self) -> Option<u8> {
+        match self.kind {
+            Kind::Swap => Some(self.state.swaps),
+            Kind::ChangeItem => Some(self.state.replacements),
+            _ => None,
+        }
     }
 
     fn driver(&self) -> crate::RolloutFrame {
@@ -420,6 +437,7 @@ impl Field {
         action: Action,
         change: bool,
         left: bool,
+        timed: &[TimedInputEdge],
     ) -> Result<Frame, String> {
         let step = u64::from(self.grid.revision().simulation);
         let state = &mut self.state;
@@ -428,7 +446,7 @@ impl Field {
         let pressed = |key| changes.iter().any(|e| e.action == key && e.down);
         let swap = pressed(crate::action::SWAP_SLOT);
         let use_item = pressed(crate::action::BOOST);
-        let input = StepInput::from_edges(self.roster.race(), DRIVER, step, step, action, changes)?;
+        let input = driving_input(self.roster.race(), DRIVER, step, action, changes, timed)?;
         let mut frame = input.frame().clone();
         frame
             .edges

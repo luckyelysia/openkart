@@ -5,7 +5,7 @@ use super::{session::Observer, DesktopOptions, Outcome, Race, Summary};
 use crate::{
     assets::Client,
     host::{
-        audio::{AudioBank, EncodedBank},
+        audio::{AudioBank, EncodedBank, LESSON_OK_CUE, LESSON_OK_PATH},
         ghost::BestRecorder,
         hud::{RoomNotice, RoomNoticeAction},
         session::SimulationClock,
@@ -159,7 +159,7 @@ pub(super) fn run(
     }
     let mut app = Desktop::new(Some(race), options, screenshot, None)?;
     app.vsync = vsync;
-    run_app(app)
+    run_app(&mut app)
 }
 
 enum LoadingMessage {
@@ -204,15 +204,13 @@ where
         app.release_candidate();
         return result;
     }
-    run_app(app)
+    run_app(&mut app)
 }
 
-fn run_app(mut app: Desktop) -> Result<Summary, String> {
+fn run_app(app: &mut Desktop) -> Result<Summary, String> {
     let event_loop = EventLoop::new().map_err(|err| err.to_string())?;
-    event_loop
-        .run_app(&mut app)
-        .map_err(|err| err.to_string())?;
-    if let Some(result) = app.result {
+    event_loop.run_app(app).map_err(|err| err.to_string())?;
+    if let Some(result) = app.result.take() {
         return result;
     }
     match app.race.as_ref() {
@@ -335,6 +333,13 @@ pub(crate) fn dispatch_item_displays(
 
 impl Desktop {
     fn pause_menu_open(&self) -> bool {
+        if self
+            .lesson
+            .as_ref()
+            .is_some_and(lesson::Run::tutorial_retry)
+        {
+            return true;
+        }
         self.session.as_ref().is_some_and(|session| {
             session.last.phase == 5 && (!session.last.finished || !session.local_drivers.is_empty())
         })
@@ -676,6 +681,18 @@ impl Desktop {
 
     fn pause_input(&mut self, intent: PauseIntent) -> Result<Option<Outcome>, String> {
         let plan = self.display.plan();
+        if plan.input_active
+            && self
+                .lesson
+                .as_ref()
+                .is_some_and(lesson::Run::tutorial_retry)
+        {
+            return match intent {
+                PauseIntent::Retry => self.replay_after_results(),
+                PauseIntent::Leave | PauseIntent::Escape => Ok(Some(Outcome::Quit)),
+                _ => Ok(None),
+            };
+        }
         if !plan.input_active
             || !matches!(
                 plan.action,
@@ -694,10 +711,42 @@ impl Desktop {
             feed.release()?;
             return Ok(matches!(intent, PauseIntent::Escape).then_some(Outcome::Quit));
         }
-        if self.lesson.is_some() {
-            return Ok(matches!(intent, PauseIntent::Escape).then_some(Outcome::Quit));
-        }
-        let command = race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?;
+        let command = if let Some(run) = &self.lesson {
+            if !run.course().p3563_school() {
+                return Ok(matches!(intent, PauseIntent::Escape).then_some(Outcome::Quit));
+            }
+            // The mounted race supplies the scene only. Freeze the lesson
+            // clock and keep the last driving observation for the pause HUD.
+            if !matches!(session.last.phase, 2 | 5) {
+                return Ok(None);
+            }
+            let command =
+                openkart_race_hud::presentation::pause_command(session.last.phase, intent);
+            if let Some(PauseCommand::Pause | PauseCommand::Resume) = command {
+                let scene = self
+                    .world
+                    .as_mut()
+                    .ok_or("Missing lesson scene")?
+                    .legacy()?;
+                let mut frame = *scene.projected_driver(0).ok_or("Missing lesson driver")?;
+                frame.phase = if command == Some(PauseCommand::Pause) {
+                    5
+                } else {
+                    2
+                };
+                scene.project_drivers(
+                    &mut session.engine,
+                    &[frame],
+                    self.ticks,
+                    None,
+                    [false; 8],
+                )?;
+                session.last.phase = frame.phase;
+            }
+            command
+        } else {
+            race_pause(&mut self.observer, session, self.clock.sim_ms(), intent)?
+        };
         self.pacing.pause_transition(command, Instant::now());
         if command.is_some() {
             self.reset_interaction();
@@ -1027,6 +1076,9 @@ impl Desktop {
                     .as_str()
                     .unwrap_or_default(),
                 boot.engine_grade,
+                self.lesson
+                    .as_ref()
+                    .is_some_and(|run| run.course().p3563_school()),
             )
         });
         self.set_loading_status_with_renderer(crate::loading_text::get("loading_actors"), renderer);
@@ -1202,6 +1254,14 @@ impl Desktop {
         if let Err(error) = session
             .begin()
             .and_then(|()| world.reset_race_presentation(&mut session.engine))
+            .and_then(|()| {
+                // Reset discards mounted poses. The first draw can precede
+                // the first lesson tick, just as it can after a retry.
+                if let Some(run) = &mut self.lesson {
+                    world.update_school_fleet(&mut session.engine, &mut run.session)?;
+                }
+                Ok(())
+            })
         {
             world.dispose(&mut session.engine);
             self.entry_renderer = end_candidate(session);
@@ -1214,6 +1274,13 @@ impl Desktop {
         );
         let mut audio = AudioEngine::open(bank, &track_id, self.audio_config.clone());
         if audio.has_output() {
+            if self
+                .lesson
+                .as_ref()
+                .is_some_and(lesson::Run::school_countdown)
+            {
+                audio.enable_school_countdown();
+            }
             if let Some(feed) = self
                 .race
                 .as_ref()
@@ -1250,6 +1317,13 @@ impl Desktop {
             }
             if let Some(mission) = self.race.as_ref().and_then(|r| r.story.as_ref()) {
                 audio.load_story_cues(&mut client, mission);
+            }
+            if self
+                .lesson
+                .as_ref()
+                .is_some_and(|run| run.course().p3563_driving())
+            {
+                audio.load_map_cue(&mut client, LESSON_OK_CUE, LESSON_OK_PATH);
             }
             if let Some(items) = self
                 .race
@@ -1965,7 +2039,7 @@ impl Desktop {
             // Existing catch-up time belongs to the next live draw. Moving
             // tracks must also avoid submitting a paused course packet.
             || (session.last.phase == 5
-                && (session.step_track_scene || (!following && self.lesson.is_none())))
+                && (session.step_track_scene || !following))
             || (self.story_result_at.is_some()
                 && (!session.last.finished
                     || race
@@ -1992,11 +2066,13 @@ impl Desktop {
                     [false; 8],
                 )?;
                 session.last.project(&frame, self.ticks, false);
+                session.last.map_audio_cues.append(&mut lesson.audio_cues);
                 let scene = world.legacy()?;
                 scene.update_school_fleet(&mut session.engine, &mut lesson.session)?;
                 let hud = &mut scene.hud;
                 hud.set_lesson_hint(lesson.hint);
                 hud.story_result_age_ms = lesson.project_result(&mut session.last);
+                hud.school_retry_menu = lesson.tutorial_retry();
             }
         } else if let Some(feed) = &mut race.feed {
             if self.settlement_complete {
@@ -2339,6 +2415,9 @@ impl Desktop {
             } else {
                 session.audio_frame(race.laps, obs.phase == 5, reset)
             };
+            if let Some(run) = &self.lesson {
+                run.project_audio(&obs, &mut frame);
+            }
             if race
                 .story
                 .as_ref()
@@ -2475,6 +2554,13 @@ impl Desktop {
             if let Some(observer) = &mut self.observer {
                 observer.results_ready();
             }
+        }
+        if self
+            .lesson
+            .as_ref()
+            .is_some_and(lesson::Run::advance_tutorial)
+        {
+            return Ok(Some(Outcome::Finished));
         }
         Ok((complete && self.story_result_at.is_none()).then_some(Outcome::Finished))
     }

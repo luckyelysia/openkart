@@ -16,13 +16,13 @@ use openkart_rules::{
 use openkart_simulation::race_driver::ItemReaction;
 
 pub(super) struct Field {
-    grid: StaticGrid,
+    pub(super) grid: StaticGrid,
     initial: GridCheckpoint,
     pub(super) roster: Roster,
     exercise: Exercise,
     limit: u32,
     exam: bool,
-    modern_school: bool,
+    school_laps: Option<u32>,
     bank: RaceItems,
     parameters: ItemParameters,
     route: Vec<Option<&'static str>>,
@@ -186,7 +186,9 @@ impl Field {
                 &extra.into_iter().map(|(_, p)| p).collect::<Vec<_>>(),
             )
             .map_err(|e| e.to_string())?;
-        grid.configure_item_start(session.item_start)?;
+        if course.uses_item_start() {
+            grid.configure_item_start(session.item_start)?;
+        }
         let mut client = Client::open_with_region(data, Region::Cn)?;
         if client.is_p872() != exam
             || client.legacy_time_attack().map(|pack| pack.records) != course.legacy_pack
@@ -267,7 +269,7 @@ impl Field {
             roster,
             exercise,
             exam,
-            modern_school: course.p3563_school(),
+            school_laps: course.p3563_school().then_some(course.laps),
             limit: course.limit_ms.ok_or("Missing lesson limit")?,
             bank,
             parameters,
@@ -297,23 +299,29 @@ impl Field {
         driver
     }
 
-    pub(super) fn advance(&mut self, local: Action, left: bool) -> Result<Frame, String> {
+    pub(super) fn advance(
+        &mut self,
+        local: Action,
+        left: bool,
+        timed: &[TimedInputEdge],
+    ) -> Result<Frame, String> {
         let mut controls = [Action::default(); 4];
         controls[self.roster.index(self.roster.race(), DRIVER)?] = local;
         let step = u64::from(self.grid.revision().simulation);
         let mut inputs = Vec::with_capacity(self.roster.entries().len());
         let mut pressed = [false; 4];
-        let slot_uses_item = !self.exam && !self.modern_school;
+        // Only legacy school grids accept the slot key as a use button.
+        let slot_uses_item = !self.exam && self.school_laps.is_none();
         for (i, entry) in self.roster.entries().iter().enumerate() {
             let mut edges = [InputEdge::default(); 8];
             let action = controls[i];
-            let input = StepInput::from_edges(
+            let input = driving_input(
                 self.roster.race(),
                 entry.participant,
                 step,
-                step,
                 action,
                 action.edges(self.state.previous[i], &mut edges),
+                timed,
             )?;
             let mut frame = input.frame().clone();
             frame.edges.retain(|e| {
@@ -395,7 +403,8 @@ impl Field {
             .state
             .script
             .verdict(
-                driver.finish_ms.is_some(),
+                self.school_laps
+                    .map_or(driver.finish_ms.is_some(), |laps| driver.lap > laps),
                 elapsed_ms,
                 self.limit,
                 left || driver.left_course,
@@ -449,9 +458,10 @@ impl Field {
                     .get(item.name())
                     .ok_or("Missing school attack definition")?;
                 let (impact, end) = attack_deadlines(start, d.use_ms, d.affect_ms)?;
-                // The launcher stays on the grid while the target moves.
+                // The school launcher stays on the grid. Only the target follows the driver.
                 let fixed_fly = item == Item::WaterFly
-                    && (self.modern_school || self.exam && self.exercise == Exercise::Escape);
+                    && (self.school_laps.is_some()
+                        || self.exam && self.exercise == Exercise::Escape);
                 let flight = item
                     .flight()
                     .map(|kind| {

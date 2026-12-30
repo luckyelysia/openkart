@@ -361,7 +361,7 @@ impl ClassicAction {
         )
     }
 
-    fn update(
+    pub(super) fn update(
         &mut self,
         renderer: &mut BevyRenderer,
         now: f64,

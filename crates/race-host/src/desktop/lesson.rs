@@ -49,6 +49,40 @@ impl lessons::Session {
         options: crate::DesktopOptions,
         check: bool,
     ) -> Result<(), String> {
+        let mut app = Self::prepare_desktop(data, directory, key, kart, character, options, false)?;
+        if !check {
+            run_app(&mut app)?;
+        }
+        Ok(())
+    }
+
+    /// Return the outcome of this attempt. A previous clear in the profile
+    /// must never advance a tutorial after closing the window or giving up.
+    pub fn launch_tutorial_step(
+        data: &std::path::Path,
+        directory: &std::path::Path,
+        key: lessons::Id,
+        kart: &str,
+        character: &str,
+        options: crate::DesktopOptions,
+    ) -> Result<bool, String> {
+        let mut app = Self::prepare_desktop(data, directory, key, kart, character, options, true)?;
+        let outcome = run_app(&mut app)?.outcome;
+        Ok(app.tutorial_passed(outcome))
+    }
+
+    fn prepare_desktop(
+        data: &std::path::Path,
+        directory: &std::path::Path,
+        key: lessons::Id,
+        kart: &str,
+        character: &str,
+        options: crate::DesktopOptions,
+        tutorial: bool,
+    ) -> Result<Desktop, String> {
+        if tutorial && !lessons::Tutorial::load(data)?.steps().contains(&key) {
+            return Err("Not an introductory school course".into());
+        }
         options.validate()?;
         let (session, prepared) = Self::prepare_session(data, directory, key, kart, character)?;
         // Ranked grids retain their loader to restart the scenario fleet.
@@ -56,11 +90,9 @@ impl lessons::Session {
             Some(race) => race.0,
             None => session.course().prepare(data, kart, character)?.0,
         };
-        let app = Desktop::for_lesson(scene, Box::new(session), options)?;
-        if !check {
-            run_app(app)?;
-        }
-        Ok(())
+        let mut app = Desktop::for_lesson(scene, Box::new(session), options)?;
+        app.lesson.as_mut().unwrap().tutorial = tutorial;
+        Ok(app)
     }
 }
 
@@ -79,6 +111,10 @@ pub(super) fn has_minimap(client: &mut Client<'_>, track: &str) -> Result<bool, 
 }
 
 impl Desktop {
+    fn tutorial_passed(&self, outcome: Outcome) -> bool {
+        outcome == Outcome::Finished && self.lesson.as_ref().is_some_and(Run::advance_tutorial)
+    }
+
     // Keep the lesson grid authoritative. The race only supplies the scene.
     fn for_lesson(
         mut race: Race,
@@ -113,8 +149,10 @@ pub(super) struct Run {
     pub(super) items: Option<ItemMedia>,
     held: Action,
     change_at: Option<f64>,
+    pub(super) audio_cues: Vec<(u32, u32)>,
     pub(super) hint: Option<(&'static str, u32)>,
     result: Option<result::Presentation>,
+    tutorial: bool,
     next_ms: f64,
 }
 
@@ -138,8 +176,10 @@ impl Run {
             items: None,
             held: Action::default(),
             change_at: None,
+            audio_cues: Vec::new(),
             hint: None,
             result: None,
+            tutorial: false,
             next_ms: f64::from(TICK_MS),
         }
     }
@@ -192,6 +232,7 @@ impl Run {
             items.reset();
         }
         self.clear();
+        self.audio_cues.clear();
         self.hint = None;
         self.next_ms = now + f64::from(TICK_MS);
         Ok(())
@@ -219,6 +260,18 @@ impl Run {
         self.course().p3563_school() && self.result.as_ref().is_some_and(|r| !r.complete())
     }
 
+    pub(super) fn advance_tutorial(&self) -> bool {
+        self.tutorial
+            && self.result.as_ref().is_some_and(|r| r.complete())
+            && self.session.verdict().is_some_and(|v| v.passed)
+    }
+
+    pub(super) fn tutorial_retry(&self) -> bool {
+        self.tutorial
+            && self.result.as_ref().is_some_and(|r| r.complete())
+            && self.session.verdict().is_some_and(|v| !v.passed)
+    }
+
     fn summary(&self) -> String {
         let Some(result) = self.session.verdict() else {
             return String::new();
@@ -234,7 +287,7 @@ impl Run {
     pub(super) fn title(&self) -> String {
         let course = self.session.course();
         let mut title = format!("{} · {}", course.title, course.track);
-        if self.holding_result() {
+        if self.holding_result() || self.advance_tutorial() {
             return self.summary();
         }
         if self.finished() {
@@ -253,6 +306,21 @@ impl Run {
         title
     }
 
+    pub(super) fn school_countdown(&self) -> bool {
+        self.course().p3563_school() && !self.course().p3563_driving()
+    }
+
+    pub(super) fn project_audio(
+        &self,
+        obs: &crate::FrameObservation,
+        frame: &mut crate::AudioFrame,
+    ) {
+        if self.course().p3563_school() {
+            // The desktop scene does not advance the lesson's kart.
+            frame.boost_state = obs.booster_state;
+        }
+    }
+
     pub(super) fn drive(
         &mut self,
         input: &mut DesktopInput,
@@ -264,14 +332,22 @@ impl Run {
             // A press and release can both arrive within one simulation step.
             // Keep one aiming frame and let the next step publish the release.
             let mut tap = false;
-            for edge in input.take_edges_through(self.next_ms) {
+            let mut edges = input.take_edges_through(self.next_ms);
+            for edge in &edges {
                 tap |= edge.action == crate::action::BOOST && edge.down && !self.held.boost;
                 self.held.apply_edge(edge.action, edge.down);
             }
             let change = self.change_at.take_if(|at| *at <= self.next_ms).is_some();
             let mut action = self.held;
             action.boost |= tap;
-            let frame = self.session.advance_local(action, change)?;
+            edges.retain(|e| e.action == crate::action::FORWARD);
+            let frame = if self.school_countdown()
+                && (edges.len() > 1 || edges.first().is_some_and(|e| e.event_at_ms < self.next_ms))
+            {
+                self.session.advance_at(action, change, false, &edges)?
+            } else {
+                self.session.advance_local(action, change)?
+            };
             if let Some(items) = self.items.as_mut() {
                 if let Some(view) = self.session.devil_view() {
                     project_devil(items, view, &frame.driver);
@@ -285,6 +361,9 @@ impl Run {
                         self.hint = Some((name, frame.driver.time_ms as u32))
                     }
                     LessonAction::ClearActions => self.hint = None,
+                    LessonAction::PlayOk if self.course().p3563_driving() => {
+                        self.audio_cues.push(LESSON_OK_CUE);
+                    }
                     _ => {}
                 }
             }
@@ -379,6 +458,30 @@ mod tests {
             "monster10",
             "dao",
         )?)))
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn driving_script_owns_opening_camera_and_ok_cues() -> Result<(), String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut run = enter(lessons::Id::School(1), dir.path())?;
+        let mut input = DesktopInput::new(Default::default());
+        let mut ticks = 0;
+        input.press(KeyCode::ArrowUp, false, 16.);
+        for at in [1600., 3200., 3904., 7104., 9200.] {
+            let frame = run.drive(&mut input, at, &mut ticks)?.unwrap();
+            assert_eq!(frame.countdown_step, 0);
+            assert_eq!(frame.countdown_start_ms, None);
+            assert_eq!(frame.camera_mode, u32::from(at > 3500.));
+            assert_eq!(run.hint.is_some(), at > 3500.);
+        }
+        assert_eq!(run.hint.map(|(name, _)| name), Some("ok@zz"));
+        assert_eq!(run.audio_cues, [LESSON_OK_CUE]);
+        run.retry(9200.)?;
+        let frame = run.drive(&mut input, 9600., &mut ticks)?.unwrap();
+        assert_eq!(frame.camera_mode, 0);
+        assert!(run.hint.is_none() && run.audio_cues.is_empty());
+        Ok(())
     }
 
     #[test]
@@ -587,3 +690,6 @@ mod tests {
 
 #[cfg(test)]
 mod school_tests;
+
+#[cfg(test)]
+mod launch_tests;

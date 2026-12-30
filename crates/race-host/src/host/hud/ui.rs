@@ -342,10 +342,23 @@ fn vehicle_document(
                                 || results::is_window(n)
                                 || room_notice::is_window(n)
                         });
-                        screen["children"]
-                            .as_array_mut()
-                            .ok_or("Invalid ScreenUI")?
-                            .extend(controls.into_iter().cloned());
+                        for control in controls {
+                            use openkart_native_ui::host_tree::{
+                                find_xml_mut, set_xml_attr, xml_attr,
+                            };
+                            let parent = if xml_attr(control, "name") == Some("schoolChanger") {
+                                let item = find_xml_mut(screen, "item")
+                                    .ok_or("Missing school item container")?;
+                                set_xml_attr(item, "align", "left;top");
+                                item
+                            } else {
+                                &mut *screen
+                            };
+                            parent["children"]
+                                .as_array_mut()
+                                .ok_or("Invalid ScreenUI")?
+                                .push(control.clone());
+                        }
                         let children = root["children"].as_array_mut().ok_or("Invalid HUD root")?;
                         children.splice(0..0, boards.into_iter().cloned());
                         children.extend(pages.into_iter().cloned());
@@ -530,6 +543,23 @@ pub(super) fn load_ui_hud(
     })
 }
 
+pub(super) struct SchoolCards {
+    parent: u32,
+    count: u8,
+    digits: u32,
+    icons: [u32; 2],
+}
+
+impl HudRenderer {
+    pub(crate) fn set_school_cards(&mut self, lesson: &crate::lessons::Session) {
+        if let Some(cards) = self.ui.as_mut().and_then(|ui| ui.school_cards.as_mut()) {
+            if let Some(count) = lesson.changer_count() {
+                cards.count = count;
+            }
+        }
+    }
+}
+
 fn build_ui_hud(
     renderer: &mut BevyRenderer,
     client: &mut Client<'_>,
@@ -548,7 +578,7 @@ fn build_ui_hud(
     let tachometer = vehicle.path.filter(|_| !observer);
     let school_limit_ms = vehicle
         .school
-        .filter(|c| !c.hide_timer)
+        .filter(|c| c.p3563_school() || !c.hide_timer)
         .and_then(|c| c.limit_ms)
         .filter(|&ms| ms > 0);
     let duel = vehicle
@@ -583,8 +613,11 @@ fn build_ui_hud(
         .with_story_actions(vehicle.story.is_some())
         .with_room_stage(stage)
         .with_item_mode(vehicle.item_mode);
-    let art = if vehicle.school.is_some() {
-        art.with_school_actions(duel)
+    // A mission deadline and the ordinary lap digits are independent.
+    let modern_school = vehicle.school.is_some_and(|c| c.p3563_school());
+    let art = if let Some(course) = vehicle.school {
+        art.with_school_actions(duel && !modern_school)
+            .with_hidden_timer(modern_school && course.hide_timer)
     } else {
         art
     };
@@ -593,6 +626,23 @@ fn build_ui_hud(
         slot_item_ids.push(31);
     }
     let (mut windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
+    let card_template = vehicle
+        .school
+        .filter(|c| c.p3563_school())
+        .and_then(|course| {
+            use crate::lessons::Kind;
+            match course.kind {
+                Kind::Swap => Some("stage_/speedIndiGame/slotChanger.bml"),
+                Kind::ChangeItem => Some("stage_/speedIndiGame/itemChanger.bml"),
+                _ => None,
+            }
+        });
+    if let Some(path) = card_template {
+        let (_, mut window) = load_bml_xml(client, &[path.into()])?
+            .ok_or_else(|| format!("Missing school card display {path}"))?;
+        openkart_native_ui::host_tree::set_xml_attr(&mut window, "name", "schoolChanger");
+        windows.push(window);
+    }
     let story_start = windows.len();
     if let Some(mission) = vehicle.story {
         windows.extend(crate::story::hud::windows(client, mission)?);
@@ -1037,6 +1087,7 @@ fn build_ui_hud(
     let style = HudStyle::from_modern_layout(modern_layout);
     let mut hud = RaceHud::new(style, doc.pack_nodes, doc.overlay_nodes, groups);
     hud.set_combined_lap(doc.combined_lap);
+    hud.set_time_trial_panel(!modern_school);
     if vehicle.story.is_some_and(|m| m.nine_seat_hud) {
         hud.set_rank_number_limit(8);
     }
@@ -1090,8 +1141,43 @@ fn build_ui_hud(
         json!({"nodes": nodes}).to_string()
     });
     Ok(UiHud {
+        #[cfg(test)]
+        test_finish: finish,
+        #[cfg(test)]
+        test_nodes: doc.source["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|row| {
+                use openkart_race_hud::document::row_attr;
+                let name = row_attr(row, "name")?;
+                if name != "digit" && !name.starts_with("story") {
+                    return None;
+                }
+                Some((
+                    name.to_string(),
+                    (
+                        row["id"].as_u64()? as u32,
+                        row_attr(row, "visible") != Some("false"),
+                    ),
+                ))
+            })
+            .collect(),
         story,
         school_limit_ms,
+        school_cards: if card_template.is_some() {
+            Some(SchoolCards {
+                parent: hud_node(&doc.source, "item")?,
+                count: 0,
+                digits: hud_node(&doc.source, "changerNum")?,
+                icons: [
+                    hud_node(&doc.source, "keyDisp")?,
+                    hud_node(&doc.source, "exist")?,
+                ],
+            })
+        } else {
+            None
+        },
         panels,
         dashboard_source,
         dashboard_clock: None,
@@ -1284,6 +1370,17 @@ fn bind_rank_label(
     Ok(())
 }
 
+fn hud_node(source: &Value, name: &str) -> Result<u32, String> {
+    source["nodes"]
+        .as_array()
+        .ok_or("Missing HUD nodes")?
+        .iter()
+        .find(|row| openkart_race_hud::document::row_attr(row, "name") == Some(name))
+        .and_then(|row| row["id"].as_u64())
+        .map(|id| id as u32)
+        .ok_or_else(|| format!("Missing HUD node {name}"))
+}
+
 fn bind_rank_board(
     doc: &openkart_race_hud::document::HudUiDocument,
     driver_name: &str,
@@ -1293,17 +1390,7 @@ fn bind_rank_board(
     rank_sizes: &mut BTreeMap<u32, [f64; 2]>,
     mut rectangle: impl FnMut(u32) -> Result<Vec<f64>, String>,
 ) -> Result<openkart_race_hud::rank::Board, String> {
-    let nodes = doc.source["nodes"]
-        .as_array()
-        .ok_or("Missing rank board nodes")?;
-    let node = |name: &str| -> Result<u32, String> {
-        nodes
-            .iter()
-            .find(|row| openkart_race_hud::document::row_attr(row, "name") == Some(name))
-            .and_then(|row| row["id"].as_u64())
-            .map(|id| id as u32)
-            .ok_or_else(|| format!("Missing rank board node {name}"))
-    };
+    let node = |name: &str| hud_node(&doc.source, name);
     use openkart_race_hud::rank::{Binding, Board};
     let rows = std::iter::once(driver_name)
         .chain(participant_names.iter().map(String::as_str))
@@ -1625,6 +1712,22 @@ impl UiHud {
         }
         let mut horizontal_by_node: BTreeMap<u32, f64> =
             plan.horizontal_offsets.into_iter().collect();
+        if let Some(cards) = &self.school_cards {
+            // The client positions the item container beside the active slot.
+            // The two changer templates keep their own vertical offsets inside it.
+            let slot = openkart_race_hud::gameplay_slot_rect(
+                self.hud.slot_definitions,
+                0,
+                obs.slot_count as usize,
+            );
+            let x = slot.x + slot.width + 11.;
+            let y = slot.y + 4.;
+            pending.insert((cards.parent, "adjust"), format!("{x} {y}"));
+            pending.insert((cards.digits, "text"), cards.count.to_string());
+            for id in cards.icons {
+                pending.insert((id, "enable"), (cards.count != 0).to_string());
+            }
+        }
         if let Some(limit) = self.school_limit_ms {
             self.story.update_clock(
                 "RiderSchool",
@@ -1870,3 +1973,113 @@ fn resolve_hud_node_bounds(
 
 #[cfg(test)]
 include!("ui/tests.rs");
+
+// Observe the committed patches after the real tree has accepted them.
+#[cfg(test)]
+impl HudRenderer {
+    pub(crate) fn check_school_hud(
+        &self,
+        course: &crate::lessons::Course,
+        obs: &FrameObservation,
+        racers: usize,
+        cards: Option<u8>,
+    ) {
+        let ui = self.ui.as_ref().expect("missing school HUD");
+        let attr = |id, key| ui.node_values.attrs.get(&(id, key)).map(String::as_str);
+        assert_eq!(ui.school_cards.is_some(), cards.is_some());
+        if let Some(count) = cards {
+            for texture in ["changer", "time_num"] {
+                assert!(
+                    ui.uploaded_images.contains_key(&pack_image_key(texture)),
+                    "{texture}"
+                );
+            }
+            let display = ui.school_cards.as_ref().unwrap();
+            let position = if obs.slot_count == 2 {
+                "209 28"
+            } else {
+                "127 28"
+            };
+            assert_eq!(attr(display.parent, "adjust"), Some(position));
+            assert_eq!(
+                attr(display.digits, "text"),
+                Some(count.to_string().as_str())
+            );
+            for id in display.icons {
+                assert_eq!(
+                    attr(id, "enable"),
+                    Some(if count > 0 { "true" } else { "false" })
+                );
+            }
+        }
+        let (digit, initial) = ui.test_nodes["digit"];
+        assert_eq!(
+            attr(digit, "visible").map_or(initial, |v| v == "true"),
+            !course.hide_timer
+        );
+        let limit = course.limit_ms.filter(|ms| *ms > 0);
+        assert_eq!(ui.test_nodes.contains_key("storyClock"), limit.is_some());
+        if let Some(limit) = limit {
+            let left = limit.saturating_sub(obs.elapsed_ms as u32);
+            for (name, visible) in [
+                ("storylefttime", left > 11000),
+                ("storylefttimered", left <= 11000),
+            ] {
+                assert_eq!(
+                    attr(ui.test_nodes[name].0, "visible"),
+                    Some(if visible { "true" } else { "false" }),
+                    "{name} {left}"
+                );
+                if visible {
+                    for (unit, value) in [
+                        ("min", left / 60000),
+                        ("sec", left / 1000 % 60),
+                        ("mil", left / 10 % 100),
+                    ] {
+                        let id = ui.test_nodes[&format!("{name}{unit}")].0;
+                        assert_eq!(
+                            attr(id, "text"),
+                            Some(format!("{value:02}").as_str()),
+                            "{name}{unit}"
+                        );
+                    }
+                }
+            }
+        }
+        if racers > 1 {
+            let board = ui.rank_board.as_ref().expect("missing school standings");
+            assert_eq!(board.rows.len(), racers);
+            for row in &board.rows {
+                let name = row.name_text.as_deref().unwrap();
+                assert!(!name.is_empty());
+                assert_eq!(attr(row.name.unwrap(), "text"), Some(name));
+            }
+        }
+        if course.hide_minimap {
+            assert!(self.minimap.is_none());
+        }
+        let finish = ui.test_finish;
+        let shown = |id: Option<u32>| id.and_then(|i| attr(i, "visible")) == Some("true");
+        assert_eq!(
+            shown(ui.presentation_nodes.pause),
+            obs.phase == 5 || self.school_retry_menu,
+            "pause HUD"
+        );
+        assert!(!shown(finish.panel) && !shown(finish.times) && !shown(finish.record));
+        let clear = obs.phase == 3
+            && obs.finish_outcome == Some(openkart_race_hud::finish::FinishOutcome::BeatTarget);
+        assert_eq!(
+            shown(finish.banner),
+            clear,
+            "clear banner, phase {}",
+            obs.phase
+        );
+        let retiring = ui
+            .active_lap_action
+            .is_some_and(|(id, _)| Some(&id) == ui.lap_action_nodes.get("retire"));
+        assert_eq!(
+            retiring,
+            obs.finish_outcome == Some(openkart_race_hud::finish::FinishOutcome::MissedTarget)
+        );
+    }
+}

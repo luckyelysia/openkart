@@ -212,6 +212,14 @@ impl AudioDirector {
     }
 
     pub fn frame(&mut self, frame: &AudioFrame) -> Vec<AudioEvent> {
+        self.frame_with_countdown(frame, false)
+    }
+
+    pub(crate) fn frame_with_countdown(
+        &mut self,
+        frame: &AudioFrame,
+        school_countdown: bool,
+    ) -> Vec<AudioEvent> {
         let mut events = Vec::new();
         if self
             .race_generation
@@ -233,13 +241,24 @@ impl AudioDirector {
         }
         // The lifecycle uses step 1 for preparation and steps 2–4 for 3/2/1.
         // Step 4 is retained when the race is released into phase 2.
-        if frame.phase == 1
+        if school_countdown {
+            // The lesson can advance several fixed steps before one draw.
+            // Its countdown issues every due beat before GO, in order.
+            for step in 2..=4 {
+                if self.prev_countdown_step < step && step <= frame.countdown_step {
+                    events.push(AudioEvent::CountdownBeep);
+                }
+            }
+        } else if frame.phase == 1
             && (2..=4).contains(&frame.countdown_step)
             && frame.countdown_step > self.prev_countdown_step
         {
             events.push(AudioEvent::CountdownBeep);
         }
-        if frame.phase == 2 && frame.countdown_step == 4 && !self.go_played {
+        if (frame.phase == 2 || school_countdown && matches!(frame.phase, 3 | 4))
+            && frame.countdown_step == 4
+            && !self.go_played
+        {
             events.push(AudioEvent::CountdownGo);
             self.go_played = true;
         }
@@ -323,17 +342,23 @@ pub enum AudioStatus {
 pub struct AudioEngine {
     config: AudioConfig,
     director: AudioDirector,
+    school_countdown: bool,
     output: Option<AudioOutput>,
     status: AudioStatus,
     missing_optional: Vec<String>,
     course: Option<course::CoursePlayback>,
 }
 
+// Map clips reserve the last bank for item indices and stage cues.
+pub(crate) const LESSON_OK_CUE: (u32, u32) = (u32::MAX, u32::MAX - 1);
+pub(crate) const LESSON_OK_PATH: &str = "sound_/fx/etc/ok.flac";
+
 impl AudioEngine {
     pub fn headless(config: AudioConfig) -> Self {
         Self {
             config,
             director: AudioDirector::default(),
+            school_countdown: false,
             output: None,
             status: AudioStatus::Headless,
             missing_optional: Vec::new(),
@@ -399,6 +424,7 @@ impl AudioEngine {
         Self {
             config,
             director: AudioDirector::default(),
+            school_countdown: false,
             output,
             status,
             missing_optional,
@@ -493,6 +519,18 @@ impl AudioEngine {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    pub(crate) fn enable_school_countdown(&mut self) {
+        self.school_countdown = true;
+    }
+
+    pub(crate) fn load_map_cue(&mut self, client: &mut Client<'_>, cue: (u32, u32), path: &str) {
+        if let Some(output) = &mut self.output {
+            if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
+                output.bank.map_clips.insert(cue, clip);
             }
         }
     }
@@ -695,7 +733,10 @@ impl AudioEngine {
         } else {
             output.update_frame(frame, &self.config);
         }
-        for event in self.director.frame(frame) {
+        for event in self
+            .director
+            .frame_with_countdown(frame, self.school_countdown)
+        {
             output.play_event(&event, &self.config);
         }
         // A retry can discover a corrupt track after the initial bank validation.
@@ -819,7 +860,13 @@ pub(crate) struct EncodedBank {
 }
 
 impl EncodedBank {
-    pub(crate) fn read(client: &mut Client<'_>, track_id: &str, engine: &str, grade: u16) -> Self {
+    pub(crate) fn read(
+        client: &mut Client<'_>,
+        track_id: &str,
+        engine: &str,
+        grade: u16,
+        school: bool,
+    ) -> Self {
         let mut bank = AudioBank::default();
         let booster_delivery = !["castle_I01", "nymph_I01", "nymph_I02"].contains(&track_id);
         let metadata = load_track_metadata(client, track_id, &mut bank.issues);
@@ -925,7 +972,15 @@ impl EncodedBank {
             (FinishOutcome::BeatTarget, ClipKind::Win),
             (FinishOutcome::MissedTarget, ClipKind::Lose),
         ] {
-            if let Some(path) = result_music_path(&entries, modern, outcome, &mut bank.issues) {
+            // The school stage requests named cues even in a numbered bank.
+            let named = school.then(|| match outcome {
+                FinishOutcome::BeatTarget => "sound_/bgm/main/clear.ogg",
+                FinishOutcome::MissedTarget => "sound_/bgm/main/game_lose.ogg",
+            });
+            let path = named
+                .and_then(|p| find_fixed(&entries, &[p]))
+                .or_else(|| result_music_path(&entries, modern, outcome, &mut bank.issues));
+            if let Some(path) = path {
                 if let Some(bytes) = read_audio(client, &path, &mut bank.issues) {
                     clips.push((kind, path, bytes));
                 }

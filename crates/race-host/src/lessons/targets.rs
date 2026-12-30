@@ -261,7 +261,7 @@ impl Layout {
 
 pub(super) struct Field {
     pub(super) roster: Roster,
-    grid: StaticGrid,
+    pub(super) grid: StaticGrid,
     initial: GridCheckpoint,
     layout: Layout,
     #[cfg(feature = "desktop")]
@@ -472,8 +472,13 @@ impl Field {
         let mut parameters = session.item_parameters?;
         // Only the multi-target exams omit the single-slot override.
         parameters.capacity = if is_exam && drill.series() { 2 } else { 1 };
-        let (grid, initial) =
-            prime_grid(session, GridMode::DynamicItems, &roster, &mut bank.motion)?;
+        let (grid, initial) = prime_grid(
+            session,
+            GridMode::Dynamic,
+            course.uses_item_start(),
+            &roster,
+            &mut bank.motion,
+        )?;
         Ok(Self {
             roster,
             grid,
@@ -515,16 +520,21 @@ impl Field {
         observe_driver(&self.roster, participant, self.driver(), &mut self.grid)
     }
 
-    pub(super) fn advance(&mut self, action: Action, left: bool) -> Result<Frame, String> {
+    pub(super) fn advance(
+        &mut self,
+        action: Action,
+        left: bool,
+        timed: &[TimedInputEdge],
+    ) -> Result<Frame, String> {
         let step = u64::from(self.grid.revision().simulation);
         let mut edges = [InputEdge::default(); 8];
-        let input = StepInput::from_edges(
+        let input = driving_input(
             self.roster.race(),
             DRIVER,
             step,
-            step,
             action,
             action.edges(self.previous, &mut edges),
+            timed,
         )?;
         let mut frame = input.frame().clone();
         let mut pressed = false;
@@ -627,7 +637,11 @@ impl Field {
                 });
             }
         }
-        let finished = if self.drill.p2626() {
+        let school = matches!(
+            self.drill,
+            Drill::Missile | Drill::Magnet | Drill::Water | Drill::Series
+        );
+        let finished = if self.drill.p2626() || school {
             driver.lap > 1
         } else {
             driver.finish_ms.is_some()

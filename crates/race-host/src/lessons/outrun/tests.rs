@@ -15,6 +15,37 @@ fn parse(content: &str) -> Result<(String, u32), String> {
 }
 
 #[test]
+fn school_retire_contact_after_a_duel_crossing_cannot_cancel_the_goal() -> Result<(), String> {
+    let mut run = OutRun {
+        p2626: false,
+        playback: synthetic_ksv("city", 1200, &[(0, 0, 0, 0), (12, 100, 0, 0)])?,
+        limit_ms: 1000,
+        laps: 2,
+    }
+    .start()?;
+    let contact = RolloutFrame {
+        lap: 2,
+        left_course: true,
+        retire_contact: Some(true),
+        ..sample(1000, None)
+    };
+    let crossing = RolloutFrame { lap: 3, ..contact };
+    run.advance(&contact, false)?;
+    assert_eq!(run.verdict(), None);
+    run.advance(&crossing, false)?;
+    assert!(!run.verdict().unwrap().passed);
+    run.retry()?;
+    run.advance(&contact, false)?;
+    run.retry()?;
+    run.advance(&crossing, false)?;
+    assert!(run.verdict().unwrap().passed);
+    run.retry()?;
+    run.advance(&crossing, true)?;
+    assert!(!run.verdict().unwrap().passed);
+    Ok(())
+}
+
+#[test]
 fn only_one_exact_level_and_a_local_token_are_eligible() -> Result<(), String> {
     let other = r#"<LevelContent level="6" ksv="wrong" timeLimit="1"/>"#;
     let selected = r#"<LevelContent level="7" ksv="chosen_7" timeLimit="123"/>"#;
@@ -49,10 +80,30 @@ fn sample(elapsed: u32, finish: Option<u32>) -> RolloutFrame {
 fn check_verdict(course: &OutRun) -> Result<(), String> {
     let mut run = course.start()?;
     let limit = course.limit_ms;
-    run.advance(&sample(limit, None), false)?;
+    let crossing = RolloutFrame {
+        lap: course.laps + 1,
+        ..sample(limit, Some(limit - 1))
+    };
+    // A stale lap on the grid must not publish a finish.
+    run.advance(
+        &RolloutFrame {
+            phase: 1,
+            lap: course.laps + 1,
+            ..sample(0, None)
+        },
+        false,
+    )?;
     assert_eq!(run.verdict(), None);
-    // The committed crossing can precede the observation by a simulation tick.
-    run.advance(&sample(limit + 1, Some(limit)), false)?;
+    // A race result timestamp on its own is not a route crossing.
+    run.advance(
+        &RolloutFrame {
+            lap: course.laps,
+            ..crossing
+        },
+        false,
+    )?;
+    assert_eq!(run.verdict(), None);
+    run.advance(&crossing, false)?;
     assert_eq!(
         run.verdict(),
         Some(Verdict {
@@ -60,11 +111,27 @@ fn check_verdict(course: &OutRun) -> Result<(), String> {
             elapsed_ms: limit
         })
     );
-    assert!(run.advance(&sample(limit + 1, None), false).is_err());
-    for (frame, retired) in [
-        (sample(limit + 1, Some(limit + 1)), false),
-        (sample(limit + 1, None), false),
+    assert!(run.advance(&crossing, false).is_err());
+    // The P3563 caller can explicitly abandon an attempt. This is
+    // separate from receiving a surface named "retire" after adjudication.
+    for (frame, withdrawn) in [
         (sample(1, None), true),
+        (
+            RolloutFrame {
+                lap: course.laps + 1,
+                ..sample(limit + 1, Some(limit))
+            },
+            false,
+        ),
+        (sample(limit + 1, None), false),
+        (crossing, true),
+        (
+            RolloutFrame {
+                left_course: true,
+                ..crossing
+            },
+            false,
+        ),
         (
             RolloutFrame {
                 phase: 4,
@@ -75,7 +142,7 @@ fn check_verdict(course: &OutRun) -> Result<(), String> {
     ] {
         run.retry()?;
         assert_eq!(run.verdict(), None);
-        run.advance(&frame, retired)?;
+        run.advance(&frame, withdrawn)?;
         assert_eq!(
             run.verdict(),
             Some(Verdict {
@@ -204,17 +271,70 @@ fn session_rewinds_both_clocks_and_rejects_unfinished_drivers() -> Result<(), St
         assert_eq!(s.observe(DRIVER)?.elapsed_ms, 0.);
         assert!(s.advance(idle, false, false)?.verdict.is_none());
         assert_eq!(shadow_time(&s), Some(7000.));
-        // Withdrawal takes precedence even on a timely crossing.
-        let crossing = sample(limit + 1, Some(limit));
+        let crossing = RolloutFrame {
+            lap: s.course().laps + 1,
+            ..sample(limit, Some(limit - 1))
+        };
+        for (withdraw, boundary, delay) in [(true, false, 0), (false, true, 0), (false, false, 1)] {
+            let driver = RolloutFrame {
+                left_course: boundary,
+                lap: crossing.lap,
+                ..sample(limit + delay, Some(limit))
+            };
+            let result = s.accept_driver(driver, idle, false, withdraw)?;
+            assert_eq!(
+                result.verdict,
+                Some(Verdict {
+                    passed: false,
+                    elapsed_ms: limit + delay,
+                })
+            );
+            assert_eq!(s.progress().completion_ms(s.course()), None);
+            assert_eq!(
+                Progress::read(dir.path())
+                    .unwrap()
+                    .completion_ms(s.course()),
+                None
+            );
+            s.retry()?;
+            assert!(s.verdict().is_none() && shadow_time(&s).is_none());
+        }
+        let result = s.accept_driver(crossing, idle, false, false)?;
+        assert_eq!(
+            result.verdict,
+            Some(Verdict {
+                passed: true,
+                elapsed_ms: limit
+            })
+        );
+        assert_eq!(shadow_time(&s), Some(7000. + f64::from(limit)));
+        s.retry()?;
+        let earlier = RolloutFrame {
+            lap: crossing.lap,
+            ..sample(limit - 100, None)
+        };
         assert!(
-            !s.accept_driver(crossing, idle, false, true)?
+            s.accept_driver(earlier, idle, false, false)?
                 .verdict
                 .unwrap()
                 .passed
         );
-        assert_eq!(s.progress().completion_ms(s.course()), None);
+        // A later withdrawal cannot erase the first completion.
         s.retry()?;
-        s.accept_driver(crossing, idle, false, false)?;
+        let result = s.accept_driver(sample(500, None), idle, false, true)?;
+        assert_eq!(
+            result.verdict,
+            Some(Verdict {
+                passed: false,
+                elapsed_ms: 500
+            })
+        );
+        assert_eq!(shadow_time(&s), Some(7500.));
+        s.retry()?;
+        assert_eq!(shadow_time(&s), None);
+        assert_eq!(s.verdict(), None);
+        // Neither a repeat pass nor a withdrawal can overwrite the first completion.
+        assert_eq!(s.progress().completion_ms(s.course()), Some(limit));
         assert_eq!(
             Progress::read(dir.path())
                 .unwrap()
@@ -356,5 +476,84 @@ fn replay_follows_the_driver_clock_and_restarts_on_all_tracks() -> Result<(), St
         assert_eq!(again.position, start.position);
         assert_eq!(run.verdict(), None);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_warp_survives_retry_on_the_driving_grid() -> Result<(), String> {
+    use crate::lessons::{Action, Id, Kind, Session, Simulation, DRIVER};
+    let data = data();
+    let dir = tempfile::tempdir().unwrap();
+    let mut seen = Vec::new();
+    for course in crate::lessons::list(&data)? {
+        if !matches!(course.kind, Kind::Timed | Kind::OutRun) {
+            continue;
+        }
+        let Id::School(step) = course.key else {
+            unreachable!()
+        };
+        let (mut session, prepared) = Session::prepare_session(
+            &data,
+            dir.path(),
+            course.key,
+            course.school_kart.as_deref().unwrap(),
+            "dao",
+        )?;
+        let race = prepared.unwrap();
+        let surfaces = race
+            .0
+            .legacy()?
+            .preparation
+            .as_ref()
+            .unwrap()
+            .lesson_surfaces()
+            .unwrap();
+        for (section, surface) in surfaces.enumerate() {
+            if surface != "warpnext" {
+                continue;
+            }
+            seen.push(step);
+            for attempt in 0..2 {
+                if attempt != 0 {
+                    session.retry()?;
+                }
+                let idle = Action::default();
+                for _ in 0..205 {
+                    session.advance(idle, false, false)?;
+                }
+                assert_eq!(session.observe(DRIVER)?.phase, 2);
+                let Simulation::Solo { world, .. } = &mut session.simulation else {
+                    unreachable!()
+                };
+                let expected = world.approach_section(section)?;
+                // All of these routes use the fairy variant. Crossing the gate
+                // immediately changes the pose without clearing the 60 m/s approach.
+                let f = session.advance(
+                    Action {
+                        forward: true,
+                        ..idle
+                    },
+                    false,
+                    false,
+                )?;
+                assert!(f.verdict.is_none(), "school-{step} attempt {attempt}");
+                let distance = f
+                    .driver
+                    .position
+                    .iter()
+                    .zip(expected)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                let speed = f.driver.velocity.iter().map(|v| v * v).sum::<f64>().sqrt();
+                assert!(
+                    distance < 6. && speed > 30.,
+                    "school-{step} attempt {attempt} section {section} offset {distance} m, speed {speed} m/s"
+                );
+            }
+        }
+    }
+    assert_eq!(seen, [31, 34, 36, 40]);
     Ok(())
 }

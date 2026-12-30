@@ -842,6 +842,19 @@ fn spaced_road_sound_uses_non_looping_interval_schedule() {
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn driving_ok_cue_plays_from_the_school_pack() {
+    let pack = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
+    let (mixer, samples) = rodio::mixer::mixer(2.try_into().unwrap(), 44100.try_into().unwrap());
+    let mut engine = AudioEngine::headless(AudioConfig::default());
+    engine.output = Some(AudioOutput::new(mixer, None, AudioBank::default()));
+    engine.load_map_cue(&mut client, LESSON_OK_CUE, LESSON_OK_PATH);
+    engine.play_map_item_cues(2, &[LESSON_OK_CUE]);
+    assert!(samples.take(88200).any(|sample| sample.abs() > 0.001));
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
 fn original_pet_cues_resolve_and_decode_without_a_device() {
     let pack = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
@@ -1121,7 +1134,7 @@ fn local_pack_vehicle_state_audio_decodes() {
     let path = std::env::var("OPENKART_P3563_DATA").unwrap();
     let mut client = Client::open(std::path::Path::new(&path)).unwrap();
     for engine in ["12", "9"] {
-        let bank = EncodedBank::read(&mut client, "village_R01", engine, 9).decode();
+        let bank = EncodedBank::read(&mut client, "village_R01", engine, 9, false).decode();
         for kind in [
             ClipKind::Draft,
             ClipKind::SlipStream,
@@ -1407,6 +1420,7 @@ fn result_phase_stops_race_loops() {
             ..AudioConfig::default()
         },
         director: AudioDirector::default(),
+        school_countdown: false,
         output: Some(AudioOutput::new(mixer, None, bank)),
         status: AudioStatus::Active,
         missing_optional: Vec::new(),
@@ -1488,7 +1502,7 @@ fn local_pack_audio_bank_resolves_and_decodes() {
     let pack = std::env::var("OPENKART_TEST_PACK").expect("set OPENKART_TEST_PACK");
     let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
     let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
-    let encoded = EncodedBank::read(&mut client, &track, "", 0);
+    let encoded = EncodedBank::read(&mut client, &track, "", 0, false);
     for (kind, path, _) in &encoded.clips {
         if matches!(kind, ClipKind::Win | ClipKind::Lose) {
             eprintln!("{kind:?}={path}");
@@ -1545,6 +1559,7 @@ fn pack_item_cues_survive_preload_and_produce_audio_without_a_device() -> Result
     let mut engine = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
+        school_countdown: false,
         output: Some(AudioOutput::new(mixer, None, AudioBank::default())),
         status: AudioStatus::Active,
         missing_optional: Vec::new(),
@@ -1661,7 +1676,7 @@ fn local_pack_engine_opens_output_when_requested() {
     let track = std::env::var("OPENKART_TEST_TRACK").unwrap_or_else(|_| "village_R01".into());
     let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
     let mut engine = AudioEngine::open(
-        Some(EncodedBank::read(&mut client, &track, "", 0).decode()),
+        Some(EncodedBank::read(&mut client, &track, "", 0, false).decode()),
         &track,
         AudioConfig::default(),
     );
@@ -1729,6 +1744,7 @@ fn one_finish_event_drives_results_rider_and_cue_through_delayed_frames() {
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
+        school_countdown: false,
         output: Some(AudioOutput::new(mixer, None, bank)),
         status: AudioStatus::Active,
         missing_optional: Vec::new(),
@@ -2070,6 +2086,30 @@ fn truncated_wav_cannot_satisfy_required_bank_validation() {
 }
 
 #[test]
+fn school_countdown_catches_up_without_changing_room_join_audio() {
+    use AudioEvent::{CountdownBeep, CountdownGo};
+    let mut frame = AudioFrame {
+        phase: 2,
+        countdown_step: 4,
+        ..Default::default()
+    };
+    assert_eq!(AudioDirector::default().frame(&frame), [CountdownGo]);
+    let mut director = AudioDirector::default();
+    for generation in 0..2 {
+        frame.race_generation = generation;
+        let mut events = director.frame_with_countdown(&frame, true);
+        if generation > 0 {
+            assert_eq!(events.remove(0), AudioEvent::Retry);
+        }
+        assert_eq!(
+            events,
+            [CountdownBeep, CountdownBeep, CountdownBeep, CountdownGo]
+        );
+        assert!(director.frame_with_countdown(&frame, true).is_empty());
+    }
+}
+
+#[test]
 #[ignore = "P3563 CN observed vehicle samples, no output device required"]
 fn observed_peer_propulsion_follows_the_vehicle_and_releases_on_focus_change() -> Result<(), String>
 {
@@ -2104,6 +2144,7 @@ fn observed_peer_propulsion_follows_the_vehicle_and_releases_on_focus_change() -
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
+        school_countdown: false,
         output: Some(AudioOutput::new(mixer, None, AudioBank::default())),
         status: AudioStatus::Active,
         missing_optional: vec![],
@@ -2249,6 +2290,7 @@ fn observed_peer_propulsion_releases_burst_between_identical_states() {
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
+        school_countdown: false,
         output: Some(output),
         status: AudioStatus::Active,
         missing_optional: vec![],
@@ -2298,6 +2340,7 @@ fn observed_peer_propulsion_ready_is_independent_of_burst_and_focus() {
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
+        school_countdown: false,
         output: Some(output),
         status: AudioStatus::Active,
         missing_optional: vec![],
@@ -2332,5 +2375,21 @@ fn observed_peer_propulsion_ready_is_independent_of_burst_and_focus() {
                 "seat={focus} mode={mode} state={boost_state}"
             );
         }
+    }
+}
+
+impl AudioBank {
+    pub(crate) fn check_school_results(&self, client: &mut Client<'_>) -> Result<(), String> {
+        for (kind, path) in [
+            (ClipKind::Win, "sound_/bgm/main/clear.ogg"),
+            (ClipKind::Lose, "sound_/bgm/main/game_lose.ogg"),
+        ] {
+            let expected = load_clip(client, path, &mut Vec::new()).ok_or(path)?;
+            let selected = self.clip(kind).ok_or(path)?;
+            assert_eq!(selected.channels(), expected.channels());
+            assert_eq!(selected.sample_rate(), expected.sample_rate());
+            assert!(selected.clone().eq(expected), "{path}");
+        }
+        Ok(())
     }
 }

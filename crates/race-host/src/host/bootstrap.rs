@@ -780,6 +780,52 @@ pub(crate) fn parse_xml_bytes(path: &str, bytes: &[u8]) -> Result<Value, String>
         .map_err(|err| format!("{path}: {err}"))
 }
 
+pub(crate) struct RaceTrackConfig {
+    pub(crate) document: Value,
+    pub(crate) camera_source: bool,
+}
+
+// Weather on the mixed CN layout uses a composite course folder. Keep the
+// camera bound to the same two files beside the actual model as before.
+pub(crate) fn race_track_config(
+    track_root: &str,
+    p2626: bool,
+    mut read: impl FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Option<RaceTrackConfig>, String> {
+    let mut config = None;
+    let mut probe = |root: &str, extension: &str| -> Result<(), String> {
+        let path = format!("{root}/track.{extension}");
+        if let Some(bytes) = read(&path)? {
+            if config.is_some() {
+                return Err(format!("{track_root}: authored track config is ambiguous"));
+            }
+            config = Some(RaceTrackConfig {
+                document: parse_xml_bytes(&path, &bytes)?,
+                camera_source: root == track_root && matches!(extension, "bml" | "xml"),
+            });
+        }
+        Ok(())
+    };
+    if p2626 {
+        let (root, id) = track_root.split_once('/').ok_or("invalid track root")?;
+        if !matches!(root, "track_" | "track") {
+            return Err(format!("unexpected track root {track_root}"));
+        }
+        let id = crate::assets::token(id)?;
+        let roots = [format!("track_/{id}"), format!("track/{id}")];
+        for extension in ["bml", "Eml", "kml", "xml"] {
+            for root in &roots {
+                probe(root, extension)?;
+            }
+        }
+    } else {
+        for extension in ["bml", "xml"] {
+            probe(track_root, extension)?;
+        }
+    }
+    Ok(config)
+}
+
 fn load_rail_config(client: &mut Client<'_>, track_root: &str) -> Result<Option<Value>, String> {
     let candidates = [
         "track_/common/rail.bml".to_owned(),
@@ -1563,6 +1609,7 @@ fn race_kart_identity(
 #[derive(Default)]
 pub(crate) struct TrainingPreparation {
     pub(crate) lesson_hints: bool,
+    pub(crate) school_speed_inventory: Option<(u32, bool)>,
     pub(crate) ranked_lesson: bool,
     pub(crate) reverse_practice: bool,
     // Solo replay binds the local pack and competition settings.
@@ -1631,6 +1678,11 @@ impl TrainingPreparation {
         assert!(self.input_resources.get().is_none());
         let kart = self.kart.get_mut().unwrap();
         (&mut kart.spec, &mut kart.mapped)
+    }
+
+    pub(crate) fn transform_presentation(&self) -> Option<&Value> {
+        let kart = self.kart.get()?;
+        (kart.mapped["useTransformBooster"] == true).then_some(&kart.presentation)
     }
 
     pub(crate) fn driving_parameters(&self) -> Option<(&Value, &Value)> {

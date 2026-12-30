@@ -133,17 +133,18 @@ impl State {
                 Some(LicenseObjective::devil_encounter())
             }
         };
+        let classic = exam || matches!(&self.task, Task::Devil(script) if script.classic_clock());
         let frame = CourseFrame {
             left_course: left || driver.left_course,
-            // The classic stage samples its update clock even if the route
-            // already recorded an earlier crossing in the same update.
-            now_ms: match &self.task {
-                _ if exam => driver.elapsed_ms,
-                Task::Devil(script) if script.classic_clock() => driver.elapsed_ms,
-                _ => driver.finish_ms.unwrap_or(driver.elapsed_ms),
-            } as u32,
+            // School checks the committed lap on the update clock. A stored
+            // crossing can belong to the preceding fraction of the tick.
+            now_ms: driver.elapsed_ms as u32,
             limit_ms: limit.into(),
-            checkpoint_complete: driver.finish_ms.is_some(),
+            checkpoint_complete: if classic {
+                driver.finish_ms.is_some()
+            } else {
+                driver.lap > 1
+            },
             ..Default::default()
         };
         match frame.decide(objective.as_ref(), observation)? {
@@ -158,7 +159,7 @@ impl State {
 
 pub(super) struct Field {
     pub(super) roster: Roster,
-    grid: StaticGrid,
+    pub(super) grid: StaticGrid,
     initial: GridCheckpoint,
     task: Task,
     opening: Option<Item>,
@@ -200,9 +201,6 @@ impl Field {
                 (Id::Exam(0x21), "village_L03_02", Some(18000)) => (10, None, &[Item::Devil]),
                 (Id::Exam(0x41), "village_C114", Some(44000)) => {
                     (0x41, None, &[Item::Devil, Item::Cloud])
-                }
-                (Id::School(8), "village_C107", Some(5400)) => {
-                    (8, Some(Item::TimeBomb), &[Item::TimeBomb, Item::Magnet])
                 }
                 (Id::School(14), "village_L03_02", Some(12000)) => (14, None, &[Item::Devil]),
                 (Id::School(25), "village_C114", Some(39500)) => {
@@ -275,13 +273,13 @@ impl Field {
                 devil::Script::load(step, surfaces, definition)?
             })
         };
-        // L1 keeps speed-mode charging and controls during scripted attacks.
-        let mode = if step == 0x41 {
-            GridMode::StaticSpeed
-        } else {
-            GridMode::StaticItems
-        };
-        let (grid, initial) = prime_grid(session, mode, &roster, &mut bank.motion)?;
+        let (grid, initial) = prime_grid(
+            session,
+            GridMode::Static,
+            step != 0x41,
+            &roster,
+            &mut bank.motion,
+        )?;
         Ok(Self {
             roster,
             grid,
@@ -333,14 +331,19 @@ impl Field {
         observe_driver(&self.roster, participant, self.driver(), &mut self.grid)
     }
 
-    pub(super) fn advance(&mut self, action: Action, left: bool) -> Result<Frame, String> {
+    pub(super) fn advance(
+        &mut self,
+        action: Action,
+        left: bool,
+        timed: &[TimedInputEdge],
+    ) -> Result<Frame, String> {
         let step = u64::from(self.grid.revision().simulation);
         let mut edges = [InputEdge::default(); 8];
         let changes = action.edges(self.state.previous, &mut edges);
         let pressed = |key| changes.iter().any(|e| e.action == key && e.down);
         let swap = pressed(crate::action::SWAP_SLOT);
         let use_item = pressed(crate::action::BOOST);
-        let input = StepInput::from_edges(self.roster.race(), DRIVER, step, step, action, changes)?;
+        let input = driving_input(self.roster.race(), DRIVER, step, action, changes, timed)?;
         let mut frame = input.frame().clone();
         let speed = matches!(&self.task, Task::Devil(script) if script.timed());
         if !speed {
@@ -491,36 +494,23 @@ mod tests {
 
     #[test]
     #[ignore = "requires P3563 CN school pack"]
-    fn cards_stop_at_zero_and_retry_reopens_the_slots() -> Result<(), String> {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = load(8, dir.path(), "paragonV1")?;
-        for tick in 1..240 {
-            let press = tick >= 220 && tick % 2 == 0;
-            let f = s.advance(
-                Action {
-                    swap: press,
-                    ..Default::default()
-                },
-                false,
-                false,
-            )?;
-            let used = ((tick as u8).saturating_sub(219)).div_ceil(2).min(5);
-            assert_eq!(s.cards(), Some(5 - used));
-            assert_eq!(f.driver.slots[0], if used % 2 == 0 { 13. } else { 5. });
-            assert_eq!(f.verdict, None);
-        }
-        s.retry()?;
-        assert_eq!(s.cards(), Some(5));
-        assert_eq!(field(&s).driver().slots, [13., 5., -1.]);
-        Ok(())
+    fn held_swap_requires_a_fresh_racing_edge_and_a_goal() -> Result<(), String> {
+        let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+        let course = list(&data)?
+            .into_iter()
+            .find(|course| course.key == Id::School(8))
+            .unwrap();
+        // The school kart needs the pull for this input sequence. A faster
+        // kart can reach the gate without it, but still needs a fresh swap.
+        check_held_swap(course.school_kart.as_deref().unwrap(), false)?;
+        check_held_swap("paragonV1", true)
     }
 
-    #[test]
-    #[ignore = "requires P3563 CN school pack"]
-    fn held_swap_requires_a_fresh_racing_edge_and_a_goal() -> Result<(), String> {
+    fn check_held_swap(kart: &str, crosses_unassisted: bool) -> Result<(), String> {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = load(8, dir.path(), "paragonV1")?;
+        let mut s = load(8, dir.path(), kart)?;
         for (press, pull) in [(false, false), (true, false), (true, true)] {
+            let crosses = crosses_unassisted || pull;
             s.retry()?;
             assert_eq!(s.cards(), Some(5));
             assert_eq!(s.observe(DRIVER)?.slots, [13., 5., -1.]);
@@ -553,22 +543,23 @@ mod tests {
                 if let Some(v) = f.verdict {
                     assert_eq!(
                         f.driver.finish_ms.is_some(),
-                        pull,
+                        crosses,
                         "{v:?} {:?}",
                         f.driver.position
                     );
-                    assert_eq!(v.elapsed_ms <= 5400, pull);
+                    assert_eq!(f.driver.lap > s.course().laps, crosses);
+                    assert_eq!(v.elapsed_ms <= 5400, crosses);
                     result = Some(v.passed);
                     break;
                 }
             }
-            assert_eq!(result, Some(press && pull));
+            assert_eq!(result, Some(press && crosses));
             assert_eq!(
                 Progress::read(dir.path())
                     .unwrap()
                     .completion_ms(s.course())
                     .is_some(),
-                press && pull
+                press && crosses
             );
         }
         Ok(())
@@ -674,6 +665,8 @@ mod tests {
                         // Even the first encounter suffices at a timely goal.
                         let at_limit = crate::RolloutFrame {
                             finish_ms: Some(field.limit.into()),
+                            elapsed_ms: field.limit.into(),
+                            lap: 2,
                             ..f.driver
                         };
                         assert_eq!(

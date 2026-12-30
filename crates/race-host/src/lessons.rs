@@ -12,12 +12,13 @@ mod swap;
 mod targets;
 use crate::{
     host::inputs::{Entry, ParticipantId, Policy, RaceId, Roster, StepInput, VehicleId},
+    host::TimedInputEdge,
     item_media::kart_pose,
     item_motion::MotionBank,
     session::{Action, Observation, DISTANCES},
     InputEdge, PreparedRace, RaceCheckpoint, RaceOptions, Region, WorldSession,
 };
-pub use catalog::{list, Course, Id, Kind};
+pub use catalog::{list, Course, Id, Kind, Tutorial};
 use openkart_race_engine::{GridCheckpoint, StaticGrid};
 use openkart_rules::lesson::{
     course::{CourseDecision, CourseFrame},
@@ -41,6 +42,7 @@ pub struct Verdict {
 #[derive(Default)]
 struct Attempt {
     driving: Option<Lesson>,
+    drive_camera: bool,
     locked: bool,
     previous: Action,
     hint: Option<&'static str>,
@@ -71,9 +73,12 @@ impl Attempt {
         sample: &crate::RolloutFrame,
         driver: LessonObservation,
     ) -> Result<Vec<LessonAction>, String> {
-        // This school judges the current stage tick and completed route
-        // count. An earlier interpolated finish cannot rescue a late tick.
-        let (now, complete) = if course.p2626 {
+        // Both modern schools score the current stage tick and completed
+        // route count. The race's interpolated line time is independent.
+        let (now, complete) = if course.p3563_driving() {
+            // Skipping the intro countdown does not move the scoring origin.
+            ((sample.time_ms - 7000.).max(0.), false)
+        } else if course.p2626 || course.p3563_school() {
             (sample.elapsed_ms, sample.lap > course.laps)
         } else {
             (
@@ -119,9 +124,17 @@ impl Attempt {
             }
             CourseDecision::AdvanceLesson { elapsed_ms } => {
                 let lesson = self.driving.as_mut().ok_or("Missing driving lesson")?;
-                cues = lesson.advance(elapsed_ms, &driver);
+                // P3563 runner zero enters its script without waiting for GO.
+                // The prompts run from entry, independent of the scoring origin.
+                let script_ms = if course.p3563_driving() {
+                    sample.time_ms as u32
+                } else {
+                    elapsed_ms
+                };
+                cues = lesson.advance(script_ms, &driver);
                 for cue in &cues {
                     match cue {
+                        LessonAction::DriveCamera => self.drive_camera = true,
                         LessonAction::SetMotionLock { locked } => self.locked = *locked,
                         LessonAction::ObjectiveComplete => {
                             self.result = Some(Verdict {
@@ -184,14 +197,13 @@ fn driver_roster_at(slot: u8) -> Result<Roster, &'static str> {
 }
 
 enum GridMode {
-    StaticItems,
-    StaticSpeed,
-    DynamicItems,
+    Static,
+    Dynamic,
 }
 
 impl GridMode {
     fn initial_scene(&self, session: &crate::HeadlessSession) -> Option<(u32, [f64; 36])> {
-        if !matches!(self, Self::DynamicItems)
+        if !matches!(self, Self::Dynamic)
             || !session.step_track_scene
             || session.track_scene_nodes == 0
         {
@@ -206,6 +218,45 @@ impl GridMode {
     }
 }
 
+// Keep all throttle edges, even a press and release in one step. The
+// other controls still use the lesson's held state and item tap policy.
+fn timed_controls(
+    forward: &[TimedInputEdge],
+    changes: &[InputEdge],
+    now: f64,
+) -> Vec<TimedInputEdge> {
+    forward
+        .iter()
+        .copied()
+        .chain(
+            changes
+                .iter()
+                .filter(|e| e.action != crate::action::FORWARD)
+                .map(|e| TimedInputEdge {
+                    action: e.action,
+                    down: e.down,
+                    event_at_ms: now,
+                }),
+        )
+        .collect()
+}
+
+fn driving_input(
+    race: RaceId,
+    participant: ParticipantId,
+    step: u64,
+    action: Action,
+    changes: &[InputEdge],
+    timed: &[TimedInputEdge],
+) -> Result<StepInput, &'static str> {
+    if participant == DRIVER && !timed.is_empty() {
+        let edges = timed_controls(timed, changes, step as f64 * f64::from(crate::TICK_MS));
+        StepInput::from_timed_edges(race, participant, step, action, &edges)
+    } else {
+        StepInput::from_edges(race, participant, step, step, action, changes)
+    }
+}
+
 // Both single-driver grids need one committed countdown pose for retry.
 fn initial_input(roster: &Roster) -> Result<StepInput, &'static str> {
     StepInput::from_edges(roster.race(), DRIVER, 0, 0, Action::default(), &[])
@@ -214,6 +265,7 @@ fn initial_input(roster: &Roster) -> Result<StepInput, &'static str> {
 fn prime_grid(
     session: crate::HeadlessSession,
     mode: GridMode,
+    item_start: bool,
     roster: &Roster,
     motion: &mut MotionBank,
 ) -> Result<(StaticGrid, GridCheckpoint), String> {
@@ -222,7 +274,7 @@ fn prime_grid(
         .engine
         .into_course_grid(session.session, session.race, &[], &[0], scene)
         .map_err(|e| e.to_string())?;
-    if !matches!(mode, GridMode::StaticSpeed) {
+    if item_start {
         grid.configure_item_start(session.item_start)?;
     }
     motion.install(&mut grid)?;
@@ -253,6 +305,7 @@ impl Simulation {
             },
             None,
         )?;
+        world.bind_school_resources(race)?;
         world.advance(&[initial_input(world.roster())?])?;
         let initial = world.checkpoint()?;
         Ok(Self::Solo {
@@ -398,6 +451,16 @@ impl Course {
         !self.p2626 && self.legacy_pack.is_none() && matches!(self.key, Id::School(_))
     }
 
+    // Modern item, card and target drills keep the speed launch.
+    // Ranked and scripted reversal sessions select their own policies.
+    fn uses_item_start(&self) -> bool {
+        !self.p3563_school()
+    }
+
+    pub(crate) fn p3563_driving(&self) -> bool {
+        self.p3563_school() && self.kind == Kind::Driving
+    }
+
     fn p3563_speed_lesson(&self) -> bool {
         self.p3563_school() && matches!(self.kind, Kind::Timed | Kind::SpeedBoosterUse)
     }
@@ -444,6 +507,14 @@ impl Course {
                 .as_mut()
                 .ok_or("Missing lesson preparation")?;
             preparation.lesson_hints = true;
+            // The speed stage owns the inventory. Its introductory script
+            // has slots but skips the full-gauge award.
+            if self.p3563_driving() || self.p3563_speed_lesson() {
+                preparation.school_speed_inventory = Some((
+                    self.school_item_slots.unwrap_or(2),
+                    self.p3563_speed_lesson(),
+                ));
+            }
             preparation.ranked_lesson = self.kind == Kind::Ranked;
         }
         Ok(race)
@@ -496,17 +567,15 @@ impl Session {
             let ranked = Simulation::Ranked(Box::new(ranked::Field::load(race, data, &course)?));
             return Ok((start(course, ranked, Vec::new()), None));
         }
+        let school_items = match course.kind {
+            Kind::Swap | Kind::ChangeItem => course.p2626 || course.p3563_school(),
+            Kind::Devil | Kind::Items(Exercise::Pickup | Exercise::Shield) => course.p2626,
+            _ => false,
+        };
         let simulation = match course.kind {
-            Kind::Swap
-            | Kind::ChangeItem
-            | Kind::Devil
-            | Kind::Items(Exercise::Pickup | Exercise::Shield)
-                if course.p2626 =>
-            {
-                Simulation::SchoolItems(Box::new(school_items::Field::load(
-                    &mut race, data, &course,
-                )?))
-            }
+            _ if school_items => Simulation::SchoolItems(Box::new(school_items::Field::load(
+                &mut race, data, &course,
+            )?)),
             Kind::Items(exercise) => Simulation::Items(Box::new(items::Field::load(
                 &mut race, data, &course, exercise,
             )?)),
@@ -564,6 +633,15 @@ impl Session {
             _ => None,
         }
     }
+    /// A used item can leave the slot empty while its card count is still visible.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn changer_count(&self) -> Option<u8> {
+        match &self.simulation {
+            Simulation::SchoolItems(field) => field.changer_count(),
+            _ => None,
+        }
+    }
+
     /// Single active slot and remaining replacement cards for the change lesson.
     pub fn inventory(&self) -> Option<(&'static str, u8)> {
         if let Simulation::SchoolItems(field) = &self.simulation {
@@ -608,13 +686,10 @@ impl Session {
         let media = match &self.simulation {
             Simulation::Items(field) => field.media(client, track)?,
             Simulation::Ranked(field) => field.items.bank.lesson_media(client, track)?,
-            Simulation::Swap(field) if self.course.kind == Kind::Swap => {
+            Simulation::SchoolItems(field)
+                if matches!(self.course.kind, Kind::Swap | Kind::ChangeItem) =>
+            {
                 let mut media = field.bank.lesson_media(client, track)?;
-                targets::mount_magnet(client, track, &mut media)?;
-                media
-            }
-            Simulation::Solo { .. } if self.course.kind == Kind::ChangeItem => {
-                let mut media = crate::item_media::ItemMedia::default();
                 targets::mount_magnet(client, track, &mut media)?;
                 media
             }
@@ -636,18 +711,17 @@ impl Session {
     ) {
         let view = match &self.simulation {
             Simulation::Items(field) => field.item_view(),
-            Simulation::Swap(field) => field.item_view(),
+            Simulation::SchoolItems(field) => {
+                let mut view = field.item_view();
+                // The school owns the reserve slot outside the item resolver.
+                view.slots[0] = (driver.slots, driver.slot_disabled);
+                view
+            }
             Simulation::Ranked(field) => {
                 let source = &field.items.bank.media;
                 media.positions.clone_from(&source.positions);
                 media.poses.clone_from(&source.poses);
                 source.view.clone()
-            }
-            Simulation::Solo { .. } if self.course.kind == Kind::ChangeItem => {
-                let mut view = openkart_rules::race_items::ItemView::default();
-                view.now = driver.time_ms as u32;
-                view.slots.push((driver.slots, driver.slot_disabled));
-                view
             }
             Simulation::Targets(field) => field.item_view(media),
             _ => return,
@@ -665,9 +739,30 @@ impl Session {
         }
         match &self.simulation {
             Simulation::Swap(field) => Some(field.item_view()),
-            Simulation::SchoolItems(field) => Some(field.devil_view()),
+            Simulation::SchoolItems(field) => Some(field.item_view()),
             _ => None,
         }
+    }
+
+    /// Continue the driver's motion after a verdict, even in drills without
+    /// a finish line. Skip objectives, prizes and progress writes.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn advance_finish(&mut self) -> Result<crate::RolloutFrame, String> {
+        let race = self.roster().race();
+        let grid = match &mut self.simulation {
+            // The solo queue releases held input when packets stop arriving.
+            Simulation::Solo { world, .. } => return Ok(world.advance(&[])?[0]),
+            Simulation::Ranked(field) => return field.advance_finish(),
+            Simulation::Items(field) => &mut field.grid,
+            Simulation::SchoolItems(field) => &mut field.grid,
+            Simulation::Targets(field) => &mut field.grid,
+            Simulation::Swap(field) => &mut field.grid,
+        };
+        let step = u64::from(grid.revision().simulation);
+        let input = StepInput::from_edges(race, DRIVER, step, step, Action::default(), &[])?;
+        let count = grid.frames().len();
+        grid.advance(std::iter::repeat_n(input.frame(), count))?;
+        Ok(grid.frames()[0])
     }
 
     /// The local grid supplies its own boundary contact on each committed frame.
@@ -716,30 +811,43 @@ impl Session {
         change_pressed: bool,
         left_course: bool,
     ) -> Result<Frame, String> {
+        self.advance_at(action, change_pressed, left_course, &[])
+    }
+
+    pub(crate) fn advance_at(
+        &mut self,
+        action: Action,
+        change_pressed: bool,
+        left_course: bool,
+        timed: &[TimedInputEdge],
+    ) -> Result<Frame, String> {
         if self.verdict().is_some() {
             return Err("Lesson finished".into());
         }
+        let timed = if self.attempt.locked { &[][..] } else { timed };
         let action = if self.attempt.locked {
             Action::default()
         } else {
             action
         };
         let frame = match &mut self.simulation {
-            Simulation::Items(field) => field.advance(action, left_course)?,
-            Simulation::SchoolItems(field) => field.advance(action, change_pressed, left_course)?,
-            Simulation::Swap(field) => field.advance(action, left_course)?,
-            Simulation::Targets(field) => field.advance(action, left_course)?,
-            Simulation::Ranked(field) => field.advance(action, left_course)?,
+            Simulation::Items(field) => field.advance(action, left_course, timed)?,
+            Simulation::SchoolItems(field) => {
+                field.advance(action, change_pressed, left_course, timed)?
+            }
+            Simulation::Swap(field) => field.advance(action, left_course, timed)?,
+            Simulation::Targets(field) => field.advance(action, left_course, timed)?,
+            Simulation::Ranked(field) => field.advance(action, left_course, timed)?,
             Simulation::Solo { world, .. } => {
                 let step = u64::from(world.steps());
                 let mut edges = [InputEdge::default(); 8];
-                let input = StepInput::from_edges(
+                let input = driving_input(
                     world.roster().race(),
                     DRIVER,
                     step,
-                    step,
                     action,
                     action.edges(self.attempt.previous, &mut edges),
+                    timed,
                 )?;
                 let driver = world.advance(&[input])?[0];
                 return self.accept_driver(driver, action, change_pressed, left_course);
@@ -790,7 +898,13 @@ impl Session {
         change_pressed: bool,
         left_course: bool,
     ) -> Result<Frame, String> {
-        // Resolve the boundary before scoring this same step or persisting a finish.
+        let boundary = if self.course.p3563_school() && self.course.kind == Kind::Timed {
+            // The timed school judges the final primary contact, not the
+            // generic latch accumulated over the physics substeps.
+            driver.retire_contact.unwrap_or(driver.left_course)
+        } else {
+            driver.left_course
+        };
         self.attempt.previous = action;
         if let Simulation::Solo {
             opponent: Some(run),
@@ -800,7 +914,7 @@ impl Session {
             // The replay judge also checks the grid's own boundary and terminal phase.
             run.advance(&driver, left_course)?;
             self.attempt.result = run.verdict();
-        } else if driver.phase >= 2 || driver.left_course || left_course {
+        } else if self.course.p3563_driving() || driver.phase >= 2 || boundary || left_course {
             if driver.phase == 2 && change_pressed && self.course.kind == Kind::ChangeItem {
                 self.attempt.changed = true;
             }
@@ -811,7 +925,7 @@ impl Session {
                 .map(|(v, f)| v * f)
                 .sum();
             let obs = LessonObservation::from_driver(
-                driver.left_course || left_course,
+                boundary || left_course,
                 action.forward,
                 action.brake,
                 speed,
@@ -829,20 +943,13 @@ impl Session {
         mut cues: Vec<LessonAction>,
         route_hint: bool,
     ) -> Result<Frame, String> {
-        if self.course.kind == Kind::ChangeItem
-            && !self.course.p2626
-            && self.course.legacy_pack.is_none()
-        {
-            let item = if self.attempt.changed {
-                Item::Magnet
-            } else {
-                Item::TimeBomb
-            };
-            driver.slot_count = 1;
-            driver.slots = [item.slot_id().into(), -1., -1.];
+        if self.course.p3563_driving() {
+            // The introductory lesson owns the camera until its first
+            // prompt. Suppress the grid's shared 3-2-1 and GO.
+            driver.countdown_start_ms = None;
+            driver.countdown_step = 0;
+            driver.camera_mode = u32::from(self.attempt.drive_camera);
         }
-        // Solo drills have no item bank to project the authored capacity.
-        // Item exercises already project their own active and reserve slots.
         if matches!(self.simulation, Simulation::Solo { .. }) {
             if let Some(slots) = self.course.school_item_slots {
                 driver.slot_count = slots;
@@ -880,17 +987,16 @@ fn only_dynamic_grids_seed_an_active_scene_at_spawn() {
         true,
         Vec::new(),
     );
-    assert_eq!(GridMode::StaticItems.initial_scene(&session), None);
-    assert_eq!(GridMode::StaticSpeed.initial_scene(&session), None);
+    assert_eq!(GridMode::Static.initial_scene(&session), None);
     assert_eq!(
-        GridMode::DynamicItems.initial_scene(&session),
+        GridMode::Dynamic.initial_scene(&session),
         Some((3, crate::host::session::track_scene_packet(7, 0., spawn)))
     );
     session.step_track_scene = false;
-    assert_eq!(GridMode::DynamicItems.initial_scene(&session), None);
+    assert_eq!(GridMode::Dynamic.initial_scene(&session), None);
     session.step_track_scene = true;
     session.track_scene_nodes = 0;
-    assert_eq!(GridMode::DynamicItems.initial_scene(&session), None);
+    assert_eq!(GridMode::Dynamic.initial_scene(&session), None);
 }
 
 #[cfg(unix)]
@@ -901,7 +1007,8 @@ fn single_driver_retry_replays_the_first_input_after_one_countdown_frame() -> Re
     let roster = driver_roster()?;
     let (mut grid, initial) = prime_grid(
         race.session_for_grid(0, &mut [])?,
-        GridMode::StaticSpeed,
+        GridMode::Static,
+        false,
         &roster,
         &mut MotionBank::default(),
     )?;

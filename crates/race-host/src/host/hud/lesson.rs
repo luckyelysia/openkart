@@ -48,17 +48,24 @@ impl Hints {
             }
         }
         for (&name, action) in &mut self.scenes {
-            let start = cue.filter(|&(id, _)| id == name).map(|(_, at)| {
-                let start = f64::from(at);
-                // Basic driving has no deadline. Keep showing the required
-                // keys until the learner has actually performed the action.
-                if self.driving && name != "ok@zz" && action.duration > 0. && now >= start {
-                    start + ((now - start) / action.duration).floor() * action.duration
-                } else {
-                    start
-                }
-            });
-            action.update_feedback(renderer, now, start)?;
+            let start = cue
+                .filter(|&(id, at)| id == name && now >= f64::from(at))
+                .map(|(_, at)| f64::from(at));
+            if self.driving && client.is_p3563() {
+                // Runner zero requests an unlimited lifetime.
+                // Leave playback to the authored controllers until the
+                // next ShowAction or ClearActions, including the OK cue.
+                action.update(renderer, now, start)?;
+            } else {
+                let start = start.map(|at| {
+                    if self.driving && name != "ok@zz" && action.duration > 0. {
+                        at + ((now - at) / action.duration).floor() * action.duration
+                    } else {
+                        at
+                    }
+                });
+                action.update_feedback(renderer, now, start)?;
+            }
         }
         Ok(())
     }
@@ -95,7 +102,8 @@ fn school_cues_load_and_clear_on_the_projected_clock() -> Result<(), String> {
             check(Some((name, 7000)), 7200., true)?;
             check(Some((name, 7000)), 12000., true)?;
             check(Some(("ok@zz", 12000)), 12100., true)?;
-            check(Some(("ok@zz", 12000)), 12833., false)?;
+            check(Some(("ok@zz", 12000)), 13999., true)?;
+            check(None, 14000., false)?;
         }
         check(None, 0., false)?;
     }

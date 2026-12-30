@@ -10,11 +10,9 @@ fn pack(version: u16) -> PathBuf {
 }
 
 fn open(step: u8, directory: &Path) -> Result<Session, String> {
-    let kart = if matches!(step, 5 | 20) {
-        "dragon_redV1"
-    } else {
-        "paragonV1"
-    };
+    // Use one explicit kart for the straight and series drills. Both
+    // positive and negative runs use the same launch and route.
+    let kart = "paragonV1";
     let s = Session::enter(&pack(3563), directory, Id::School(step), kart, "dao")?;
     assert_eq!(s.course().kind, Kind::Targets);
     assert!(s.hints.is_empty());
@@ -136,7 +134,7 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
                         boost: if magnet {
                             success && tick == 211
                         } else {
-                            tick == if success { 319 } else { 240 }
+                            tick == if success { 290 } else { 240 }
                         },
                         ..Default::default()
                     },

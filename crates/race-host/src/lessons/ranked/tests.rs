@@ -1,6 +1,15 @@
 use super::*;
 use openkart_rules::race_items::Outcome;
 
+pub(in crate::lessons) fn boost_words(field: &mut Field) -> Result<[f64; 5], String> {
+    let driver = &mut field.session;
+    let words = driver
+        .engine
+        .simulation_read(driver.session, 1, 0, 0, 0, 357)
+        .map_err(|e| e.to_string())?;
+    Ok([267, 312, 269, 355, 356].map(|i| words[i]))
+}
+
 // Recorded key edges on the stock kart. Only buttons are replayed, with no
 // access to positions, prizes, race clocks or opponents for steering.
 fn replay(step: u8, t: u32) -> Action {
@@ -120,6 +129,8 @@ fn exact_deadlines_and_failures() -> Result<(), String> {
             (false, true, false, true),
             (false, false, true, false),
             (true, true, false, false),
+            (false, true, true, false),
+            (true, false, false, false),
         ] {
             assert_eq!(
                 judge(&frame, limit, left, won, lost)?,
@@ -129,6 +140,18 @@ fn exact_deadlines_and_failures() -> Result<(), String> {
                 })
             );
         }
+        frame.left_course = true;
+        assert_eq!(
+            judge(&frame, limit, false, true, false)?,
+            Some(Verdict {
+                passed: false,
+                elapsed_ms: limit
+            })
+        );
+        frame.left_course = false;
+        // An interpolated solo finish is not the standings deadline.
+        frame.finish_ms = Some(f64::from(limit));
+        assert_eq!(judge(&frame, limit, false, false, false)?, None);
         frame.elapsed_ms += 1.;
         for won in [false, true] {
             assert_eq!(

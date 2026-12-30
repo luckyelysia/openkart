@@ -116,8 +116,13 @@ struct MinimapHud {
 }
 
 struct UiHud {
+    #[cfg(test)]
+    test_nodes: HashMap<String, (u32, bool)>,
+    #[cfg(test)]
+    test_finish: openkart_race_hud::finish::FinishNodes,
     story: crate::story::hud::Panels,
     school_limit_ms: Option<u32>,
+    school_cards: Option<ui::SchoolCards>,
     tree_id: u32,
     opening: ui::OpeningWindows,
     lap_action_nodes: BTreeMap<&'static str, u32>,
@@ -199,6 +204,7 @@ pub struct HudRenderer {
     pub(crate) room: crate::desktop::room::Results,
     room_overlay: crate::desktop::hud::room_overlay::RoomOverlay,
     pub(crate) story_result_age_ms: Option<u32>,
+    pub(crate) school_retry_menu: bool,
     minimap: Option<MinimapHud>,
     ui: Option<UiHud>,
     ghost_markers: Vec<(u32, Option<u32>)>,
@@ -624,10 +630,11 @@ impl HudRenderer {
         current: Option<PauseIntent>,
         direction: i8,
     ) -> Option<PauseIntent> {
-        self.ui
-            .as_ref()?
-            .pause_buttons
-            .next_focus(current, direction)
+        let mut buttons = self.ui.as_ref()?.pause_buttons;
+        if self.school_retry_menu {
+            buttons.resume = None;
+        }
+        buttons.next_focus(current, direction)
     }
 
     pub(crate) fn pause_hit(

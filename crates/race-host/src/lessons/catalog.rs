@@ -382,6 +382,45 @@ pub fn list(data: &Path) -> Result<Vec<Course>, String> {
     Ok(load(data, None)?.0)
 }
 
+/// The introductory sequence is the first category, in file order. Its
+/// references also appear in the ordinary catalog, with full course names.
+pub struct Tutorial(Vec<Id>);
+
+impl Tutorial {
+    pub fn load(data: &Path) -> Result<Self, String> {
+        let mut client = Client::open_with_region(data, crate::Region::Auto)?;
+        if !client.is_p3563() {
+            return Ok(Self(Vec::new()));
+        }
+        let locale = document(&mut client, "etc_/riderSchool/riderSchoolLocale@cn.xml")?;
+        let category = rows(&locale, "category")
+            .next()
+            .filter(|row| attr(row, "catLevel") == Some("0"))
+            .ok_or("Missing introductory school category")?;
+        let steps: Vec<_> = rows(category, "item")
+            .filter_map(|row| attr(row, "step")?.parse::<u8>().ok())
+            .filter(|step| (1..=42).contains(step))
+            .map(Id::School)
+            .collect();
+        Ok(Self(steps))
+    }
+
+    pub fn steps(&self) -> &[Id] {
+        &self.0
+    }
+
+    /// Advance only on a completed clear from the current window. An earlier
+    /// pass in the rider profile cannot turn an exit into a clear.
+    pub fn run(&self, mut play: impl FnMut(Id) -> Result<bool, String>) -> Result<bool, String> {
+        for &step in self.steps() {
+            if !play(step)? {
+                return Ok(false);
+            }
+        }
+        Ok(!self.steps().is_empty())
+    }
+}
+
 // Resolve recordings once, and only for the requested lesson on entry.
 pub(super) fn load(
     data: &Path,

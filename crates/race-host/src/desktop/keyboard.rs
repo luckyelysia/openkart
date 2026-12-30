@@ -136,6 +136,26 @@ impl Desktop {
                 Ok(None)
             }
             _ if self.lesson.as_ref().is_some_and(lesson::Run::finished) => {
+                if self
+                    .lesson
+                    .as_ref()
+                    .is_some_and(lesson::Run::tutorial_retry)
+                {
+                    if key == KeyCode::Escape && state == ElementState::Pressed && !repeat {
+                        return self.pause_input(PauseIntent::Escape);
+                    }
+                    if self.pause_keyboard.focused().is_some()
+                        || matches!(
+                            key,
+                            KeyCode::ArrowLeft
+                                | KeyCode::ArrowUp
+                                | KeyCode::ArrowRight
+                                | KeyCode::ArrowDown
+                        )
+                    {
+                        return self.pause_menu_key(key, state, repeat);
+                    }
+                }
                 match failure_key(state, repeat, key) {
                     Some(FailureAction::Exit) => Ok(Some(Outcome::Finished)),
                     Some(FailureAction::Retry) => self.replay_after_results(),

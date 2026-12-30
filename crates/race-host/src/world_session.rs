@@ -235,6 +235,103 @@ impl PreparedRace {
 }
 
 impl WorldSession {
+    pub(crate) fn bind_school_resources(&mut self, race: &mut PreparedRace) -> Result<(), String> {
+        let crate::RaceSource::Legacy(legacy) = &mut race.0.source else {
+            return Ok(());
+        };
+        let client = legacy
+            .pack
+            .prepared
+            .as_mut()
+            .ok_or("Missing lesson client")?;
+        if !client.is_p3563() {
+            return Ok(());
+        }
+        if let Some((slots, award_nitro)) = legacy
+            .preparation
+            .as_ref()
+            .and_then(|p| p.school_speed_inventory)
+        {
+            self.grid
+                .bind_solo_speed_inventory(slots as usize, award_nitro)?;
+        }
+        if let Some(visual) = legacy
+            .preparation
+            .as_ref()
+            .and_then(|p| p.transform_presentation())
+        {
+            use openkart_race_engine::race_vehicle::transform;
+            let root = legacy
+                .visuals
+                .as_ref()
+                .ok_or("Missing lesson kart")?
+                .kart
+                .root();
+            let shared = client.shared_kart_folder(root, visual["addModelFolder"].as_str())?;
+            let mut clips = [None; 7];
+            for (duration, pair) in clips.iter_mut().zip(transform::paths(root)) {
+                let Some((path, bytes)) = client.find_kart_clip(&pair, shared.as_deref())? else {
+                    break;
+                };
+                let graph = openkart_resources::parse_model(&bytes, "kartAnimation")
+                    .map_err(|e| format!("{path}: {e}"))?;
+                *duration = Some(
+                    transform::duration(&graph)
+                        .ok_or_else(|| format!("Invalid kart animation {path}"))?,
+                );
+            }
+            if let Some(clock) = transform::TransformClock::modern(visual, clips) {
+                self.grid.bind_solo_transform(clock)?;
+            }
+        }
+        let Some(mut surfaces) = legacy
+            .preparation
+            .as_ref()
+            .and_then(|p| p.lesson_surfaces())
+        else {
+            return Ok(());
+        };
+        if !surfaces.any(|s| s == "warpnext") {
+            return Ok(());
+        }
+        let track = &legacy.visuals.as_ref().ok_or("Missing lesson track")?.track;
+        let config = crate::host::bootstrap::race_track_config(track.root(), false, |path| {
+            client.track_config_bytes(path)
+        })?;
+        let model = track.path.rsplit('/').next().unwrap();
+        let camera =
+            openkart_resources::track_summary::run(&track.graph, "warpCamera", None, false, false)?;
+        let has_camera = !camera.is_null();
+        let settings = openkart_resources::track_config::warp_settings(
+            model,
+            config
+                .as_ref()
+                .filter(|c| c.camera_source)
+                .map(|c| &c.document),
+            has_camera,
+        )?;
+        let settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
+        self.grid.bind_solo_warp(settings, has_camera)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn boost_words_fixture(&mut self) -> Result<[f64; 5], String> {
+        Ok(self.grid.boost_words_fixture(0)?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transform_slot_fixture(&mut self) -> Result<usize, String> {
+        Ok(self.grid.transform_slot_fixture()?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn approach_section(&mut self, section: usize) -> Result<[f64; 3], String> {
+        self.grid
+            .approach_section_fixture(section)
+            .map_err(str::to_owned)
+    }
+
     /// Opt in before the first advance. Replay with the same policy.
     pub fn enable_car_contact(&mut self) -> Result<(), String> {
         self.ready()?;

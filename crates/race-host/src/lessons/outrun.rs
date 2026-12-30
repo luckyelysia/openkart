@@ -133,7 +133,8 @@ impl OutRun {
     pub fn start(&self) -> Result<Attempt, String> {
         Ok(Attempt {
             sampler: self.playback.sampler()?,
-            route_laps: self.p2626.then_some(self.laps),
+            laps: self.laps,
+            defer_retirement: self.p2626,
             pending_retirement: false,
             limit_ms: self.limit_ms,
             verdict: None,
@@ -168,7 +169,8 @@ fn deadline(playback: &GhostPlayback, track: &str, limit: u32) -> Result<u32, St
 
 pub struct Attempt {
     sampler: GhostSampler,
-    route_laps: Option<u32>,
+    laps: u32,
+    defer_retirement: bool,
     pending_retirement: bool,
     limit_ms: u32,
     verdict: Option<Verdict>,
@@ -192,25 +194,19 @@ impl Attempt {
         if self.verdict.is_some() {
             return Err("OutRun finished".into());
         }
-        let (elapsed, crossed) = match self.route_laps {
-            Some(laps) => (driver.elapsed_ms, driver.phase >= 2 && driver.lap > laps),
-            None => (
-                driver.finish_ms.unwrap_or(driver.elapsed_ms),
-                driver.finish_ms.is_some(),
-            ),
-        };
-        // Route-based races observe withdrawal after judging the current
-        // crossing. A prior withdrawal still defeats a new crossing.
-        let withdrawal_failed = if self.route_laps.is_some() {
-            self.pending_retirement
-        } else {
-            retired
-        };
+        // Both schools read the route and the current stage tick. An
+        // interpolated race finish cannot rescue a late crossing.
+        let elapsed = driver.elapsed_ms;
+        let crossed = driver.phase >= 2 && driver.lap > self.laps;
+        // P2626 defers caller withdrawal. P3563 defers only the special
+        // surface, and only if no result was committed on that step.
+        let withdrawal_failed = self.pending_retirement || (!self.defer_retirement && retired);
         let ghost = self.sampler.sample(elapsed)?;
         let frame = CourseFrame {
             now_ms: elapsed as u32,
             limit_ms: self.limit_ms.into(),
-            left_course: driver.left_course,
+            left_course: driver.left_course
+                && (self.defer_retirement || driver.retire_contact.is_none()),
             checkpoint_failed: withdrawal_failed || (driver.phase >= 3 && !crossed),
             checkpoint_complete: crossed,
             ..Default::default()
@@ -219,8 +215,12 @@ impl Attempt {
             frame.decide(None, Default::default())?
         {
             self.verdict = Some(Verdict { passed, elapsed_ms });
-        } else if self.route_laps.is_some() {
-            self.pending_retirement = retired;
+        } else {
+            self.pending_retirement = if self.defer_retirement {
+                retired
+            } else {
+                driver.retire_contact == Some(true) && !crossed
+            };
         }
         Ok(ghost)
     }
