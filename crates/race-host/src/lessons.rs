@@ -394,11 +394,12 @@ impl Course {
         !self.p2626
     }
 
+    pub(crate) fn p3563_school(&self) -> bool {
+        !self.p2626 && self.legacy_pack.is_none() && matches!(self.key, Id::School(_))
+    }
+
     fn p3563_speed_lesson(&self) -> bool {
-        !self.p2626
-            && self.legacy_pack.is_none()
-            && matches!(self.key, Id::School(_))
-            && matches!(self.kind, Kind::Timed | Kind::SpeedBoosterUse)
+        self.p3563_school() && matches!(self.kind, Kind::Timed | Kind::SpeedBoosterUse)
     }
 
     fn hint(&self, surface: &str) -> Option<&'static str> {

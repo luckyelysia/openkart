@@ -106,7 +106,14 @@ impl ItemState {
                 // Each reticle reserves its candidate even while only tracking it.
                 if car.held || held.is_none() {
                     for shot in 0..count {
-                        aims[shot] = aim_at(item, car, field, previous[shot], aims[1 - shot]);
+                        aims[shot] = aim_at(
+                            item,
+                            car,
+                            field,
+                            previous[shot],
+                            aims[1 - shot],
+                            self.ordered_rocket_targets && item == Item::Rocket,
+                        );
                     }
                 }
                 if held.is_none() {

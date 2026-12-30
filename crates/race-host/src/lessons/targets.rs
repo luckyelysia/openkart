@@ -277,6 +277,7 @@ pub(super) struct Field {
 
 fn inventory(drill: Drill, bank: &RaceItems) -> ItemState {
     let mut items = ItemState::new(bank.rules.karts.len(), bank.rules.cubes.len(), 0);
+    items.ordered_rocket_targets = drill == Drill::Series;
     items.cars[0].slot = drill.slot();
     items
 }
@@ -527,11 +528,10 @@ impl Field {
         )?;
         let mut frame = input.frame().clone();
         let mut pressed = false;
-        let slot_uses_item = !self.drill.p2626()
-            && !matches!(
-                self.drill,
-                Drill::ExamMissile | Drill::ExamWater | Drill::ExamMagnet | Drill::ExamPair
-            );
+        let slot_uses_item = matches!(
+            self.drill,
+            Drill::ClassicMissile | Drill::ClassicWater | Drill::ClassicMagnet | Drill::ExamSeries
+        );
         frame.edges.retain(|edge| {
             let use_item = crate::action::uses_item(edge.action as u32);
             pressed |= use_item
@@ -540,7 +540,8 @@ impl Field {
             !use_item
         });
         let mut pulling = false;
-        let water_hit = self.drill == Drill::P2626Water && self.items.cars[1].hit_until != 0;
+        let water_hit = matches!(self.drill, Drill::Water | Drill::P2626Water)
+            && self.items.cars[1].hit_until != 0;
         self.grid.advance_with_item_routes(
             std::iter::once(&frame),
             [true; 8],

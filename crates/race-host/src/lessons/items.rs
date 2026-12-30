@@ -22,6 +22,7 @@ pub(super) struct Field {
     exercise: Exercise,
     limit: u32,
     exam: bool,
+    modern_school: bool,
     bank: RaceItems,
     parameters: ItemParameters,
     route: Vec<Option<&'static str>>,
@@ -266,6 +267,7 @@ impl Field {
             roster,
             exercise,
             exam,
+            modern_school: course.p3563_school(),
             limit: course.limit_ms.ok_or("Missing lesson limit")?,
             bank,
             parameters,
@@ -301,6 +303,7 @@ impl Field {
         let step = u64::from(self.grid.revision().simulation);
         let mut inputs = Vec::with_capacity(self.roster.entries().len());
         let mut pressed = [false; 4];
+        let slot_uses_item = !self.exam && !self.modern_school;
         for (i, entry) in self.roster.entries().iter().enumerate() {
             let mut edges = [InputEdge::default(); 8];
             let action = controls[i];
@@ -317,7 +320,7 @@ impl Field {
                 let use_item = crate::action::uses_item(e.action as u32);
                 pressed[i] |= use_item
                     && e.down != 0.
-                    && (!self.exam || e.action as u32 == crate::action::BOOST);
+                    && (slot_uses_item || e.action as u32 == crate::action::BOOST);
                 !use_item
             });
             inputs.push(frame);
@@ -350,7 +353,7 @@ impl Field {
                         active: eligible[i],
                         pressed: pressed[i],
                         booster_ready: f.item_booster_ready,
-                        held: controls[i].boost || (!self.exam && controls[i].swap),
+                        held: controls[i].boost || (slot_uses_item && controls[i].swap),
                         cancel: false,
                         parameters: self.parameters,
                         balloon: None,
@@ -446,8 +449,9 @@ impl Field {
                     .get(item.name())
                     .ok_or("Missing school attack definition")?;
                 let (impact, end) = attack_deadlines(start, d.use_ms, d.affect_ms)?;
-                let fixed_fly =
-                    self.exam && self.exercise == Exercise::Escape && item == Item::WaterFly;
+                // The launcher stays on the grid while the target moves.
+                let fixed_fly = item == Item::WaterFly
+                    && (self.modern_school || self.exam && self.exercise == Exercise::Escape);
                 let flight = item
                     .flight()
                     .map(|kind| {

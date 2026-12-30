@@ -466,6 +466,9 @@ struct Protection {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ItemState {
+    /// Only the modern multi-target school drill acquires in registration order.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ordered_rocket_targets: bool,
     // Keep registration order across the cast queue drain and checkpoint restore.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     shields: Vec<Protection>,
@@ -657,7 +660,14 @@ pub fn steps(ms: u32) -> u64 {
     u64::from(ms.div_ceil(TICK_MS))
 }
 
-fn aim_at(item: Item, car: &Racer, field: &[Racer], previous: Aim, other: Aim) -> Aim {
+fn aim_at(
+    item: Item,
+    car: &Racer,
+    field: &[Racer],
+    previous: Aim,
+    other: Aim,
+    ordered: bool,
+) -> Aim {
     let current = previous.candidate();
     let reserved = other.candidate();
     let mut body = [0.; 15];
@@ -668,7 +678,7 @@ fn aim_at(item: Item, car: &Racer, field: &[Racer], previous: Aim, other: Aim) -
         body[12 + a] = -m[4 + a];
     }
     let aim = crate::magnet::MagnetBody::from_words(&body);
-    field
+    let mut candidates = field
         .iter()
         .enumerate()
         .filter(|(j, p)| {
@@ -680,19 +690,31 @@ fn aim_at(item: Item, car: &Racer, field: &[Racer], previous: Aim, other: Aim) -
                     || car.opponent(p))
         })
         .map(|(j, p)| (j, aim.aim(p.pos), diff(p.pos, car.pos)))
-        .filter(|(_, score, _)| *score < 1.)
-        .min_by(|a, b| {
+        .filter(|(_, score, _)| *score < 1.);
+    // A new school rocket acquires the first eligible dummy. Starting
+    // on the next update a strictly better score can move the lock.
+    let selected = if ordered && previous == Aim::Idle {
+        candidates.next()
+    } else {
+        candidates.min_by(|a, b| {
             a.1.total_cmp(&b.1)
                 .then_with(|| (current == Some(b.0)).cmp(&(current == Some(a.0))))
-                .then(a.2.total_cmp(&b.2))
+                .then_with(|| {
+                    if ordered {
+                        std::cmp::Ordering::Equal
+                    } else {
+                        a.2.total_cmp(&b.2)
+                    }
+                })
         })
-        .map_or(Aim::Seeking, |(j, score, _)| {
-            if score < 0.5 {
-                Aim::Locked(j)
-            } else {
-                Aim::Tracking(j, score.to_bits())
-            }
-        })
+    };
+    selected.map_or(Aim::Seeking, |(j, score, _)| {
+        if score < 0.5 {
+            Aim::Locked(j)
+        } else {
+            Aim::Tracking(j, score.to_bits())
+        }
+    })
 }
 
 // At most one input per seat per grid step, including both window endpoints.

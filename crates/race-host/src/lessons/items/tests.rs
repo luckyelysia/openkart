@@ -149,6 +149,9 @@ fn pickup(s: &mut Session) -> Result<(), String> {
                 a.right = false;
             }
             a.boost = use_boost && tick == 400;
+            // Same inventory and tick as the boost run. Swapping must
+            // leave the picked-up booster available all the way to the line.
+            a.swap = s.course().p3563_school() && !use_boost && tick == 400;
             let f = s.advance(a, false, false)?;
             prompts.extend(hints(&f));
             let q = field(s);
@@ -266,10 +269,15 @@ fn escape(s: &mut Session) -> Result<(), String> {
                     (cast.item, cast.start, cast.target),
                     (Item::WaterFly, f.driver.time_ms as u32, 0)
                 );
-                if exam {
+                if exam || s.course().p3563_school() {
                     assert_eq!(cast.from, start.position);
+                }
+                if exam {
                     assert_eq!(cast.impact, cast.start + 2000);
                 }
+            }
+            if s.course().p3563_school() {
+                check_fly_source(q, &f);
             }
             if exam {
                 assert_eq!(f.driver.slot_count, 2);
@@ -323,6 +331,20 @@ fn escape(s: &mut Session) -> Result<(), String> {
     Ok(())
 }
 
+fn check_fly_source(q: &Field, frame: &Frame) {
+    for cast in &q.state.items.casts {
+        if cast.item == Item::WaterFly && frame.driver.time_ms < f64::from(cast.start + 400) {
+            let flight = cast.flight.as_ref().unwrap();
+            assert_eq!(
+                &flight.matrix[12..14],
+                &q.launcher[12..14],
+                "water fly launcher"
+            );
+            assert_ne!(cast.from, frame.driver.position, "water fly launcher");
+        }
+    }
+}
+
 fn shield(s: &mut Session) -> Result<(), String> {
     let limit = s.course().limit_ms.unwrap();
     for press in [None, Some(395), Some(260)] {
@@ -359,6 +381,16 @@ fn shield(s: &mut Session) -> Result<(), String> {
                         && p.phase == "guard"
                 })
                 .count();
+            if s.course().p3563_school() {
+                check_fly_source(q, &f);
+                // Reading the objective on every tick catches premature credit for
+                // casting a shield, as well as missing the guard on impact.
+                assert_eq!(
+                    q.state.script.verdict(true, limit, limit, false),
+                    Some(guards == 1),
+                    "press={press:?}, tick={tick}"
+                );
+            }
             if let Some(v) = f.verdict {
                 check_finish(q, press == Some(395));
                 assert_eq!(v.passed, press == Some(395));

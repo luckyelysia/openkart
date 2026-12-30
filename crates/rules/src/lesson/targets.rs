@@ -171,14 +171,14 @@ impl Script {
             }
             // Only the driver and one dummy exist here. Either can receive
             // the bomb. The course counts a resolved hit, never the launch.
-            (Drill::P2626Water, 0 | 1, Item::WaterBomb, Outcome::Hit)
+            (Drill::Water | Drill::P2626Water, 0 | 1, Item::WaterBomb, Outcome::Hit)
             | (
                 Drill::Missile | Drill::ExamMissile | Drill::P2626Missile,
                 1,
                 Item::Rocket,
                 Outcome::Hit,
             )
-            | (Drill::Water | Drill::ExamWater, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
+            | (Drill::ExamWater, 1, Item::WaterBomb, Outcome::Hit) => self.hits = 1,
             (
                 Drill::Magnet | Drill::ExamMagnet | Drill::P2626Magnet,
                 1,
@@ -187,15 +187,14 @@ impl Script {
             ) if pulling => self.hits = 1,
             // Six recipients include a reusable iron target. Score five
             // resolved impacts, independently of which dummies retire.
-            (Drill::P2626Series, target @ 1..=6, Item::Rocket, Outcome::Hit) => {
+            (Drill::Series | Drill::P2626Series, target @ 1..=6, Item::Rocket, Outcome::Hit) => {
                 self.hits = self.hits.saturating_add(1);
                 if target <= 5 {
                     self.series_retired |= 1 << (target - 1);
                 }
             }
             (drill, target @ 1.., Item::Rocket, Outcome::Hit)
-                if drill.series()
-                    && drill != Drill::P2626Series
+                if matches!(drill, Drill::ExamSeries | Drill::ExamPair)
                     && usize::from(target) <= drill.target_count() =>
             {
                 self.hits |= 1 << (target - 1);
@@ -207,13 +206,13 @@ impl Script {
     /// The school bomb scores on impact. The dummy leaves only once
     /// its reaction ends, independently of the driver's own recovery.
     pub fn target_recovered(&mut self) {
-        if self.drill == Drill::P2626Water {
+        if matches!(self.drill, Drill::Water | Drill::P2626Water) {
             self.water_target_retired = true;
         }
     }
 
     pub fn removed(&self, index: usize) -> bool {
-        if self.drill == Drill::P2626Series {
+        if matches!(self.drill, Drill::Series | Drill::P2626Series) {
             return index < 5 && self.series_retired & (1 << index) != 0;
         }
         if self.water_target_retired {
@@ -225,7 +224,8 @@ impl Script {
     }
 
     /// P2626 judges the previous objective before dispatching this update's
-    /// callbacks. The other schools include callbacks from the current tick.
+    /// callbacks. For P3563 the same simulation pass advances the lap
+    /// and the item objects. Judge the two committed results together.
     pub fn advance(
         &mut self,
         finished: bool,
@@ -253,7 +253,7 @@ impl Script {
         if left || elapsed_ms > self.drill.limit_ms() {
             return Some(false);
         }
-        if self.drill == Drill::P2626Series {
+        if matches!(self.drill, Drill::Series | Drill::P2626Series) {
             return finished.then_some(self.hits >= 5);
         }
         let complete = self.hits == (1 << self.drill.target_count()) - 1;
@@ -380,6 +380,85 @@ mod tests {
             assert_eq!(s.verdict(false, limit, false), missile.then_some(true));
             assert_eq!(s.verdict(true, limit, true), Some(false));
         }
+    }
+
+    #[test]
+    fn school_series_scores_received_hits_independently_of_visible_dummies() {
+        let mut s = Script::new(Drill::Series);
+        let hit = |target| event(target, Item::Rocket, Outcome::Hit);
+        for target in [1, 2, 3, 6] {
+            assert_eq!(s.advance(false, 20000, false, &[hit(target)], false), None);
+        }
+        for e in [
+            event(4, Item::Rocket, Outcome::Blocked),
+            event(5, Item::Magnet, Outcome::Hit),
+            hit(0),
+            hit(7),
+        ] {
+            assert_eq!(s.advance(true, 23500, false, &[e], false), Some(false));
+        }
+        // The fifth impact can be on the reusable post, including on the crossing tick.
+        for (ms, left, pass) in [
+            (23501, false, false),
+            (23500, true, false),
+            (23500, false, true),
+        ] {
+            let mut crossing = s;
+            assert_eq!(
+                crossing.advance(true, ms, left, &[hit(6)], false),
+                Some(pass)
+            );
+        }
+        assert!(s.removed(0) && s.removed(1) && s.removed(2));
+        assert!(!s.removed(3) && !s.removed(4) && !s.removed(5));
+    }
+
+    #[test]
+    fn school_target_results_join_the_same_step_hit_lap_and_deadline() {
+        for (drill, item, outcome, pull) in [
+            (Drill::Missile, Item::Rocket, Outcome::Hit, false),
+            (Drill::Magnet, Item::Magnet, Outcome::Cast, true),
+            (Drill::Water, Item::WaterBomb, Outcome::Hit, false),
+        ] {
+            let limit = drill.limit_ms();
+            let goal = drill != Drill::Missile;
+            let receipt = event(1, item, outcome);
+            for (ms, left, pass) in [
+                (limit, false, true),
+                (limit, true, false),
+                (limit + 1, false, false),
+            ] {
+                let mut script = Script::new(drill);
+                assert_eq!(script.advance(goal, ms, left, &[receipt], pull), Some(pass));
+            }
+            for e in [
+                event(1, item, Outcome::Blocked),
+                event(1, item, Outcome::Miss),
+                event(1, item, Outcome::Cast),
+                event(1, Item::Shield, Outcome::Hit),
+            ] {
+                let mut script = Script::new(drill);
+                assert_eq!(
+                    script.advance(true, limit, false, &[e], false),
+                    goal.then_some(false)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn school_water_scores_a_hit_and_tracks_dummy_recovery_separately() {
+        let mut s = Script::new(Drill::Water);
+        s.resolve(&event(0, Item::WaterBomb, Outcome::Cast), false);
+        assert_eq!(s.verdict(true, 8000, false), Some(false));
+        s.resolve(&event(0, Item::WaterBomb, Outcome::Hit), false);
+        assert_eq!(s.verdict(true, 8000, false), Some(true));
+        assert!(!s.removed(0));
+        s.resolve(&event(1, Item::WaterBomb, Outcome::Hit), false);
+        assert!(!s.removed(0));
+        s.target_recovered();
+        assert!(s.removed(0));
+        assert_eq!(s.verdict(true, 8001, false), Some(false));
     }
 
     #[test]
@@ -529,14 +608,14 @@ mod tests {
             let beam = item == Item::Magnet;
             let outcome = if beam { Outcome::Cast } else { Outcome::Hit };
             s.resolve(&event(1, item, Outcome::Cast), false);
-            s.resolve(&event(0, item, outcome), true);
-            s.resolve(&event(6, item, outcome), true);
+            s.resolve(&event(0, item, Outcome::Blocked), true);
+            s.resolve(&event(7, item, outcome), true);
             s.resolve(&event(1, item, Outcome::Miss), true);
             assert_eq!(s.verdict(false, 1, false), None);
             let goal = drill != Drill::Missile;
             assert_eq!(s.verdict(true, limit, false), goal.then_some(false));
             if drill == Drill::Series {
-                for i in [3, 1, 2, 4, 3] {
+                for i in [3, 1, 2, 4] {
                     s.resolve(&event(i, item, outcome), false);
                 }
                 s.resolve(&event(5, Item::Magnet, Outcome::Cast), true);

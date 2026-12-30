@@ -373,3 +373,25 @@ fn magnet_pulls_only_the_caster_even_after_its_shield_is_spent() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn ordered_rockets_keep_the_first_equal_score_even_when_the_next_is_closer() -> Result<(), String> {
+    let rules = test_rules(Rocket);
+    for ordered in [false, true] {
+        let mut cars = [racer(0, 0.), racer(1, 80.), racer(2, 40.)];
+        let mut game = ItemState::new(3, 0, 42);
+        game.ordered_rocket_targets = ordered;
+        game.cars[0].slot = Some(Rocket);
+        let expected = if ordered { 1 } else { 2 };
+        for now in [0, 16, 32] {
+            cars[0].pressed = now == 0;
+            cars[0].held = now < 32;
+            game.tick(&rules, &cars, now, (now / 16).into(), 0, fixed_destination)?;
+            if now < 32 {
+                assert_eq!(game.presentation().aim(0), Some(Some(expected)));
+            }
+        }
+        assert_eq!(game.casts[0].target, expected);
+    }
+    Ok(())
+}

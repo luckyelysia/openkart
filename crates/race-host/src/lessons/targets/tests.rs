@@ -161,7 +161,10 @@ fn beam_and_bomb_need_the_target_and_a_real_finish() -> Result<(), String> {
                         _ => panic!("unexpected target event {e:?}"),
                     }
                 }
-                assert!(!f.script.removed(0));
+                assert_eq!(
+                    f.script.removed(0),
+                    !magnet && hit && f.items.cars[1].hit_until == 0
+                );
                 if magnet {
                     assert_eq!(f.items.cars[0].slot, Some(Item::Magnet));
                 } else if cast.is_some() {
@@ -1083,5 +1086,118 @@ fn school_target_media_keeps_the_series_iron_separate_from_rocket_targets() -> R
             );
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_slot_key_never_fires_or_holds_an_item() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let data = pack(3563);
+    for step in [4, 5, 9, 11] {
+        let mut s = Session::enter(&data, dir.path(), Id::School(step), "practiceV1", "dao")?;
+        let opening = s.observe(DRIVER)?.slots[0];
+        assert!(opening >= 0.);
+        for tick in 1..=215 {
+            let f = s.advance(
+                Action {
+                    swap: (208..211).contains(&tick),
+                    ..Default::default()
+                },
+                false,
+                false,
+            )?;
+            assert!(f.verdict.is_none());
+            if tick >= 208 {
+                assert_eq!(f.driver.phase, 2);
+                assert_eq!(f.driver.slots[0], f64::from(opening), "school-{step}");
+                match &s.simulation {
+                    Simulation::Targets(field) => {
+                        assert!(field.items.events.is_empty());
+                        assert_eq!(field.items.presentation().aim(0), None);
+                    }
+                    Simulation::Items(_) => {}
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let fire = s.advance(
+            Action {
+                boost: true,
+                ..Default::default()
+            },
+            false,
+            false,
+        )?;
+        if step == 9 || step == 11 {
+            assert!(fire.driver.slots[0] < 0.);
+        } else {
+            let f = field(&s);
+            assert!(f.items.presentation().aim(0).is_some(), "school-{step}");
+            s.advance(
+                Action {
+                    swap: true,
+                    ..Default::default()
+                },
+                false,
+                false,
+            )?;
+            assert_eq!(field(&s).items.presentation().aim(0), None);
+        }
+        s.retry()?;
+        assert_eq!(s.observe(DRIVER)?.slots[0], opening);
+        check_save(&s, None);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_rocket_acquires_in_target_order_then_tracks_the_better_candidate() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open(20, dir.path())?;
+    for tick in 1..800 {
+        let input = steer(&mut s, tick, 0)?;
+        s.advance(input, false, false)?;
+        if field(&s).items.cars[0].slot == Some(Item::Rocket) {
+            break;
+        }
+    }
+    assert_eq!(field(&s).items.cars[0].slot, Some(Item::Rocket));
+    // Both targets are in the firing cone. The first is farther away
+    // and off center. Leave item pickup, scoring and launch to the grid.
+    let Simulation::Targets(f) = &mut s.simulation else {
+        unreachable!()
+    };
+    for (i, target) in f.layout.targets.iter_mut().enumerate() {
+        let mut pose = f.grid.frames()[0];
+        let (distance, side) = match i {
+            0 => (100., 4.),
+            1 => (50., 0.),
+            _ => (-50., 0.),
+        };
+        for axis in 0..3 {
+            pose.position[axis] += distance * pose.forward[axis] + side * pose.right[axis];
+        }
+        *target = Target::at_driver(&pose);
+    }
+    let held = Action {
+        boost: true,
+        ..Action::default()
+    };
+    s.advance(held, false, false)?;
+    assert_eq!(
+        field(&s).items.cars[0].aim,
+        Aim::Locked(1),
+        "first candidate"
+    );
+    s.advance(held, false, false)?;
+    assert_eq!(field(&s).items.cars[0].aim, Aim::Locked(2), "better score");
+    s.advance(Action::default(), false, false)?;
+    assert!(field(&s)
+        .items
+        .events
+        .iter()
+        .any(|e| e.outcome == Outcome::Cast && e.target == 2));
     Ok(())
 }
