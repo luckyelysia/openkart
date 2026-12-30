@@ -2,6 +2,9 @@
 use super::*;
 use std::{io, sync::mpsc};
 
+#[cfg(test)]
+mod projection_tests;
+
 // Neither a pasted line nor the underlying I/O message is safe to echo.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ConsoleError {
@@ -383,6 +386,3 @@ fn reset_tap_survives_a_lost_packet_without_changing_held_controls() -> Outcome<
     assert!(!seat.receive(&lost));
     Ok(())
 }
-
-#[cfg(test)]
-mod projection_tests;
