@@ -713,7 +713,7 @@ impl HudRenderer {
         diagnostics: bool,
         participant_names: &[String],
     ) -> Result<Self, String> {
-        let native_room = dashboard.room_mode.is_some() && client.is_p3563();
+        let native_room = dashboard.room_mode.filter(|_| client.is_p3563());
         let observer = dashboard.observer;
         let item_mode = dashboard.item_mode;
         let story = dashboard.story.is_some() || dashboard.school.is_some();
