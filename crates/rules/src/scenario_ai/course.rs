@@ -57,8 +57,8 @@ impl ScenarioFleet {
         self.cleared_ufo = true;
     }
 
-    /// Only a racing course records crossings. Read the local driver first to
-    /// break ties, then the NPCs in grid order. This never advances a vehicle.
+    /// Only a racing course records crossings. Dispatch local then NPC goals
+    /// in registration order, independently of their current standings.
     pub fn record_course_finishes(
         &mut self,
         params: &mut ScenarioParams<'_, '_>,
@@ -84,23 +84,38 @@ impl ScenarioFleet {
     ) -> Result<()> {
         let actors = access.phase(&self.actors)?;
         let laps = self.config.total_laps as f64;
-        if w.route_state(0)?[1] > laps && !self.finishes.iter().any(|(id, _)| id == "local") {
-            self.finishes.push(("local".into(), now));
-        }
-        for (index, actor) in actors.iter().enumerate() {
-            if actor.shared.route_with(w)?[1] > laps {
-                let id = format!("ai-{index}");
-                if !self.finishes.iter().any(|(other, _)| *other == id) {
-                    self.finishes.push((id, now));
-                }
+        let school = self.config.school_team() || self.config.exam == "school-22";
+        let mut leader = None;
+        let mut record = |seat: usize, route: [f64; 9]| {
+            if route[1] <= laps || route[1].is_nan() {
+                return;
             }
+            let id = if seat == 0 {
+                "local".to_owned()
+            } else {
+                format!("ai-{}", seat - 1)
+            };
+            if self.finishes.iter().any(|(other, _)| *other == id) {
+                return;
+            }
+            // School goal handlers query rank after the route update. Rank
+            // compares lap, section, local distance, then the higher kart ID.
+            let rank = (route[1], route[0], route[2], seat);
+            if school && leader.is_none_or(|(best, _)| rank > best) {
+                leader = Some((rank, self.finishes.len()));
+            }
+            self.finishes.push((id, now));
+        };
+        record(0, w.route_state(0)?);
+        for (index, actor) in actors.iter().enumerate() {
+            record(index + 1, actor.shared.route_with(w)?);
         }
         if self.winner.is_none() {
-            self.winner = self
-                .finishes
-                .iter()
-                .min_by_key(|(_, t)| *t)
-                .map(|(id, _)| id.clone());
+            let first = match leader {
+                Some((_, index)) => self.finishes.get(index),
+                None => self.finishes.iter().min_by_key(|(_, t)| *t),
+            };
+            self.winner = first.map(|(id, _)| id.clone());
         }
         Ok(())
     }
@@ -117,6 +132,16 @@ impl ScenarioFleet {
             any_finished |= actor.shared.route_with(w)?[1] > self.config.total_laps as f64;
         }
         let winner = self.winner.as_deref();
+        // School dispatches every goal event before judging the update.
+        // Preserve both signals if a rival also crossed on the winning tick.
+        let simultaneous_rival = |ids: &[&str]| {
+            self.finishes.first().is_some_and(|(_, first)| {
+                self.finishes
+                    .iter()
+                    .take_while(|(_, tick)| tick == first)
+                    .any(|(id, _)| ids.contains(&id.as_str()))
+            })
+        };
         let (goals_met, failed) = match self.config.exam.as_str() {
             "33" => {
                 let hit = self.hits.contains("ai-0");
@@ -127,10 +152,10 @@ impl ScenarioFleet {
             }
             // Protection and clearance do not suppress the ordinary finish check.
             "34" => (self.protected && self.cleared_ufo, any_finished),
-            "school-22" => (winner == Some("local"), winner == Some("ai-0")),
+            "school-22" => (winner == Some("local"), simultaneous_rival(&["ai-0"])),
             "school-15" | "school-26" => (
                 winner == Some("ai-0"),
-                winner.is_some_and(|id| id != "ai-0"),
+                winner == Some("local") || simultaneous_rival(&["ai-1", "ai-2"]),
             ),
             "42" => {
                 let won = winner.is_some_and(|id| self.team(id) == Some(0));

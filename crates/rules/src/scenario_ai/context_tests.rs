@@ -274,6 +274,112 @@ fn team_school_only_accepts_the_teammate_first() {
 }
 
 #[test]
+fn school_same_tick_crossings_dispatch_each_goal_before_judging() {
+    use crate::lesson::course::{CourseDecision, CourseFrame};
+    fn place(actor: u32, lap: f64, local: f64) {
+        let mut route = core::route::state(actor).unwrap();
+        route[..3].copy_from_slice(&[0., lap, local]);
+        core::route::replace_state(actor, route).unwrap();
+    }
+
+    let mut app = World::new();
+    let mut seed = license_trap_fixture(&mut app, "event:trap1");
+    core::in_world(&mut app, || {
+        let config = (*seed.config).clone();
+        seed.reset().unwrap();
+        for exam in ["school-15", "school-26", "school-22"] {
+            let mut config = config.clone();
+            config.exam = exam.into();
+            let duel = exam == "school-22";
+            if duel {
+                config.drivers.truncate(1);
+                config.drivers[0].start_slot = Some(1);
+            }
+            let count = config.drivers.len() + 1;
+            let mut fleet = ScenarioFleet::new(config).unwrap();
+            for mask in 1..(1 << count) {
+                fleet.initialize().unwrap();
+                let mut expected = Vec::new();
+                for (seat, id) in ["local", "ai-0", "ai-1", "ai-2"]
+                    .iter()
+                    .take(count)
+                    .enumerate()
+                {
+                    let crossed = mask & (1 << seat) != 0;
+                    place(seat as u32, if crossed { 3. } else { 1. }, 0.);
+                    if crossed {
+                        expected.push((id.to_string(), 9000));
+                    }
+                }
+                let info = course_result(&mut fleet, 9000);
+                assert_eq!(info.finishes, expected, "{exam} mask={mask}");
+                assert_eq!(info.winner.as_ref(), Some(&expected.last().unwrap().0));
+                let passed = if duel {
+                    mask == 1
+                } else {
+                    matches!(mask, 2 | 3)
+                };
+                let frame = CourseFrame {
+                    now_ms: 9000,
+                    limit_ms: 10000.,
+                    checkpoint_complete: info.goals_met,
+                    ai_failed: info.failed,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    frame.decide(None, Default::default()).unwrap(),
+                    CourseDecision::Finish {
+                        passed,
+                        elapsed_ms: 9000
+                    },
+                    "{exam} mask={mask}",
+                );
+                // A later update cannot overturn the first adjudicated batch.
+                for seat in 0..count {
+                    set_lap(seat as u32, 3.);
+                }
+                let later = course_result(&mut fleet, 9016);
+                assert_eq!(
+                    (later.goals_met, later.failed),
+                    (info.goals_met, info.failed)
+                );
+                fleet.reset().unwrap();
+            }
+
+            // A leading friendly racer and a losing rival goal on the same
+            // update raise both signals. Failure wins the adjudication.
+            fleet.initialize().unwrap();
+            place(0, 3., if duel { 2. } else { 0. });
+            place(1, 3., if duel { 1. } else { 2. });
+            if !duel {
+                place(2, 3., 1.);
+            }
+            let info = course_result(&mut fleet, 9000);
+            assert_eq!(
+                info.winner.as_deref(),
+                Some(if duel { "local" } else { "ai-0" })
+            );
+            assert!(info.goals_met && info.failed);
+            let frame = CourseFrame {
+                now_ms: 9000,
+                limit_ms: 10000.,
+                checkpoint_complete: info.goals_met,
+                ai_failed: info.failed,
+                ..Default::default()
+            };
+            assert_eq!(
+                frame.decide(None, Default::default()).unwrap(),
+                CourseDecision::Finish {
+                    passed: false,
+                    elapsed_ms: 9000
+                },
+            );
+            fleet.reset().unwrap();
+        }
+    });
+}
+
+#[test]
 fn school_route_boost_applies_only_to_the_teammate_during_countdown() {
     let mut app = World::new();
     let mut seed = setup_route(&mut app, true);
