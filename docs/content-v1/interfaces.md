@@ -128,7 +128,7 @@ The [direct guide](../../crates/direct/README.md) covers private invitations,
 fingerprint verification, reconnects and settlement recovery.
 
 ```text
-direct-server [--rules FILE] --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR
+direct-server [--rules FILE] --content DIR --kart ID --character ID IP:PORT COUNT TRACK [NEW_INVITE_DIR]
 direct-client [--rules FILE] [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256
 direct-server --verify FILE --content DIR --kart ID --character ID
 openkart run --content DIR --track ID [--kart ID --character ID] [--rules FILE] --connect IP:PORT --invite FILE --pin HEX

@@ -33,7 +33,7 @@ pub(crate) fn render(cmd: &Command) -> Result<String> {
     Ok(format!("{prefix}{}", words.join(" ")))
 }
 
-fn announce(cmd: &Command) -> Result<()> {
+pub(super) fn announce(cmd: &Command) -> Result<()> {
     let line = render(cmd)?;
     let mut err = io::stderr().lock();
     writeln!(err, "{line}")

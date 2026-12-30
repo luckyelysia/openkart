@@ -197,7 +197,7 @@ fn cancelling_or_failing_join_does_not_enable_next_round() {
     let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
     let bad = root.path().join("missing invite.json");
     let input = format!(
-        "4\n2\n\nvillage_R01\n\nb\n4\n3\n4\n2\n\nvillage_R01\n\n'{}'\n{}\n4\n3\nq\n",
+        "4\n5\n\nvillage_R01\n\nb\n4\n3\n4\n5\n\nvillage_R01\n\n'{}'\n{}\n4\n3\nq\n",
         bad.display(),
         "0".repeat(64)
     );
@@ -403,4 +403,24 @@ fn p3563_browsing_follows_the_track_tabs_and_item_dictionary() {
             assert_eq!(ids, expected, "{args:?}");
         }
     }
+}
+
+#[test]
+fn code_join_retries_without_echoing_input_or_requesting_a_track() {
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("Data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("aaa.pk"), b"fixture").unwrap();
+    let out = invoke(
+        home.path(),
+        &["play", "--client", data.to_str().unwrap()],
+        "4\n2\nOK1-malformed-private-value\nb\nb\nq\n",
+    );
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(out.status.success());
+    assert_eq!(log.matches("Paste room code").count(), 2);
+    assert!(log.contains("Invalid or expired room code"));
+    assert!(!log.contains("malformed-private-value"));
+    assert!(!log.contains("list tracks") && !log.contains("--connect "));
+    assert!(out.stdout.is_empty());
 }

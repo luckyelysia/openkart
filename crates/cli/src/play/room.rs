@@ -1,11 +1,50 @@
 use super::{ask, ask_path, call, text, Menu};
-use std::process::Command;
+use openkart_direct::room::{code, new_invitation_path};
+use std::{
+    io::{BufRead, BufReader},
+    net::SocketAddr,
+    path::Path,
+    process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 pub(super) struct Room {
     address: String,
     track: String,
     rules: String,
+    mode: Mode,
 }
+
+enum Mode {
+    Quick,
+    Host {
+        count: String,
+        rounds: String,
+    },
+    Join,
+    Code {
+        id: String,
+        files: tempfile::TempDir,
+        pin: String,
+    },
+}
+
+// Ask the OS which local IPv4 address it would route through. UDP connect
+// sends no packets. Never suggest a public address or bind all interfaces.
+fn host_address() -> String {
+    let route = || -> std::io::Result<SocketAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    };
+    if let Ok(SocketAddr::V4(addr)) = route() {
+        if addr.ip().is_private() {
+            return format!("{}:4555", addr.ip());
+        }
+    }
+    "127.0.0.1:4555".into()
+}
+
 fn field(key: &str, default: &str) -> Result<Option<String>, String> {
     let value = match key {
         "rules" | "folder" | "invite" => ask_path(key)?,
@@ -14,7 +53,7 @@ fn field(key: &str, default: &str) -> Result<Option<String>, String> {
     let Some(value) = value else {
         return Ok(None);
     };
-    if value.starts_with('-') || (key != "rules" && value.is_empty()) {
+    if value.starts_with('-') || (!matches!(key, "rules" | "folder") && value.is_empty()) {
         return Err(text("invalid").into());
     }
     Ok(Some(value))
@@ -27,87 +66,297 @@ impl Menu<'_> {
             if matches!(action.as_str(), "b" | "q") {
                 return Ok(());
             }
-            let host = action == "1";
-            let pending = if action != "3" {
-                if !matches!(action.as_str(), "1" | "2") {
+            if action == "2"
+                || (action == "3"
+                    && self
+                        .room
+                        .as_ref()
+                        .is_some_and(|r| matches!(r.mode, Mode::Code { .. })))
+            {
+                self.join_code()?;
+                continue;
+            }
+            let mut folder = String::new();
+            let pending = if action == "3" {
+                None
+            } else {
+                if !matches!(action.as_str(), "1" | "5" | "4") {
                     return Err(text("invalid").into());
                 }
-                let Some(address) = field("address", "127.0.0.1:4555")? else {
+                let default = if action == "5" {
+                    "127.0.0.1:4555".into()
+                } else {
+                    host_address()
+                };
+                let Some(address) = field("address", &default)? else {
                     return Ok(());
                 };
                 let Some(track) = self.select("tracks")? else {
                     return Ok(());
                 };
-                let Some(rules) = field("rules", "")? else {
+                let rules = if action == "1" {
+                    String::new()
+                } else if let Some(path) = field("rules", "")? {
+                    path
+                } else {
                     return Ok(());
+                };
+                let mode = match action.as_str() {
+                    "1" => Mode::Quick,
+                    "5" => Mode::Join,
+                    _ => {
+                        let Some(count) = field("seats", "2")? else {
+                            return Ok(());
+                        };
+                        let Some(rounds) = field("rounds", "1")? else {
+                            return Ok(());
+                        };
+                        let Some(path) = field("folder", "")? else {
+                            return Ok(());
+                        };
+                        folder = path;
+                        Mode::Host { count, rounds }
+                    }
                 };
                 Some(Room {
                     address,
                     track,
                     rules,
+                    mode,
                 })
-            } else {
-                None
             };
             let room = pending
                 .as_ref()
                 .or(self.room.as_ref())
                 .ok_or(text("no_room"))?;
-            let mut cmd = if host {
-                let server = std::env::current_exe()
-                    .map_err(|e| e.to_string())?
-                    .with_file_name(format!("direct-server{}", std::env::consts::EXE_SUFFIX));
-                if !server.is_file() {
-                    return Err(text("no_server").into());
-                }
-                Command::new(server)
-            } else {
-                self.command(&["run"])?
-            };
-            if !room.rules.is_empty() {
-                cmd.arg("--rules").arg(&room.rules);
-            }
-            if host {
-                let Some(count) = field("seats", "2")? else {
-                    return Ok(());
-                };
-                let Some(rounds) = field("rounds", "1")? else {
-                    return Ok(());
-                };
-                let Some(folder) = field("folder", "")? else {
-                    return Ok(());
-                };
-                if rounds != "1" {
-                    cmd.arg("--rounds").arg(rounds);
-                }
-                cmd.args([&room.address, &count, &room.track])
-                    .arg(&self.data)
-                    .arg(folder);
-                eprintln!("{}", text("server"));
-            } else {
+            if matches!(room.mode, Mode::Join) {
                 let Some(invite) = field("invite", "")? else {
                     return Ok(());
                 };
                 let Some(pin) = field("pin", "")? else {
                     return Ok(());
                 };
-                if pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(text("bad_pin").into());
-                }
-                cmd.arg("--track")
-                    .arg(&room.track)
-                    .arg("--connect")
-                    .arg(&room.address)
-                    .arg("--invite")
-                    .arg(invite)
-                    .arg("--pin")
-                    .arg(pin);
+                room.join(self, &room.address, Path::new(&invite), &pin)?;
+            } else {
+                room.host(self, folder)?;
             }
-            call::run(&mut cmd)?;
             // Only a successful command may replace the previous destination.
             if let Some(room) = pending {
                 self.room = Some(room);
             }
         }
+    }
+
+    fn join_code(&mut self) -> Result<(), String> {
+        loop {
+            let input = ask("room_code", "")?;
+            if matches!(input.as_str(), "b" | "q") {
+                return Ok(());
+            }
+            // Keep the rotated ticket for a retry in this menu. Never put
+            // the room code on a command line or into the saved selection.
+            let id = openkart_direct::transport::fingerprint(input.as_bytes());
+            if let Some(previous) = &self.room {
+                if let Mode::Code {
+                    id: saved,
+                    files,
+                    pin,
+                } = &previous.mode
+                {
+                    if saved == &id {
+                        return previous.join(
+                            self,
+                            &previous.address,
+                            &files.path().join("invite.json"),
+                            pin,
+                        );
+                    }
+                }
+            }
+            let mut builder = tempfile::Builder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let files = builder.tempdir().map_err(|e| e.to_string())?;
+            let destination = match code::receive(&input, files.path()) {
+                Ok(room) => room,
+                Err(e) => {
+                    eprintln!("{e}");
+                    continue;
+                }
+            };
+            let invite = files.path().join("invite.json");
+            let room = Room {
+                address: destination.address,
+                track: destination.track,
+                rules: files
+                    .path()
+                    .join("rules.json")
+                    .to_str()
+                    .ok_or("Invalid temporary path")?
+                    .to_owned(),
+                mode: Mode::Code {
+                    id,
+                    files,
+                    pin: destination.pin.clone(),
+                },
+            };
+            room.join(self, &room.address, &invite, &destination.pin)?;
+            self.room = Some(room);
+            return Ok(());
+        }
+    }
+}
+
+impl Room {
+    fn rules(&self, cmd: &mut Command) {
+        if !self.rules.is_empty() {
+            cmd.arg("--rules").arg(&self.rules);
+        }
+    }
+
+    fn join(&self, menu: &Menu, address: &str, invite: &Path, pin: &str) -> Result<(), String> {
+        if pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(text("bad_pin").into());
+        }
+        let mut cmd = menu.command(&["run"])?;
+        self.rules(&mut cmd);
+        cmd.args(["--track", &self.track, "--connect", address, "--invite"])
+            .arg(invite)
+            .args(["--pin", pin]);
+        call::run(&mut cmd)
+    }
+
+    fn host(&self, menu: &Menu, mut folder: String) -> Result<(), String> {
+        let server = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name(format!("direct-server{}", std::env::consts::EXE_SUFFIX));
+        if !server.is_file() {
+            return Err(text("no_server").into());
+        }
+        if folder.is_empty() {
+            folder = new_invitation_path().map_err(|e| e.to_string())?;
+        }
+        let mut cmd = Command::new(server);
+        self.rules(&mut cmd);
+        let count = match &self.mode {
+            Mode::Host { count, rounds } => {
+                cmd.arg("--room-codes");
+                if rounds != "1" {
+                    cmd.arg("--rounds").arg(rounds);
+                }
+                count.as_str()
+            }
+            Mode::Quick => {
+                cmd.arg("--guest-code");
+                "2"
+            }
+            Mode::Join | Mode::Code { .. } => unreachable!(),
+        };
+        cmd.args([&self.address, count, &self.track])
+            .arg(&menu.data)
+            .arg(&folder);
+        if matches!(self.mode, Mode::Quick) {
+            let dir = Path::new(&folder);
+            quick_host(&mut cmd, |address, pin| {
+                eprintln!("{}  {}  {}", text("tracks"), self.track, address);
+                self.join(menu, address, &dir.join("1.json"), pin)
+            })
+        } else {
+            eprintln!("{}", text("server"));
+            call::run(&mut cmd)
+        }
+    }
+}
+
+// Only trust the PIN from the server we just spawned. It publishes the
+// bound address and PIN after writing every invitation, including seat 1.
+fn quick_host(
+    cmd: &mut Command,
+    join: impl FnOnce(&str, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    call::announce(cmd)?;
+    let mut server = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut lines = BufReader::new(server.stdout.take().unwrap()).lines();
+    let started = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let result = (|| {
+            let line = lines
+                .next()
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .ok_or(text("host_failed"))?;
+            println!("{line}");
+            let (address, pin) = line
+                .strip_prefix("listen=")
+                .and_then(|s| s.split_once(" pin="))
+                .ok_or(text("host_failed"))?;
+            let mut address: SocketAddr = address.parse().map_err(|_| text("host_failed"))?;
+            if address.ip().is_unspecified() {
+                address.set_ip(if address.is_ipv4() {
+                    std::net::Ipv4Addr::LOCALHOST.into()
+                } else {
+                    std::net::Ipv6Addr::LOCALHOST.into()
+                });
+            }
+            scope.spawn(|| {
+                for line in lines.map_while(Result::ok) {
+                    if line.starts_with("start first=") {
+                        started.store(true, Ordering::Release);
+                    }
+                    println!("{line}");
+                }
+            });
+            join(&address.to_string(), pin)
+        })();
+        // Closing the window in the lobby cancels hosting. Once racing,
+        // allow the other driver to finish and the server to save the replay.
+        if !started.load(Ordering::Acquire) {
+            let _ = server.kill();
+        }
+        let status = server.wait().map_err(|e| e.to_string())?;
+        result?;
+        if !status.success() {
+            return Err(text("host_failed").into());
+        }
+        Ok(())
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_host_uses_bound_port_and_server_pin_and_reaps_failed_lobby() {
+        let pin = "a".repeat(64);
+        let mut server = Command::new("sh");
+        server.args([
+            "-c",
+            "echo \"listen=0.0.0.0:4567 pin=$1\"; exec sleep 10",
+            "server",
+            &pin,
+        ]);
+        let start = std::time::Instant::now();
+        let result = quick_host(&mut server, |address, actual| {
+            assert_eq!(address, "127.0.0.1:4567");
+            assert_eq!(actual, pin);
+            Err("client failed".into())
+        });
+        assert_eq!(result.unwrap_err(), "client failed");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn failed_server_never_starts_a_driver() {
+        let mut server = Command::new("sh");
+        server.args(["-c", "exit 1"]);
+        assert!(quick_host(&mut server, |_, _| panic!("unexpected join")).is_err());
     }
 }

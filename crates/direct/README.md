@@ -39,12 +39,37 @@ Replace `YOUR_TRACK` with an exact track ID. Leave vehicle, profile, equipment, 
 lap options unset. Two-machine testing with human drivers is still pending.
 
 New release builds put `direct-server` beside the native runner. Keep both
-files together for `openkart play` → LAN. Host in one terminal and use another
-to join. Next reuses the address, track and rules from the last successful
-host or join in this menu session. Cancelled and failed calls leave it unchanged.
-Change the last argument to a fresh directory before reusing a host command.
-Enter the new invitation path and verified fingerprint each round. Printed
-commands contain local paths and the fingerprint. Keep the invitation private.
+files together. Run `openkart play` and press `4` for LAN.
+
+- **1 · Quick host and play** opens a two-driver room. Confirm the host's LAN
+  address and pick a track. You join seat 1 automatically. Send the entire
+  `OK1-` line privately to the second driver. Closing the window in the
+  lobby cancels the room. After the start, the server saves the result and replay.
+- **2 · Join by code** takes one paste. The client gets the address, track,
+  rules and seat invitation and verifies the server certificate automatically.
+- **3 · Repeat** repeats the last successful action. Each race gets fresh codes.
+- **4 · Custom server** sets rules, driver count, rounds and an optional
+  directory. Share one code per driver. To drive, use your own code in a second terminal.
+- **5 · Join by file** keeps the manual file and PIN workflow for spectators
+  and hosts that only issue files.
+
+Use a trusted LAN. Check the suggested private IP, especially with a VPN or
+multiple network adapters. Loopback is local only. Allow TCP for encrypted
+invitations and UDP for gameplay on the same port. A code grants access to
+one seat. Never publish it. The server stops distributing invitations at
+race start. The guest uses a private temporary directory for ticket rotation.
+
+With `direct-server`, put `--room-codes` after any `--rules FILE` and before
+seat profiles or rounds. For two drivers, `--guest-code` issues only seat 2.
+The manual file distribution and PIN instructions below apply to file joins.
+
+The menu and server accept `~/` and `\~/` for the invitation directory.
+Missing parents are created. Existing rooms are never overwritten.
+For a single room, omit the last directory argument to generate a fresh
+path under `~/.openkart/rooms/`. The server prints it as `invites=`.
+Remove or change an explicit directory before reusing a host command.
+Keep printed commands and invitations private.
+
 Older releases may only have the runner. Build missing programs and the
 automatic driver `direct-client` from the matching source revision.
 The following commands also build the native runner from the repository root.

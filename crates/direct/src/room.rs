@@ -1,5 +1,6 @@
 //! Isolated LAN rooms. Invite files are bearer secrets.
 mod admission;
+pub mod code;
 mod display;
 mod native;
 pub use native::{NativeClient, NativeFrame};
@@ -174,6 +175,9 @@ impl Invite {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
+    // Hosting controls stay local and never enter the agreement or recording.
+    #[serde(skip)]
+    codes: code::Mode,
     // Local display defaults. Never open paths supplied through rules or replay.
     #[serde(skip)]
     profile_names: Vec<Option<String>>,
@@ -760,7 +764,7 @@ fn baseline(
     Broadcast::new(a, seats, cursor, World::capture(a)).baseline(l, a, driver, render)
 }
 
-const SERVER_USAGE: &str = "direct-server [--rules FILE] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA NEW_INVITE_DIR | --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR)...";
+const SERVER_USAGE: &str = "direct-server [--rules FILE] [--room-codes | --guest-code] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA [NEW_INVITE_DIR] | --content DIR --kart ID --character ID IP:PORT COUNT TRACK [NEW_INVITE_DIR])...";
 const CLIENT_USAGE: &str = "direct-client [--rules FILE] [--drive|--display] IP:PORT TRACK DATA INVITE_JSON SHA256\n       direct-client [--rules FILE] [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256";
 
 fn help_requested() -> bool {
@@ -777,9 +781,12 @@ pub fn server() -> Outcome<()> {
 
 Trusted LAN only. 127.0.0.1 is local to this machine.
 --rules FILE         Use the same rules file on every client.
+--room-codes         Print private driver codes for a trusted LAN (TCP and UDP, same port).
+--guest-code         Only issue a code for seat 2 in a two-driver room.
 --seat-profile SEAT FILE  Load the nickname for one seat (1-based).
+NEW_INVITE_DIR       Omit for a single room to use a fresh directory under ~/.openkart/rooms.
 --rounds N           Run 2–65535 races in one room, with fresh invitations and PIN each round.
-Share each invitation privately. Verify the PIN through a trusted channel.
+Share codes privately. For file invitations, verify the PIN through a trusted channel.
 {}",
             crate::player_text("server")
         );
@@ -805,26 +812,43 @@ Share each invitation privately. Verify the PIN through a trusted channel.
     }
     let mut rooms = Vec::new();
     let mut remaining = args.as_slice();
+    match remaining {
+        [flag, rest @ ..] if flag == "--room-codes" || flag == "--guest-code" => {
+            rules.codes = if flag == "--guest-code" {
+                code::Mode::Guest
+            } else {
+                code::Mode::All
+            };
+            remaining = rest;
+        }
+        _ => {}
+    }
     rules.load_seat_profiles(&mut remaining)?;
     let rounds = parse_rounds(&mut remaining)?;
     while !remaining.is_empty() {
-        let (source, bind, n, track, dir, next) = match remaining {
+        let (source, bind, n, track, tail) = match remaining {
             [flag, ..] if flag == "--content" => {
-                if remaining.len() < 10 {
-                    return Err("expected --content DIR --kart ID --character ID IP:PORT COUNT TRACK NEW_INVITE_DIR".into());
+                if remaining.len() < 9 {
+                    return Err("expected --content DIR --kart ID --character ID IP:PORT COUNT TRACK [NEW_INVITE_DIR]".into());
                 }
                 let (selectors, room) = remaining.split_at(6);
-                let [bind, n, track, dir, next @ ..] = room else {
+                let [bind, n, track, tail @ ..] = room else {
                     unreachable!()
                 };
-                (Source::content(selectors)?, bind, n, track, dir, next)
+                (Source::content(selectors)?, bind, n, track, tail)
             }
-            [bind, n, track, data, dir, next @ ..] => {
-                (Source::legacy(data), bind, n, track, dir, next)
-            }
-            _ => return Err("expected IP:PORT COUNT TRACK DATA NEW_INVITE_DIR".into()),
+            [bind, n, track, data, tail @ ..] => (Source::legacy(data), bind, n, track, tail),
+            _ => return Err("expected IP:PORT COUNT TRACK DATA [NEW_INVITE_DIR]".into()),
+        };
+        let (dir, next) = match tail {
+            [dir, next @ ..] => (expand_home(dir)?, next),
+            [] if rooms.is_empty() => (new_invitation_path()?, tail),
+            [] => return Err("expected NEW_INVITE_DIR for each room".into()),
         };
         let n = n.parse()?;
+        if matches!(rules.codes, code::Mode::Guest) && n != 2 {
+            return Err("--guest-code requires two drivers".into());
+        }
         rules
             .validate_grid(n)
             .map_err(|e| rules.preflight_error(&source, track, e))?;
@@ -841,7 +865,10 @@ Share each invitation privately. Verify the PIN through a trusted channel.
         return serve_series(&rules, bind, *n, track, source, dir, rounds);
     }
     run_rooms(rooms.into_iter(), |(source, bind, n, track, dir)| {
-        serve(&rules, bind, n, track, source, dir, &|_| {}).map(drop)
+        serve(&rules, bind, n, track, source, &dir, |_| {
+            println!("invites={dir}");
+        })
+        .map(drop)
     })
 }
 
@@ -858,9 +885,49 @@ fn parse_rounds(args: &mut &[String]) -> Outcome<Option<u16>> {
     Ok(Some(rounds))
 }
 
+/// Expand only a leading home marker, including one escaped by terminal paste.
+/// Leave shell variables, interior backslashes and literal ./~/ paths alone.
+pub fn expand_home(path: &str) -> Result<String, String> {
+    let Some(rest) = path.strip_prefix(r"\~").or_else(|| path.strip_prefix('~')) else {
+        return Ok(path.to_owned());
+    };
+    if !rest.is_empty() && !rest.starts_with(std::path::is_separator) {
+        return Ok(path.to_owned());
+    }
+    let mut home = std::env::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or("Cannot find home directory. Use an absolute path.")?
+        .into_os_string();
+    home.push(rest);
+    home.into_string()
+        .map_err(|_| "Invalid home directory".into())
+}
+
+/// Pick a destination without touching disk until the server is ready.
+pub fn new_invitation_path() -> Outcome<String> {
+    let suffix = u64::from_le_bytes(transport::random()?[..8].try_into()?);
+    Ok(expand_home(&format!("~/.openkart/rooms/{suffix:016x}"))?)
+}
+
 fn create_invitation_directory(dir: &str) -> Outcome<()> {
-    // Exclusive creation protects prior invitations and race recordings.
-    std::fs::create_dir(dir).map_err(|e| {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    let path = Path::new(dir);
+    if let Some(parent) = path.parent().filter(|_| path.file_name().is_some()) {
+        builder.recursive(true).create(parent).map_err(|e| {
+            format!(
+                "{} {}: {e}",
+                crate::player_text("new_directory"),
+                parent.display()
+            )
+        })?;
+    }
+    // Only the parents may be shared. Never reuse invitations or recordings.
+    builder.recursive(false).create(path).map_err(|e| {
         let message = if e.kind() == std::io::ErrorKind::AlreadyExists {
             crate::player_text("existing_directory")
         } else {
@@ -893,7 +960,16 @@ fn serve_series(
             |bound| {
                 addr = bound;
                 println!("round={round}/{rounds} invites={}", invitations.display());
-                println!("Round {round}/{rounds}: send each driver their new invitation privately, verify the new PIN and rejoin within {}s. {}", (TICK * LIMITS.loading_steps).as_secs(),crate::player_text("round"));
+                let hint = if matches!(rules.codes, code::Mode::Off) {
+                    "round"
+                } else {
+                    "code_round"
+                };
+                println!(
+                    "Round {round}/{rounds} ({}s) {}",
+                    (TICK * LIMITS.loading_steps).as_secs(),
+                    crate::player_text(hint)
+                );
             },
         )?;
         if round < rounds {
@@ -919,10 +995,15 @@ fn run_rooms<T: Send>(
                 scope.spawn(move || run(room))
             })
             .collect::<Vec<_>>();
+        let multiple = jobs.len() > 1;
         let mut result = Ok(());
         for job in jobs {
             if let Err(e) = job.join().unwrap_or_else(|_| Err("room panicked".into())) {
-                eprintln!("room failed: {e}");
+                // main reports the final error. Only parallel hosts need
+                // an immediate diagnostic while other rooms are running.
+                if multiple {
+                    eprintln!("room failed: {e}");
+                }
                 result = Err(e)
             }
         }
@@ -1030,10 +1111,11 @@ fn serve(
     // finish window. Avoid moving every seat's history on the same tick.
     let capacity = recording_capacity();
     let mut watch: Option<Link> = None;
+    let mut invitations = Vec::new();
     for e in m.roster.entries() {
         let seat = e.slot + 1;
         let ticket = Ticket::new(seat)?;
-        Invite {
+        let invite = Invite {
             race: race.0,
             count: n,
             seat,
@@ -1041,16 +1123,31 @@ fn serve(
             token: ticket.initial(),
             nicknames: nicknames.clone(),
             reconnect: false,
+        };
+        invite.save(&Path::new(dir).join(format!("{seat}.json")))?;
+        if matches!(rules.codes, code::Mode::All)
+            || (matches!(rules.codes, code::Mode::Guest) && seat == 2)
+        {
+            invitations.push(invite);
         }
-        .save(&Path::new(dir).join(format!("{seat}.json")))?;
         tickets.push(ticket);
         let mut driver = Seat::new(&m.roster, e.participant, POLICY)?;
         driver.tape.reserve(capacity);
         seats.push(driver);
         links.push(None);
     }
+    let mut lobby_codes = if invitations.is_empty() {
+        None
+    } else {
+        Some(code::Lobby::publish(addr, track, rules, invitations)?)
+    };
     println!("listen={addr} pin={}", transport::fingerprint(&cert));
     ready(addr);
+    if let Some(lobby) = &lobby_codes {
+        for (seat, code) in &lobby.codes {
+            eprintln!("{} {seat}\n{code}", crate::player_text("private_code"));
+        }
+    }
     println!("ready=0/{n}");
     let lobby = Instant::now();
     a.begin_loading(0)?;
@@ -1195,6 +1292,7 @@ fn serve(
                 sleep(TICK);
                 continue;
             }
+            drop(lobby_codes.take());
             for seat in &seats {
                 if let Some(go) = a.loaded(now, race, seat.id, &m)? {
                     let first = now + 1;

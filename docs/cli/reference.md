@@ -48,9 +48,11 @@ normal stdout. Never post terminal logs containing private invitation paths.
   If the story file cannot be read, back it up. Run the suggested
   `run --story play --records off` command to play without reading or updating history.
 - For LAN play, see [hosting and joining](../../crates/direct/README.md).
-  A new host command requires a new invitation directory. Change its last
-  argument before reusing a printed command. Next uses the last successful
-  host or join in the current menu, even after a cancellation or error.
+  Press 1 to host and drive and share the guest code privately. Press 2 to paste
+  a room code, 3 to repeat the last action, 4 for a custom server with one code
+  per driver, or 5 for a manual file and PIN. Each race gets new codes. Hosts get
+  a new directory each time. When replaying a printed single-room command,
+  omit the last directory argument or choose an unused path.
   The terminal does not save invitations or fingerprints in the race selection.
 
 ## Find the right entry point
@@ -671,7 +673,7 @@ It cannot be combined with `--headless`, `--story`, `--plan`, `--share` or `--co
 
 Use [direct race setup](../../crates/direct/README.md) for the server and invitation commands.
 `--invite`, `--pin` and `--rules` require `--connect`. Use a matching server build.
-Use an exact track ID. Verify the server fingerprint independently and keep
+For manual file joins use an exact track ID. Verify the server fingerprint independently and keep
 the invitation private. A successful connection updates the file for reconnects.
 For client data, the room fixes the region, speed, laps and rules. Set `rider` for a shared
 loadout or `riders` for one kart, character and equipment selection per driving

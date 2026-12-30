@@ -807,6 +807,7 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
     check_room(
         "desert_I01",
         Some(Rules {
+            codes: Default::default(),
             awards: vec![],
             profile_names: Vec::new(),
             riders: None,

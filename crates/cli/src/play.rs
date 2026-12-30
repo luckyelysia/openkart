@@ -203,10 +203,12 @@ impl Menu<'_> {
     }
 }
 
-// Terminal paste is literal. Remove only a matching pair of outer
-// quotes on path prompts, without expanding variables or backslashes.
+// Strip a matching pair of outer quotes before resolving a home prefix.
+// Never pass pasted paths through a shell.
 fn ask_path(key: &str) -> Result<Option<String>, String> {
-    Ok(path_input(&read_input(key, "")?).map(str::to_owned))
+    path_input(&read_input(key, "")?)
+        .map(openkart_direct::room::expand_home)
+        .transpose()
 }
 
 fn path_input(input: &str) -> Option<&str> {

@@ -979,3 +979,38 @@ fn room_files_explain_failed_reads_and_preserve_existing_directories() -> Outcom
     std::fs::remove_dir(dir)?;
     Ok(())
 }
+
+#[test]
+fn invitation_paths_handle_terminal_paste_without_shell_expansion() -> Outcome<()> {
+    let home = std::env::home_dir().unwrap();
+    for path in ["~/tmp_kart2", r"\~/tmp_kart2"] {
+        assert_eq!(Path::new(&expand_home(path)?), home.join("tmp_kart2"));
+    }
+    for path in ["~other/example", "./~/literal", r"my\folder", "$HOME/room"] {
+        assert_eq!(expand_home(path)?, path);
+    }
+    let auto = new_invitation_path()?;
+    assert!(Path::new(&auto).starts_with(home.join(".openkart/rooms")));
+    assert_ne!(auto, new_invitation_path()?);
+    Ok(())
+}
+
+#[test]
+fn create_private_parents_but_never_reuse_a_room() -> Outcome<()> {
+    let root = std::env::temp_dir().join(transport::fingerprint(&transport::random()?));
+    let room = root.join("my rooms").join("round-1");
+    let path = room.to_str().unwrap();
+    create_invitation_directory(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for dir in [&root, room.parent().unwrap(), &room] {
+            assert_eq!(dir.metadata()?.permissions().mode() & 0o077, 0);
+        }
+    }
+    std::fs::write(room.join("race.okr"), b"prior race")?;
+    assert!(create_invitation_directory(path).is_err());
+    assert_eq!(std::fs::read(room.join("race.okr"))?, b"prior race");
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
