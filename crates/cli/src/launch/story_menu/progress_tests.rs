@@ -89,6 +89,25 @@ fn story_resume_keeps_explicit_difficulty_after_browsing_the_same_step() -> Resu
     Ok(())
 }
 
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_result_line_uses_the_decision_clock() -> Result<(), String> {
+    let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let home = tempfile::tempdir().unwrap();
+    for (mission, status) in [("chapter1:10:0", "Failed"), ("chapter_tomb:2", "Passed")] {
+        let report = drive_story(&data, home.path(), mission)?;
+        let decision = report.finish_ms.ok_or("missing mission decision")?;
+        // Keep the actual mission report. Supply a race clock frozen one
+        // update earlier, as happens when the lap commits after crossing.
+        let frozen = decision - 16;
+        assert_eq!(
+            launch::story_result_line(&report, frozen),
+            Some(format!("{status} · {decision} ms"))
+        );
+    }
+    Ok(())
+}
+
 fn drive_story(
     data: &std::path::Path,
     home: &std::path::Path,

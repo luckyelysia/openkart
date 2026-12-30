@@ -490,12 +490,8 @@ pub(super) fn launch_race(
     }
     if let Some(report) = &summary.story {
         record_story(story_directory.as_deref(), report);
-        if let Some(pass) = report.passed {
-            eprintln!(
-                "{} · {} ms",
-                if pass { "Passed" } else { "Failed" },
-                summary.elapsed_ms
-            );
+        if let Some(line) = story_result_line(report, summary.elapsed_ms) {
+            eprintln!("{line}");
         }
     }
     Ok(Some(session::Receipt {
@@ -512,4 +508,11 @@ fn record_story(directory: Option<&Path>, report: &openkart_runtime::story::Repo
             eprintln!("{}: {error}", crate::player_text("save_error"));
         }
     }
+}
+
+fn story_result_line(report: &openkart_runtime::story::Report, elapsed_ms: u32) -> Option<String> {
+    let status = if report.passed? { "Passed" } else { "Failed" };
+    // The race clock can freeze at the line before the mission is decided.
+    let decision_ms = report.finish_ms.unwrap_or(elapsed_ms);
+    Some(format!("{status} · {decision_ms} ms"))
 }
