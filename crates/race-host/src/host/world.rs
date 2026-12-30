@@ -3134,6 +3134,11 @@ impl WorldScene {
         Ok(state[0] as u32)
     }
 
+    #[cfg(test)]
+    pub(crate) fn follow_camera(&self, renderer: &BevyRenderer) -> Result<Vec<f64>, String> {
+        renderer.map_state(self.view, 12).map_err(msg)
+    }
+
     #[cfg(any(test, feature = "capture"))]
     pub(crate) fn rider_motion(&self, renderer: &mut BevyRenderer) -> Result<(u32, u32), String> {
         if self.diagnostics {

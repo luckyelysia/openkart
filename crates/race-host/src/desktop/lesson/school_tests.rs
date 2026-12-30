@@ -483,22 +483,26 @@ fn school_tutorial_sequence() -> Result<(), String> {
     Ok(())
 }
 
-fn run_tutorial_step(data: PathBuf, step: u8, directory: &std::path::Path) -> Result<bool, String> {
-    use openkart_race_hud::finish::FinishOutcome;
+fn mount_school(
+    data: &std::path::Path,
+    step: u8,
+    directory: &std::path::Path,
+    tutorial: bool,
+) -> Result<(Desktop, lessons::Course), String> {
     let id = lessons::Id::School(step);
-    let course = lessons::list(&data)?
+    let course = lessons::list(data)?
         .into_iter()
         .find(|c| c.key == id)
         .unwrap();
     let size = [640, 360];
     let mut app = lessons::Session::prepare_desktop(
-        &data,
+        data,
         directory,
         id,
         course.school_kart.as_deref().unwrap(),
         "dao",
         DesktopOptions::new(size[0], size[1]),
-        true,
+        tutorial,
     )?;
     let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
     let client = app.race.as_mut().unwrap().scene_client()?;
@@ -510,6 +514,68 @@ fn run_tutorial_step(data: PathBuf, step: u8, directory: &std::path::Path) -> Re
     app.clock = SimulationClock::with_max_frame_advance(300000.);
     app.send_display(RaceDisplayEvent::ResourcesReady { attempt: 1 });
     app.world.as_mut().unwrap().legacy()?.offscreen = true;
+    Ok((app, course))
+}
+
+fn check_turn_camera(step: u8) -> Result<(), String> {
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = mount_school(&data, step, dir.path(), false)?;
+    let draw = |app: &mut Desktop, delta: u64| -> Result<(), String> {
+        let start = Instant::now();
+        app.pacing = FramePacing::new(start);
+        assert!(app
+            .draw_candidate(|| start + Duration::from_millis(delta))?
+            .is_none());
+        Ok(())
+    };
+    let camera = |app: &mut Desktop| {
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .follow_camera(&app.session.as_ref().unwrap().engine)
+    };
+    draw(&mut app, 0)?;
+    assert!(app.input.logical("forward", true, 3000.));
+    draw(&mut app, 4480)?;
+    assert!(app.input.logical("left", true, 4496.));
+    for _ in 0..16 {
+        draw(&mut app, 16)?;
+    }
+    // Two draws of one turning pose. The host substep remainder goes
+    // from 1 ms to 0 ms without a new lesson tick.
+    draw(&mut app, 17)?;
+    let first = camera(&mut app)?;
+    let ticks = app.ticks;
+    assert_eq!(app.clock.accumulator_ms(), 1.);
+    assert_eq!(app.lesson.as_ref().unwrap().hint.is_some(), step == 6);
+    draw(&mut app, 9)?;
+    assert_eq!(ticks, app.ticks);
+    assert_eq!(app.clock.accumulator_ms(), 0.);
+    assert_eq!(first, camera(&mut app)?, "camera moved on a repeated pose");
+    draw(&mut app, 6)?;
+    assert_eq!(app.ticks, ticks + 1);
+    assert_ne!(first, camera(&mut app)?, "camera froze on the next pose");
+    app.release_candidate();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_turn_camera_without_hint() -> Result<(), String> {
+    check_turn_camera(3)
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_turn_camera_with_drift_hint() -> Result<(), String> {
+    check_turn_camera(6)
+}
+
+fn run_tutorial_step(data: PathBuf, step: u8, directory: &std::path::Path) -> Result<bool, String> {
+    use openkart_race_hud::finish::FinishOutcome;
+    let (mut app, course) = mount_school(&data, step, directory, true)?;
     let draw = |app: &mut Desktop, delta: u64| -> Result<Option<Outcome>, String> {
         let start = Instant::now();
         app.pacing = FramePacing::new(start);
