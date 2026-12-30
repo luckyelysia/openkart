@@ -383,3 +383,6 @@ fn reset_tap_survives_a_lost_packet_without_changing_held_controls() -> Outcome<
     assert!(!seat.receive(&lost));
     Ok(())
 }
+
+#[cfg(test)]
+mod projection_tests;
