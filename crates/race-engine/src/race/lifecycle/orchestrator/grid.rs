@@ -1296,9 +1296,17 @@ impl RaceField {
 impl RaceField {
     /// Use the last committed field for both the menu and its transition.
     pub(crate) fn has_unfinished_field(&self) -> bool {
-        // A quick resume and pause can occur between two simulation
-        // steps, when the last committed poses still have the paused phase.
         !self.peers.is_empty() && self.progress.frames.iter().any(|f| f.finish_ms.is_none())
+    }
+
+    // Pause and resume take effect between simulation steps. Publish only
+    // the phase of each seat: a finisher can resume into a different phase
+    // than a driver who is still racing.
+    pub(super) fn commit_pause_phases(&mut self, primary: &Lifecycle) {
+        let drivers = std::iter::once(primary).chain(self.peers.iter().map(|(_, life)| life));
+        for (frame, life) in self.progress.frames.iter_mut().zip(drivers) {
+            frame.phase = life.clock.word(0);
+        }
     }
 
     pub(super) fn control_peers(

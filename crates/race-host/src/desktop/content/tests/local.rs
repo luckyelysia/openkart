@@ -647,25 +647,43 @@ fn pause_after_finish(app: &mut Desktop, leader: usize, choice: PauseIntent) -> 
     let result = s.last.results;
     assert!(before[leader].finish_ms.is_some());
     assert!(before[live].finish_ms.is_none() && before[live].speed_kmh > 1.);
+    let ticks = app.ticks;
+    let sim_ms = app.clock.sim_ms();
+    let check_paused = |app: &mut Desktop, draws: usize| -> Result<(), String> {
+        let s = app.session.as_mut().unwrap();
+        assert_eq!(s.last.phase, 5);
+        assert_eq!(app.ticks, ticks);
+        assert_eq!(app.clock.sim_ms(), sim_ms);
+        let paused = s.driver_frames()?;
+        assert_eq!(paused.len(), 2);
+        for i in 0..2 {
+            assert_eq!(
+                paused[i].phase, 5,
+                "seat {i}, leader {leader}, draws {draws}"
+            );
+            assert_eq!(paused[i].position, before[i].position);
+            assert_eq!(paused[i].elapsed_ms, before[i].elapsed_ms);
+            assert_eq!(paused[i].finish_ms, before[i].finish_ms);
+        }
+        assert_eq!(s.last.results, result);
+        Ok(())
+    };
     assert_eq!(app.escape_pressed(false)?, None);
     assert!(app.pause_menu_open());
+    check_paused(app, 0)?;
     assert_eq!(app.escape_pressed(true)?, None);
-    for _ in 0..16 {
+    for draws in 1..=16 {
         draw(app)?;
+        if draws == 1 || draws == 16 {
+            check_paused(app, draws)?;
+        }
     }
     let s = app.session.as_mut().unwrap();
-    let paused = s.driver_frames()?;
     assert!(app.input.keys.is_empty() && s.local_drivers[0].keys.is_empty());
-    for i in 0..2 {
-        assert_eq!(paused[i].phase, 5);
-        assert_eq!(paused[i].position, before[i].position);
-        assert_eq!(paused[i].elapsed_ms, before[i].elapsed_ms);
-        assert_eq!(paused[i].finish_ms, before[i].finish_ms);
-    }
-    assert_eq!(s.last.results, result);
     snapshot(app.world.as_mut().unwrap(), s, &tag("paused"));
     assert_eq!(app.escape_pressed(false)?, None);
     assert!(!app.pause_menu_open());
+    assert_eq!(app.session.as_mut().unwrap().driver_frames()?, before);
     // No new simulation frame between these two key presses.
     assert_eq!(app.escape_pressed(false)?, None);
     assert!(app.pause_menu_open());

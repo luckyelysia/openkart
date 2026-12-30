@@ -74,6 +74,10 @@ impl SimulationParams<'_, '_> {
         let field_running = false;
         let result = resident::control(&mut life, &mut self.kernel, control, field_running)?;
         #[cfg(not(target_arch = "wasm32"))]
+        if control.kind == ControlKind::Pause && !result.actions.is_empty() {
+            field.commit_pause_phases(&life);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         if control.kind == ControlKind::Reset && !result.actions.is_empty() {
             let binding = self.kernel.primary_vehicle()?;
             field.reset_draft(&mut self.kernel, binding, 0)?;
@@ -858,6 +862,27 @@ mod resident_tests {
         let racing = advance_solo(world, race, &[start, 0., 0.]);
         assert_eq!(racing.life[0], 2.);
         start
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pause_and_resume_publish_driver_phase_without_a_simulation_step() {
+        let (mut world, race) = configured_solo();
+        let countdown = advance_solo(&mut world, race, &[0., 0., 0.]);
+        let start = finish_countdown(&mut world, race, &countdown);
+        let mut expected = grid::RaceField::snapshot(&world, 7, race).unwrap();
+        assert_eq!(expected[0].phase, 2);
+        let toggle = ControlFrame::decode(&[0., start, 0., start, 0., 1.]).unwrap();
+        for phase in [5, 2] {
+            let reply = super::super::control_typed(&mut world, 7, race, &toggle).unwrap();
+            assert_eq!(reply.life[0], f64::from(phase));
+            expected[0].phase = phase;
+            assert_eq!(
+                grid::RaceField::snapshot(&world, 7, race).unwrap(),
+                expected
+            );
+        }
+        core::in_world(&mut world, core::reset);
     }
 
     #[test]
