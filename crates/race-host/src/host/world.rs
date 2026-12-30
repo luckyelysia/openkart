@@ -1455,7 +1455,7 @@ impl WorldScene {
         self.hud.room = crate::desktop::room::Results {
             native_pages: self.hud.room.native_pages,
             live_names: self.hud.room.live_names,
-            native_crossing: self.hud.room.native_crossing,
+            native_mode: self.hud.room.native_mode,
             observer: self.hud.room.observer.as_ref().map(|_| Default::default()),
             ..Default::default()
         };

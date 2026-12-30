@@ -3,6 +3,7 @@ use super::*;
 struct ContactProtection {
     shield: bool,
     immune: bool,
+    normal_shield: bool,
 }
 
 impl ItemState {
@@ -171,7 +172,11 @@ impl ItemState {
             persistent
                 || ((item.siren() || item.placed_mine()) && inv.special_shield_until > self.step)
         };
-        ContactProtection { shield, immune }
+        ContactProtection {
+            shield,
+            immune,
+            normal_shield: shield && first.is_some_and(|s| s.item == Item::Shield),
+        }
     }
 
     pub(super) fn blocked(&mut self, field: &[Racer], c: &mut Cast, bank: &ItemRules) -> bool {
@@ -185,7 +190,11 @@ impl ItemState {
         let inv = self.cars[c.target];
         let kart = bank.karts[c.target];
         let bonus = bank.bonuses.get(&kart);
-        let ContactProtection { shield, immune } = self.contact_protection(c);
+        let ContactProtection {
+            shield,
+            immune,
+            normal_shield,
+        } = self.contact_protection(c);
         let protected = shield || immune;
         let gear = bank.gear[c.target];
         let defense = match item {
@@ -227,7 +236,14 @@ impl ItemState {
             false
         } else if let Some((chance, guard)) = defense {
             if target.active && chance.is_some_and(|p| roll(&mut self.rng, 100) < p) {
-                if !protected {
+                // Resolve the original shield first. The pet supplies the
+                // contact phase, without adding another block or another roll.
+                let after_shield =
+                    item == Item::SnowBomb && normal_shield && gear.snow_pet_after_shield;
+                if after_shield {
+                    self.consume_shield(c.target);
+                }
+                if !protected || after_shield {
                     self.pet_guard(field, c, bank, guard);
                     return true;
                 }

@@ -212,7 +212,15 @@ impl Zone {
         Ok(())
     }
     pub fn update(&mut self, p: [f64; 3], ms: f64) -> Status {
-        let inside = self.rings[self.target].contains(p);
+        let target = self.rings[self.target];
+        let inside = if self.p3563 {
+            // Accumulate in track order (runtime X, -Z, Y). Rounding at the
+            // radius can otherwise reset a continuous hold for one frame.
+            let [x, y, z] = std::array::from_fn(|i| p[i] as f32 - target.center[i] as f32);
+            ((x * x + z * z) + y * y).sqrt() <= 13.
+        } else {
+            target.contains(p)
+        };
         let mut s = Status {
             candidates: self.rings.len(),
             ..Default::default()
@@ -229,7 +237,11 @@ impl Zone {
             // P3563 measures from the last outside sample, not first entry.
             self.anchor = ms as u32;
             self.counting = false;
-            s.wrong_ring = self.rings.iter().any(|r| r.contains(p));
+            s.wrong_ring = self
+                .rings
+                .iter()
+                .enumerate()
+                .any(|(i, r)| i != self.target && r.contains(p));
         }
         s
     }

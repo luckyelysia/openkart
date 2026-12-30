@@ -256,7 +256,8 @@ impl WorldSession {
                 if row.rider.has_ordinary_pet {
                     gear.pet_water_fly.get_or_insert(0);
                     gear.pet_water_bomb.get_or_insert(0);
-                    gear.pet_snow_bomb.get_or_insert(0);
+                    // Only riders able to trigger the extra guard need a new digest.
+                    gear.snow_pet_after_shield = *gear.pet_snow_bomb.get_or_insert(0) > 0;
                     gear.pet_rocket.get_or_insert(0);
                 }
             }

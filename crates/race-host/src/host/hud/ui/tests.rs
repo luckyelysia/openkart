@@ -376,6 +376,7 @@ mod tests {
             simulation: 371,
             tick: 15_520,
             draft_on: true,
+            display_speed: 100.,
         };
         let corrected = DashboardClock {
             draft_on: false,
@@ -433,6 +434,7 @@ mod tests {
                 simulation,
                 tick,
                 draft_on: false,
+                display_speed: sample.display_speed,
             };
             let (reset, take_sample, emit_edges) = clock.sampling(last, paused);
             assert_eq!(take_sample, sampled);
@@ -2011,7 +2013,7 @@ fn ui_fallback_without_mq_game_final_keeps_live_team_cards_and_crossing() -> Res
     room_notice::Bindings::bind(&mut doc, &fonts)?;
     assert!(doc.lap_action_nodes.contains_key("winner"));
     let mut room = Results::default();
-    room.bind_presentation(false, true, client.is_p3563());
+    room.bind_presentation(false, true, client.is_p3563().then_some(mode));
     room.first_crossing = Some(true);
     assert_eq!((room.live_names, room.crossing_cue()), (true, Some(true)));
     let mut live = [None; 8];
@@ -2558,9 +2560,18 @@ fn projected_speed_selects_the_authored_dashboard_digits() {
             &[],
         )
         .unwrap_or_else(|e| panic!("{folder}: {e}"));
-        let mut dashboard = Dashboard::bind(&doc.source, Some(&path), &[])
+        let dashboard = Dashboard::bind(&doc.source, Some(&path), &[])
             .unwrap()
             .unwrap();
+        let mut hud = RaceHud::new(
+            HudStyle::Modern,
+            Default::default(),
+            Default::default(),
+            vec![],
+        );
+        hud.bind_dashboard(dashboard);
+        let layout = DisplayLayout::from_metrics([1024, 768], 1., [1024., 768.], true);
+        let mut last = None;
         let layers: &[&str] = match folder {
             "ht" => &["kmh"],
             "xun" => &["kmh", "kmh2", "kmh3"],
@@ -2588,8 +2599,9 @@ fn projected_speed_selects_the_authored_dashboard_digits() {
         let mut obs = FrameObservation::default();
         obs.dashboard.auto_charge_low_speed = 110.;
         obs.dashboard.dual_booster_state = Some(0);
+        let mut patches = Vec::new();
         // Reuse the bound display through both upward and downward crossings.
-        for (step, (speed_kmh, padded, plain, layer, xun_layer)) in [
+        let speeds = [
             (9.9, "009", "9", "kmh", "kmh"),
             (109.99, "109", "109", "kmh", "kmh"),
             (110., "110", "110", "kmh2", "kmh2"),
@@ -2597,17 +2609,47 @@ fn projected_speed_selects_the_authored_dashboard_digits() {
             (300., "300", "300", "kmh2", "kmh3"),
             (299.99, "299", "299", "kmh2", "kmh2"),
             (0., "000", "0", "kmh", "kmh"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ];
+        // First advance normally, then replace speeds on a single baseline.
+        let updates = speeds
+            .into_iter()
+            .enumerate()
+            .chain(speeds.map(|row| (371, row)));
+        for (step, (speed_kmh, padded, plain, layer, xun_layer)) in updates {
             let frame = crate::RolloutFrame {
                 speed_kmh,
                 time_ms: 1. + step as f64 * 16.,
+                phase: 2,
                 ..Default::default()
             };
             obs.project(&frame, step as u32, false);
-            let (patches, _) = dashboard.plan(&obs.dashboard, step == 0).unwrap();
+            let clock = DashboardClock::read(&obs);
+            if step > 0 {
+                assert_eq!(clock.sampling(last, true), (false, false, false));
+            }
+            let (_, sample, edges) = clock.sampling(last, false);
+            assert_eq!(clock.sampling(Some(clock), false), (false, false, false));
+            assert_eq!(
+                edges,
+                last.is_none_or(|prior| prior.simulation != step as u32)
+            );
+            let plan = hud
+                .plan_solo_sampled(
+                    HudInput::default(),
+                    sample.then_some(&obs.dashboard),
+                    &layout,
+                    HudPresentation::new(Default::default(), true, Default::default()),
+                    Default::default(),
+                    edges,
+                )
+                .unwrap();
+            if sample {
+                last = Some(clock);
+            }
+            if !edges {
+                assert!(plan.dashboard_plays.is_empty());
+            }
+            patches.extend(plan.patches);
             let active = match folder {
                 "ht" => "kmh",
                 "xun" => xun_layer,

@@ -109,7 +109,7 @@ pub(crate) struct Results {
     pub pages: ResultPages,
     pub native_pages: bool,
     pub live_names: bool,
-    pub native_crossing: bool,
+    pub native_mode: Option<crate::RaceMode>,
     pub podium_positions: [Option<[f64; 2]>; 8],
     pub notice: Option<crate::host::hud::RoomNotice>,
     pub(crate) live_item_leading_team: Option<u8>,
@@ -130,6 +130,7 @@ pub(crate) struct ResultPages {
 enum PagePhase {
     #[default]
     Waiting,
+    Ready,
     Entering,
     Holding,
     Leaving,
@@ -137,13 +138,22 @@ enum PagePhase {
 }
 
 impl ResultPages {
-    fn advance(&mut self, now: f64) -> bool {
+    fn advance(&mut self, now: f64, staged: bool) -> bool {
         use PagePhase::*;
         if matches!(self.phase, Waiting) {
-            if now >= Results::RACE_OVER_MS {
-                self.phase = Entering;
-                self.started_at = Some(now);
+            if now < Results::RACE_OVER_MS {
+                return false;
             }
+            self.phase = Ready;
+            // Local speed races dispatch the result stage on the next update,
+            // even when the last racing frame arrived past the deadline.
+            if staged {
+                return false;
+            }
+        }
+        if matches!(self.phase, Ready) {
+            self.phase = Entering;
+            self.started_at = Some(now);
             return false;
         }
         let start = *self.started_at.get_or_insert(now);
@@ -174,21 +184,26 @@ impl ResultPages {
             PagePhase::Entering => 1. - travel,
             PagePhase::Holding => 0.,
             PagePhase::Leaving => travel,
-            PagePhase::Waiting | PagePhase::Closed => return None,
+            PagePhase::Waiting | PagePhase::Ready | PagePhase::Closed => return None,
         };
         Some((self.second, slide))
     }
 }
 
 impl Results {
-    pub(crate) fn bind_presentation(&mut self, pages: bool, names: bool, crossing: bool) {
+    pub(crate) fn bind_presentation(
+        &mut self,
+        pages: bool,
+        names: bool,
+        mode: Option<crate::RaceMode>,
+    ) {
         self.native_pages = pages;
         self.live_names = names;
-        self.native_crossing = crossing;
+        self.native_mode = mode;
     }
 
     pub(crate) fn crossing_cue(&self) -> Option<bool> {
-        self.first_crossing.filter(|_| self.native_crossing)
+        self.first_crossing.filter(|_| self.native_mode.is_some())
     }
 
     pub const SLIDE_MS: f64 = 250.;
@@ -244,7 +259,9 @@ impl Results {
             self.age_ms = self.age_ms.min(Self::RACE_OVER_MS);
             return false;
         }
-        !self.rows.is_empty() && self.pages.advance(self.age_ms)
+        let staged =
+            self.slot.is_some() && self.native_mode.is_some_and(crate::RaceMode::is_grid_speed);
+        !self.rows.is_empty() && self.pages.advance(self.age_ms, staged)
     }
 
     fn item_reference_team(

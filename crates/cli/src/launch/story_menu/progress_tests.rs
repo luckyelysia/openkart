@@ -24,29 +24,7 @@ fn story_p3563_pass_refreshes_open_chapter() -> Result<(), String> {
 
     // Drive the selected mission with the CLI's steering inputs. The pilot
     // supplies inputs only. Headless launches never save progress.
-    let cli = Cli::try_parse_from([
-        "openkart",
-        "run",
-        "--story",
-        &selected,
-        "--headless",
-        "--story-drive",
-        "--client",
-        data.to_str().unwrap(),
-    ])
-    .unwrap();
-    let Some(Command::Run { mut args, .. }) = cli.command else {
-        unreachable!()
-    };
-    let resolved = ResolvedConfig::from_file(&home.path().join("config.yaml"), None)?;
-    let mut request = args.request(&resolved)?;
-    request.admit(&mut args, None)?;
-    let records = launch::records_policy(&args, &request.ghost)?;
-    let prepared = params::prepare(&resolved, &data, &mut request, &mut args, None)?;
-    let (race, _, _) = launch::load_race(prepared, &request, &resolved, &args, None, records)?;
-    let summary = race.run_headless(24_000)?;
-    assert!(matches!(summary.outcome, Outcome::Finished));
-    let report = summary.story.unwrap();
+    let report = drive_story(&data, home.path(), &selected)?;
     assert_eq!(report.reason, Some("finishLine"));
     assert_eq!(report.passed, Some(true));
 
@@ -72,4 +50,71 @@ fn story_p3563_pass_refreshes_open_chapter() -> Result<(), String> {
         "{log}"
     );
     Ok(())
+}
+
+#[test]
+#[ignore = "requires the P3563 CN client pack"]
+fn story_resume_keeps_explicit_difficulty_after_browsing_the_same_step() -> Result<(), String> {
+    let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let last = "chapter2:4:1";
+    let dir = home.path();
+    // A previous attempt on the alternate difficulty, without a recorded clear.
+    std::fs::write(
+        dir.join("story-v1.json"),
+        serde_json::json!({"last": last, "passed": []}).to_string(),
+    )
+    .map_err(|e| e.to_string())?;
+    let saved = Story::read(dir)?;
+    let mut browser = Browser::default();
+    let default = browser.choose_with(
+        &saved,
+        |chapter| story::list(&data, Region::Cn, chapter),
+        &mut &b"chapter2\n4\n"[..],
+        &mut Vec::new(),
+    )?;
+    assert_eq!(default.as_deref(), Some("chapter2:4"));
+    let resumed = browser
+        .choose_with(
+            &saved,
+            |_| panic!("the chapter list is already loaded"),
+            &mut &b"b\nr\n"[..],
+            &mut Vec::new(),
+        )?
+        .ok_or("missing resumed mission")?;
+    let report = drive_story(&data, dir, &resumed)?;
+    assert_eq!(report.mission, last);
+    assert_eq!(report.kind, "TimeAttack");
+    assert!(report.finish_ms.is_some());
+    Ok(())
+}
+
+fn drive_story(
+    data: &std::path::Path,
+    home: &std::path::Path,
+    selected: &str,
+) -> Result<story::Report, String> {
+    let cli = Cli::try_parse_from([
+        "openkart",
+        "run",
+        "--story",
+        selected,
+        "--headless",
+        "--story-drive",
+        "--client",
+        data.to_str().unwrap(),
+    ])
+    .unwrap();
+    let Some(Command::Run { mut args, .. }) = cli.command else {
+        unreachable!()
+    };
+    let resolved = ResolvedConfig::from_file(&home.join("config.yaml"), None)?;
+    let mut request = args.request(&resolved)?;
+    request.admit(&mut args, None)?;
+    let records = launch::records_policy(&args, &request.ghost)?;
+    let prepared = params::prepare(&resolved, data, &mut request, &mut args, None)?;
+    let (race, _, _) = launch::load_race(prepared, &request, &resolved, &args, None, records)?;
+    let summary = race.run_headless(24_000)?;
+    assert!(matches!(summary.outcome, Outcome::Finished));
+    summary.story.ok_or_else(|| "missing story report".into())
 }
