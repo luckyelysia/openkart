@@ -1102,6 +1102,82 @@ fn item_start_boost_in_story_and_direct() -> Result<(), String> {
 
 #[test]
 #[ignore = "requires P3563 and isolated ghost storage"]
+fn selected_openings_are_per_driver_in_solo_and_team_rooms() -> Result<(), String> {
+    use items::{Item, Outcome};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    for (team, peer_uid) in [(false, 42), (true, 42), (true, 0)] {
+        let mode = RaceMode::grid(true, team);
+        let make = |id: u32, uid: u32| {
+            let mut race = PreparedRace::load_room_driver(
+                data.as_ref(),
+                "village_I01",
+                "DolphintubeXUN",
+                "bazzi",
+                RaceOptions {
+                    mode,
+                    ..RaceOptions::new(1)
+                },
+                Region::Cn,
+                None,
+            )?;
+            race.session_for_grid(0, &mut [])?;
+            let (spec, _) = race
+                .0
+                .legacy_mut()?
+                .preparation
+                .as_mut()
+                .unwrap()
+                .driving_fixture();
+            spec["startItemId"] = id.into();
+            spec["startItemUid"] = uid.into();
+            Ok::<_, String>(race)
+        };
+        let seats = if team {
+            roster(2).with_teams(vec![1, 2])?
+        } else {
+            roster(2)
+        };
+        let mut primary = make(6, 0xf000_0001)?;
+        primary.0.request_digests();
+        let mut room = primary.world_with_peers(
+            seats,
+            POLICY,
+            Some("fixture".into()),
+            std::iter::once(make(10, peer_uid)),
+        )?;
+        room.enable_items(123, vec![[1e5; 3]])?;
+        assert!(room.items().unwrap().cars.iter().all(|c| c.slot.is_none()));
+        for tick in 0..205 {
+            room.advance(&script(tick, 2))?;
+        }
+        let state = room.items().unwrap();
+        assert_eq!(state.rng, 123);
+        assert_eq!(state.cars[0].slot, Some(Item::Booster));
+        assert_eq!(state.cars[1].slot, Some(Item::Shield));
+        for (car, uid) in state.cars.iter().zip([0xf000_0001, peer_uid]) {
+            assert_eq!(car.front_uid(), std::num::NonZeroU32::new(uid));
+        }
+        let saved = room.checkpoint()?;
+        for _ in 0..2 {
+            room.restore(&saved)?;
+            room.advance(&script(205, 2))?;
+            let state = room.items().unwrap();
+            for (i, uid) in [0xf000_0001, peer_uid].into_iter().enumerate() {
+                let event = state
+                    .events
+                    .iter()
+                    .find(|e| e.owner as usize == i && e.outcome == Outcome::Cast)
+                    .unwrap();
+                assert_eq!(event.item_uid, std::num::NonZeroU32::new(uid));
+                assert_eq!(state.cars[i].front_uid(), None);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
 fn opening_items_on_first_countdown_number_survive_rewind() -> Result<(), String> {
     assert!(std::env::var_os("OPENKART_GHOST_DIR").is_some());
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
@@ -1581,5 +1657,96 @@ fn ordinary_item_rooms_start_boost_only_on_a_forward_press() -> Result<(), Strin
             "missing launch samples"
         );
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn opening_identity_matrix() -> Result<(), String> {
+    use items::{Item, Outcome};
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let make = |id: u32, uid: Option<u32>| {
+        let mut race = PreparedRace::load_room_driver(
+            data.as_ref(),
+            "village_I01",
+            "DolphintubeXUN",
+            "bazzi",
+            RaceOptions {
+                mode: RaceMode::grid(true, false),
+                ..RaceOptions::new(1)
+            },
+            Region::Cn,
+            None,
+        )?;
+        race.session_for_grid(0, &mut [])?;
+        let (spec, _) = race
+            .0
+            .legacy_mut()?
+            .preparation
+            .as_mut()
+            .unwrap()
+            .driving_fixture();
+        spec["startItemId"] = id.into();
+        if let Some(uid) = uid {
+            spec["startItemUid"] = uid.into();
+        } else {
+            spec.as_object_mut().unwrap().remove("startItemUid");
+        }
+        Ok::<_, String>(race)
+    };
+    let run = |left: u32, right: u32, uid: Option<u32>| {
+        let mut primary = make(left, Some(42))?;
+        primary.0.request_digests();
+        let mut room = primary.world_with_peers(
+            roster(2),
+            POLICY,
+            Some("fixture".into()),
+            std::iter::once(make(right, uid)),
+        )?;
+        room.enable_items(123, vec![[1e5; 3]])?;
+        let digest = room.header.rules.items.as_ref().unwrap().digest;
+        for tick in 0..205 {
+            room.advance(&script(tick, 2))?;
+        }
+        let state = room.items().unwrap();
+        let rng = state.rng;
+        let right_car = &state.cars[1];
+        let slot = right_car.slot.unwrap();
+        let icon = state.presentation().slots[1].0[0];
+        let expected = uid
+            .filter(|_| right != 0)
+            .and_then(std::num::NonZeroU32::new);
+        assert_eq!(right_car.front_uid(), expected);
+        if right != 0 {
+            let outcome = if right == 10 {
+                assert_eq!(slot, Item::Shield);
+                Outcome::Cast
+            } else {
+                Outcome::Miss
+            };
+            room.advance(&script(205, 2))?;
+            let event = room
+                .items()
+                .unwrap()
+                .events
+                .iter()
+                .find(|e| e.owner == 1 && e.outcome == outcome)
+                .unwrap();
+            assert_eq!((event.item, event.item_uid), (slot, expected));
+        }
+        Ok::<_, String>((digest, rng, slot, icon))
+    };
+    let absent = run(6, 10, None)?;
+    assert_eq!(absent, run(6, 10, Some(0))?);
+    let high = run(6, 10, Some(u32::MAX))?;
+    assert_ne!(absent.0, high.0);
+    assert_eq!((absent.1, high.1), (123, 123));
+    let a = run(6, 30, Some(39))?;
+    let b = run(6, 39, Some(30))?;
+    assert_eq!((a.2, b.2), (Item::CokeRocket, Item::CokeRocketWorldCup));
+    assert_eq!((a.3, b.3), (30., 30.));
+    let mixed = run(6, 0, Some(42))?;
+    assert_ne!(mixed.1, 123);
+    assert_eq!(mixed.1, run(0, 10, Some(0))?.1);
     Ok(())
 }

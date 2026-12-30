@@ -1045,13 +1045,23 @@ impl Desktop {
                     for (dst, peer) in karts[1..].iter_mut().zip(&feed.peers) {
                         *dst = peer.kart.ok_or("missing peer kart identity")?;
                     }
-                    let mut items = crate::item_media::RaceItems::field_for_grid(
+                    let primary = boot
+                        .item_parameters
+                        .as_ref()
+                        .map_err(|e| e.to_string())?
+                        .opening;
+                    let mut openings = vec![primary.map(|v| v.0); feed.count];
+                    for (dst, peer) in openings[1..].iter_mut().zip(&feed.peers) {
+                        *dst = peer.display.opening;
+                    }
+                    let mut items = crate::item_media::RaceItems::field_with_openings(
                         client,
                         &race.ids[0],
                         karts,
                         boxes,
                         feed.item_teams,
                         crate::item_media::Purpose::Display,
+                        &openings,
                     )?;
                     items.equip(race.loadout.rider, feed.count)?;
                     let mut items = items.media;

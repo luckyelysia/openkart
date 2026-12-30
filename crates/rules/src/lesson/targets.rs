@@ -273,6 +273,7 @@ mod tests {
 
     fn event(target: u8, item: Item, outcome: Outcome) -> ItemEvent {
         ItemEvent {
+            item_uid: None,
             id: 1,
             owner: 0,
             target,

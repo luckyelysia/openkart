@@ -277,6 +277,7 @@ impl RaceItems {
     ) -> Result<Self, String> {
         Self::field_for_grid(c, track, vec![id; n], boxes, teams, purpose)
     }
+    #[cfg(test)]
     pub(crate) fn field_for_grid(
         c: &mut Client<'_>,
         track: &str,
@@ -285,7 +286,19 @@ impl RaceItems {
         teams: bool,
         purpose: Purpose,
     ) -> Result<Self, String> {
-        let mut bank = Self::for_field(c, track, karts, teams, purpose)?;
+        Self::field_with_openings(c, track, karts, boxes, teams, purpose, &[])
+    }
+
+    pub(crate) fn field_with_openings(
+        c: &mut Client<'_>,
+        track: &str,
+        karts: Vec<u16>,
+        boxes: &[Point],
+        teams: bool,
+        purpose: Purpose,
+        openings: &[Option<Item>],
+    ) -> Result<Self, String> {
+        let mut bank = Self::for_field(c, track, karts, teams, purpose, openings)?;
         if boxes.is_empty() {
             let asset = c.read_track(track)?;
             bank.prepare(&openkart_resources::parse_track(&asset.bytes)?)?;
@@ -301,11 +314,31 @@ impl RaceItems {
         karts: Vec<u16>,
         teams: bool,
         purpose: Purpose,
+        openings: &[Option<Item>],
     ) -> Result<Self, String> {
         let game_type = if teams { "ItemTeam" } else { "ItemIndi" };
-        let opening_karts = (purpose != Purpose::Story).then_some(karts.as_slice());
-        let tables = ItemTables::load(c, track, game_type, opening_karts)?;
-        let pool = item_tables::field_pool(c, teams)?;
+        // A selected grant belongs to one seat, even when two drivers use the same kart.
+        let openings = if purpose == Purpose::Story {
+            &[][..]
+        } else {
+            openings
+        };
+        let fallback: Vec<_> = karts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &id)| openings.get(i).copied().flatten().is_none().then_some(id))
+            .collect();
+        let mut tables = ItemTables::load(
+            c,
+            track,
+            game_type,
+            (purpose != Purpose::Story).then_some(&fallback),
+        )?;
+        tables.focus_opening = openings.first().copied().flatten().is_some();
+        let mut pool = item_tables::field_pool(c, teams)?;
+        // Extend resource dependencies only. Cube draws remain independent.
+        pool.0
+            .extend(openings.iter().flatten().map(|item| item.name().to_owned()));
         let (mut bank, _) = Self::from_tables(c, track, karts, teams, purpose, tables, pool)?;
         // Lesson displays also use from_tables, but only a room display
         // consumes the ordinary grid's receiver events here.
@@ -333,6 +366,7 @@ impl RaceItems {
             bonuses,
             accessories,
             unresolved_rewards,
+            focus_opening: _focus_opening,
         } = tables;
         if pool.is_empty() {
             return Err("empty story item pool".into());
@@ -342,10 +376,11 @@ impl RaceItems {
         let mut sounds = BTreeMap::new();
         #[cfg(feature = "desktop")]
         let opening_slot = purpose == Purpose::Display
-            && karts
-                .first()
-                .and_then(|id| bonuses.get(id))
-                .is_some_and(|b| !b.opening.is_empty());
+            && (_focus_opening
+                || karts
+                    .first()
+                    .and_then(|id| bonuses.get(id))
+                    .is_some_and(|b| !b.opening.is_empty()));
         #[cfg(feature = "desktop")]
         if opening_slot {
             // The middle of the numbered cue name is localized.

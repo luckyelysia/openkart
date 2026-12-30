@@ -64,7 +64,7 @@ pub(super) fn advance(
         .first()
         .is_some_and(|f| f.phase == 1 && f.countdown_step == 2)
     {
-        state.grant_opening_items(&field.bank);
+        state.grant_grid_openings(&field.bank, &field.parameters);
     }
     let now = (step * crate::TICK_MS as u64) as u32;
     for c in &mut state.casts {
@@ -229,13 +229,15 @@ impl WorldSession {
             .collect::<Result<Vec<_>, _>>()?;
         let starts = rows.iter().map(|row| row.start).collect::<Vec<_>>();
         let balloons = rows.iter().map(|row| row.rider.balloon).collect::<Vec<_>>();
-        let mut bank = RaceItems::field_for_grid(
+        let openings: Vec<_> = parameters.iter().map(|p| p.opening.map(|v| v.0)).collect();
+        let mut bank = RaceItems::field_with_openings(
             &mut client,
             &source.track,
             kart_ids(rows.iter().map(|r| r.kart))?,
             &boxes,
             self.roster().teams().is_some(),
             crate::item_media::Purpose::Grid,
+            &openings,
         )?;
         if bank.rules.cubes.is_empty() || bank.rules.cubes.len() > 4096 {
             return Err("Expected 1..4096 item boxes".into());

@@ -29,10 +29,22 @@ impl ItemState {
     /// The first countdown number grants one item per eligible driver.
     /// Keep the latch in checkpoint state, including after a slot is used.
     pub fn grant_opening_items(&mut self, rules: &ItemRules) {
+        self.grant_grid_openings(rules, &[]);
+    }
+
+    pub fn grant_grid_openings(&mut self, rules: &ItemRules, drivers: &[ItemParameters]) {
         if self.opening_given {
             return;
         }
-        for (car, kart) in self.cars.iter_mut().zip(&rules.karts) {
+        for (i, (car, kart)) in self.cars.iter_mut().zip(&rules.karts).enumerate() {
+            if let Some(driver) = drivers.get(i) {
+                if let Some((item, uid)) = driver.opening {
+                    // The grant is attempted once, even if inventory is full.
+                    self.opening_given = true;
+                    car.insert_instance(item, driver.capacity, 0, uid);
+                    continue;
+                }
+            }
             let Some(bonus) = rules.bonuses.get(kart) else {
                 continue;
             };
