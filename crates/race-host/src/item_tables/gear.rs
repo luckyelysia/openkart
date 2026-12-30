@@ -154,6 +154,14 @@ fn merge_kart(id: u16, row: &Value, bonus: &mut Bonus) {
         "allflyToAllBomb",
     ] {
         if let Some(raw) = attr(row, key) {
+            // A disabled primary rate can coexist with a valid alternate.
+            // Clear the inherited rate without reporting a malformed pair.
+            if raw.split_once(',').is_some_and(|(first, other)| {
+                first.trim() == "-1" && other.trim().parse::<u32>().is_ok_and(|p| p <= 100)
+            }) {
+                bonus.chance.remove(key);
+                continue;
+            }
             // Missing inherits, an invalid override clears, and zero is authored.
             if let Some(p) = override_value(Some(raw), format_args!("kart {id} {key}"), probability)
             {
@@ -319,6 +327,25 @@ mod tests {
                 ])
             );
         }
+    }
+
+    #[test]
+    fn disabled_first_water_fly_rate_is_not_malformed() {
+        let table = json!({"children":[
+            row("kart", &[("id","2"), ("waterfly","35")]),
+            row("kart", &[("id","2"), ("waterfly","-1, 80")]),
+            row("kart", &[("id","3"), ("waterfly","-1,broken")]),
+            row("kart", &[("id","4"), ("waterfly","0,80")]),
+            row("kart", &[("id","5"), ("waterfly","20,80")])
+        ]});
+        let mut bonuses = BTreeMap::new();
+        let traces = super::super::source_traces(|| {
+            merge_equipment(&table, &mut bonuses, &mut RiderTable::default());
+        });
+        assert_eq!(traces, ["invalid item override: kart 3 waterfly"]);
+        assert!(!bonuses[&2].chance.contains_key("waterfly"));
+        assert_eq!(bonuses[&4].chance["waterfly"], 0);
+        assert_eq!(bonuses[&5].chance["waterfly"], 20);
     }
 
     #[test]
