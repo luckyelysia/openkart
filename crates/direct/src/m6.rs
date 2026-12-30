@@ -643,3 +643,44 @@ fn team_emp_resolves_by_committed_step_not_datagram_order() -> Outcome<()> {
     }
     Ok(())
 }
+
+#[test]
+fn opening_identity_matrix_on_the_wire() -> Outcome<()> {
+    let race = RaceId(12);
+    for uid in [0, 30, 39, u32::MAX] {
+        let item_uid = std::num::NonZeroU32::new(uid);
+        let slot = world::Inventory {
+            slot: Some(Prize::CokeRocketWorldCup),
+            item_uid,
+            shield_until: 0,
+            hit_until: 0,
+        };
+        let json = serde_json::to_value(&slot)?;
+        assert_eq!(
+            json.get("item_uid").and_then(|x| x.as_u64()),
+            item_uid.map(|x| u64::from(x.get()))
+        );
+        assert_eq!(serde_json::from_value::<world::Inventory>(json)?, slot);
+        let event = Reliable::from(&openkart_race_host::items::ItemEvent {
+            id: 9 << 32,
+            owner: 0,
+            target: 1,
+            item: slot.slot.unwrap(),
+            item_uid,
+            outcome: openkart_race_host::items::Outcome::Cast,
+            cast: None,
+        });
+        let wire = encode(race, &event)?;
+        let decoded = decode::<Reliable>(race, &wire)?;
+        assert!(
+            matches!(decoded,Reliable::Item{item:Prize::CokeRocketWorldCup,item_uid:got,..} if got==item_uid)
+        );
+        assert_eq!(
+            serde_json::to_value(decoded)?["Item"]
+                .get("item_uid")
+                .is_some(),
+            uid != 0
+        );
+    }
+    Ok(())
+}

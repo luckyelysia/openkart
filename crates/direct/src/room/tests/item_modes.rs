@@ -108,6 +108,27 @@ fn overlapping_pickup_art_preserves_the_recording_digest() -> Outcome<()> {
         let current = record::Step::capture(&room, &batch, 0, &live, &mut bytes)?;
         assert!(current == old);
         assert_eq!(bytes, expected);
+        // Vary only the input to the recorder. Earlier notice panels are
+        // optional, but a front item instance remains part of the digest.
+        let mut tagged = live.clone();
+        let car = &mut tagged.items.as_mut().unwrap().cars[0];
+        assert!(car.slot.is_some() && car.item_uid.is_none());
+        car.item_uid = std::num::NonZeroU32::new(u32::MAX);
+        let with_uid = record::Step::capture(&room, &batch, 0, &tagged, &mut bytes)?;
+        assert!(with_uid != current);
+        assert_ne!(bytes, expected);
+        let tagged_bytes = bytes.clone();
+        assert!(tagged
+            .items
+            .as_mut()
+            .unwrap()
+            .view
+            .pickup_prefix
+            .take()
+            .is_some());
+        let without_panels = record::Step::capture(&room, &batch, 0, &tagged, &mut bytes)?;
+        assert!(with_uid == without_panels);
+        assert_eq!(bytes, tagged_bytes);
         assert_eq!(live, World::capture(&room));
         return Ok(());
     }
