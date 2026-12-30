@@ -13,6 +13,11 @@ Direct3D 12 (DX12) or Vulkan on Windows, and Vulkan on Linux.
 The repository does not include a race resource pack. To run a race, point
 `--client` at a local `Data` directory you have the right to use.
 
+**Upgrading to v5.5.0** — Hosts, drivers and spectators should upgrade together.
+[Physics revision 7](docs/engine/multiplayer.md) keeps previous personal bests
+and tagged ghosts in separate directories. Use a matching older build for
+earlier direct-room recordings and settlement journals.
+
 Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/archive/v5-alpha.md).
 
 ## Quickstart

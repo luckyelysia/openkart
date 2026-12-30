@@ -533,11 +533,11 @@ Inspect local lesson and story progress without starting a race
 
 List or play a local license exam or driving school lesson
 
-**Usage:** `openkart lesson [OPTIONS] [play|exam-XX|school-N]`
+**Usage:** `openkart lesson [OPTIONS] [play|exam-XX|school-N|tutorial]`
 
 ### Arguments
 
-* `<play|exam-XX|school-N>` — Omit to list courses. Use play to choose in the terminal or pass a course ID
+* `<play|exam-XX|school-N|tutorial>` — List courses, play a course ID, or follow the introductory tutorial
 
 ### Options
 
