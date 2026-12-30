@@ -170,6 +170,18 @@ impl PhysicsPhase<'_> {
         .map(|field| self.kart.n(field))
     }
 
+    /// Feed the final substep's dual mode, boost state and display speed to
+    /// the kart sequence. Propulsion reads the resulting slot next frame.
+    pub fn update_transform(&mut self, sample: impl FnOnce(u32, u32, f64) -> usize) {
+        let a = &self.kart.values;
+        let slot = sample(
+            a[kart_word::FINAL_DUAL_MODE] as u32,
+            a[kart_word::FINAL_PHYSICS_STATE] as u32,
+            a[kart_word::FINAL_DISPLAY_SPEED],
+        );
+        self.kart.set(RuntimeField::AnimationSlot, slot as f64);
+    }
+
     pub fn set_draft_scale(&mut self, scale: f32) {
         self.kart
             .set(RuntimeField::DraftAccelerationScale, scale.into());
@@ -217,6 +229,11 @@ impl PhysicsPhase<'_> {
         let amount = validate(self.kart.n(RuntimeField::TeamGaugeCharge))?;
         self.kart.set(RuntimeField::TeamGaugeCharge, 0.);
         Some(amount)
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn transform_slot_fixture(&self) -> usize {
+        self.kart.n(RuntimeField::AnimationSlot) as usize
     }
 
     #[cfg(feature = "test-fixtures")]
@@ -489,6 +506,13 @@ impl PhysicsPhase<'_> {
     pub fn refresh_inventory(&mut self) -> Result<bool> {
         self.inventory_mode()?;
         let full = self.kart.mode_inventory();
+        self.kart.settle_direct_team_slots();
+        self.kart.publish_gauge();
+        Ok(full)
+    }
+    pub(crate) fn refresh_inventory_preserving_refill(&mut self) -> Result<bool> {
+        self.inventory_mode()?;
+        let full = self.kart.award_inventory(true);
         self.kart.settle_direct_team_slots();
         self.kart.publish_gauge();
         Ok(full)

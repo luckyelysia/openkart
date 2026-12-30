@@ -42,6 +42,35 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    /// Place the driver just before a section's inbound gate. The next
+    /// ordinary input must cross it and dispatch any registered surface.
+    pub fn approach_section_fixture(&mut self, section: usize) -> core::Result<[f64; 3]> {
+        use openkart_simulation::app_runtime::Kernel;
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        let (position, velocity, destination) = kernel.route(|route| {
+            let s = route.buffer(0, 0, section * 8, 8, None)?;
+            if s[4] == 0. || s[6] == 0. {
+                return Err("Expected connected route section");
+            }
+            let inbound = route.buffer(3, 0, s[5] as usize * 2, 2, None)?;
+            let gate = route.buffer(2, 0, inbound[1] as usize * 22, 22, None)?;
+            let outgoing = route.buffer(3, 0, s[3] as usize * 2, 2, None)?;
+            let target = route.buffer(0, 0, outgoing[0] as usize * 8, 8, None)?;
+            let frame = route.buffer(1, 0, target[1] as usize * 9, 3, None)?;
+            let mut state = route.state(0)?;
+            state[0] = inbound[0];
+            state[1] = 1.;
+            route.replace_state(0, state)?;
+            let position = std::array::from_fn(|i| {
+                gate[..18].chunks_exact(3).map(|v| v[i]).sum::<f64>() / 6. - gate[18 + i] * 0.2
+            });
+            let velocity = std::array::from_fn(|i| gate[18 + i] * 60.);
+            Ok((position, velocity, [frame[0], frame[1], frame[2]]))
+        })?;
+        self.contact_fixture(0, position, velocity)?;
+        Ok(destination)
+    }
+
     pub fn fixture_unverified_finish(&mut self) -> core::Result<()> {
         use openkart_simulation::app_runtime::Kernel;
         let (mut kernel, _) = self.access.get_mut(&mut self.world);
@@ -67,6 +96,11 @@ impl StaticGrid {
 
 #[cfg(feature = "test-fixtures")]
 impl StaticGrid {
+    pub fn transform_slot_fixture(&mut self) -> core::Result<usize> {
+        let (mut kernel, _) = self.access.get_mut(&mut self.world);
+        kernel.physics_for(self.primary, |phase| Ok(phase.transform_slot_fixture()))
+    }
+
     pub fn boost_words_fixture(&mut self, index: usize) -> core::Result<[f64; 5]> {
         let binding = if index == 0 {
             self.primary

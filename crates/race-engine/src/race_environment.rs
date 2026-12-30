@@ -113,13 +113,6 @@ fn validate_snow_hash(modern: bool, hash: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn track_config_stem(model_name: &str) -> &str {
-    let filename = model_name
-        .rsplit_once('.')
-        .map_or(model_name, |(stem, _)| stem);
-    filename.strip_suffix("_rvs").unwrap_or(filename)
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RaceEnvironmentPlan {
@@ -183,7 +176,7 @@ impl RaceEnvironmentPlan {
         authoritative_absence: bool,
         surfaces: &[String],
     ) -> Result<Self, String> {
-        let filename = track_config_stem(model_name);
+        let filename = track_config::track_config_stem(model_name);
         if config.is_none() && !authoritative_absence {
             return Err(format!(
                 "{model_name}: weather requires authoritative track config absence"

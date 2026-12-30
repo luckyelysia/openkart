@@ -386,6 +386,7 @@ pub struct RaceHud {
     retained_boost: Option<crate::retained_boost::RetainedNineBoost>,
     dashboard_patches: Vec<NodePatch>,
     lap_pair: bool,
+    time_trial_panel: bool,
     rank_number_limit: Option<u32>,
     pub slot_definitions: SlotDefinitions,
     pub slot_style: SlotStyle,
@@ -413,6 +414,7 @@ impl RaceHud {
             retained_boost: None,
             dashboard_patches: Vec::new(),
             lap_pair: false,
+            time_trial_panel: true,
             rank_number_limit: None,
             slot_definitions: style.slot_style().definitions(),
             slot_style: style.slot_style(),
@@ -600,6 +602,12 @@ impl RaceHud {
 
     pub fn set_combined_lap(&mut self, combined: bool) {
         self.lap_pair = combined;
+    }
+
+    /// Keep finish times available for standings even when the course
+    /// displays only the finish action.
+    pub fn set_time_trial_panel(&mut self, visible: bool) {
+        self.time_trial_panel = visible;
     }
 
     pub(crate) fn invalidate_patches(&mut self) {
@@ -796,13 +804,16 @@ impl RaceHud {
         allow_gauge_ratio_pulse: bool,
     ) -> Result<HudFramePlan, String> {
         let mut patches = Vec::new();
-        let finish = finish.unwrap_or(FinishFrame {
+        let mut finish = finish.unwrap_or(FinishFrame {
             stage: FinishStage::from_race(input.finished, input.phase),
             finish_at_ms: None,
             results: input.results,
             record_at_ms: None,
             lifecycle_complete: false,
         });
+        if !self.time_trial_panel {
+            finish.results = None;
+        }
         for patch in finish.patches(self.pack.finish_nodes(), self.style) {
             self.push(&mut patches, Some(patch.node), patch.kind, patch.value);
         }

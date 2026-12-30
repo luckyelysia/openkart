@@ -256,6 +256,15 @@ impl PhysicsRead<'_> {
         self.io[step_word::OFF_COURSE_CONTACT] != 0. || self.numbers[kart_word::POSITION_Y] < -5.
     }
 
+    /// Present only when the failure latch came solely from retirement road.
+    /// The value reports contact on the current primary wheel surface.
+    pub fn retire_contact(&self) -> Option<bool> {
+        if self.numbers[kart_word::POSITION_Y] < -5. {
+            return None;
+        }
+        self.step.state.as_ref()?.retire_contact
+    }
+
     /// Cumulative accepted nitro uses for this race.
     pub fn result_booster_count(&self) -> u32 {
         self.numbers[RuntimeField::ResultBoosterCount.word()] as u32

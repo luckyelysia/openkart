@@ -2,7 +2,9 @@
 use crate::{resources::ResourceAsset, world_scene, BevyRenderer, RuntimeError, RuntimeErrorExt};
 use openkart_resources::track_config;
 use openkart_simulation::app_runtime as core;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 pub const READY_CAMERA_PATH: &str = "stage_/common/readyCamera.1s";
 const DRIFT_CAMERA_FAR: f64 = 4200.;
@@ -106,19 +108,12 @@ impl RaceCameraPlan {
         sections: &[String],
     ) -> Result<Self, RuntimeError> {
         let uses_warp = sections.iter().any(|section| section == "warpnext");
-        let filename = crate::race_environment::track_config_stem(model_name);
-        let settings = match (uses_warp, config) {
-            (true, Some(root)) => {
-                track_config::run("warp", &json!({"root":root,"filename":filename}))?
-            }
-            _ => Value::Null,
+        let settings = if uses_warp {
+            track_config::warp_settings(model_name, config, !warp.is_null())?
+        } else {
+            Value::Null
         };
         let warp = if warp.is_null() {
-            if uses_warp && settings["inType"] != "fairy" {
-                return Err(RuntimeError::message(
-                    "Ordinary warp requires authored warpnextcamera_cam",
-                ));
-            }
             None
         } else {
             if warp["className"] != "ReCamera" {

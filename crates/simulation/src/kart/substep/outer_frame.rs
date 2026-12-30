@@ -419,6 +419,7 @@ pub(crate) fn advance_in(
     s.io[step_word::ROUTE_SAMPLE_REQUESTED] = 0.;
     s.io[step_word::RAIL_FRAME_PRODUCED] = 0.;
     s.io[step_word::OFF_COURSE_CONTACT] = 0.;
+    s.retire_contact = None;
     k.clock(uint(p[frame_word::TIME]));
     let elapsed = k.values[kart_word::ELAPSED_MS];
     k.set(RuntimeField::CurrentUpdateMs, p[frame_word::TIME]);

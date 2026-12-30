@@ -103,6 +103,9 @@ pub struct RolloutFrame {
     /// Local lesson adjudication only, sampled before the next grid step.
     #[serde(skip)]
     pub left_course: bool,
+    /// A retire-only latch, with the final primary contact for school judges.
+    #[serde(skip)]
+    pub retire_contact: Option<bool>,
     /// Local lesson progress, including inventory consumed on the finish step.
     #[serde(skip)]
     pub result_booster_count: u32,
@@ -387,6 +390,7 @@ impl RolloutFrame {
             grid_vehicle_id: None,
             pose_clock: None,
             left_course: physics.left_course(),
+            retire_contact: physics.retire_contact(),
             result_booster_count: physics.result_booster_count(),
             item_booster_ready: feedback.item_booster_ready,
             draft: DraftOutput::default(),

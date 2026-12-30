@@ -672,12 +672,7 @@ impl Animation {
         } else {
             clip.maximum
         };
-        let next = match self.state {
-            1 | 6 => Some(2),
-            3 => Some(0),
-            4 => Some(5),
-            _ => None,
-        };
+        let next = crate::race_vehicle::transform::successor(self.state);
         if elapsed >= duration {
             if let Some(next) = next.filter(|n| self.has(*n)) {
                 self.enter(next, now, 0);
@@ -757,26 +752,15 @@ impl Animation {
         if input[46] != 0. {
             let dual = input[42] as u32;
             let state = input[43] as u32;
-            let active = if self.custom {
-                dual == 1 || (dual == 3 && state == 10)
-            } else if self.p872 {
-                state == 3 || state == 4
-            } else {
-                self.auto && input[44] > self.threshold || state > 2 && state < 12
+            let policy = crate::race_vehicle::transform::Policy {
+                p872: self.p872,
+                custom: self.custom,
+                auto: self.auto,
+                threshold: self.threshold,
+                transform_time: self.transform_time,
             };
-            if !self.custom && !self.p872 {
-                if dual == 1 || dual == 2 {
-                    if active && self.state == 2 {
-                        self.enter(4, now, self.transform_time);
-                    }
-                } else if state != 10 && (self.state == 4 || self.state == 5) {
-                    self.enter(6, now, 0);
-                }
-            }
-            if active && (self.state == 0 || self.state == 3) {
-                self.enter(1, now, self.transform_time);
-            } else if !active && (self.state == 1 || self.state == 2) {
-                self.enter(3, now, 0);
+            if let Some((slot, duration)) = policy.request(self.state, dual, state, input[44]) {
+                self.enter(slot, now, duration);
             }
         }
         Ok((previous, self.advance(now)?))

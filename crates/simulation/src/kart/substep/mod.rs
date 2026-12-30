@@ -163,6 +163,9 @@ pub struct Step {
     busy: bool,
     obstacle_count: usize,
     primary_placement: Option<usize>,
+    // A frame can touch only retirement road, but end on ordinary ground.
+    // None also preserves the immediate boundary if reset was touched.
+    pub(super) retire_contact: Option<bool>,
     contacts: Vec<[f64; 8]>,
     cursor: usize,
     positive: bool,
@@ -200,6 +203,7 @@ pub(crate) fn fresh_step() -> Step {
         busy: false,
         obstacle_count: 0,
         primary_placement: None,
+        retire_contact: None,
         contacts: Vec::new(),
         cursor: 0,
         positive: false,
@@ -750,6 +754,9 @@ impl Step {
             0.0
         };
         self.primary_placement = None;
+        if let Some(primary) = &mut self.retire_contact {
+            *primary = false;
+        }
         self.io[step_word::PRIMARY_WHEEL_TRIANGLE] = -1.0;
         self.io[step_word::RAIL_WHEEL_TRIANGLE] = -1.0;
         self.io[step_word::OBSTACLE_WHEEL_HIT] = 0.0;
@@ -797,6 +804,13 @@ impl Step {
                 let surface = self.road_id(hit.id);
                 let road = self.road(surface);
                 if road.off_course {
+                    if road.kind != 14. {
+                        self.retire_contact = None;
+                    } else if self.io[step_word::OFF_COURSE_CONTACT] == 0. {
+                        self.retire_contact = Some(primary_surface == 0);
+                    } else if primary_surface == 0 && self.retire_contact.is_some() {
+                        self.retire_contact = Some(true);
+                    }
                     self.io[step_word::OFF_COURSE_CONTACT] = 1.0;
                 }
                 if self.io[step_word::RAIL_WHEEL_TRIANGLE] < 0.0 && road.rail {
@@ -1177,6 +1191,7 @@ impl Step {
             s.remaining_ms = milliseconds;
             s.io[step_word::SAVED_POSITION_COUNT] = 0.0;
             s.io[step_word::OFF_COURSE_CONTACT] = 0.0;
+            s.retire_contact = None;
             s.frame_positions[..3].copy_from_slice(&k.values[..kart_word::VELOCITY]);
         } else if !s.frame_active {
             return -41;
@@ -1704,6 +1719,36 @@ mod contact_policy_tests {
                     "{outer} {now}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn school_retire_contact_follows_primary_surface_without_losing_the_frame_latch() {
+        for (kind, ray, expected) in [(14., 2, Some(true)), (14., 3, Some(false)), (1., 2, None)] {
+            let mut step = fresh_step();
+            step.configured = true;
+            step.triangles = Arc::new(vec![1., 0., 1., 0., 2., 0., 1., 0.]);
+            let mut roads = vec![0.; 36];
+            roads[24] = kind;
+            roads[24 + 10] = 1.;
+            step.roads = Arc::new(roads);
+            step.io[step_word::OBSTACLE_SNAPSHOT] = -1.;
+            step.io[step_word::MOVING_ROAD] = -1.;
+            let mut kart = fresh_kart();
+            kart.values[kart_word::SPEED_SLOT_COUNT] = 2.;
+            kart.values[kart_word::CLASSIC_PHYSICS] = 1.;
+            let mut road = Road {
+                hazard_at: Some(ray),
+                ..Road::default()
+            };
+            step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+            assert_eq!(step.io[step_word::OFF_COURSE_CONTACT], 1.);
+            assert_eq!(step.retire_contact, expected);
+            step.busy = false;
+            road.hazard_at = None;
+            step.begin_in(&mut road, &mut kart, f(0.001)).unwrap();
+            assert_eq!(step.io[step_word::OFF_COURSE_CONTACT], 1.);
+            assert_eq!(step.retire_contact, expected.map(|_| false));
         }
     }
 

@@ -852,3 +852,43 @@ fn booster_command_preserves_occupied_states_and_inventory() {
         .unwrap();
     }
 }
+
+#[test]
+fn school_speed_awards_keep_pending_wall_refill_while_race_awards_cancel_it() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        driver.put(kart_word::DRIFT_MAX_GAUGE, &[1000.])?;
+        driver.put(kart_word::SPEED_SLOT_COUNT, &[2.])?;
+        driver.put(kart_word::SPEED_SLOTS, &[-1., -1.])?;
+        for policy in [None, Some(true), Some(false)] {
+            if let Some(award) = policy {
+                driver.initialize_speed_inventory(2, award)?;
+            }
+            driver.put(RuntimeField::CommittedGauge.word(), &[1000.])?;
+            driver.put(RuntimeField::ResetRefillInitial.word(), &[0.5, 0.25])?;
+            driver.mode_inventory()?;
+            let awarded = policy != Some(false);
+            assert_eq!(driver.gauge_full, awarded);
+            assert_eq!(
+                driver.values(kart_word::SPEED_SLOTS, 1)?,
+                if awarded { [6.] } else { [-1.] }
+            );
+            assert_eq!(
+                driver.values(RuntimeField::CommittedGauge.word(), 1)?,
+                if awarded { [0.] } else { [1000.] }
+            );
+            assert_eq!(
+                driver.values(RuntimeField::ResetRefillInitial.word(), 2)?,
+                if policy.is_some() {
+                    [0.5, 0.25]
+                } else {
+                    [0., 0.]
+                }
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+}

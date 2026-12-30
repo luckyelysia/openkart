@@ -123,6 +123,7 @@ pub(crate) struct RaceField {
 /// authority checkpoints. The scratch buffers are overwritten at the next step.
 #[derive(Clone)]
 pub(crate) struct FieldProgress {
+    transform: Option<crate::race_vehicle::transform::TransformClock>,
     drafts: Vec<draft::Car>,
     team_nitro: Option<team_nitro::TeamNitro>,
     catch_up: bool,
@@ -259,6 +260,68 @@ impl StaticGrid {
             #[cfg(feature = "test-fixtures")]
             observed_samples: [[0; 3]; 8],
         })
+    }
+
+    /// Bind the route listener to the driving grid before the first input.
+    /// A projected scene has a separate lifecycle and never drives this car.
+    pub fn bind_solo_warp(
+        &mut self,
+        settings: Option<openkart_rules::warp::WarpSettings>,
+        has_camera: bool,
+    ) -> core::Result<()> {
+        if self.failed || !self.field().peers.is_empty() || self.field().progress.request != 0 {
+            return Err("Warp requires a fresh solo grid");
+        }
+        let mut life = self
+            .world
+            .get_mut::<Lifecycle>(self.owner)
+            .ok_or("Missing grid lifecycle")?;
+        if life.warp.is_some() {
+            return Err("Warp already bound");
+        }
+        let mut state = openkart_rules::warp::Warp::default();
+        state.reset();
+        life.warp = Some(SessionWarp::new(state, settings, has_camera));
+        Ok(())
+    }
+
+    pub fn bind_solo_speed_inventory(
+        &mut self,
+        slots: usize,
+        award_nitro: bool,
+    ) -> core::Result<()> {
+        if self.failed || !self.field().peers.is_empty() || self.field().progress.request != 0 {
+            return Err("Speed inventory requires a fresh solo grid");
+        }
+        let (mut kernel, mut owners) = self.access.get_mut(&mut self.world);
+        let (mut first, _, mut field) = owners
+            .get_mut(self.owner)
+            .map_err(|_| "Missing grid owner")?;
+        kernel.with_vehicle(self.primary, |k| {
+            first
+                .driver
+                .as_mut()
+                .ok_or("Missing grid car")?
+                .with_kernel(k)
+                .initialize_speed_inventory(slots, award_nitro)
+        })?;
+        field.set_slot_count(slots);
+        Ok(())
+    }
+
+    pub fn bind_solo_transform(
+        &mut self,
+        clock: crate::race_vehicle::transform::TransformClock,
+    ) -> core::Result<()> {
+        if self.failed || !self.field().peers.is_empty() || self.field().progress.request != 0 {
+            return Err("Transform requires a fresh solo grid");
+        }
+        self.world
+            .get_mut::<RaceField>(self.owner)
+            .ok_or("Missing race field")?
+            .progress
+            .transform = Some(clock);
+        Ok(())
     }
 
     fn field(&self) -> &RaceField {
@@ -656,6 +719,7 @@ impl RaceField {
     ) -> Self {
         Self {
             progress: FieldProgress {
+                transform: None,
                 drafts: if grid_slots.len() > 1 {
                     vec![draft::Car::default(); grid_slots.len()]
                 } else {
@@ -834,6 +898,15 @@ impl RaceField {
                     self.slots[i],
                     prior.wrong_way,
                 );
+                if let Some(clock) = &mut self.progress.transform {
+                    use openkart_simulation::app_runtime::Kernel;
+                    k.physics(|phase| {
+                        phase.update_transform(|dual, boost, speed| {
+                            clock.step(result.time as u32, dual, boost, speed)
+                        });
+                        Ok(())
+                    })?;
+                }
                 if let Some(charges) = &mut team_charges {
                     let charge = driver.with_kernel(k).consume_team_charge()?;
                     if eligible

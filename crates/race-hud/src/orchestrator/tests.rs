@@ -101,6 +101,30 @@ fn finish_replaces_banner_with_result_time_and_best() {
 }
 
 #[test]
+fn school_keeps_the_finish_banner_without_time_trial_results() {
+    let (pack, overlay) = nodes();
+    let mut hud = RaceHud::new(HudStyle::Modern, pack, overlay, Vec::new());
+    hud.set_time_trial_panel(false);
+    let layout = DisplayLayout::from_metrics([1280, 720], 1., [800., 600.], true);
+    let mut input = HudInput {
+        phase: 3,
+        finished: true,
+        results: Some(RaceResults {
+            finish_ms: 5736.,
+            whole_race_best_ms: 5680.,
+        }),
+        ..HudInput::default()
+    };
+    let finish = hud.plan(&input, &layout).unwrap();
+    assert_eq!(find(&finish, 51, AttributeKind::Visible), Some("true"));
+    assert_eq!(find(&finish, 52, AttributeKind::Visible), Some("false"));
+    input.phase = 4;
+    let result = hud.plan(&input, &layout).unwrap();
+    assert_eq!(find(&result, 51, AttributeKind::Visible), Some("false"));
+    assert!(!result.patches.iter().any(|p| (52..=58).contains(&p.node)));
+}
+
+#[test]
 fn classic_plan_updates_lap_time_speed_and_rank() {
     let (pack, overlay) = nodes();
     let mut hud = RaceHud::new(HudStyle::Classic, pack, overlay, Vec::new());

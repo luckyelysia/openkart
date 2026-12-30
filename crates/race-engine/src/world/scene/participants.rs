@@ -10,7 +10,7 @@ use openkart_simulation::app_runtime as core;
 /// Resolve the wire tag once, when actors are admitted. A replay stays a
 /// replay even in a view that also has a scripted fleet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pose {
+pub(crate) enum Pose {
     Driver(usize),
     Fleet(u32),
     Replay(u32),
@@ -107,7 +107,7 @@ pub struct Participants {
     field: Option<Entity>,
     pub(crate) story: Option<(u32, u32)>,
     pub(crate) projected_fleet: Vec<[f64; 64]>,
-    pub(crate) pending_results: Vec<(u32, openkart_race_hud::finish::FinishOutcome)>,
+    pub(crate) pending_results: Vec<(Pose, openkart_race_hud::finish::FinishOutcome)>,
     bindings: Vec<Binding>,
     effects: Vec<(usize, crate::race_fx::BoosterTimeline)>,
     hidden: std::collections::BTreeSet<u32>,
@@ -580,14 +580,12 @@ impl ParticipantPreparation<'_, '_> {
                 ),
             }
             .ok_or_else(|| error("Unadmitted participant presentation"))?;
-            if let Pose::Fleet(slot) = pose {
-                if let Some((_, outcome)) = participants
-                    .pending_results
-                    .iter()
-                    .find(|(id, _)| *id == slot)
-                {
-                    input[9] = outcome.rider_motion() as f64;
-                }
+            if let Some((_, outcome)) = participants
+                .pending_results
+                .iter()
+                .find(|(id, _)| *id == pose)
+            {
+                input[9] = outcome.rider_motion() as f64;
             }
             if !matches!(pose, Pose::Driver(_)) {
                 input[6] = (flags & 1) as f64;
@@ -655,7 +653,10 @@ mod binding_budget_tests {
             field: None,
             story: Some((7, 1234)),
             projected_fleet: vec![[0.; 64]],
-            pending_results: vec![(1, openkart_race_hud::finish::FinishOutcome::BeatTarget)],
+            pending_results: vec![(
+                super::Pose::Fleet(1),
+                openkart_race_hud::finish::FinishOutcome::BeatTarget,
+            )],
             bindings: vec![Binding::from_wire(&[1, 0x80000001, 0])],
             effects: vec![],
             hidden: [1].into(),

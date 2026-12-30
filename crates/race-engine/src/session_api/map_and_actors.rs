@@ -49,7 +49,28 @@ impl BevyRenderer {
             participants.pending_results.clear();
         }
         participants.story = Some((id, time));
-        participants.pending_results.extend(rider_results);
+        participants.pending_results.extend(
+            rider_results
+                .into_iter()
+                .map(|(slot, outcome)| (world_scene::participants::Pose::Fleet(slot), outcome)),
+        );
+        Ok(())
+    }
+
+    /// A replay owner and a fleet slot can have the same numeric ID.
+    pub fn map_replay_result(
+        &mut self,
+        view: u32,
+        owner: u32,
+        outcome: openkart_race_hud::finish::FinishOutcome,
+    ) -> Result<(), RuntimeError> {
+        let mut world = self.main_world()?;
+        let participants = world_scene::get_model_mut(&mut world, view)
+            .and_then(|m| m.instance.participants.as_mut())
+            .ok_or_else(|| RuntimeError::message("Missing replay participants"))?;
+        participants
+            .pending_results
+            .push((world_scene::participants::Pose::Replay(owner), outcome));
         Ok(())
     }
     pub fn map_story_placements(

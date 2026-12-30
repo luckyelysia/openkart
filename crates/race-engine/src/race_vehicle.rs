@@ -1,5 +1,6 @@
 //! Cold resource and renderer bindings for a local race vehicle. Hosts resolve
 //! the ordered pack paths, supply bytes and map authored objects to actor nodes.
+pub mod transform;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub fn skid_mark_texture(id: Option<&str>) -> Result<SurfaceTexture, String> {

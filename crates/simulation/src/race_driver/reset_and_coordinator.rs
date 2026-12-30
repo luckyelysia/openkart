@@ -540,8 +540,30 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
         self.driver.track_events.commit();
         Ok(())
     }
+    /// Bind an empty school speed inventory before the first driving frame.
+    pub fn initialize_speed_inventory(&mut self, slots: usize, award_nitro: bool) -> Result<()> {
+        if !(1..=3).contains(&slots) {
+            return Err("Invalid speed inventory capacity");
+        }
+        let mut empty = [0.; 3];
+        empty[..slots].fill(-1.);
+        self.put(kart_word::SPEED_SLOTS, &empty)?;
+        self.put(kart_word::SPEED_SLOT_COUNT, &[slots as f64])?;
+        self.driver.gauge_award = if award_nitro {
+            GaugeAward::SchoolSpeed
+        } else {
+            GaugeAward::Disabled
+        };
+        Ok(())
+    }
     pub fn mode_inventory(&mut self) -> Result<()> {
-        self.driver.gauge_full = self.kernel.physics(|p| p.refresh_inventory())?;
+        self.driver.gauge_full = match self.driver.gauge_award {
+            GaugeAward::Disabled => false,
+            GaugeAward::Race => self.kernel.physics(|p| p.refresh_inventory())?,
+            GaugeAward::SchoolSpeed => self
+                .kernel
+                .physics(|p| p.refresh_inventory_preserving_refill())?,
+        };
         Ok(())
     }
     pub fn automatic_reset(&mut self) -> Result<bool> {

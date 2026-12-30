@@ -10,7 +10,7 @@ pub struct SessionWarp {
     hidden: bool,
 }
 impl SessionWarp {
-    #[cfg(feature = "desktop")]
+    #[cfg(any(feature = "desktop", not(target_arch = "wasm32")))]
     pub(super) fn new(state: Warp, config: Option<WarpSettings>, has_camera: bool) -> Self {
         Self {
             state,

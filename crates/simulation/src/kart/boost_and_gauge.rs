@@ -1044,6 +1044,10 @@ impl Kart {
     }
     #[cfg(feature = "app-world")]
     pub(super) fn mode_inventory(&mut self) -> bool {
+        self.award_inventory(false)
+    }
+    #[cfg(feature = "app-world")]
+    pub(super) fn award_inventory(&mut self, preserve_refill: bool) -> bool {
         if self.mode[mode_word::POLICY_ENABLED] != 0.
             && self.mode[mode_word::FORCED_ANGULAR_MODE] != 0.
         {
@@ -1063,7 +1067,11 @@ impl Kart {
             RuntimeField::TachometerMainDrainAtMs,
             uint(self.n(RuntimeField::CurrentUpdateMs)) as f64,
         );
-        self.clear_refill();
+        // A school speed award leaves the remaining collision recovery
+        // available to the next gauge. OutRun and regular races clear it.
+        if !preserve_refill {
+            self.clear_refill();
+        }
         self.set(
             RuntimeField::CommittedGauge,
             f(self.n(RuntimeField::CommittedGauge) - maximum),

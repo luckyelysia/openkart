@@ -132,6 +132,29 @@ fn defaults() -> Value {
         "gravityFactor": 0.5,
     })
 }
+pub fn track_config_stem(model_name: &str) -> &str {
+    let filename = model_name
+        .rsplit_once('.')
+        .map_or(model_name, |(stem, _)| stem);
+    filename.strip_suffix("_rvs").unwrap_or(filename)
+}
+
+/// Use the same model variant for course physics and camera presentation.
+pub fn warp_settings(model: &str, root: Option<&Value>, has_camera: bool) -> Result<Value> {
+    let settings = if let Some(root) = root {
+        run(
+            "warp",
+            &json!({"root":root,"filename":track_config_stem(model)}),
+        )?
+    } else {
+        Value::Null
+    };
+    if !has_camera && settings["inType"] != "fairy" {
+        return Err("Ordinary warp requires authored warpnextcamera_cam".into());
+    }
+    Ok(settings)
+}
+
 pub fn run(operation: &str, input: &Value) -> Result<Value> {
     if operation.starts_with("admission") {
         return track_admission::run(operation, input);

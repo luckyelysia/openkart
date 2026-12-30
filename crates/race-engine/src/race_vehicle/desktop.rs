@@ -321,13 +321,7 @@ impl RaceVehiclePlan {
             None
         };
         let animation = KartAnimationPlan {
-            paths: std::array::from_fn(|index| {
-                let name = format!("f0{index}.1s");
-                [
-                    format!("{kart_directory}/{name}"),
-                    format!("kart_/common/{name}"),
-                ]
-            }),
+            paths: transform::paths(kart_directory),
             objects: KART_CHANNELS.iter().map(|name| object(name)).collect(),
             p872_transform: options.grade <= 3,
             custom_transform_on_dual: visual["customTransformOnDual"] == true,

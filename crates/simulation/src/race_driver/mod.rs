@@ -259,6 +259,13 @@ pub enum ResetTarget {
     SavedPose([f64; 9]),
 }
 
+#[derive(Clone, Copy)]
+enum GaugeAward {
+    Race,
+    SchoolSpeed,
+    Disabled,
+}
+
 #[derive(Clone)]
 pub struct Driver {
     packet: DrivePacket,
@@ -271,6 +278,7 @@ pub struct Driver {
     pub elapsed: f64,
     pub events: Vec<f64>,
     pub gauge_full: bool,
+    gauge_award: GaugeAward,
     obstacle: Option<u32>,
     paired: bool,
     committed: bool,
@@ -386,6 +394,7 @@ impl Driver {
             elapsed: 0.,
             events: vec![],
             gauge_full: false,
+            gauge_award: GaugeAward::Race,
             obstacle,
             paired: false,
             committed: false,

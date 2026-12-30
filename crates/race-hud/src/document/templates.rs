@@ -152,9 +152,12 @@ pub(super) fn assemble(
                 "stage_/speedIndiGame/timeInfo@zz.bml".into(),
                 "stage_/speedIndiGame/timeInfo.bml".into(),
             ];
-            let (path, timing) = load(&timing_paths)?.ok_or_else(|| {
+            let (path, mut timing) = load(&timing_paths)?.ok_or_else(|| {
                 format!("required timing UI missing: {}", timing_paths.join(" | "))
             })?;
+            if art.hide_timer {
+                set_xml_attr(&mut timing, "visible", "false");
+            }
             timing_template = Some(path);
             children.push(timing);
         } else {

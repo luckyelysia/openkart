@@ -20,6 +20,7 @@ pub(crate) struct Checkpoint {
     contacts: Vec<[f64; 8]>,
     obstacle_count: usize,
     primary_placement: Option<usize>,
+    retire_contact: Option<bool>,
     primary_cursor: usize,
     primary_last: f64,
     pending_motion: V,
@@ -104,6 +105,7 @@ fn capture_state(s: &Step) -> Checkpoint {
         contacts: s.contacts.clone(),
         obstacle_count: s.obstacle_count,
         primary_placement: s.primary_placement,
+        retire_contact: s.retire_contact,
         primary_cursor: s.primary_cursor,
         primary_last: s.primary_last,
         pending_motion: s.pending_motion,
@@ -156,6 +158,7 @@ pub(crate) fn restore(s: &mut Step, x: &Checkpoint) {
     s.busy = false;
     s.obstacle_count = x.obstacle_count;
     s.primary_placement = x.primary_placement;
+    s.retire_contact = x.retire_contact;
     s.contacts.copy_from_slice(&x.contacts);
     s.cursor = x.cursor;
     s.positive = x.positive;

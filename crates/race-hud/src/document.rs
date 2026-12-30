@@ -64,6 +64,7 @@ pub struct VehicleHudArt {
     item_mode: bool,
     race_roster: bool,
     story_actions: bool,
+    hide_timer: bool,
     finish_action: Option<&'static str>,
     room_stage: Option<RoomHudStage>,
     slot_frame: Option<&'static str>,
@@ -109,6 +110,11 @@ impl VehicleHudArt {
         self
     }
 
+    pub fn with_hidden_timer(mut self, hidden: bool) -> Self {
+        self.hide_timer = hidden;
+        self
+    }
+
     pub fn with_race_roster(mut self, enabled: bool) -> Self {
         self.race_roster = enabled;
         self
@@ -129,6 +135,7 @@ impl VehicleHudArt {
             item_mode: false,
             race_roster: false,
             story_actions: false,
+            hide_timer: false,
             finish_action: None,
             room_stage: None,
             slot_frame: None,
@@ -172,6 +179,7 @@ impl VehicleHudArt {
             item_mode: false,
             race_roster: false,
             story_actions: false,
+            hide_timer: false,
             finish_action: None,
             room_stage: None,
             slot_frame: Some(slot_frame),
