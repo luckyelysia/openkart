@@ -124,7 +124,7 @@ impl Rules {
             choice,
         };
         let address = addr.parse().map_err(|_| "Invalid room address")?;
-        eprintln!("等待车手确认装备 / Waiting for driver loadouts…");
+        eprintln!("{}", crate::player_text("waiting_for_loadouts"));
         let choices = runtime()
             .map_err(|e| e.to_string())?
             .block_on(async {
