@@ -1,0 +1,561 @@
+//! Interactive presentation of play commands. No race selection is persisted here.
+mod frame;
+use crate::AssetEntry;
+use crossterm::event::{self, Event, KeyCode as Key, KeyEventKind, KeyModifiers};
+pub(super) use frame::loading;
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    io::{self, IsTerminal},
+    sync::LazyLock,
+};
+
+thread_local! {
+    static LANGUAGE: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+pub(super) struct Session(Option<usize>);
+impl Session {
+    pub(super) fn start() -> Self {
+        let tty = !cfg!(test)
+            && io::stdin().is_terminal()
+            && io::stdout().is_terminal()
+            && io::stderr().is_terminal()
+            && std::env::var_os("CI").is_none()
+            && std::env::var_os("TERM").as_deref() != Some("dumb".as_ref())
+            && crossterm::terminal::size().is_ok_and(|(w, h)| w >= 24 && h >= 8);
+        #[cfg(windows)]
+        let tty = tty && anstyle_query::windows::enable_ansi_colors().unwrap_or(false);
+        Self(LANGUAGE.replace(tty.then_some(0)))
+    }
+    pub(super) fn region(&self, cn: bool) {
+        if active() {
+            LANGUAGE.set(Some(usize::from(!cn)));
+        }
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        LANGUAGE.set(self.0);
+    }
+}
+pub(crate) fn active() -> bool {
+    LANGUAGE.get().is_some()
+}
+pub(crate) fn translation(key: &str) -> Option<&'static str> {
+    let index = LANGUAGE.get()?;
+    static WORDS: LazyLock<HashMap<String, [String; 2]>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("ui/strings.json")).expect("play labels")
+    });
+    WORDS.get(key).map(|v| v[index].as_str())
+}
+pub(super) fn t(key: &str) -> &'static str {
+    translation(key).unwrap_or_else(|| crate::player_text(key))
+}
+
+#[derive(Default)]
+pub(crate) struct Position {
+    pub(crate) row: usize,
+    top: usize,
+    query: String,
+    group: usize,
+    filters: Vec<Option<String>>,
+}
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Entry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<(String, String)>,
+    #[serde(skip)]
+    pub reason: Option<String>,
+}
+impl Entry {
+    pub(super) fn action(key: &str, label: &str) -> Self {
+        Self {
+            id: key.into(),
+            name: t(label).into(),
+            aliases: vec![],
+            tags: vec![],
+            reason: None,
+        }
+    }
+}
+pub(crate) enum Answer {
+    Pick(usize),
+    Back,
+    Quit,
+    Undo,
+    Resume,
+    Text(String),
+}
+pub(crate) enum Page<'a> {
+    Menu,
+    Race,
+    Report,
+    Catalog(Option<&'a str>),
+    Input { hint: &'a str, private: bool },
+}
+struct Filter {
+    key: String,
+    values: Vec<String>,
+}
+fn groups(rows: &[Entry]) -> Vec<Filter> {
+    let mut groups: Vec<Filter> = vec![];
+    for (key, value) in rows.iter().flat_map(|row| &row.tags) {
+        if let Some(group) = groups.iter_mut().find(|g| g.key == *key) {
+            if !group.values.contains(value) {
+                group.values.push(value.clone());
+            }
+        } else {
+            groups.push(Filter {
+                key: key.clone(),
+                values: vec![value.clone()],
+            });
+        }
+    }
+    groups.retain(|g| g.values.len() > 1);
+    for group in &mut groups {
+        if group.key == "difficulty" {
+            group
+                .values
+                .sort_by_key(|s| s.parse::<usize>().unwrap_or(usize::MAX));
+        }
+    }
+    groups.sort_by_key(|g| match g.key.as_str() {
+        "theme" => 0,
+        "mode" => 1,
+        "series" => 2,
+        _ => 3,
+    });
+    groups
+}
+
+struct View<'a> {
+    heading: &'a str,
+    details: &'a str,
+    rows: &'a [Entry],
+    page: Page<'a>,
+    axes: Vec<Filter>,
+    hits: Vec<usize>,
+    warning: String,
+}
+impl View<'_> {
+    fn update(&mut self, pos: &mut Position) {
+        self.hits = if pos.query.is_empty() || !matches!(self.page, Page::Catalog(_)) {
+            (0..self.rows.len()).collect()
+        } else {
+            let entries: Vec<_> = self
+                .rows
+                .iter()
+                .map(|r| AssetEntry {
+                    id: r.id.clone(),
+                    name: Some(r.name.clone()),
+                    aliases: r.aliases.clone(),
+                })
+                .collect();
+            let index: HashMap<_, _> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, e)| (e.id.as_str(), i))
+                .collect();
+            crate::search::filter_entries(&entries, Some(&pos.query))
+                .into_iter()
+                .map(|e| index[e.id.as_str()])
+                .collect()
+        };
+        self.hits.retain(|&i| {
+            self.axes.iter().zip(&pos.filters).all(|(g, f)| {
+                f.as_ref().is_none_or(|value| {
+                    self.rows[i]
+                        .tags
+                        .iter()
+                        .any(|(k, v)| k == &g.key && v == value)
+                })
+            })
+        });
+        pos.row = pos.row.min(self.hits.len().saturating_sub(1));
+    }
+    fn handle(
+        &mut self,
+        pos: &mut Position,
+        key: Key,
+        ctrl: bool,
+        visible: usize,
+    ) -> Option<Answer> {
+        let catalog = matches!(self.page, Page::Catalog(_));
+        let input = matches!(self.page, Page::Input { .. });
+        let last = self.hits.len().saturating_sub(1);
+        self.warning.clear();
+        match key {
+            Key::Char('c' | 'd') if ctrl => return Some(Answer::Quit),
+            Key::Esc if !pos.query.is_empty() && catalog => pos.query.clear(),
+            Key::Esc => return Some(Answer::Back),
+            Key::Delete if matches!(self.page, Page::Race) => return Some(Answer::Undo),
+            Key::Delete if catalog || input => return Some(Answer::Back),
+            Key::Enter if input => return Some(Answer::Text(pos.query.clone())),
+            Key::Enter => {
+                let &i = self.hits.get(pos.row)?;
+                if let Some(reason) = &self.rows[i].reason {
+                    self.warning = reason.clone();
+                    return None;
+                }
+                return Some(Answer::Pick(i));
+            }
+            Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown if !input => {
+                pos.row = match key {
+                    Key::Up if pos.row == 0 => last,
+                    Key::Down if pos.row == last => 0,
+                    Key::Up => pos.row - 1,
+                    Key::Down => pos.row + 1,
+                    Key::Home => 0,
+                    Key::End => last,
+                    Key::PageUp => pos.row.saturating_sub(visible),
+                    _ => (pos.row + visible).min(last),
+                };
+                return None;
+            }
+            Key::Tab | Key::BackTab if !self.axes.is_empty() => {
+                let n = self.axes.len();
+                pos.group = (pos.group + if key == Key::Tab { 1 } else { n - 1 }) % n;
+                return None;
+            }
+            Key::Right | Key::Left if !self.axes.is_empty() => {
+                let values = &self.axes[pos.group].values;
+                let focus = &mut pos.filters[pos.group];
+                let n = values.len() + 1;
+                let current = values
+                    .iter()
+                    .position(|v| Some(v) == focus.as_ref())
+                    .map_or(0, |i| i + 1);
+                let next = (current + if key == Key::Right { 1 } else { n - 1 }) % n;
+                *focus = next.checked_sub(1).map(|i| values[i].clone());
+            }
+            Key::Char('r') if ctrl && catalog => {
+                pos.filters.fill(None);
+                pos.query.clear();
+            }
+            Key::Char('r')
+                if matches!(self.page, Page::Catalog(Some(_))) && pos.query.is_empty() =>
+            {
+                return Some(Answer::Resume)
+            }
+            Key::Backspace if input || catalog => {
+                pos.query.pop();
+            }
+            Key::Char(c) if !ctrl && !c.is_control() => {
+                if input || catalog {
+                    pos.query.push(c);
+                } else {
+                    let shortcut = crate::search::half_width(c).to_string();
+                    if shortcut == "b" || shortcut == "q" {
+                        return Some(Answer::Back);
+                    }
+                    if let Some(i) = self.rows.iter().position(|e| e.id == shortcut) {
+                        pos.row = i;
+                        return Some(Answer::Pick(i));
+                    }
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        pos.row = 0;
+        pos.top = 0;
+        self.update(pos);
+        None
+    }
+}
+
+pub(crate) fn choose(
+    heading: &str,
+    details: &str,
+    rows: &[Entry],
+    page: Page<'_>,
+    pos: &mut Position,
+) -> io::Result<Answer> {
+    let axes = groups(rows);
+    pos.filters.resize(axes.len(), None);
+    pos.group = pos.group.min(axes.len().saturating_sub(1));
+    let mut view = View {
+        heading,
+        details,
+        rows,
+        page,
+        axes,
+        hits: vec![],
+        warning: String::new(),
+    };
+    view.update(pos);
+    let mut frame = frame::Frame::open()?;
+    loop {
+        let visible = frame.draw(&view, pos)?;
+        match event::read()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => {
+                if let Some(out) = view.handle(
+                    pos,
+                    k.code,
+                    k.modifiers.contains(KeyModifiers::CONTROL),
+                    visible,
+                ) {
+                    return Ok(out);
+                }
+            }
+            Event::Paste(data) if matches!(view.page, Page::Input { .. } | Page::Catalog(_)) => {
+                pos.query.extend(data.chars().filter(|c| !c.is_control()));
+                pos.row = 0;
+                view.update(pos);
+            }
+            _ => {}
+        }
+    }
+}
+pub(super) fn menu(
+    title: &str,
+    details: &str,
+    items: &[(&str, &str)],
+    pos: &mut Position,
+) -> Result<String, String> {
+    let rows: Vec<_> = items
+        .iter()
+        .map(|(key, label)| Entry::action(key, label))
+        .collect();
+    Ok(
+        match choose(t(title), details, &rows, Page::Menu, pos).map_err(|e| e.to_string())? {
+            Answer::Pick(i) => rows[i].id.clone(),
+            _ => "q".into(),
+        },
+    )
+}
+pub(super) fn input(key: &str, default: &str) -> Result<String, String> {
+    let hint = match key {
+        "laps" => t("laps_hint"),
+        _ => default,
+    };
+    match choose(
+        t(key),
+        "",
+        &[],
+        Page::Input {
+            hint,
+            private: matches!(key, "room_code" | "pin"),
+        },
+        &mut Position::default(),
+    )
+    .map_err(|e| e.to_string())?
+    {
+        Answer::Text(s) if s.trim().is_empty() => Ok(default.into()),
+        Answer::Text(s) => Ok(s.trim().into()),
+        _ => Ok("q".into()),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Browser {
+    rows: Vec<Entry>,
+    position: Position,
+}
+impl Browser {
+    pub(super) fn load(kind: &str, mut rows: Vec<Entry>) -> Self {
+        // A name facet, not a claim about which models share character data.
+        // Only offer suffixes that are also names in the current pack.
+        if kind == "characters" {
+            let mut names: Vec<_> = rows
+                .iter()
+                .map(|r| &r.name)
+                .filter(|n| {
+                    n.chars().count() >= 2
+                        && rows
+                            .iter()
+                            .filter(|r| r.name.ends_with(n.as_str()))
+                            .take(3)
+                            .count()
+                            == 3
+                })
+                .cloned()
+                .collect();
+            names.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            if !names.is_empty() {
+                for row in &mut rows {
+                    let suffix = names
+                        .iter()
+                        .find(|n| row.name.ends_with(n.as_str()))
+                        .map(String::as_str)
+                        .unwrap_or(t("other"));
+                    row.tags.push(("suffix".into(), suffix.into()));
+                }
+            }
+        }
+        let mut counts = HashMap::new();
+        for row in &rows {
+            *counts.entry(row.name.clone()).or_insert(0) += 1;
+        }
+        for row in &mut rows {
+            if !row.name.is_empty() && counts[&row.name] > 1 {
+                row.aliases.push(row.name.clone());
+                row.name.push_str(&format!("  ·  {}", row.id));
+            }
+        }
+        for tag in rows.iter_mut().flat_map(|r| &mut r.tags) {
+            if tag.0 == "mode" {
+                match tag.1.as_str() {
+                    "item" => tag.1 = t("item_game").into(),
+                    "speed" => tag.1 = t("speed_game").into(),
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            rows,
+            position: Position::default(),
+        }
+    }
+    pub(super) fn pick(&mut self, kind: &str) -> Result<Option<String>, String> {
+        let selection = choose(
+            t(kind),
+            "",
+            &self.rows,
+            Page::Catalog(None),
+            &mut self.position,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(match selection {
+            Answer::Pick(i) => Some(self.rows[i].id.clone()),
+            _ => None,
+        })
+    }
+    pub(super) fn label(&self, id: &str) -> Option<&str> {
+        self.rows
+            .iter()
+            .find(|r| r.id == id && !r.name.is_empty())
+            .map(|r| r.name.as_str())
+    }
+}
+
+pub(super) fn report(title: &str, lines: Vec<String>) -> Result<(), String> {
+    let rows: Vec<_> = lines
+        .into_iter()
+        .map(|name| Entry {
+            id: String::new(),
+            name,
+            aliases: vec![],
+            tags: vec![],
+            reason: None,
+        })
+        .collect();
+    choose(t(title), "", &rows, Page::Report, &mut Position::default())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub(super) fn speed(current: Option<&str>) -> Result<Option<String>, String> {
+    let rows: Vec<_> = std::iter::once("auto")
+        .chain(openkart_runtime::SpeedGrade::ALL.map(|s| s.as_str()))
+        .map(|id| Entry::action(id, id))
+        .collect();
+    let mut pos = Position {
+        row: rows
+            .iter()
+            .position(|r| Some(r.id.as_str()) == current)
+            .unwrap_or(0),
+        ..Default::default()
+    };
+    Ok(
+        match choose(t("speed"), "", &rows, Page::Catalog(None), &mut pos)
+            .map_err(|e| e.to_string())?
+        {
+            Answer::Pick(i) => Some(rows[i].id.clone()),
+            _ => None,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn filtering_search_and_confirmation_use_original_indices() {
+        let _session = Session(LANGUAGE.replace(Some(0)));
+        let mut rows = vec![
+            Entry::action("a", "tracks"),
+            Entry::action("b", "karts"),
+            Entry::action("c", "tracks"),
+        ];
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.tags.push(("theme".into(), (i % 2).to_string()));
+            row.aliases.push("needle".into());
+        }
+        let mut pos = Position {
+            filters: vec![None],
+            ..Default::default()
+        };
+        let mut view = View {
+            heading: "",
+            details: "",
+            rows: &rows,
+            page: Page::Catalog(None),
+            axes: groups(&rows),
+            hits: vec![],
+            warning: String::new(),
+        };
+        view.update(&mut pos);
+        view.handle(&mut pos, Key::Right, false, 2);
+        for c in "needle".chars() {
+            view.handle(&mut pos, Key::Char(c), false, 2);
+        }
+        assert_eq!(view.hits, [0, 2]);
+        view.handle(&mut pos, Key::Down, false, 2);
+        assert!(matches!(
+            view.handle(&mut pos, Key::Enter, false, 2),
+            Some(Answer::Pick(2))
+        ));
+        assert!(view.handle(&mut pos, Key::Esc, false, 2).is_none());
+        assert!(pos.query.is_empty());
+        view.handle(&mut pos, Key::Char('r'), true, 2);
+        assert_eq!(view.hits.len(), 3);
+        assert!(matches!(
+            view.handle(&mut pos, Key::Delete, false, 2),
+            Some(Answer::Back)
+        ));
+    }
+    #[test]
+    fn scrolling_and_resizing_keep_the_editor_and_footer_in_place() {
+        let session = Session(LANGUAGE.replace(Some(0)));
+        let rows = vec![Entry::action("a", "race"); 50];
+        let mut view = View {
+            heading: t("home"),
+            details: "\x1b[2J\n",
+            rows: &rows,
+            page: Page::Catalog(None),
+            axes: vec![],
+            hits: vec![],
+            warning: String::new(),
+        };
+        let mut pos = Position::default();
+        view.update(&mut pos);
+        for (w, h) in [(80, 20), (23, 7), (42, 11)] {
+            for key in [Key::End, Key::Up, Key::Home, Key::Down] {
+                view.handle(&mut pos, key, false, 3);
+                let (lines, visible, _) = frame::layout(&view, &mut pos, w, h, false);
+                assert_eq!(lines.len(), h);
+                assert!(lines
+                    .iter()
+                    .all(|s| s.width() <= w && !s.chars().any(char::is_control)));
+                assert!((pos.top..pos.top + visible).contains(&pos.row));
+                assert!(lines[h - if h >= 11 { 3 } else { 2 }].contains('❯'));
+            }
+        }
+        view.page = Page::Race;
+        assert!(matches!(
+            view.handle(&mut pos, Key::Delete, false, 1),
+            Some(Answer::Undo)
+        ));
+        assert_eq!(t("race"), "自由比赛");
+        session.region(false);
+        assert_eq!(t("race"), "Free race");
+    }
+}

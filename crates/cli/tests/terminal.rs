@@ -424,3 +424,24 @@ fn code_join_retries_without_echoing_input_or_requesting_a_track() {
     assert!(!log.contains("list tracks") && !log.contains("--connect "));
     assert!(out.stdout.is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn bare_terminal_restores_input_and_keeps_setup_optional() {
+    let home = tempfile::tempdir().unwrap();
+    let mut test = Command::new("python3");
+    test.current_dir(home.path()).args([
+        "-c",
+        include_str!("support/play_menu.py"),
+        env!("CARGO_BIN_EXE_openkart"),
+    ]);
+    if let Some(data) = std::env::var_os("OPENKART_TEST_P3563_DATA") {
+        test.arg(std::fs::canonicalize(data).unwrap());
+    }
+    let output = test.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

@@ -69,9 +69,21 @@ path.
 
 ## 3. Discover your local pack
 
-Run `openkart play` for a guided start. Enter the Data directory, then type
-`y` to save it after validation or press Enter to use it once. The terminal
-prints each command before running it. The steps below also work directly.
+Run `openkart` in an interactive terminal to open the main menu. You can
+also use `openkart play`. Enter the Data directory containing `aaa.pk`.
+After validation, press Enter to use it once or select **Save and use**.
+
+In **Free race**, use ↑↓ and Enter to edit any field. Choosing a value
+returns you to the same setup screen with the other fields intact. Select
+**Start race** and press Enter when ready.
+
+- Type a name or ID to search. The list scrolls as you move. Where the
+  pack provides filters, use Tab to change groups, ←→ to change category
+  and Ctrl+R to clear the search and filters.
+- Esc clears a search first, then goes back. Delete leaves a list directly.
+  On the race setup screen, Delete undoes your last change.
+- The terminal shows query commands while they run. You can also run
+  the steps below directly.
 
 ### Check the pack before saving anything
 

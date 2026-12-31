@@ -136,3 +136,144 @@ impl DisplayOrder {
         rows
     }
 }
+
+impl RacePack {
+    /// Inspect just the index so a player can see menus before loading a catalog.
+    pub fn menu_region(directory: &std::path::Path, region: Region) -> Region {
+        if region != Region::Auto {
+            return region;
+        }
+        Client::open_with_region(directory, region)
+            .ok()
+            .and_then(|c| c.region().parse().ok())
+            .unwrap_or(region)
+    }
+
+    /// Optional display filters, keyed by model ID. Never change the discovery order.
+    pub fn menu_filters(
+        &mut self,
+        kind: AssetKind,
+    ) -> HashMap<String, Vec<(&'static str, String)>> {
+        let mut result = HashMap::new();
+        let Some(client) = self.prepared.as_mut() else {
+            return result;
+        };
+        let locale = client.region().to_owned();
+        let mut words = HashMap::new();
+        let paths = [
+            "etc_/baseStringBag.xml",
+            "etc_/baseStringBag.bml",
+            "etc/baseStringBag.xml",
+        ]
+        .map(String::from);
+        if let Some(root) = read_first_document(client, &paths, read_pack_document) {
+            for key in child_nodes(&root, "k") {
+                if let (Some(name), Some(value)) = (
+                    attr(key, "n"),
+                    child_nodes(key, "m")
+                        .find(|m| attr(m, "c") == Some(&locale))
+                        .and_then(|m| attr(m, "v")),
+                ) {
+                    if !value.trim().is_empty() {
+                        words.insert(name.to_ascii_lowercase(), value.to_string());
+                    }
+                }
+            }
+        }
+        if kind == AssetKind::Track {
+            for path in track_table_candidates() {
+                let Some(root) = catalog_document(client, &path, read_pack_document) else {
+                    continue;
+                };
+                for row in child_nodes(&root, "track") {
+                    let Some(id) = attr(row, "id") else { continue };
+                    let mut tags = Vec::new();
+                    if let Some(theme) =
+                        attr(row, "theme").or_else(|| id.split_once('_').map(|p| p.0))
+                    {
+                        let name = theme.to_ascii_lowercase();
+                        let suffix = match name.as_str() {
+                            "maple" => "maplestory",
+                            "mabi" => "mabinogi",
+                            s => s,
+                        };
+                        tags.push((
+                            "theme",
+                            words
+                                .get(&format!("theme{suffix}"))
+                                .cloned()
+                                .unwrap_or(name),
+                        ));
+                    }
+                    if let Some(mode) =
+                        attr(row, "gameType").filter(|s| matches!(*s, "item" | "speed"))
+                    {
+                        tags.push((
+                            "mode",
+                            words
+                                .get(&format!("{mode}game"))
+                                .cloned()
+                                .unwrap_or_else(|| mode.into()),
+                        ));
+                    }
+                    if let Some(level) = attr(row, "difficulty") {
+                        tags.push(("difficulty", level.into()));
+                    }
+                    if !tags.is_empty() {
+                        result.insert(id.to_ascii_lowercase(), tags);
+                    }
+                }
+            }
+        } else if kind == AssetKind::Kart {
+            let Ok(items) = self.equipment_catalog() else {
+                return result;
+            };
+            for row in items.unique_items(EquipmentSlot::Kart).0 {
+                let Some(id) = row.internal else { continue };
+                let mut tags = Vec::new();
+                let mode = match row.row.attr("kartType") {
+                    Some("1") => Some("item"),
+                    Some("2") => Some("speed"),
+                    _ => None,
+                };
+                if let Some(mode) = mode {
+                    tags.push((
+                        "mode",
+                        words
+                            .get(&format!("{mode}kart"))
+                            .cloned()
+                            .unwrap_or_else(|| mode.into()),
+                    ));
+                }
+                let series = [
+                    "", "burst", "saber", "cotton", "solid", "marathon", "plasma", "etc", "pccafe",
+                ];
+                if let Some(key) = row
+                    .row
+                    .attr("subCat")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .and_then(|i| series.get(i))
+                    .filter(|v| !v.is_empty())
+                {
+                    tags.push((
+                        "series",
+                        words.get(*key).cloned().unwrap_or_else(|| key.to_string()),
+                    ));
+                }
+                if let Some(grade) = row.row.attr("engineGrade") {
+                    tags.push((
+                        "engine",
+                        match grade {
+                            "7" => "X",
+                            "8" => "V1",
+                            s => s,
+                        }
+                        .into(),
+                    ));
+                }
+                result.entry(id.to_ascii_lowercase()).or_insert(tags);
+            }
+        }
+        result
+    }
+}

@@ -16,6 +16,8 @@ capture-fixtures = ["capture", "fixture-injection", "openkart-runtime/capture-fi
 perf-timing = ["openkart-runtime/perf-timing"]
 
 [dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["events", "windows", "bracketed-paste"] }
+unicode-width = "0.2"
 openkart-content = { path = "../content" }
 clap = { version = "4.5", features = ["derive"] }
 openkart-runtime = { path = "../runtime" }
@@ -33,6 +35,7 @@ semver = "1"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+anstyle-query = "1"
 self-replace = "1.5"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Pipes", "Win32_System_Threading"] }
 

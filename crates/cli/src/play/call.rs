@@ -52,12 +52,29 @@ pub(crate) fn run(cmd: &mut Command) -> Result<()> {
 }
 
 pub(crate) fn read(cmd: &mut Command) -> Result<Vec<u8>> {
-    announce(cmd)?;
+    let transient = super::ui::active() && !cmd.get_args().any(|a| a == "--remember");
+    if transient {
+        super::ui::loading(&render(cmd)?).map_err(|e| e.to_string())?;
+    } else {
+        announce(cmd)?;
+    }
     let out = cmd
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit())
-        .output()
-        .map_err(|e| e.to_string())?;
+        .stderr(if transient {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
+        .output();
+    if transient {
+        eprint!("\r\x1b[J");
+    }
+    let out = out.map_err(|e| e.to_string())?;
+    if transient && !out.stderr.is_empty() {
+        io::stderr()
+            .write_all(&out.stderr)
+            .map_err(|e| e.to_string())?;
+    }
     if !out.status.success() {
         return Err(out.status.to_string());
     }

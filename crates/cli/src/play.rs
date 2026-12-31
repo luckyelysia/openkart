@@ -4,6 +4,7 @@ pub(crate) mod call;
 pub(crate) mod picker;
 mod race;
 mod room;
+pub(crate) mod ui;
 use crate::{player_text as text, Cli, Command, RecordMode, RunArgs};
 use call::{cli, json, run};
 use serde_json::Value;
@@ -109,6 +110,7 @@ struct Menu<'a> {
     data: PathBuf,
     last: race::Race,
     room: Option<room::Room>,
+    catalogs: std::cell::RefCell<std::collections::HashMap<String, ui::Browser>>,
 }
 
 fn ask(key: &str, default: &str) -> Result<String, String> {
@@ -119,6 +121,37 @@ fn ask(key: &str, default: &str) -> Result<String, String> {
 }
 
 fn read_input(key: &str, default: &str) -> Result<String, String> {
+    if ui::active() {
+        let mut pos = ui::Position::default();
+        return match key {
+            "save" => ui::menu(
+                key,
+                "",
+                &[("n", "once"), ("y", "persist"), ("b", "back")],
+                &mut pos,
+            ),
+            "settings" => ui::menu(
+                key,
+                "",
+                &[("1", "show"), ("2", "change"), ("b", "back")],
+                &mut pos,
+            ),
+            "network" => ui::menu(
+                key,
+                ui::t("trusted"),
+                &[
+                    ("1", "quick"),
+                    ("2", "join"),
+                    ("3", "repeat"),
+                    ("4", "host"),
+                    ("5", "invite_join"),
+                    ("b", "back"),
+                ],
+                &mut pos,
+            ),
+            _ => ui::input(key, default),
+        };
+    }
     eprint!("{}", text(key));
     if !default.is_empty() {
         eprint!(" [{default}]");
@@ -147,6 +180,28 @@ impl Menu<'_> {
         cmd.arg("--client").arg(&self.data);
         Ok(cmd)
     }
+    fn progress(&self) -> Result<(), String> {
+        #[derive(serde::Deserialize)]
+        struct Progress {
+            story: crate::progress::Story,
+            courses: Vec<crate::lesson::Entry>,
+        }
+        let Progress { story, courses } = json(&mut self.command(&["progress", "--json"])?)?;
+        let mut lines = vec![
+            format!("{}  {}", text("last"), story.last.as_deref().unwrap_or("-")),
+            format!("{}  {}", text("missions"), story.passed.len()),
+        ];
+        lines.extend(story.passed);
+        let total = courses.iter().filter(|e| e.supported && e.saved).count();
+        let done: Vec<_> = courses
+            .iter()
+            .filter(|e| e.completed_ms.is_some())
+            .map(|e| e.label())
+            .collect();
+        lines.push(format!("{}  {}/{total}", text("completed"), done.len()));
+        lines.extend(done);
+        ui::report("progress", lines)
+    }
     fn story(&self, resume: bool) -> Result<(), String> {
         let id = if resume { "resume" } else { "play" };
         let cmd = self.command(&["run", "--story", id])?;
@@ -159,6 +214,14 @@ impl Menu<'_> {
         story(self.config, &args, &argv)
     }
     fn select(&self, kind: &str) -> Result<Option<String>, String> {
+        if ui::active() {
+            let mut catalogs = self.catalogs.borrow_mut();
+            if !catalogs.contains_key(kind) {
+                let rows = json(&mut self.command(&["list", kind, "--json", "--menu-data"])?)?;
+                catalogs.insert(kind.into(), ui::Browser::load(kind, rows));
+            }
+            return catalogs.get_mut(kind).unwrap().pick(kind);
+        }
         // list --search can see localized aliases omitted from the list JSON.
         #[derive(serde::Deserialize)]
         struct Item {
@@ -266,6 +329,7 @@ fn setup(config: Option<&Path>, existing: bool) -> Result<Option<PathBuf>, Strin
 }
 
 pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<(), String> {
+    let session = ui::Session::start();
     let shown: Value = serde_yaml::from_slice(&call::read(&mut cli(config, &["config", "show"])?)?)
         .map_err(|e| e.to_string())?;
     let path = PathBuf::from(shown["config"].as_str().ok_or("Missing config path")?);
@@ -289,21 +353,65 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
         data,
         last: Default::default(),
         room: Default::default(),
+        catalogs: Default::default(),
     };
+    let region = shown["region"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_default();
+    let language = |path: &Path| {
+        if ui::active() {
+            session.region(crate::RacePack::menu_region(path, region) == crate::Region::Cn);
+        }
+    };
+    language(&menu.data);
+    let mut home = ui::Position::default();
     loop {
-        eprintln!("\nOpenKart · {}", menu.data.display());
-        let action = ask("home", "")?;
+        let action = if ui::active() {
+            ui::menu(
+                "home",
+                &menu.data.display().to_string(),
+                &[
+                    ("1", "race"),
+                    ("2", "lessons"),
+                    ("3", "story"),
+                    ("4", "network"),
+                    ("5", "progress"),
+                    ("6", "settings"),
+                    ("l", "again"),
+                    ("r", "resume"),
+                    ("q", "leave"),
+                ],
+                &mut home,
+            )?
+        } else {
+            eprintln!("\nOpenKart · {}", menu.data.display());
+            ask("home", "")?
+        };
         let result = match action.as_str() {
             "1" => menu.race(false),
             "2" => lessons(config, Some(&menu.data), None, None, None, false),
             "3" => menu.story(false),
             "4" => menu.network(),
+            "5" if ui::active() => menu.progress(),
             "5" => run(&mut menu.command(&["progress"])?),
             "6" => match ask("settings", "")?.as_str() {
+                "1" if ui::active() => {
+                    let raw = call::read(&mut cli(config, &["config", "show"])?)?;
+                    ui::report(
+                        "show",
+                        String::from_utf8_lossy(&raw)
+                            .lines()
+                            .map(String::from)
+                            .collect(),
+                    )
+                }
                 "1" => run(&mut cli(config, &["config", "show"])?),
                 "2" => setup(config, path.exists()).map(|data| {
                     if let Some(data) = data {
                         menu.data = data;
+                        language(&menu.data);
+                        menu.catalogs.get_mut().clear();
                         menu.last = Default::default();
                         menu.room = Default::default();
                     }

@@ -448,6 +448,9 @@ impl ListKind {
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
+    /// Include localized browser metadata for the interactive player.
+    #[arg(long,hide=true,requires="json",conflicts_with_all=["search","content"])]
+    pub menu_data: bool,
     /// List assets from a loose or packed content v1 directory.
     #[arg(long, value_name = "DIR", conflicts_with = "client")]
     pub content: Option<PathBuf>,
@@ -917,9 +920,32 @@ fn run_list(
     } else {
         let (mut pack, catalog) =
             RacePack::discover(&client, region, &mut |_| {}).map_err(pack_error)?;
-        pack.display_order()
+        let asset = kind.asset_kind().expect("asset list kind");
+        let rows = pack
+            .display_order()
             .map_err(pack_error)?
-            .entries(&catalog, kind.asset_kind().expect("asset list kind"))
+            .entries(&catalog, asset);
+        if args.menu_data {
+            let groups = pack.menu_filters(asset);
+            let menu: Vec<_> = rows
+                .into_iter()
+                .map(|entry| {
+                    let tags = groups
+                        .get(&entry.id.to_ascii_lowercase())
+                        .cloned()
+                        .unwrap_or_default();
+                    play::ui::Entry {
+                        id: entry.id,
+                        name: entry.name.unwrap_or_default(),
+                        aliases: entry.aliases,
+                        tags: tags.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+                        reason: None,
+                    }
+                })
+                .collect();
+            return write_summary(std::io::stdout().lock(), &menu);
+        }
+        rows
     };
     print_entries(kind, rows)
 }
@@ -1048,6 +1074,9 @@ fn select_asset(
 mod tests;
 
 fn player_text(key: &str) -> &'static str {
+    if let Some(word) = play::ui::translation(key) {
+        return word;
+    }
     use std::{collections::BTreeMap, sync::OnceLock};
     static TEXT: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     &TEXT.get_or_init(|| {

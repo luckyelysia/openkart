@@ -21,6 +21,7 @@ pub(crate) enum Choice {
 // so rebuild matches against the refreshed rows on return.
 #[derive(Default)]
 pub(crate) struct Cursor {
+    position: super::ui::Position,
     page: usize,
     filter: Option<String>,
 }
@@ -37,6 +38,33 @@ impl Cursor {
         input: &mut impl BufRead,
         out: &mut impl Write,
     ) -> io::Result<Choice> {
+        if super::ui::active() {
+            use super::ui::{self, Answer, Page};
+            let entries: Vec<_> = rows
+                .iter()
+                .map(|row| ui::Entry {
+                    id: row.id.clone(),
+                    name: row.label.clone(),
+                    aliases: vec![],
+                    tags: vec![],
+                    reason: row.blocked.clone(),
+                })
+                .collect();
+            return Ok(
+                match ui::choose(
+                    prompt,
+                    "",
+                    &entries,
+                    Page::Catalog(resume),
+                    &mut self.position,
+                )? {
+                    Answer::Pick(i) => Choice::Pick(i),
+                    Answer::Resume => Choice::Resume,
+                    Answer::Back => Choice::Back,
+                    _ => Choice::Quit,
+                },
+            );
+        }
         // Story and lesson catalogs already include their titles. Reuse the
         // list command's ranking without another pack read.
         let entries: Vec<_> = rows
