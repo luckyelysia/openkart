@@ -157,6 +157,31 @@ fn swapped_reverse_uses_fixed_boost_even_with_forward_grip_restrictions() {
 }
 
 #[test]
+fn speed_race_launch_supersedes_a_small_boost_and_release_does_not_rearm() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    raw.course_mode = CourseMode::SpeedRace;
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        driver.put(kart_word::START_BOOSTER_TIME_SPEED, &[1000.])?;
+        driver.put(RuntimeField::DriftLifecycleB50.word(), &[0.25])?;
+        let held = [1., 0., 0., 0., 0., 0., 0., 169.];
+        driver.driving_command(2, 0., &held, true, false)?;
+        assert_eq!(
+            driver.values(RuntimeField::DriftLifecycleB50.word(), 3)?,
+            [0., 1., 1000.]
+        );
+        driver.driving_command(3, 0., &[0.; 8], true, false)?;
+        assert_eq!(
+            driver.values(RuntimeField::PhysicsState.word(), 2)?,
+            [0., 0.]
+        );
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn start_booster_preserves_remaining_time_on_a_second_forward_press() {
     let mut world = World::new();
 
@@ -819,6 +844,41 @@ fn booster_command_uses_final_duration_even_during_instant_acceleration() {
             .unwrap();
         }
     }
+}
+
+#[test]
+fn speed_race_booster_checks_only_occupied_state_ranges() {
+    let mut world = World::new();
+    let mut raw = route_fixture(&mut world, 0.);
+    raw.course_mode = CourseMode::SpeedRace;
+    core::with_kernel(&mut world, |kernel| {
+        let mut driver = raw.with_kernel(kernel);
+        let held = [1., 0., 0., 0., 0., 0., 0., 0.];
+        driver.put(kart_word::SPEED_SLOT_COUNT, &[1.])?;
+        driver.put(kart_word::NORMAL_BOOSTER_TIME, &[3001.])?;
+        for (state, allowed) in [
+            (11., false),
+            (12., true),
+            (13., false),
+            (16., false),
+            (17., true),
+            (18., true),
+        ] {
+            driver.put(kart_word::SPEED_SLOTS, &[6.])?;
+            driver.put(RuntimeField::PhysicsState.word(), &[state, 700.])?;
+            driver.driving_command(6, 0., &held, false, false)?;
+            assert_eq!(
+                driver.values(kart_word::SPEED_SLOTS, 1)?,
+                [if allowed { -1. } else { 6. }]
+            );
+            assert_eq!(
+                driver.values(RuntimeField::PhysicsState.word(), 2)?,
+                if allowed { [3., 3001.] } else { [state, 700.] }
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]

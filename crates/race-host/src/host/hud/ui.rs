@@ -1,7 +1,9 @@
 pub(super) mod podium_names;
 pub(super) mod results;
 pub(super) mod room_notice;
+pub(super) mod speed_ui;
 pub(super) mod team_boost;
+pub(super) mod team_exceed;
 use super::*;
 use openkart_race_hud::assets::{resolve, Requirement};
 use openkart_race_hud::document::{
@@ -596,6 +598,11 @@ fn build_ui_hud(
             .is_some_and(|c| c.kind == crate::lessons::Kind::Ranked)
         || vehicle.story.is_some_and(|m| !m.actors.is_empty());
     let final_mode = vehicle.room_mode.filter(|_| client.is_p3563());
+    let speed_ui = !vehicle.observer
+        && vehicle.school.is_none()
+        && vehicle.story.is_none()
+        && final_mode.is_some_and(crate::RaceMode::is_grid_speed)
+        && crate::host::bootstrap::pack_content_switch(client, "IngameUIOnOff")?.unwrap_or(false);
     let art = if pack == "p2626" {
         VehicleHudArt::p2626(tachometer)
     } else if modern_layout {
@@ -633,21 +640,22 @@ fn build_ui_hud(
     let (mut windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
     const SWAP_TEMPLATE: &str = "stage_/speedIndiGame/slotChanger.bml";
     const CHANGE_TEMPLATE: &str = "stage_/speedIndiGame/itemChanger.bml";
-    let room_cards = !observer && final_mode.is_some_and(crate::RaceMode::is_item);
+    let item_cards = !observer && final_mode.is_some_and(crate::RaceMode::is_item);
+    let team_swap = !observer && final_mode == Some(crate::RaceMode::SpeedTeam);
     let story_swap = modern_story
         && vehicle
             .story
             .and_then(|m| m.items.as_ref())
             .is_some_and(|items| !items.attack);
     let mut templates = Vec::new();
-    if room_cards || story_swap {
+    if item_cards || team_swap || story_swap {
         // Local rooms have no account card balance. Mount the enabled
         // category indicators anyway, just as for AI item missions.
         for (path, switch) in [
             (SWAP_TEMPLATE, "itemCatSlotChanger"),
             (CHANGE_TEMPLATE, "itemCatItemChanger"),
         ] {
-            if (room_cards || path == SWAP_TEMPLATE)
+            if (item_cards || path == SWAP_TEMPLATE)
                 && crate::host::bootstrap::pack_content_switch(client, switch)?.unwrap_or(false)
             {
                 templates.push(path);
@@ -709,7 +717,8 @@ fn build_ui_hud(
         }
         if enabled(RoomPart::Notices) {
             windows.extend(
-                room_notice::windows(client).inspect_err(|_| *failed = Some(RoomPart::Notices))?,
+                room_notice::room_windows(client, speed_ui)
+                    .inspect_err(|_| *failed = Some(RoomPart::Notices))?,
             );
             groups.push((RoomPart::Notices, windows.len()));
         }
@@ -1101,6 +1110,11 @@ fn build_ui_hud(
     } else {
         None
     };
+    let rank_exceed = if vehicle.rank_exceed.contains(&true) {
+        team_exceed::bind(&doc.source, vehicle.rank_exceed)
+    } else {
+        Vec::new()
+    };
     let mut rank_sizes = BTreeMap::new();
     let rank_board = if show_rows {
         Some(bind_rank_board(
@@ -1243,8 +1257,10 @@ fn build_ui_hud(
         podium_names,
         team_boost,
         room_notices,
+        speed_ui: speed_ui.then(|| speed_ui::Bindings::bind(&doc.source)),
         observer_nodes,
         rank_team_nodes,
+        rank_exceed,
         scan_rows,
         rank_layout: openkart_race_hud::rank::BoardLayout::live(),
         logical_size: doc.logical_size,
@@ -1714,6 +1730,9 @@ impl UiHud {
         }
         if let Some(board) = board {
             self.classic_rider_y = board.local_y;
+            for gauge in &mut self.rank_exceed {
+                gauge.patch(participant_progress, time as u32, reset, pending);
+            }
             for &(row, node) in &self.rank_team_nodes {
                 if let Some([r, g, b]) = participant_progress.rank_team_color(row) {
                     pending.insert((node, "hudTint"), format!("255 {r} {g} {b}"));
@@ -1797,6 +1816,9 @@ impl UiHud {
         }
         if let Some(bindings) = &self.room_notices {
             bindings.patch(room.notice, &self.layout, pending);
+        }
+        if let Some(ui) = &mut self.speed_ui {
+            ui.patch(time as u32, reset || obs.finished, &self.layout, pending);
         }
         self.classic_rank_offset = self
             .classic_rank_group
@@ -2042,18 +2064,18 @@ impl HudRenderer {
         .map(bounds))
     }
 
-    pub(crate) fn check_changer_hud(&self, obs: &FrameObservation, cards: Option<u8>) {
+    pub(crate) fn check_changer_hud(&self, obs: &FrameObservation, cards: &[u8]) {
         let ui = self.ui.as_ref().expect("missing HUD");
         let attr = |id, key| ui.node_values.attrs.get(&(id, key)).map(String::as_str);
-        assert_eq!(!ui.changer_cards.is_empty(), cards.is_some());
-        if let Some(count) = cards {
+        assert_eq!(ui.changer_cards.len(), cards.len());
+        if !cards.is_empty() {
             for texture in ["changer", "time_num"] {
                 assert!(
                     ui.uploaded_images.contains_key(&pack_image_key(texture)),
                     "{texture}"
                 );
             }
-            for display in &ui.changer_cards {
+            for (display, &count) in ui.changer_cards.iter().zip(cards) {
                 let position = if obs.slot_count == 2 {
                     "209 28"
                 } else {
@@ -2082,7 +2104,7 @@ impl HudRenderer {
     ) {
         let ui = self.ui.as_ref().expect("missing school HUD");
         let attr = |id, key| ui.node_values.attrs.get(&(id, key)).map(String::as_str);
-        self.check_changer_hud(obs, cards);
+        self.check_changer_hud(obs, cards.as_slice());
         let (digit, initial) = ui.test_nodes["digit"];
         assert_eq!(
             attr(digit, "visible").map_or(initial, |v| v == "true"),

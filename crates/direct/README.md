@@ -114,10 +114,15 @@ Space to stay with the same driver or return to following the place.
 Hold Shift while selecting to cut immediately. Press 0 to return to the grid
 camera. A room admits 2–8 drivers
 and one spectator. With the default native controls, press Ctrl to use a held item.
-In ordinary P3563 rooms, S and right Alt request a swap. Local profiles
-have no swap cards. Losing focus releases
+In P3563 item races and team speed races, S and right Alt request a swap.
+Local profiles have no swap cards. Losing focus releases
 the controls while the race continues. The driver window title reports that
 driver’s team, held item and final team scores when applicable.
+
+In ordinary P3563 speed races, drivers can press I during the race to cycle
+between full, compact and hidden instruments when the pack enables this option.
+A driving binding on I takes priority. In team races the board also shows
+instant acceleration gauges for teammates whose karts support this display.
 
 With P3563, the native window lists drivers in race order on the left.
 The host sets `riders[].nickname` in grid order or `rider.nickname` for
@@ -364,7 +369,7 @@ The current recording format is 2. Use the corresponding older build for
 version 1 recordings and journals lacking structured rules.
 
 Protocol v4 and recording format v2 have independent versions. Verification and
-journal recovery also check the physics revision (7) and the revisions of enabled
+journal recovery also check the physics revision (8) and the revisions of enabled
 rules for contact (3), items (51) and teams (2). Keep the original files and use
 the matching build and assets for older revisions. Recovery checks finishes in
 step order, then by crossing time within a step, retaining published ranks on

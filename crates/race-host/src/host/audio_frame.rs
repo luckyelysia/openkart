@@ -28,6 +28,8 @@ pub struct AudioFrame {
     pub finish_outcome: Option<FinishOutcome>,
     pub finish_count_second: Option<u32>,
     pub room_first_crossing: Option<bool>,
+    /// None until the result stage opens. Only a team receipt can mark a perfect game.
+    pub room_result_perfect: Option<bool>,
     pub wrong_way_since: Option<f64>,
     pub collision: f64,
     pub landing_strength: Option<f64>,

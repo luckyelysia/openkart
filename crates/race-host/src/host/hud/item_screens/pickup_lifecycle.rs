@@ -62,6 +62,7 @@ fn room_pickup_art_keeps_the_reserve_deadline_when_the_shield_is_used() -> Resul
                 has_live_peers: true,
                 driver_name: "A",
                 rank_colors: &[None, None],
+                rank_exceed: &[],
                 opening_tunes: &[],
                 path: None,
                 nine_faces: None,

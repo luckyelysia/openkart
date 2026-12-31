@@ -532,8 +532,13 @@ fn populate_rank_list(
             (0..=ghost_count)
                 .map(|slot| {
                     let (path, row) = if slot == 0 { &local } else { &other };
-                    pack_rider_row(slot, modern_layout, row)
-                        .ok_or_else(|| format!("Invalid rank row {path} for seat {slot}"))
+                    pack_rider_row(
+                        slot,
+                        modern_layout,
+                        row,
+                        matches!(options.room_stage, Some(RoomHudStage::SpeedTeam)),
+                    )
+                    .ok_or_else(|| format!("Invalid rank row {path} for seat {slot}"))
                 })
                 .collect::<Result<_, _>>()?,
         );

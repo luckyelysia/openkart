@@ -265,6 +265,10 @@ launches and the timing of team effects. Automatic targeting uses vehicle IDs
 to break ties in grid races. Physics revision 5 changes map mine rearming and the last
 eligible landing recovery update.
 
+Physics revision 8 uses the input time at launch, checks booster eligibility,
+restarts the team slot lock on repeated upgrades and applies the catch-up
+multiplier when the charger activates.
+
 Physics revision 7 skips disabled slots when awarding a booster, uses the
 fixed reverse boost duration with swapped controls and samples charging
 surface contact once per frame. Prior records remain in separate directories.
@@ -282,7 +286,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `55d689c6bd7e6e394c821616d16503f6804b90a770039447afac2ad84dbbe465`.
+has digest `f5d8ff5668eb6262f47bbbb48fcd6b4677ff708eb3009b4d44d8a5c810b6479f`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64

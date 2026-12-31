@@ -51,6 +51,9 @@ pub struct KartMotion {
     pub dual_ready: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub charger_active: bool,
+    /// Personal instant acceleration gauge sent by team speed drivers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_exceed: Option<f32>,
 }
 
 impl KartMotion {
@@ -71,6 +74,8 @@ impl KartMotion {
             // drives the ready voice, using the current physics sample.
             dual_ready: values[32 + 38] == 6.,
             charger_active: flags[16] != 0 && flags[17] != 0,
+            team_exceed: (values[293] != 0. && values[332] != 0. && values[301] > 0.)
+                .then(|| (values[32 + 7] as f32 / values[301] as f32).clamp(0., 1.)),
         }
     }
 
@@ -313,9 +318,11 @@ impl RolloutFrame {
                         .chain(p.affect.into_iter().flatten())
                         .all(f64::is_finite)
             })
-            && self
-                .motion
-                .is_none_or(|m| m.values.into_iter().all(f64::is_finite))
+            && self.motion.is_none_or(|m| {
+                m.values.into_iter().all(f64::is_finite)
+                    && m.team_exceed
+                        .is_none_or(|ratio| (0. ..=1.).contains(&ratio))
+            })
     }
 
     /// Check the final driver sample used by the desktop actors and camera.
@@ -446,6 +453,27 @@ impl RolloutFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_exceed_samples_round_trip_without_changing_old_motion_frames() {
+        let mut values = [0.; 512];
+        values[301] = 2000.;
+        values[32 + 7] = 750.;
+        let solo = KartMotion::capture(&values, &[0; 36]);
+        let old = serde_json::to_value(solo).unwrap();
+        assert!(old.get("team_exceed").is_none());
+        assert_eq!(serde_json::from_value::<KartMotion>(old).unwrap(), solo);
+        values[293] = 1.;
+        values[332] = 1.;
+        let team = KartMotion::capture(&values, &[0; 36]);
+        let wire = serde_json::to_vec(&team).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<KartMotion>(&wire)
+                .unwrap()
+                .team_exceed,
+            Some(0.375)
+        );
+    }
 
     #[test]
     fn reconnected_projection_preserves_authoritative_drift_fx() {

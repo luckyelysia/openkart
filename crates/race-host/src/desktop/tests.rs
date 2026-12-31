@@ -427,7 +427,7 @@ fn story_desktop(selector: &str, track: &str) -> Result<Desktop, String> {
     mount_offscreen_race(race, [960, 540])
 }
 
-fn mount_offscreen_race(mut race: Race, size: [u32; 2]) -> Result<Desktop, String> {
+pub(super) fn mount_offscreen_race(mut race: Race, size: [u32; 2]) -> Result<Desktop, String> {
     let client = race.scene_client()?;
     let gpu = pollster::block_on(BevyRenderer::offscreen(size, true)).map_err(|e| e.to_string())?;
     let mut app = Desktop::new(

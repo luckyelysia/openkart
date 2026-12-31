@@ -311,6 +311,9 @@ fn dispatch_multiplayer_edge<K: core::Kernel>(
     };
     if !flag_restarting {
         for (code, direction, buttons) in edge.commands() {
+            if code == 9 && multi.driver.is_speed_race() && multi.life.state != 2 {
+                continue;
+            }
             multi.apply_driving_command(
                 code,
                 direction,
@@ -832,15 +835,25 @@ mod resident_tests {
     }
     #[test]
     fn solo_advance_reorders_without_using_booster_when_throttle_is_released() {
-        check_driver_edges(false, [14., 6.]);
+        check_driver_edges("default", false, [14., 6.]);
+    }
+
+    #[test]
+    fn speed_race_team_boosters_do_not_authorize_slot_swap() {
+        check_driver_edges("speedRace", false, [6., 14.]);
+    }
+
+    #[test]
+    fn speed_race_swap_does_not_interfere_with_booster_use() {
+        check_driver_edges("speedRace", true, [14., -1.]);
     }
 
     #[test]
     fn solo_advance_consumes_one_booster_with_throttle_held() {
-        check_driver_edges(true, [14., -1.]);
+        check_driver_edges("default", true, [14., -1.]);
     }
 
-    fn configured_solo() -> (World, u32) {
+    fn configured_solo(course_mode: &str) -> (World, u32) {
         let (mut world, race, entity) = fixture();
         crate::race_frame::configure(
             &mut world,
@@ -853,7 +866,14 @@ mod resident_tests {
             &mut world,
             7,
             race,
-            r#"{"surfaces":[""],"events":[],"movingRoadId":null,"railCaptureDistance":null}"#,
+            &serde_json::json!({
+                "courseMode": course_mode,
+                "surfaces": [""],
+                "events": [],
+                "movingRoadId": null,
+                "railCaptureDistance": null,
+            })
+            .to_string(),
         )
         .unwrap();
         {
@@ -884,22 +904,76 @@ mod resident_tests {
         run(world, |params| params.advance(7, race, &input)).unwrap()
     }
 
-    fn finish_countdown(world: &mut World, race: u32, countdown: &FrameResult) -> f64 {
+    fn before_go(world: &mut World, race: u32, countdown: &FrameResult) -> f64 {
         assert_eq!(countdown.life[0], 1.);
         let start = countdown.life[2] - countdown.time;
         // The countdown emits at most one cue per advance.
         for remaining in [6000., 3000., 2000., 1000.] {
             advance_solo(world, race, &[start - remaining, 0., 0.]);
         }
+        start
+    }
+
+    fn finish_countdown(world: &mut World, race: u32, countdown: &FrameResult) -> f64 {
+        let start = before_go(world, race, countdown);
         let racing = advance_solo(world, race, &[start, 0., 0.]);
         assert_eq!(racing.life[0], 2.);
         start
     }
 
+    #[test]
+    fn speed_race_crossing_go_rejects_early_keys() {
+        check_go_keys(101., 0., 0.);
+    }
+
+    #[test]
+    fn speed_race_crossing_go_accepts_launch_only_at_window_start() {
+        check_go_keys(100., 1., 0.);
+    }
+
+    #[test]
+    fn speed_race_crossing_go_allows_both_boosts_at_go() {
+        check_go_keys(0., 1., 1.);
+    }
+
+    fn check_go_keys(lead: f64, launch: f64, instant: f64) {
+        let (mut world, race) = configured_solo("speedRace");
+        let countdown = advance_solo(&mut world, race, &[0., 0., 0.]);
+        let start = before_go(&mut world, race, &countdown);
+        // Equip a launch boost and a charged instant gauge. Both keys
+        // arrive in the same packet that advances the race to GO.
+        core::in_world(&mut world, || {
+            core::buffer(1, 0, 0, 312, 1, Some(&[1000.])).unwrap();
+            core::buffer(1, 0, 0, 301, 1, Some(&[1000.])).unwrap();
+            core::buffer(1, 0, 0, 314, 1, Some(&[500.])).unwrap();
+            core::buffer(1, 0, 0, 39, 1, Some(&[500.])).unwrap();
+        });
+        let at = start - lead;
+        let racing = advance_solo(
+            &mut world,
+            race,
+            &[start, 0., 0., f64::NEG_INFINITY, 2., 1., at, 8., 1., at],
+        );
+        assert_eq!(racing.life[0], 2.);
+        core::in_world(&mut world, || {
+            assert_eq!(
+                core::buffer(1, 0, 0, 67, 1, None).unwrap()[0],
+                launch,
+                "lead {lead}"
+            );
+            assert_eq!(
+                core::buffer(1, 1, 0, 6, 1, None).unwrap()[0],
+                instant,
+                "lead {lead}"
+            );
+            core::reset();
+        });
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn pause_and_resume_publish_driver_phase_without_a_simulation_step() {
-        let (mut world, race) = configured_solo();
+        let (mut world, race) = configured_solo("default");
         let countdown = advance_solo(&mut world, race, &[0., 0., 0.]);
         let start = finish_countdown(&mut world, race, &countdown);
         let mut expected = grid::RaceField::snapshot(&world, 7, race).unwrap();
@@ -918,8 +992,40 @@ mod resident_tests {
     }
 
     #[test]
+    fn speed_race_reset_checks_the_key_time_across_go() {
+        let (mut world, race) = configured_solo("speedRace");
+        let countdown = advance_solo(&mut world, race, &[0., 0., 0.]);
+        let start = before_go(&mut world, race, &countdown);
+        let early = advance_solo(
+            &mut world,
+            race,
+            &[start, 0., 0., f64::NEG_INFINITY, 11., 1., start - 1.],
+        );
+        assert_eq!(early.life[0], 2.);
+        assert_eq!(early.driver.reset_phase, 0.);
+        let after = advance_solo(
+            &mut world,
+            race,
+            &[
+                start + 16.,
+                0.,
+                0.,
+                f64::NEG_INFINITY,
+                11.,
+                0.,
+                start + 1.,
+                11.,
+                1.,
+                start + 8.,
+            ],
+        );
+        assert_ne!(after.driver.reset_phase, 0.);
+        core::in_world(&mut world, core::reset);
+    }
+
+    #[test]
     fn solo_accepts_reset_on_the_input_timeline() {
-        let (mut world, race) = configured_solo();
+        let (mut world, race) = configured_solo("default");
         let countdown = advance_solo(&mut world, race, &[0., 0., 0., 11., 1.]);
         assert_eq!(countdown.driver.reset_phase, 0.);
         let start = finish_countdown(&mut world, race, &countdown);
@@ -932,8 +1038,8 @@ mod resident_tests {
         core::in_world(&mut world, core::reset);
     }
 
-    fn check_driver_edges(throttle: bool, expected_slots: [f64; 2]) {
-        let (mut world, race) = configured_solo();
+    fn check_driver_edges(course_mode: &str, throttle: bool, expected_slots: [f64; 2]) {
+        let (mut world, race) = configured_solo(course_mode);
         let countdown = advance_solo(&mut world, race, &[0., 0., 0.]);
         // Stay outside the start boost window when testing ordinary boosters.
         let at = finish_countdown(&mut world, race, &countdown) + 112.;

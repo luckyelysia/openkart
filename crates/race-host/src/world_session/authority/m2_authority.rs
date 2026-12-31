@@ -1275,12 +1275,30 @@ fn projected_propulsion_samples_charger_before_expiry() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires P3563 and isolated ghost storage"]
+fn speed_catch_up_extends_the_charger_at_activation() -> Result<(), String> {
+    for (team, gap, duration_ms) in [(false, 402., 4200_u32), (true, 702., 5400)] {
+        let (frames, activated) = sample_propulsion("GstormXUN", team, 4, Some(gap), |_| {})?;
+        let first_expired = frames
+            .iter()
+            .find(|f| f.time_ms > activated && !f.charger)
+            .ok_or("Charger never expired")?;
+        // Audio sees the last active sample on the first step past expiry.
+        assert_eq!(
+            first_expired.time_ms - activated,
+            (duration_ms / 16 + 2) * 16
+        );
+    }
+    Ok(())
+}
+
 fn projected_propulsion(
     kart: &str,
     team: bool,
     uses: u32,
 ) -> Result<(Vec<crate::AudioFrame>, u32), String> {
-    sample_propulsion(kart, team, uses, |_| {})
+    sample_propulsion(kart, team, uses, None, |_| {})
 }
 
 #[cfg(feature = "desktop")]
@@ -1290,7 +1308,7 @@ fn observed_peer_propulsion_uses_the_projected_window_even_when_unarmed() -> Res
     use openkart_race_hud::presentation::ObserverView;
     for team in [false, true] {
         let mut modes = Vec::new();
-        let (seated, _) = sample_propulsion("protoXM", team, 1, |car| {
+        let (seated, _) = sample_propulsion("protoXM", team, 1, None, |car| {
             let observe = |fixed_camera| {
                 crate::AudioFrame::from_observed_driver(
                     &crate::FrameObservation::default(),
@@ -1319,6 +1337,7 @@ fn sample_propulsion(
     kart: &str,
     team: bool,
     uses: u32,
+    activation_gap: Option<f64>,
     mut sample: impl FnMut(&crate::RolloutFrame),
 ) -> Result<(Vec<crate::AudioFrame>, u32), String> {
     use crate::{AudioFrame, FrameObservation, RaceMode};
@@ -1362,6 +1381,14 @@ fn sample_propulsion(
                 .grid
                 .team_drift_fixture(0, 0., Some(if team { 14. } else { 6. }))?;
             taps += 1;
+        }
+        if let Some(gap) = activation_gap {
+            // Move the leader back to the first band immediately after the
+            // final tap. The already activated charger must keep its deadline.
+            if taps == uses {
+                let lead = race.frames()[0].continuous_distance + if tap { gap } else { 1. };
+                race.world.grid.progress_fixture(1, lead)?;
+            }
         }
         let action = Action {
             forward: step > 0,

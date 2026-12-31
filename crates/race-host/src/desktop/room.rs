@@ -206,6 +206,24 @@ impl Results {
         self.first_crossing.filter(|_| self.native_mode.is_some())
     }
 
+    pub(super) fn speed_results(&self) -> bool {
+        self.native_pages && self.native_mode.is_some_and(crate::RaceMode::is_grid_speed)
+    }
+
+    pub(super) fn project_driver_audio(&self, frame: &mut crate::AudioFrame) {
+        frame.room_first_crossing = self.crossing_cue();
+        if self.speed_results() {
+            // The receipt can arrive on the same draw as the crossing. Keep the
+            // crossing cue until the result stage, even if this driver's team lost.
+            if !frame.retired {
+                frame.finish_outcome = None;
+            }
+            frame.room_result_perfect = self.page().map(|_| {
+                self.native_mode == Some(crate::RaceMode::SpeedTeam) && self.perfect == Some(true)
+            });
+        }
+    }
+
     pub const SLIDE_MS: f64 = 250.;
 
     pub(crate) fn observed_seat(&self) -> Option<usize> {
@@ -259,8 +277,7 @@ impl Results {
             self.age_ms = self.age_ms.min(Self::RACE_OVER_MS);
             return false;
         }
-        let staged =
-            self.slot.is_some() && self.native_mode.is_some_and(crate::RaceMode::is_grid_speed);
+        let staged = self.slot.is_some() && self.speed_results();
         !self.rows.is_empty() && self.pages.advance(self.age_ms, staged)
     }
 
@@ -697,5 +714,62 @@ mod tests {
         assert!(!room.advance(20_000.));
         assert_eq!(room.score_roll_age(), Some(0.));
         assert_eq!(room.page(), Some((false, 0.)));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn speed_crossing_and_retirement_keep_their_cues_until_the_result_page() {
+    use crate::{AudioDirector, AudioEvent, AudioFrame, RaceMode};
+    for (mode, perfect, retired) in [
+        (RaceMode::SpeedSolo, None, false),
+        (RaceMode::SpeedTeam, Some(false), true),
+        (RaceMode::SpeedTeam, Some(true), false),
+    ] {
+        let mut room = Results {
+            perfect,
+            slot: Some(0),
+            rows: vec![Row {
+                slot: 0,
+                name: "driver".into(),
+                finish: (!retired).then_some(1200.),
+                rank: (!retired).then_some(1),
+                team: perfect.map(|_| 1),
+            }],
+            ..Default::default()
+        };
+        room.bind_presentation(true, true, Some(mode));
+        let mut audio = AudioDirector::default();
+        let mut frame = AudioFrame::default();
+        if retired {
+            frame.retire();
+        } else {
+            let driver = RolloutFrame {
+                finish_ms: Some(1200.),
+                ..Default::default()
+            };
+            room.observe_crossing(&[driver], None);
+            frame.finished = true;
+            frame.finish_outcome = Some(FinishOutcome::BeatTarget);
+        }
+        room.project_driver_audio(&mut frame);
+        let first = if retired {
+            AudioEvent::ResultMusic(FinishOutcome::MissedTarget)
+        } else {
+            AudioEvent::RoomCrossing { first: true }
+        };
+        assert_eq!(audio.frame(&frame), [first]);
+        room.advance(Results::RACE_OVER_MS);
+        room.project_driver_audio(&mut frame);
+        assert!(audio.frame(&frame).is_empty());
+        room.advance(16.);
+        room.project_driver_audio(&mut frame);
+        assert_eq!(
+            audio.frame(&frame),
+            [AudioEvent::RoomResults {
+                perfect: perfect == Some(true)
+            }]
+        );
+        assert!(audio.frame(&frame).is_empty());
     }
 }

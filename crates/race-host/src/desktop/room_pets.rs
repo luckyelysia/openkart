@@ -723,7 +723,7 @@ fn check_rocket_queue(extra: bool) -> Result<(), String> {
             .unwrap()
             .legacy()?
             .hud
-            .check_changer_hud(obs, Some(0));
+            .check_changer_hud(obs, &[0, 0]);
         let mut expected = vec![];
         if seat == 0 {
             if extra {

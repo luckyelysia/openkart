@@ -177,6 +177,7 @@ pub enum AudioEvent {
     FinalLap,
     Finish,
     RoomCrossing { first: bool },
+    RoomResults { perfect: bool },
     FinishCount,
     DriftStart,
     DriftStop,
@@ -197,6 +198,7 @@ pub struct AudioDirector {
     prev_lap: u32,
     prev_finished: bool,
     result_played: Option<FinishOutcome>,
+    room_results_started: bool,
     last_finish_count: Option<u32>,
     prev_drifting: bool,
     wrong_way_since: Option<f64>,
@@ -285,6 +287,12 @@ impl AudioDirector {
             if let Some(outcome) = frame.finish_outcome {
                 self.result_played = Some(outcome);
                 events.push(AudioEvent::ResultMusic(outcome));
+            }
+        }
+        if let Some(perfect) = frame.room_result_perfect {
+            if !self.room_results_started {
+                self.room_results_started = true;
+                events.push(AudioEvent::RoomResults { perfect });
             }
         }
         if frame.lap > self.prev_lap && frame.lap > 1 && !frame.finished {
@@ -531,6 +539,28 @@ impl AudioEngine {
         if let Some(output) = &mut self.output {
             if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
                 output.bank.map_clips.insert(cue, clip);
+            }
+        }
+    }
+
+    pub(crate) fn load_speed_result_cues(&mut self, client: &mut Client<'_>, team: bool) {
+        let Some(output) = &mut self.output else {
+            return;
+        };
+        for (kind, path) in [
+            (ClipKind::Lose, "sound_/bgm/main/game_lose.ogg"),
+            (ClipKind::RoomResults, "sound_/bgm/main/game_result.ogg"),
+            (
+                ClipKind::RoomPerfect,
+                "sound_/bgm/main/game_result_perfect.ogg",
+            ),
+        ] {
+            if !team && kind == ClipKind::RoomPerfect {
+                continue;
+            }
+            output.bank.clips.remove(&kind);
+            if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
+                output.bank.clips.insert(kind, clip);
             }
         }
     }
@@ -801,6 +831,8 @@ enum ClipKind {
     Finish,
     RoomWinner,
     RoomFinish,
+    RoomResults,
+    RoomPerfect,
     FinishCount,
     Motor,
     Drift,
@@ -1658,6 +1690,15 @@ impl AudioOutput {
         self.exceed_active = false;
     }
 
+    fn play_result(&mut self, kind: ClipKind, config: &AudioConfig) {
+        stop_player(&mut self.bgm);
+        self.playing_result_music = true;
+        self.bgm = self
+            .bank
+            .clip(kind)
+            .map(|clip| new_clip_player(&self.music_mixer, clip, config.bgm_gain()));
+    }
+
     fn play_event(&mut self, event: &AudioEvent, config: &AudioConfig) {
         let fx = if config.fx_gain() > 0.0 { 1.0 } else { 0.0 };
         match *event {
@@ -1691,12 +1732,17 @@ impl AudioOutput {
                     FinishOutcome::BeatTarget => ClipKind::Win,
                     FinishOutcome::MissedTarget => ClipKind::Lose,
                 };
-                stop_player(&mut self.bgm);
-                self.playing_result_music = true;
-                self.bgm = self
-                    .bank
-                    .clip(kind)
-                    .map(|clip| new_clip_player(&self.music_mixer, clip, config.bgm_gain()));
+                self.play_result(kind, config);
+            }
+            AudioEvent::RoomResults { perfect } => {
+                self.play_result(
+                    if perfect {
+                        ClipKind::RoomPerfect
+                    } else {
+                        ClipKind::RoomResults
+                    },
+                    config,
+                );
             }
             AudioEvent::CountdownBeep => self.play_clip(ClipKind::Countdown, fx),
             AudioEvent::CountdownGo => self.play_clip(ClipKind::Go, fx),

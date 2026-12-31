@@ -11,6 +11,8 @@ const ROOTS: [&str; 3] = [
     "stage_/common",
     "dialog2_/customMessageBox",
 ];
+pub(super) const COMPACT: &str = "room.notice.compact";
+pub(super) const HIDDEN: &str = "room.notice.hidden";
 const WAITING: &str = "room.notice.waiting";
 const LEAVE: &str = "room.notice.leave";
 const DISCONNECTED: &str = "room.notice.disconnected";
@@ -66,12 +68,20 @@ pub(super) fn is_window(node: &Value) -> bool {
     matches!(xml_attr(node, "name"), Some(WAITING | LEAVE | DISCONNECTED))
 }
 
+#[cfg(test)]
 pub(super) fn windows(client: &mut Client<'_>) -> Result<[Value; 3], String> {
+    room_windows(client, false)?
+        .try_into()
+        .map_err(|_| "Unexpected room notice count".into())
+}
+
+pub(super) fn room_windows(client: &mut Client<'_>, speed_ui: bool) -> Result<Vec<Value>, String> {
     let bag = load(client, "etc_/baseStringBag.xml")?;
-    let lang = locale(client.region(), client.pack_region()).to_owned();
+    let pack_region = client.pack_region().to_owned();
+    let lang = locale(client.region(), &pack_region).to_owned();
     let text = |key: &str| -> Result<&str, String> {
         string_bag_text(&bag, key, &lang)
-            .or_else(|| string_bag_text(&bag, key, client.pack_region()))
+            .or_else(|| string_bag_text(&bag, key, &pack_region))
             .ok_or_else(|| format!("Missing original room notice text {key}"))
     };
     let waiting_text = text("#sb(ssWaiting)")?;
@@ -182,10 +192,30 @@ pub(super) fn windows(client: &mut Client<'_>) -> Result<[Value; 3], String> {
         );
     }
 
-    let mut windows = [waiting, leave, disconnected];
+    let mut windows = vec![waiting, leave, disconnected];
     for (window, name) in windows.iter_mut().zip([WAITING, LEAVE, DISCONNECTED]) {
         set(window, "name", name);
         set(window, "visible", "false");
+    }
+    if speed_ui {
+        for (name, key) in [
+            (COMPACT, "#sb(multiplay_UI_OnOff_msg_1)"),
+            (HIDDEN, "#sb(multiplay_UI_OnOff_msg_2)"),
+        ] {
+            if let Ok(message) = text(key) {
+                windows.push(json!({
+                    "name":"Label","text":"","children":[],
+                    "attributes":[
+                        {"name":"name","value":name},
+                        {"name":"windowRect","value":"0 0 300 20"},
+                        {"name":"textRender","value":"bold"},
+                        {"name":"literalText","value":"true"},
+                        {"name":"visible","value":"false"},
+                        {"name":"text","value":message.replace("%s","I")}
+                    ]
+                }));
+            }
+        }
     }
     Ok(windows)
 }
@@ -213,7 +243,9 @@ impl Bindings {
             let (field, action) = match row_attr(row, "name") {
                 Some(LEAVE_CAPTION | DISCONNECTED_CAPTION) => ("caption", false),
                 Some(LEAVE_OK | LEAVE_CANCEL | DISCONNECTED_OK) => ("text", true),
-                Some(COUNTDOWN | WAITING_TEXT | LEAVE_TEXT | DISCONNECTED_TEXT) => ("text", false),
+                Some(
+                    COMPACT | HIDDEN | COUNTDOWN | WAITING_TEXT | LEAVE_TEXT | DISCONNECTED_TEXT,
+                ) => ("text", false),
                 _ => continue,
             };
             let text = row_attr(row, field).unwrap_or_default().to_owned();

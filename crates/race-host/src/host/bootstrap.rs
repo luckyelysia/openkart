@@ -66,6 +66,8 @@ pub struct BootstrappedRace {
     pub(crate) observer_spot: [[f64; 3]; 2],
     #[cfg(feature = "desktop")]
     pub kart_item_id: Option<u16>,
+    #[cfg(feature = "desktop")]
+    pub rank_exceed: bool,
     pub minimap: Option<MinimapProjection>,
     pub driver_options: DriverActorOptions,
     pub vehicle_presentation: Value,
@@ -997,6 +999,7 @@ fn selected_opening(
 
 #[cfg(feature = "desktop")]
 pub(crate) struct PeerKart {
+    pub rank_exceed: bool,
     pub opening: Option<openkart_rules::race_items::Item>,
     pub engine_grade: u16,
     pub options: DriverActorOptions,
@@ -1018,6 +1021,7 @@ pub(crate) fn peer_kart(race: &mut crate::Race) -> Result<PeerKart, String> {
         .and_then(|p| p.kart.take())
         .ok_or("Missing prepared peer kart")?;
     Ok(PeerKart {
+        rank_exceed: config.rank_exceed,
         opening: if config.item_room {
             selected_opening(&config.spec)?.map(|(item, _)| item)
         } else {
@@ -1731,6 +1735,8 @@ fn prepared<T>(
 #[derive(Clone)]
 struct KartConfiguration {
     #[cfg(feature = "desktop")]
+    rank_exceed: bool,
+    #[cfg(feature = "desktop")]
     item_room: bool,
     #[cfg(feature = "desktop")]
     engine_grade: u16,
@@ -1989,6 +1995,14 @@ fn configure_race_kart(
     );
 
     Ok(KartConfiguration {
+        // Remote gauges use the authored BodyParam. Stock equipment can
+        // supply a usable minimum on cars whose rank row has no gauge.
+        #[cfg(feature = "desktop")]
+        rank_exceed: p3563_launcher
+            && mode == RaceMode::SpeedTeam
+            && table_attr(body, "instAccelGaugeMinUsable")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .is_some_and(|v| v > 0.),
         #[cfg(feature = "desktop")]
         item_room: p3563_launcher && mode.is_item(),
         #[cfg(feature = "desktop")]
@@ -2709,6 +2723,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         )
     };
     let KartConfiguration {
+        #[cfg(feature = "desktop")]
+        rank_exceed,
         spec,
         mapped,
         presentation,
@@ -3492,6 +3508,8 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         observer_spot,
         #[cfg(feature = "desktop")]
         kart_item_id: kart_identity.map(|(id, _)| id),
+        #[cfg(feature = "desktop")]
+        rank_exceed,
         minimap,
         vehicle_presentation: presentation,
         engine_grade: grade as u16,

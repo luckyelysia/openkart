@@ -155,10 +155,16 @@ impl PhysicsPhase<'_> {
             || self.flag(Flag::PressProtected1C0)
             || self.flag(Flag::FullPhysicsBypass)
     }
-    pub fn set_catch_up(&mut self, drag: f32, steering: f32) {
+    pub fn set_catch_up(&mut self, drag: f32, steering: f32, charger_duration: Option<f32>) {
         self.kart.set(RuntimeField::CatchupDragScale, drag.into());
         self.kart
             .set(RuntimeField::CatchupSteeringScale, steering.into());
+        // Activation samples this scale once. A later change in the gap
+        // leaves the running charger's expiry intact.
+        if let Some(scale) = charger_duration {
+            self.kart
+                .set(RuntimeField::ChargerDurationScale, scale.into());
+        }
     }
 
     #[cfg(feature = "test-fixtures")]

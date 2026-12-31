@@ -158,6 +158,49 @@ fn run_in_child() -> bool {
 
 #[test]
 #[ignore = "requires a graphics adapter and P3563"]
+fn mounted_speed_race_ui_shortcut() -> Result<(), String> {
+    use crate::desktop::{ElementState, KeyCode, PhysicalKey};
+    if run_in_child() {
+        return Ok(());
+    }
+    let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let options = RaceOptions {
+        mode: RaceMode::SpeedSolo,
+        ..RaceOptions::new(1)
+    };
+    let feed = race_feed(&data, options.clone(), 0)?;
+    let (pack, _) =
+        RacePack::discover_for_race(&data, Region::Cn, Some([TRACK, KART, "bazzi"]), &mut |_| {})?;
+    let mut race =
+        Race::load_room_from_pack(pack, TRACK, KART, "bazzi", options, None, &mut |_| {})?;
+    race.follow_field(2, Some(0), feed)?;
+    let mut app = crate::desktop::tests::mount_offscreen_race(race, SIZE)?;
+    app.send_display(crate::desktop::RaceDisplayEvent::FramePresented);
+    let i = PhysicalKey::Code(KeyCode::KeyI);
+    assert!(app.display.plan().input_active);
+    assert!(!app.input.is_bound(KeyCode::KeyI));
+    for (phase, state, repeat, reduced) in [
+        (1, ElementState::Pressed, false, false),
+        (2, ElementState::Pressed, true, false),
+        (2, ElementState::Pressed, false, true),
+        (2, ElementState::Released, false, true),
+        (2, ElementState::Pressed, false, true),
+        (2, ElementState::Pressed, false, false),
+        (3, ElementState::Pressed, false, false),
+    ] {
+        app.session.as_mut().unwrap().last.phase = phase;
+        app.keyboard_input(i, state, repeat, 0.)?;
+        assert_eq!(
+            app.world.as_mut().unwrap().legacy()?.hud.reduced_speed_ui(),
+            reduced
+        );
+        assert!(app.input.pending_edges.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a graphics adapter and P3563"]
 fn finish_motion_reaches_the_mounted_driver() -> Result<(), String> {
     if run_in_child() {
         return Ok(());
@@ -204,6 +247,7 @@ fn draw_feed(
     feed: Feed,
     mut inspect: impl FnMut(&mut BevyRenderer, u32),
 ) -> Result<(BevyRenderer, Vec<[u32; 2]>), String> {
+    let mode = options.mode;
     let (pack, _) =
         RacePack::discover_for_race(data, Region::Cn, Some([TRACK, KART, "bazzi"]), &mut |_| {})?;
     let mut race =
@@ -285,6 +329,14 @@ fn draw_feed(
 
         inspect(g, update.step);
         let world = scene.legacy()?;
+        if motions.is_empty() {
+            let cards: &[u8] = match mode {
+                RaceMode::SpeedTeam => &[0],
+                RaceMode::SpeedSolo => &[],
+                _ => &[0, 0],
+            };
+            world.hud.check_changer_hud(&session.last, cards);
+        }
         motions.push([
             world.item_driver_motion(g, 0)?,
             world.item_driver_motion(g, 1)?,

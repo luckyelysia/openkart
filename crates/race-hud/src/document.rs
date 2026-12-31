@@ -653,7 +653,12 @@ fn classic_rider_row(slot: usize) -> Value {
 
 // Keep the pack's own rank art, glyphs and label renderers. Network
 // indicators and equipment overlays are separate from a local race roster.
-fn pack_rider_row(slot: usize, numbered: bool, template: &Value) -> Option<Value> {
+fn pack_rider_row(
+    slot: usize,
+    numbered: bool,
+    template: &Value,
+    team_speed: bool,
+) -> Option<Value> {
     let mut row = template.clone();
     for key in ["observerSelect", "observerSelect_line", "observerSelect2"] {
         if let Some(marker) = find_xml_mut(&mut row, key) {
@@ -662,15 +667,21 @@ fn pack_rider_row(slot: usize, numbered: bool, template: &Value) -> Option<Value
         }
     }
     row["children"].as_array_mut()?.retain(|child| {
-        !matches!(
-            xml_attr(child, "name"),
-            Some("ping" | "logout" | "exceedCon")
-        ) && (xml_attr(child, "visible") != Some("false")
-            || xml_attr(child, "observerSeat").is_some())
+        let name = xml_attr(child, "name");
+        if name == Some("exceedCon") {
+            return team_speed && slot != 0;
+        }
+        !matches!(name, Some("ping" | "logout"))
+            && (xml_attr(child, "visible") != Some("false")
+                || numbered && matches!(name, Some("riderBG_1" | "riderBG_line1"))
+                || xml_attr(child, "observerSeat").is_some())
             && (numbered || slot != 0 || xml_attr(child, "name") != Some("spot"))
             && child["name"] != "RiderPanel"
     });
-    for name in ["spot", "riderBG_0"] {
+    if let Some(gauge) = find_xml_mut(&mut row, "exceedCon") {
+        set_xml_attr(gauge, "rankExceedSlot", &slot.to_string());
+    }
+    for name in ["spot", "riderBG_0", "riderBG_1"] {
         if let Some(panel) = find_xml_mut(&mut row, name) {
             // The rank slot's color is a texture modulation, not a solid
             // rectangle behind the alpha mask.
