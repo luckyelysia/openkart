@@ -879,8 +879,11 @@ impl RaceField {
                         let target = leader.filter(|_| racing(i, prior));
                         let factors =
                             openkart_rules::catch_up::catch_up(prior.continuous_distance, target);
-                        // Charging duration has its own policy and stays at the vehicle default.
-                        phase.set_catch_up(factors.drag, factors.steering);
+                        phase.set_catch_up(
+                            factors.drag,
+                            factors.steering,
+                            factors.charger_duration,
+                        );
                     }
                     Ok(())
                 })?;

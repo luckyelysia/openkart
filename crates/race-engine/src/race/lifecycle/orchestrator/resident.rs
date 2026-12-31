@@ -267,7 +267,10 @@ pub(super) fn advance<K: core::Kernel>(
                 // re-arm the launch boost in press-only rooms.
                 // A frame that crosses GO synchronizes physics to GO, but
                 // an earlier key still has its own launch eligibility.
-                let edge_at = if life.story_countdown && shared.countdown.is_some() && timed {
+                let edge_at = if (life.story_countdown || driver.is_speed_race())
+                    && shared.countdown.is_some()
+                    && timed
+                {
                     scheduled
                         .edge
                         .event_at
@@ -275,6 +278,14 @@ pub(super) fn advance<K: core::Kernel>(
                 } else {
                     at
                 };
+                // Manual reset and instant acceleration require a racing
+                // driver at the key's own time, including a frame spanning GO.
+                if matches!(code, 8 | 9)
+                    && driver.is_speed_race()
+                    && (life.word(0) != 2 || edge_at < life.word(2))
+                {
+                    continue;
+                }
                 let window =
                     !(press_only_start && code == 3) && life.execute(6, &[edge_at as f64])?.0 != 0.;
                 if driver.driving_command(

@@ -1315,6 +1315,18 @@ impl Desktop {
             {
                 audio.load_pet_cues(&mut client, folder);
             }
+            if self
+                .race
+                .as_ref()
+                .and_then(|race| race.feed.as_ref())
+                .is_some_and(|feed| feed.slot.is_some())
+                && world.hud.room.speed_results()
+            {
+                audio.load_speed_result_cues(
+                    &mut client,
+                    world.hud.room.native_mode == Some(crate::RaceMode::SpeedTeam),
+                );
+            }
             if let Some(mission) = self.race.as_ref().and_then(|r| r.story.as_ref()) {
                 audio.load_story_cues(&mut client, mission);
             }
@@ -2402,7 +2414,7 @@ impl Desktop {
                     frame.focus = seat;
                     frame.slipstream_charging = feed.status.draft.charging;
                     frame.draft_active = feed.status.draft.hud_active;
-                    frame.room_first_crossing = world.room().crossing_cue();
+                    world.room().project_driver_audio(&mut frame);
                     frame.drifting = feed.drifting;
                     frame
                 } else {

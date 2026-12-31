@@ -8,8 +8,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Boost awards, swapped reverse boost and frame-latched charging surfaces.
-pub const PHYSICS_REVISION: u16 = 7;
+/// Speed input timing, boost eligibility, team slot locks and charger catch-up.
+pub const PHYSICS_REVISION: u16 = 8;
 /// Revision 3 clears the nonclassic drift tail even on separating overlaps.
 pub const CONTACT_REVISION: u16 = 3;
 /// Separate use and swap, resolve each cube and preserve aim order in ordinary P3563 rooms.
@@ -236,7 +236,7 @@ pub(crate) fn sample(policy: Policy) -> MatchRules {
 #[test]
 fn published_component_revisions() {
     assert_eq!(ITEM_REVISION, 51);
-    assert_eq!(PHYSICS_REVISION, 7);
+    assert_eq!(PHYSICS_REVISION, 8);
     assert_eq!(CONTACT_REVISION, 3);
     assert_eq!(TEAM_REVISION, 2);
 }

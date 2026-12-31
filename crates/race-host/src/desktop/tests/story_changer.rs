@@ -17,7 +17,7 @@ fn story_item_ai_mounts_inactive_swap_cards() -> Result<(), String> {
         .unwrap()
         .legacy()?
         .hud
-        .check_changer_hud(obs, Some(0));
+        .check_changer_hud(obs, &[0]);
     app.release_candidate();
     Ok(())
 }

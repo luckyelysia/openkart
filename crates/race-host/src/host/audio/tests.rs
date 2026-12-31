@@ -2393,3 +2393,21 @@ impl AudioBank {
         Ok(())
     }
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn speed_room_loads_named_retirement_and_result_cues() {
+    let pack = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open(std::path::Path::new(&pack)).unwrap();
+    for team in [false, true] {
+        let (mixer, _samples) =
+            rodio::mixer::mixer(2.try_into().unwrap(), 44100.try_into().unwrap());
+        let mut engine = AudioEngine::headless(AudioConfig::default());
+        engine.output = Some(AudioOutput::new(mixer, None, AudioBank::default()));
+        engine.load_speed_result_cues(&mut client, team);
+        let bank = &engine.output.as_ref().unwrap().bank;
+        assert!(bank.clip(ClipKind::Lose).is_some());
+        assert!(bank.clip(ClipKind::RoomResults).is_some());
+        assert_eq!(bank.clip(ClipKind::RoomPerfect).is_some(), team);
+    }
+}

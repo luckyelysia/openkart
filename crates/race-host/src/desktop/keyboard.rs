@@ -220,6 +220,18 @@ impl Desktop {
             ElementState::Pressed if self.pause_menu_open() && plan.prompt.is_none() => {
                 self.pause_menu_key(key, state, repeat)
             }
+            ElementState::Pressed
+                if shortcut && key == KeyCode::KeyI && advancing && self.lesson.is_none() =>
+            {
+                if let (Some(Scene::Legacy(world)), Some(session)) =
+                    (&mut self.world, &self.session)
+                {
+                    if session.last.phase == 2 && !session.last.finished {
+                        world.hud.cycle_speed_ui(session.last.time_ms as u32);
+                    }
+                }
+                Ok(None)
+            }
             ElementState::Pressed if key == KeyCode::Backquote && !repeat => {
                 if let Some(Scene::Legacy(world)) = &mut self.world {
                     world.toggle_rider_names();

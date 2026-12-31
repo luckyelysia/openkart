@@ -372,16 +372,13 @@ impl Kart {
         );
         self.request_start_boost(duration, false);
     }
-    // State 1 replaces the current timed state. The caller of a race start
-    // additionally requires idle, while item recovery may replace a drift boost.
+    // State 1 replaces the current timed state. Stage-specific launch
+    // conditions are checked by the driver before dispatch.
     #[cfg(feature = "app-world")]
     pub(super) fn request_start_boost(&mut self, duration: f64, recovery: bool) {
         let previous = self.n(RuntimeField::PhysicsState);
-        if recovery {
-            if self.flag(Flag::RaceMotionLocked) || self.values[kart_word::THROTTLE] <= 0. {
-                return;
-            }
-        } else if previous != 0. {
+        if recovery && (self.flag(Flag::RaceMotionLocked) || self.values[kart_word::THROTTLE] <= 0.)
+        {
             return;
         }
         // Retire the displaced boost before publishing the new state to audio and FX.
@@ -918,7 +915,7 @@ impl Kart {
         }
     }
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
-    fn upgrade_team_slots(&mut self, disable: bool) -> bool {
+    fn upgrade_team_slots(&mut self, disable: bool) {
         let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let mut converted = false;
         for i in 0..count {
@@ -933,14 +930,15 @@ impl Kart {
         if converted {
             self.recount_boosters();
         }
-        converted
     }
     #[cfg(any(test, feature = "app-world", not(feature = "bevy-ecs")))]
     pub(super) fn convert_team_slots(&mut self, time: f64) {
-        let converted = self.upgrade_team_slots(true);
+        self.upgrade_team_slots(true);
         let count = self.values[kart_word::SPEED_SLOT_COUNT] as usize;
         let legacy_duration = self.values[kart_word::LEGACY_TEAM_SLOT_LOCK_MS];
-        if converted || legacy_duration > 0. && count > 0 {
+        // A second full gauge restarts the animation even if the previous
+        // upgrade left only blue boosters in the row.
+        if count > 0 {
             let duration = if legacy_duration > 0. {
                 legacy_duration
             } else {

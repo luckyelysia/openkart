@@ -353,6 +353,32 @@ mod team_gauge {
     }
 
     #[test]
+    fn consecutive_full_targets_restart_the_lock_on_existing_blue_boosters() {
+        let mut kart = team_kart(0.);
+        kart.values[kart_word::THROTTLE] = 1.;
+        kart.values[kart_word::TEAM_BOOSTER_TIME] = 4000.;
+        kart.values[kart_word::TEAM_QUEUE_COUNT] = 2.;
+        kart.values[kart_word::TEAM_QUEUE_FRONT] = 1.;
+        let mut settled = Vec::new();
+        for time in (1000..3000).step_by(16) {
+            if kart.finish_frame(time as f64) & 1 != 0 {
+                kart.values[kart_word::TEAM_QUEUE_COUNT] -= 1.;
+                settled.push(time);
+                if settled.len() == 2 {
+                    break;
+                }
+            }
+        }
+        assert_eq!(settled.len(), 2);
+        assert!(settled[1] - settled[0] < 1000);
+        kart.finish_frame(f64::from(settled[0] + 1000));
+        assert_eq!(kart.normal_booster(false), 0);
+        kart.finish_frame(f64::from(settled[1] + 1000));
+        assert_eq!(kart.normal_booster(false), 1);
+        assert_eq!(kart.n(RuntimeField::PhysicsState), 4.);
+    }
+
+    #[test]
     fn classic_slot_clock_wraps_and_runs_with_nonempty_slot_rows() {
         let mut kart = team_kart(1333.);
         let at = f64::from(u32::MAX) - 333.;

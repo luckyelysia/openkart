@@ -9,6 +9,10 @@ fn effect_matrix_rows(basis: &[f64; 16]) -> [[f64; 6]; 4] {
 }
 
 impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
+    pub fn is_speed_race(&self) -> bool {
+        self.driver.course_mode == CourseMode::SpeedRace
+    }
+
     pub fn has_used_speed_booster(&mut self) -> Result<bool> {
         Ok(self.values(RuntimeField::ResultBoosterCount.word(), 1)?[0] > 0.)
     }
@@ -89,13 +93,21 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 })?;
             }
             6 => {
+                let speed = self.is_speed_race();
                 self.kernel.physics(|p| {
-                    p.normal_booster(false)?;
+                    // The speed stage uses the same pedal and occupied-state
+                    // check as item use. A second press can still arm dual.
+                    if !speed || crate::kart::read::item_booster_ready(p.values()) {
+                        p.normal_booster(speed)?;
+                    }
                     p.arm_dual();
                     Ok(())
                 })?;
             }
-            7 => {
+            // Solo speed has no swap action. In team speed a team booster
+            // enables the extra nitro type, but grants no swap cards or
+            // entitlement. Local speed profiles currently supply neither.
+            7 if !self.is_speed_race() => {
                 self.kernel.physics(|p| {
                     p.reorder()?;
                     Ok(())
@@ -114,7 +126,7 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
             // Speed races dispatch only a press. Time attack dispatches both
             // edges but must still have throttle after the input was applied.
             let can_launch = match self.driver.course_mode {
-                CourseMode::SpeedRace => code == 2,
+                CourseMode::SpeedRace => code == 2 && input[0] != 0.,
                 CourseMode::TimeAttack => input[0] != 0.,
                 CourseMode::Default => true,
             };
@@ -124,8 +136,13 @@ impl<K: crate::app_runtime::Kernel> DriverKernel<'_, K> {
                 {
                     return Err("Infinite drift boost requires a valid start delta.");
                 }
+                // A speed launch writes the timed state after Forward has
+                // processed any pending small boost on this same edge.
+                let replace = self.is_speed_race();
                 self.kernel.physics(|p| {
-                    p.start_booster();
+                    if replace || p.values()[RuntimeField::PhysicsState.word()] == 0. {
+                        p.start_booster();
+                    }
                     Ok(())
                 })?;
             }

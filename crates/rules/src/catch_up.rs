@@ -1,9 +1,9 @@
-//! Progress-based drag and steering for speed grids, independent of slipstream.
-//! The retained charger curve is not a speed-grid driving input.
+//! Progress-based handling and charger duration for speed grids.
 #[derive(Debug, PartialEq)]
 pub struct CatchUp {
     pub drag: f32,
     pub steering: f32,
+    /// When the driver leads, keep the last duration scale.
     pub charger_duration: Option<f32>,
 }
 

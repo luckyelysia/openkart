@@ -2597,6 +2597,13 @@ impl WorldScene {
                 school,
                 has_live_peers: live_count > 0,
                 driver_name,
+                rank_exceed: &(0..live_count)
+                    .map(|i| {
+                        peers
+                            .get(i)
+                            .map_or(boot.rank_exceed, |p| p.display.rank_exceed)
+                    })
+                    .collect::<Vec<_>>(),
                 rank_colors: &std::iter::once(visuals.kart_paint.map(|p| p.rank))
                     .chain(world_ghost.iter().map(|ghost| ghost.tint))
                     .chain(actor_colors)
@@ -3159,7 +3166,9 @@ impl WorldScene {
                         }
                         // The rear-view panel animates up across the last
                         // roster rows. Keep HUD text readable throughout.
-                        self.insets.emit(commands, self.size);
+                        if !self.hud.reduced_speed_ui() {
+                            self.insets.emit(commands, self.size);
+                        }
                         self.hud.emit_tree(self.target, commands, floats, semantics);
                         if frame.hud.screen_visible
                             && !frame.hud.pause_menu_visible

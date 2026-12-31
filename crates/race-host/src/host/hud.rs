@@ -142,8 +142,10 @@ struct UiHud {
     podium_names: Option<ui::podium_names::Bindings>,
     team_boost: Option<ui::team_boost::Bindings>,
     room_notices: Option<ui::room_notice::Bindings>,
+    speed_ui: Option<ui::speed_ui::Bindings>,
     observer_nodes: Vec<(usize, u32)>,
     rank_team_nodes: Vec<(usize, u32)>,
+    rank_exceed: Vec<ui::team_exceed::Gauge>,
     results: Option<ui::results::Bindings>,
     rank_layout: openkart_race_hud::rank::BoardLayout,
     logical_size: [f64; 2],
@@ -185,6 +187,7 @@ pub(crate) struct VehicleDashboard<'a> {
     pub has_live_peers: bool,
     pub driver_name: &'a str,
     pub rank_colors: &'a [Option<u32>],
+    pub rank_exceed: &'a [bool],
     pub opening_tunes: &'a [u16],
     pub path: Option<&'a str>,
     pub nine_faces: Option<[&'static str; 2]>,
@@ -231,6 +234,7 @@ pub(crate) struct ParticipantProgress {
     pub(crate) scanned: Vec<Vec<f64>>,
     pub(crate) slot_lock: Option<openkart_race_hud::slots::SlotLockOverlay>,
     rows: Vec<ProgressRow>,
+    team_exceed: [Option<(u32, f32)>; 8],
     grid: Option<Vec<GridStanding>>,
     markers: Vec<Option<MarkerPose>>,
     observed_marker: Option<MarkerPose>,
@@ -273,6 +277,7 @@ impl ParticipantProgress {
             scanned: vec![],
             slot_lock: None,
             rows: Vec::with_capacity(count),
+            team_exceed: [None; 8],
             grid: None,
             markers: Vec::new(),
             observed_marker: None,
@@ -321,6 +326,12 @@ impl ParticipantProgress {
                 .collect();
         }
         for (index, frame) in frames.iter().skip(1).enumerate() {
+            if let Some(sample) = self.team_exceed.get_mut(self.rows.len() + 1) {
+                *sample = frame
+                    .motion
+                    .and_then(|m| m.team_exceed)
+                    .map(|ratio| (frame.time_ms as u32, ratio));
+            }
             self.driver(frame, hidden(index));
         }
     }
@@ -1048,6 +1059,7 @@ impl HudRenderer {
                         action.emit(target, &ui.layout, commands);
                     }
                 }
+                HudLayer::Minimap if self.reduced_speed_ui() => continue,
                 HudLayer::Minimap => {
                     if let Some(map) = &self.minimap {
                         let rect = match ui.minimap_physical {
@@ -1056,6 +1068,14 @@ impl HudRenderer {
                         };
                         emit_scene(target, map.group_id, physical, rect, commands);
                     }
+                }
+                HudLayer::Boost
+                    if ui
+                        .speed_ui
+                        .as_ref()
+                        .is_some_and(ui::speed_ui::Bindings::hidden) =>
+                {
+                    continue
                 }
                 HudLayer::Boost => {
                     if let Some(boost) = &self.boost {

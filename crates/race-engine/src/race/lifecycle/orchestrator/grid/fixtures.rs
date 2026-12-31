@@ -117,6 +117,21 @@ impl StaticGrid {
         })
     }
 
+    /// Change only the progress sample seen by the next grid step.
+    pub fn progress_fixture(&mut self, index: usize, distance: f64) -> core::Result<()> {
+        let mut field = self
+            .world
+            .get_mut::<RaceField>(self.owner)
+            .ok_or("Missing race field")?;
+        field
+            .progress
+            .frames
+            .get_mut(index)
+            .ok_or("Unknown grid car")?
+            .continuous_distance = distance;
+        Ok(())
+    }
+
     pub fn catch_up_fixture(&mut self, index: usize) -> core::Result<[f64; 2]> {
         let binding = if index == 0 {
             self.primary

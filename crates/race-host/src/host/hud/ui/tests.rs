@@ -2903,3 +2903,56 @@ fn dual_speed_correction_preserves_confirmed_transition() {
 fn dual_speed_correction_rejection_has_no_reverse_transition() {
     check_dual_speed_correction(false);
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn p3563_speed_race_ui_cycle() -> Result<(), String> {
+    let dir = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let mut client = Client::open_with_region(std::path::Path::new(&dir), crate::Region::Cn)?;
+    let pack = client.resource_version()?.to_owned();
+    let windows = room_notice::room_windows(&mut client, true)?;
+    for stage in [RoomHudStage::SpeedSolo, RoomHudStage::SpeedTeam] {
+        let art = VehicleHudArt::modern(None, "", "")
+            .with_room_stage(Some(stage))
+            .with_race_roster(true);
+        let doc = vehicle_document(&windows, &mut client, &pack, true, None, 2, None, art, &[])?;
+        let mut ui = speed_ui::Bindings::bind(&doc.source);
+        let layout = DisplayLayout::from_metrics([800, 600], 1., doc.logical_size, true);
+        let id = |name| hud_node(&doc.source, name).unwrap();
+        let sample = |ui: &mut speed_ui::Bindings, now, reset| {
+            let mut pending = HashMap::new();
+            ui.patch(now, reset, &layout, &mut pending);
+            let visible = |name| pending[&(id(name), "visible")] == "true";
+            assert!(!pending.contains_key(&(id("openkartRiderRank0"), "visible")));
+            assert_eq!(visible("timeinfo"), visible("bestinfo"));
+            assert_eq!(visible("timeinfo"), visible("openkartRiderName1"));
+            assert_eq!(visible("rankboard"), visible("openkartSlotsGroup"));
+            assert_eq!(visible("rankboard"), visible("digit"));
+            assert_eq!(visible("rankboard"), visible("dashboard"));
+            [
+                visible("timeinfo"),
+                visible("rankboard"),
+                visible(room_notice::COMPACT),
+                visible(room_notice::HIDDEN),
+            ]
+        };
+        assert_eq!(sample(&mut ui, 0, false), [true, true, false, false]);
+        ui.cycle(20);
+        assert_eq!(sample(&mut ui, 20, false), [false, true, true, false]);
+        ui.cycle(100);
+        assert_eq!(sample(&mut ui, 3099, false), [false, false, false, true]);
+        assert_eq!(sample(&mut ui, 3100, false), [false, false, false, false]);
+        ui.cycle(3200);
+        assert_eq!(sample(&mut ui, 3200, false), [true, true, true, false]);
+        let mut pending = HashMap::new();
+        ui.patch(4770, false, &layout, &mut pending);
+        assert_eq!(
+            pending[&(id(room_notice::COMPACT), "hudOpacity")],
+            (127.0_f64 / 255.).to_string()
+        );
+        assert_eq!(sample(&mut ui, 5020, false), [true, true, false, false]);
+        ui.cycle(5030);
+        assert_eq!(sample(&mut ui, 0, true), [true, true, false, false]);
+    }
+    Ok(())
+}
