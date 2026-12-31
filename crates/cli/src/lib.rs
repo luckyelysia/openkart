@@ -923,11 +923,27 @@ fn run_list(
         let (mut pack, catalog) =
             RacePack::discover(&client, region, &mut |_| {}).map_err(pack_error)?;
         let asset = kind.asset_kind().expect("asset list kind");
-        let rows = pack
-            .display_order()
-            .map_err(pack_error)?
-            .entries(&catalog, asset);
+        let order = pack.display_order().map_err(pack_error)?;
+        let rows = order.entries(&catalog, asset);
         if args.menu_data {
+            let mut levels = std::collections::HashMap::<String, Vec<(u16, Option<u16>)>>::new();
+            if matches!(asset, AssetKind::Kart) {
+                let items = pack.equipment_catalog().map_err(pack_error)?;
+                let (mut karts, _) = items.unique_items(EquipmentSlot::Kart);
+                order.equipment(EquipmentSlot::Kart, &mut karts);
+                for item in karts {
+                    if let Some(model) = item.internal {
+                        let rarity = item
+                            .row
+                            .attr("uniqueLevel")
+                            .and_then(|v| v.trim().parse().ok());
+                        levels
+                            .entry(model.trim().to_ascii_lowercase())
+                            .or_default()
+                            .push((item.id, rarity));
+                    }
+                }
+            }
             let groups = pack.menu_filters(asset);
             let menu: Vec<_> = rows
                 .into_iter()
@@ -937,6 +953,18 @@ fn run_list(
                         .cloned()
                         .unwrap_or_default();
                     play::ui::Entry {
+                        accent: None,
+                        rarities: levels
+                            .get(
+                                &entry
+                                    .id
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(&entry.id)
+                                    .to_ascii_lowercase(),
+                            )
+                            .cloned()
+                            .unwrap_or_default(),
                         id: entry.id,
                         name: entry.name.unwrap_or_default(),
                         aliases: entry.aliases,

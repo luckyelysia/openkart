@@ -503,3 +503,51 @@ fn equipment_preset_and_profile_are_separate() {
         serde_json::json!({"skidMarkId":57,"balloonId":1,"petId":200,"ridColorId":6,"specialKitId":8,"rpLucciBonusId":5})
     );
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn garage_saves_one_slot_at_a_time_and_resets_only_vehicle_fields_on_swap() {
+    let home = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let run = |input: &str| {
+        let out = invoke(home.path(), &["play", "--client", &data], input);
+        let log = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            out.status.success()
+                && !log.contains("exit status")
+                && !log.contains("invalid selection"),
+            "{log}"
+        );
+        log
+    };
+    let path = home.path().join("session.player.json");
+    let read =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+    let log = run("1\n7\nGstormXUN\ny\ndao\n1\ntop\n1\nengine\n1\n2\n2\n3\ncolor\n2\nc\nb\nb\nq\n");
+    assert!(log.contains("Resolved race settings"), "{log}");
+    let saved = read();
+    let eq = &saved["equipment"];
+    assert_eq!(eq["xunParts"]["wheel"], 30, "{log}");
+    assert!(eq["xunParts"]["engine"].is_null());
+    assert_eq!(eq["xunProgression"]["level"], 1);
+    assert_eq!(eq["colorId"], 1);
+    let log = run("1\n7\n\nb\n7\ncotton_9th\nn\nb\nq\n");
+    assert!(
+        log.contains("Profile kart") && log.contains("Wheels  #30") && log.contains("Paint  #1"),
+        "{log}"
+    );
+    assert_eq!(read(), saved);
+    let log = run("1\n7\ncotton_9th\ny\nc\nb\nb\nq\n");
+    let swapped = read();
+    assert_eq!(swapped["kart"], "cotton_9th", "{log}");
+    assert_eq!(swapped["character"], "dao");
+    assert!(
+        swapped["equipment"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|k| k == "kartItemId"),
+        "{swapped}"
+    );
+    assert!(log.contains("Resolved race settings"), "{log}");
+}

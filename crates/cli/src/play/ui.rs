@@ -70,9 +70,24 @@ pub(crate) struct Entry {
     #[serde(default)]
     pub tags: Vec<(String, String)>,
     #[serde(skip)]
+    pub accent: Option<(std::ops::Range<usize>, [u8; 3])>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rarities: Vec<(u16, Option<u16>)>,
+    #[serde(skip)]
     pub reason: Option<String>,
 }
 impl Entry {
+    pub(super) fn highlight_kart(&mut self, item: Option<u16>) {
+        let level = self
+            .rarities
+            .iter()
+            .find(|(id, _)| item.is_none_or(|n| n == *id))
+            .and_then(|(_, level)| *level);
+        self.accent = level
+            .and_then(|n| Rarity::Kart(n).rgb())
+            .map(|rgb| (0..self.name.len(), rgb));
+    }
+
     pub(super) fn action(key: &str, label: &str) -> Self {
         Self {
             id: key.into(),
@@ -80,9 +95,47 @@ impl Entry {
             aliases: vec![],
             tags: vec![],
             reason: None,
+            accent: None,
+            rarities: vec![],
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Rarity {
+    Kart(u16),
+    Part(u16),
+}
+
+impl Rarity {
+    pub(super) fn rgb(self) -> Option<[u8; 3]> {
+        // Main band of the kart card and the single-pixel part outline.
+        let (level, colors): (_, &[[u8; 3]]) = match self {
+            Self::Kart(n) => (
+                n,
+                &[
+                    [252, 98, 76],
+                    [255, 240, 0],
+                    [242, 121, 252],
+                    [217, 223, 237],
+                    [118, 240, 233],
+                    [221, 0, 0],
+                    [255, 187, 42],
+                ],
+            ),
+            Self::Part(n) => (
+                n,
+                &[
+                    [255, 86, 73],
+                    [238, 195, 15],
+                    [206, 88, 207],
+                    [160, 173, 187],
+                ],
+            ),
+        };
+        colors.get(usize::from(level.checked_sub(1)?)).copied()
+    }
+}
+
 pub(crate) enum Answer {
     Pick(usize),
     Back,
@@ -399,6 +452,9 @@ impl Browser {
             *counts.entry(row.name.clone()).or_insert(0) += 1;
         }
         for row in &mut rows {
+            if kind == "karts" {
+                row.highlight_kart(None);
+            }
             if !row.name.is_empty() && counts[&row.name] > 1 {
                 row.aliases.push(row.name.clone());
                 row.name.push_str(&format!("  ·  {}", row.id));
@@ -417,6 +473,33 @@ impl Browser {
             rows,
             position: Position::default(),
         }
+    }
+    pub(super) fn entry(&self, id: &str) -> Option<&Entry> {
+        self.rows.iter().find(|r| r.id.eq_ignore_ascii_case(id))
+    }
+    pub(super) fn focus_kart(
+        &mut self,
+        current: Option<&str>,
+        item: Option<u16>,
+    ) -> Option<String> {
+        self.position = Position::default();
+        let i = self
+            .rows
+            .iter()
+            .position(|r| item.is_some_and(|id| r.rarities.iter().any(|(n, _)| *n == id)))
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|r| current.is_some_and(|s| r.id.eq_ignore_ascii_case(s)))
+            })
+            .or_else(|| {
+                self.rows.iter().position(|r| {
+                    current.is_some_and(|s| r.name == s || r.aliases.iter().any(|a| a == s))
+                })
+            })?;
+        self.position.row = i;
+        self.rows[i].highlight_kart(item);
+        Some(self.rows[i].id.clone())
     }
     pub(super) fn pick(&mut self, kind: &str) -> Result<Option<String>, String> {
         let selection = choose(
@@ -449,6 +532,8 @@ pub(super) fn report(title: &str, lines: Vec<String>) -> Result<(), String> {
             aliases: vec![],
             tags: vec![],
             reason: None,
+            accent: None,
+            rarities: vec![],
         })
         .collect();
     choose(t(title), "", &rows, Page::Report, &mut Position::default())
@@ -482,6 +567,36 @@ pub(super) fn speed(current: Option<&str>) -> Result<Option<String>, String> {
 mod tests {
     use super::*;
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn garage_focus_resets_search_and_uses_the_equipped_variant() {
+        let _session = Session(LANGUAGE.replace(Some(0)));
+        let mut rows = vec![Entry::action("a", "tracks"), Entry::action("b", "karts")];
+        rows[1].rarities = vec![(4, Some(3)), (5, Some(5))];
+        let mut browser = Browser::load("karts", rows);
+        browser.position.query = "hidden".into();
+        browser.position.filters = vec![Some("other".into())];
+        assert_eq!(browser.focus_kart(Some("b"), Some(5)).as_deref(), Some("b"));
+        assert_eq!(browser.position.row, 1);
+        assert!(browser.position.query.is_empty() && browser.position.filters.is_empty());
+        let view = View {
+            heading: "",
+            details: "",
+            rows: &browser.rows,
+            page: Page::Catalog(None),
+            axes: vec![],
+            hits: vec![0, 1],
+            warning: String::new(),
+        };
+        let (lines, _, _) = frame::layout(&view, &mut browser.position, 24, 12, true);
+        let line = lines.iter().find(|s| s.contains("›")).unwrap();
+        assert!(
+            line.contains("\x1b[38;2;118;240;233m[") && line.contains("\x1b[38;2;118;240;233m]")
+        );
+        assert_eq!(Rarity::Part(2).rgb(), Some([238, 195, 15]));
+        assert_eq!(Rarity::Part(0).rgb(), None);
+        assert_eq!(Rarity::Kart(8).rgb(), None);
+    }
 
     #[test]
     fn filtering_search_and_confirmation_use_original_indices() {

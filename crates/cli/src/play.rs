@@ -219,16 +219,29 @@ impl Menu<'_> {
     }
     fn select(&self, kind: &str) -> Result<Option<String>, String> {
         if ui::active() {
-            let mut catalogs = self.catalogs.borrow_mut();
-            if !catalogs.contains_key(kind) {
-                let rows = json(&mut self.command(&["list", kind, "--json", "--menu-data"])?)?;
-                catalogs.insert(kind.into(), ui::Browser::load(kind, rows));
-            }
-            return catalogs.get_mut(kind).unwrap().pick(kind);
+            return self.browser(kind)?.pick(kind);
         }
         self.catalog_choice(kind, None)
     }
+    fn browser(&self, kind: &str) -> Result<std::cell::RefMut<'_, ui::Browser>, String> {
+        let mut catalogs = self.catalogs.borrow_mut();
+        if !catalogs.contains_key(kind) {
+            let rows = json(&mut self.command(&["list", kind, "--json", "--menu-data"])?)?;
+            catalogs.insert(kind.into(), ui::Browser::load(kind, rows));
+        }
+        Ok(std::cell::RefMut::map(catalogs, |c| {
+            c.get_mut(kind).unwrap()
+        }))
+    }
     fn catalog_choice(&self, kind: &str, category: Option<&str>) -> Result<Option<String>, String> {
+        self.catalog_default(kind, category, None)
+    }
+    fn catalog_default(
+        &self,
+        kind: &str,
+        category: Option<&str>,
+        current: Option<&str>,
+    ) -> Result<Option<String>, String> {
         // list --search can see localized aliases omitted from the list JSON.
         #[derive(serde::Deserialize)]
         struct Item {
@@ -267,7 +280,11 @@ impl Menu<'_> {
                 blocked: None,
             })
             .collect();
-        match picker::Cursor::default()
+        let mut cursor = picker::Cursor::default();
+        cursor.default_row = rows
+            .iter()
+            .position(|r| current.is_some_and(|s| r.id.eq_ignore_ascii_case(s)));
+        match cursor
             .pick_with(
                 &rows,
                 text(kind),

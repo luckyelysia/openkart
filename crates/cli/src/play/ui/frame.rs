@@ -125,19 +125,46 @@ fn item(
     } else {
         &row.name
     };
-    let mut line = fit(&format!("{mark}{key}{name}"), w);
-    let width = line.width();
-    if selected {
-        line = paint(&line, "1;36", color);
-    } else if row.reason.is_some() {
-        line = paint(&line, "2", color);
-    } else if color && !key.is_empty() && line.starts_with(&format!("{mark}{key}")) {
-        line = format!(
-            "{mark}{}{}",
-            paint(&key, "2", true),
-            &line[mark.len() + key.len()..]
-        );
-    }
+    let (mut line, width) = if let Some((range, [r, g, b])) = row
+        .accent
+        .as_ref()
+        .filter(|(range, _)| color && name.get(range.clone()).is_some())
+    {
+        let prefix = fit(&format!("{mark}{key}{}", &name[..range.start]), w);
+        let room = w - prefix.width();
+        let title = fit(&name[range.clone()], room.saturating_sub(2));
+        let style = |s: &str| paint(s, "1;36", selected);
+        if title.is_empty() {
+            (style(&prefix), prefix.width())
+        } else {
+            let suffix = fit(&name[range.end..], room - title.width() - 2);
+            let rgb = format!("38;2;{r};{g};{b}");
+            let line = format!(
+                "{}{}{}{}{}",
+                style(&prefix),
+                paint("[", &rgb, true),
+                style(&title),
+                paint("]", &rgb, true),
+                style(&suffix)
+            );
+            (line, prefix.width() + title.width() + suffix.width() + 2)
+        }
+    } else {
+        let mut line = fit(&format!("{mark}{key}{name}"), w);
+        let width = line.width();
+        if selected {
+            line = paint(&line, "1;36", color);
+        } else if row.reason.is_some() {
+            line = paint(&line, "2", color);
+        } else if color && !key.is_empty() && line.starts_with(&format!("{mark}{key}")) {
+            line = format!(
+                "{mark}{}{}",
+                paint(&key, "2", true),
+                &line[mark.len() + key.len()..]
+            );
+        }
+        (line, width)
+    };
     if w >= 56 && !row.tags.is_empty() {
         let tags = row
             .tags
@@ -247,7 +274,7 @@ pub(super) fn layout(
     }
     let breaks: &[usize] = match view.page {
         Page::Home => &[4, 6],
-        Page::Race => &[6, 10],
+        Page::Race => &[7, 11],
         _ => &[],
     };
     let slots = room - lines.len();

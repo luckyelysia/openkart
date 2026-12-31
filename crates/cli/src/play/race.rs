@@ -1,5 +1,6 @@
 use super::{ask, call, text, ui, Menu};
 use std::process::Command;
+mod garage;
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Race {
@@ -50,11 +51,20 @@ impl Race {
             use unicode_width::UnicodeWidthStr;
             row.name
                 .push_str(&" ".repeat(14usize.saturating_sub(row.name.width())));
+            if label == "karts" {
+                if let Some((range, rgb)) = value
+                    .as_ref()
+                    .and_then(|id| catalogs.get(label)?.entry(id)?.accent.clone())
+                {
+                    row.accent = Some((row.name.len()..row.name.len() + range.end, rgb));
+                }
+            }
             row.name.push_str(display);
             rows.push(row);
         }
         rows.extend([
             ui::Entry::action("6", "gear"),
+            ui::Entry::action("7", "garage"),
             ui::Entry::action("s", "save_race"),
             ui::Entry::action("p", "save_gear"),
             ui::Entry::action("c", "check"),
@@ -228,6 +238,7 @@ impl Menu<'_> {
                         }
                     }
                     "6" => draft.gear.edit(self)?,
+                    "7" => draft.garage(self)?,
                     "p" if draft.gear.is_empty() => return Err(text("gear_empty").into()),
                     "p" if !self.has_profile => return Err(text("gear_no_profile").into()),
                     "p" => {

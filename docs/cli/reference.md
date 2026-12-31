@@ -29,6 +29,10 @@ normal stdout. Never post terminal logs containing private invitation paths.
   retain your choices, and LAN returns to the host/join menu. This navigation
   lasts for the current CLI session. Commands with an explicit course or
   mission ID still run once.
+- Press `7` in Free race to open **Garage**. The picker focuses the profile kart.
+  Press Enter to view installed parts, level and appearance. Each edit saves to
+  the profile immediately. Delete only undoes race draft changes. Confirming a
+  different kart resets vehicle upgrades and appearance to stock.
 - Select **Check setup** to show the resolved settings from `run --dry-run`. Current choices
   show explicit overrides and indicate which values use defaults. Select **Start race** and press Enter to start a desktop
   race with `run --remember`. After the window exits normally it saves the

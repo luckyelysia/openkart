@@ -22,6 +22,7 @@ pub(crate) enum Choice {
 #[derive(Default)]
 pub(crate) struct Cursor {
     position: super::ui::Position,
+    pub(super) default_row: Option<usize>,
     page: usize,
     filter: Option<String>,
 }
@@ -48,6 +49,8 @@ impl Cursor {
                     aliases: vec![],
                     tags: vec![],
                     reason: row.blocked.clone(),
+                    accent: None,
+                    rarities: vec![],
                 })
                 .collect();
             return Ok(
@@ -108,6 +111,10 @@ impl Cursor {
             None => (0..rows.len()).collect(),
         };
         self.page = self.page.min(hits.len().saturating_sub(1) / PAGE);
+        if let Some(i) = self.default_row {
+            self.page = i / PAGE;
+            writeln!(out, "{}  {}", text("garage_default"), rows[i].id)?;
+        }
         let mut draw = true;
         loop {
             if draw {
@@ -142,6 +149,11 @@ impl Cursor {
             }
             let normalized: String = line.trim().chars().map(crate::search::half_width).collect();
             let id = normalized.as_str();
+            if id.is_empty() && self.filter.is_none() {
+                if let Some(i) = self.default_row {
+                    return Ok(Choice::Pick(i));
+                }
+            }
             match id {
                 "q" => return Ok(Choice::Quit),
                 "b" => return Ok(Choice::Back),
