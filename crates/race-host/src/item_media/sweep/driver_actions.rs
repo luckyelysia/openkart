@@ -93,7 +93,7 @@ fn compare_throws(rules: &ItemRules, team: bool) -> Result<(), String> {
 #[test]
 fn identical_cues_require_distinct_driver_actions() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterFly);
-    rules.explicit_fly_actions = true;
+    rules.ordinary_p3563 = true;
     rules.defs.extend(test_rules(Item::TimeBomb).defs);
     rules
         .bonuses
@@ -121,7 +121,7 @@ fn pack_fly_and_timer_driver_actions() -> Result<(), String> {
             team,
             Purpose::Grid,
         )?;
-        assert!(bank.rules.explicit_fly_actions && bank.media.explicit_fly_actions);
+        assert!(bank.rules.ordinary_p3563 && bank.media.explicit_fly_actions);
         compare_throws(&bank.rules, team)?;
     }
     Ok(())
@@ -318,7 +318,7 @@ fn check_launch_sound(item: Item, release: u32, clip: &str) -> Result<(), String
 #[test]
 fn driver_actions_survive_gaps_focus_and_display_rebuild_until_retry() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterFly);
-    rules.explicit_fly_actions = true;
+    rules.ordinary_p3563 = true;
     let mut cars = field();
     cars[2].pressed = true;
     let mut state = ItemState::new(3, 0, 42);
@@ -356,7 +356,7 @@ fn driver_actions_survive_gaps_focus_and_display_rebuild_until_retry() -> Result
 #[test]
 fn mixed_missiles_and_throws_keep_press_order() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterFly);
-    rules.explicit_fly_actions = true;
+    rules.ordinary_p3563 = true;
     rules.defs.extend(test_rules(Item::Rocket).defs);
     let mut cars = field();
     cars[2].pressed = true;
@@ -414,7 +414,7 @@ fn story_direct_fly_still_uses_the_npc_launch_cue_once() -> Result<(), String> {
 #[test]
 fn only_usable_ordinary_grid_presses_emit_actions() -> Result<(), String> {
     let mut rules = test_rules(Item::WaterFly);
-    rules.explicit_fly_actions = true;
+    rules.ordinary_p3563 = true;
     let mut cars = field();
     for (active, pressed, cancel, mode) in [
         (true, false, false, game::ItemMode::Ordinary),
@@ -643,7 +643,7 @@ fn opening_boost_and_earned_timer_bypass_pickup_conversions() -> Result<(), Stri
     for teams in [false, true] {
         for boost in [Booster, AnimalBooster] {
             let mut rules = test_rules(TimeBomb);
-            rules.explicit_fly_actions = true;
+            rules.ordinary_p3563 = true;
             rules.karts[1] = 1;
             let bonus = rules.bonuses.entry(1).or_default();
             bonus.opening.push(boost);

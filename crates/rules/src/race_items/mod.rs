@@ -72,8 +72,8 @@ pub struct ItemRules {
     /// Ordinary siren contact can roll even without a resistance row.
     /// The shielded siren has its own contact rule.
     pub siren_kart_roll: bool,
-    /// Ordinary grids that distinguish active throws from fly conversions.
-    pub explicit_fly_actions: bool,
+    /// P3563 ordinary room rules, separate from scripted and special modes.
+    pub ordinary_p3563: bool,
     pub cubes: Vec<Point>,
     pub cube_ms: u32,
     pub radius: f64,

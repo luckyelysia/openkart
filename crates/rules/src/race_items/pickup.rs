@@ -80,6 +80,9 @@ impl ItemState {
                 self.grant_cube(bank, field, 0, j, None, &mut new_front[0])?;
             }
         }
+        // Ordinary grids check each available cube independently. A claim
+        // takes that cube out of play, not its driver out of the contact pass.
+        let independent = room_deadline.is_some() && bank.ordinary_p3563;
         for (j, b) in bank.cubes.iter().enumerate() {
             if self.ready[j] > step {
                 continue;
@@ -87,7 +90,7 @@ impl ItemState {
             let winner = field
                 .iter()
                 .enumerate()
-                .filter(|(i, p)| !contacted[*i] && p.active)
+                .filter(|(i, p)| p.active && (independent || !contacted[*i]))
                 .map(|(i, p)| (i, diff(p.pos, *b)))
                 .filter(|(_, d)| *d <= bank.radius.powi(2))
                 .min_by(|(i, a), (k, b)| {
@@ -154,7 +157,7 @@ impl ItemState {
             .map_or_else(|| name.to_owned(), |b| b.convert(name, chance));
         let item = Item::parse(&selected).ok_or("Unknown drawn item")?;
         self.cars[i].insert(item, capacity, room_deadline.unwrap_or_default());
-        *new_front = index == 0;
+        *new_front |= index == 0;
         self.emit(car, car, item, Outcome::Pickup(j as u32), None);
         Ok(Some(item))
     }

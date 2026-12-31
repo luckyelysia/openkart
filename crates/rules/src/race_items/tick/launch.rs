@@ -5,18 +5,21 @@ pub(super) struct DeferredLaunches<'a> {
     first_team_devil: Option<usize>,
 }
 
+fn gold_rocket(item: Item) -> bool {
+    use Item::*;
+    matches!(
+        item,
+        GoldRocket | CandyRocket | DinoEggRocket | FoxTailRocket
+    )
+}
+
 // The ordinary and gold rocket families request different failure clips.
 // Keep the existing shared gate for unclassified and legacy samples.
 fn distinct_miss_samples(previous: Option<Item>, current: Item) -> bool {
-    use Item::*;
-    let gold = |item| {
-        matches!(
-            item,
-            GoldRocket | CandyRocket | DinoEggRocket | FoxTailRocket
-        )
-    };
-    previous
-        .is_some_and(|last| (last == Rocket && gold(current)) || (gold(last) && current == Rocket))
+    previous.is_some_and(|last| {
+        (last == Item::Rocket && gold_rocket(current))
+            || (gold_rocket(last) && current == Item::Rocket)
+    })
 }
 
 impl ItemState {
@@ -42,7 +45,10 @@ impl ItemState {
         // recipient may spend an old item and free a slot in this same update.
         let mut magnet_rewards = Vec::new();
         let mut first_team_devil = None;
-        for (i, car) in field.iter().enumerate() {
+        let ordinary_p3563 = ordinary_room && bank.ordinary_p3563;
+        let mut seats = field.iter().enumerate();
+        let mut next_press = None;
+        while let Some((i, car)) = next_press.take().or_else(|| seats.next()) {
             let direct = launch.filter(|l| l.actor == i);
             let previous = [
                 std::mem::take(&mut self.cars[i].aim),
@@ -53,10 +59,18 @@ impl ItemState {
             let Some(item) = direct.map(|l| l.item).or(held).or(self.cars[i].slot) else {
                 continue;
             };
+            // Aiming already spent the slot. A subsequent lock prevents a
+            // new use, but does not cancel the shot. A new down edge releases
+            // that shot first, then checks the front slot on the same step.
+            let aiming = ordinary_p3563 && direct.is_none() && held.is_some();
             if direct.is_none()
-                && (!car.active || car.cancel || self.cars[i].blocks_use(step, item))
+                && (!car.active || car.cancel || (!aiming && self.cars[i].blocks_use(step, item)))
             {
                 continue;
+            }
+            let release_first = aiming && car.pressed;
+            if release_first {
+                next_press = Some((i, car));
             }
             // Even a zero-delay pickup into an empty queue needs a fresh press.
             let pickup_blocks = match bank.mode {
@@ -102,24 +116,31 @@ impl ItemState {
                 };
                 let count = if paired { 2 } else { 1 };
                 let mut aims = previous;
+                // Room reticles break ties by registration order. Keep the
+                // gold and magnet sights scoring immediately. The standard
+                // rocket sight starts at zero, keeping its first candidate.
+                if ordinary_p3563 && held.is_none() && (item.magnet() || gold_rocket(item)) {
+                    aims[..count].fill(Aim::Seeking);
+                }
                 // A tap samples once. Releasing a held item uses the saved locks.
                 // Each reticle reserves its candidate even while only tracking it.
-                if car.held || held.is_none() {
+                let keep_aiming = car.held && !release_first;
+                if keep_aiming || held.is_none() {
                     for shot in 0..count {
                         aims[shot] = aim_at(
                             item,
                             car,
                             field,
-                            previous[shot],
+                            aims[shot],
                             aims[1 - shot],
-                            self.ordered_rocket_targets && item == Item::Rocket,
+                            ordinary_p3563 || (self.ordered_rocket_targets && item == Item::Rocket),
                         );
                     }
                 }
                 if held.is_none() {
                     self.cars[i].pop();
                 }
-                if car.held {
+                if keep_aiming {
                     if held.is_none() {
                         self.signal(item, "aiming", i, i);
                     }
@@ -139,9 +160,7 @@ impl ItemState {
                     && !self.history.events.iter().any(|c| {
                         c.phase == "misfire"
                             && c.owner == i
-                            && !(ordinary_room
-                                && bank.explicit_fly_actions
-                                && distinct_miss_samples(c.item, item))
+                            && !(ordinary_p3563 && distinct_miss_samples(c.item, item))
                     })
                 {
                     self.signal(item, "misfire", i, i);
@@ -161,11 +180,7 @@ impl ItemState {
             // This press commits a use even if automatic targeting failed.
             // Record it once, before target fan-out. Passive conversions never
             // pass through this input path.
-            if ordinary_room
-                && bank.explicit_fly_actions
-                && direct.is_none()
-                && DriverAction::covers(item)
-            {
+            if ordinary_p3563 && direct.is_none() && DriverAction::covers(item) {
                 self.history.action_serial += 1;
                 if self.history.driver_actions.len() == MAX_DRIVER_ACTIONS {
                     self.history.driver_actions.remove(0);

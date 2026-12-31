@@ -1528,11 +1528,11 @@ fn stationary_timer_clears_during_lightning_and_talisman_hits() -> Result<(), St
                 if t == 220 {
                     &[
                         crate::InputEdge {
-                            action: crate::action::SWAP_SLOT,
+                            action: crate::action::BOOST,
                             down: true,
                         },
                         crate::InputEdge {
-                            action: crate::action::SWAP_SLOT,
+                            action: crate::action::BOOST,
                             down: false,
                         },
                     ]

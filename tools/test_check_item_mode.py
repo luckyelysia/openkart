@@ -143,6 +143,12 @@ class MatrixOracle(unittest.TestCase):
         source = source.replace('"shield"', '/* } */ "shield"').replace('"ghost" =>', '"ghost" /* { */ =>')
         self.assertEqual(self.verify(source), self.verify(self.source))
 
+    def test_shared_icon_cannot_merge_distinct_items(self):
+        with self.assertRaisesRegex(ValueError, "item IDs"):
+            self.verify(self.source.replace('"cokeRocketWorldCup", 39', '"cokeRocketWorldCup", 30'))
+        with self.assertRaisesRegex(ValueError, "shared cola rocket icon"):
+            self.verify(self.source.replace("Self::CokeRocket.item_id()", "Self::Rocket.item_id()"))
+
     def test_as12_real_duplicates_still_fail(self):
         for duplicate in ("items! {}", "macro_rules! items {}", "pub fn parse(name: &str) {}",
                           "pub const fn slot_id(self) {}", "pub fn slot_icon(name: &str) {}"):

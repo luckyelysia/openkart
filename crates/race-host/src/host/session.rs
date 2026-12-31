@@ -24,9 +24,15 @@ pub mod action {
     pub const SWAP_SLOT: u32 = 6;
     pub const INSTANT_BOOST: u32 = 8;
     pub const RESET: u32 = 11;
-    // Preserve existing direct bindings as well as the story use button.
+    // Both controls belong to the item stage, not the driving input.
     pub(crate) fn uses_item(key: u32) -> bool {
         matches!(key, BOOST | SWAP_SLOT)
+    }
+
+    // Local profiles supply neither cards nor a swap entitlement. A rejected
+    // swap must not press, hold or release the use control.
+    pub(crate) fn activates_item(key: u32, separate_swap: bool) -> bool {
+        key == BOOST || (!separate_swap && key == SWAP_SLOT)
     }
 }
 
@@ -801,10 +807,7 @@ impl<E: RaceEngine> NativeSession<E> {
                     directions.push(*action);
                 }
                 if story_active && action::uses_item(*action) {
-                    // Attack has no swap action. AI races require an account
-                    // card or entitlement, neither supplied by local profiles.
-                    // A rejected swap must never press or release the use key.
-                    if separate_swap && *action == action::SWAP_SLOT {
+                    if !action::activates_item(*action, separate_swap) {
                         return false;
                     }
                     *story_use |= *down;

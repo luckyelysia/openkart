@@ -431,7 +431,7 @@ fn phase_history_is_bounded_and_older_events_decode_without_anchor() {
 fn driver_action_history_checks_wire_bounds_and_rollback() -> Result<(), String> {
     use test_fixtures::{field, test_rules, NoCourse};
     let mut rules = test_rules(Item::WaterFly);
-    rules.explicit_fly_actions = true;
+    rules.ordinary_p3563 = true;
     let mut state = ItemState::new(3, 0, 42);
     let mut cars = field();
     cars[2].pressed = true;
@@ -507,7 +507,7 @@ fn driver_action_history_checks_wire_bounds_and_rollback() -> Result<(), String>
     rules.defs.extend(test_rules(Item::TimeBomb).defs);
     state.tick_on_course(&rules, &cars, 256, 16, 0, &mut NoCourse)?;
     let mut legacy = before;
-    rules.explicit_fly_actions = false;
+    rules.ordinary_p3563 = false;
     legacy.tick_on_course(&rules, &cars, 256, 16, 0, &mut NoCourse)?;
     assert_eq!(state.checksum(17)?, legacy.checksum(17)?);
     assert_eq!(state.history.events, legacy.history.events);

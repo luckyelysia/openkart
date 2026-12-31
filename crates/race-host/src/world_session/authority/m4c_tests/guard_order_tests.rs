@@ -230,3 +230,91 @@ fn room_water_fly_rechecks_team_guards_on_expiry() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_water_escape_releases_the_item_slot_on_repeated_left_presses() -> Result<(), String> {
+    for (item, presses, half_ms) in [(Item::WaterFly, 7, 500u32), (Item::WaterBomb, 11, 1000)] {
+        let mut world = guard_room()?;
+        position_for_fly(&mut world, 2)?;
+        world.items.as_mut().unwrap().cars[0].slot = Some(item);
+        world.advance(&[tap(210, 1)])?;
+        let flight = world
+            .items()
+            .unwrap()
+            .casts
+            .iter()
+            .find(|c| c.item == item)
+            .ok_or("missing water attack")?;
+        let impact = flight.impact.div_ceil(crate::TICK_MS);
+        let center = flight.from;
+        let target = if item == Item::WaterFly {
+            flight.target
+        } else {
+            2
+        };
+        while world.steps() < impact {
+            world.advance(&[])?;
+        }
+        if item == Item::WaterBomb {
+            world.grid.contact_fixture(target, center, [0.; 3])?;
+        }
+        world.advance(&[])?;
+        let state = world.items().unwrap();
+        assert!(
+            state.events.iter().any(|e| e.target as usize == target
+                && e.item == item
+                && e.outcome == Outcome::Hit),
+            "{item:?} {:?}",
+            state.events
+        );
+        let saved = world.checkpoint()?;
+        let player = target as u64 + 1;
+        for count in [presses - 1, presses] {
+            world.restore(&saved)?;
+            world.items.as_mut().unwrap().cars[target].slot = Some(Item::Shield);
+            // Send complete taps on one side. Neither release edges nor a
+            // different action should help reach the threshold.
+            for _ in 0..count {
+                let step = u64::from(world.steps());
+                let edges = [true, false].map(|down| InputEdge {
+                    action: crate::action::LEFT,
+                    down,
+                });
+                world.advance(&[StepInput::from_edges(
+                    RACE,
+                    ParticipantId(player),
+                    step,
+                    step,
+                    Action::default(),
+                    &edges,
+                )?])?;
+            }
+            let halfway = impact + half_ms.div_ceil(crate::TICK_MS);
+            while world.steps() + 2 < halfway {
+                world.advance(&[])?;
+            }
+            world.advance(&[tap(world.steps().into(), player)])?;
+            assert_eq!(world.items().unwrap().cars[target].slot, Some(Item::Shield));
+            while world.steps() < halfway + 2 {
+                world.advance(&[])?;
+            }
+            world.advance(&[tap(world.steps().into(), player)])?;
+            let state = world.items().unwrap();
+            let released = count == presses;
+            assert_eq!(
+                state.cars[target].hit_until == 0,
+                released,
+                "{item:?} {count}"
+            );
+            assert_eq!(state.cars[target].slot.is_none(), released);
+            assert_eq!(
+                state.events.iter().any(|e| e.item == Item::Shield
+                    && e.owner as usize == target
+                    && e.outcome == Outcome::Cast),
+                released
+            );
+        }
+    }
+    Ok(())
+}

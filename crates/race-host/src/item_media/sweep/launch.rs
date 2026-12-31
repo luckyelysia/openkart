@@ -249,39 +249,48 @@ pub(super) fn rocket_pair_never_grants_resistance_in_either_pack() -> Result<(),
 
 pub(super) fn optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
     for version in [872, 3563] {
-        let data =
-            std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
-        let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-        for teams in [false, true] {
-            let mut load = |purpose| -> Result<_, String> {
-                let mut bank = RaceItems::field_for_grid(
-                    &mut client,
-                    "village_R01",
-                    vec![1; 3],
-                    &[[0.; 3]],
-                    teams,
-                    purpose,
-                )?;
-                if version == 3563 {
-                    bank.load_all_gear(&mut client)?;
-                }
-                Ok(bank)
-            };
-            let grid = load(Purpose::Grid)?;
-            let story = load(Purpose::Story)?;
-            assert!(grid.media.models.is_empty() && grid.media.sounds.is_empty());
-            assert!(!story.media.models.is_empty() && !story.media.sounds.is_empty());
-            let expected = rules_fingerprint(&grid.rules, &grid.motion)?;
-            let actual = rules_fingerprint(&story.rules, &story.motion)?;
-            assert!(expected == actual, "P{version} teams={teams}");
-            #[cfg(feature = "desktop")]
-            {
-                let display = load(Purpose::Display)?;
-                assert!(display.motion.0.is_empty());
-                assert!(!display.media.models.is_empty() && !display.media.sounds.is_empty());
-                // Hold the simulation motion constant while comparing the display's definitions.
-                assert!(expected == rules_fingerprint(&display.rules, &grid.motion)?);
+        check_optional_media(version)?;
+    }
+    Ok(())
+}
+
+fn check_optional_media(version: u32) -> Result<(), String> {
+    let data = std::env::var_os(format!("OPENKART_TEST_P{version}_DATA")).ok_or("missing pack")?;
+    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
+    for teams in [false, true] {
+        let mut load = |purpose| -> Result<_, String> {
+            let mut bank = RaceItems::field_for_grid(
+                &mut client,
+                "village_R01",
+                vec![1; 3],
+                &[[0.; 3]],
+                teams,
+                purpose,
+            )?;
+            if version == 3563 {
+                bank.load_all_gear(&mut client)?;
             }
+            Ok(bank)
+        };
+        let grid = load(Purpose::Grid)?;
+        let mut story = load(Purpose::Story)?;
+        assert!(grid.media.models.is_empty() && grid.media.sounds.is_empty());
+        assert!(!story.media.models.is_empty() && !story.media.sounds.is_empty());
+        let expected = rules_fingerprint(&grid.rules, &grid.motion)?;
+        // Compare the shared definitions and motion independently of
+        // the room-only input and targeting policy in the fingerprint.
+        assert_eq!(grid.rules.ordinary_p3563, version == 3563);
+        assert!(!story.rules.ordinary_p3563);
+        story.rules.ordinary_p3563 = grid.rules.ordinary_p3563;
+        let actual = rules_fingerprint(&story.rules, &story.motion)?;
+        assert!(expected == actual, "P{version} teams={teams}");
+        #[cfg(feature = "desktop")]
+        {
+            let display = load(Purpose::Display)?;
+            assert!(display.motion.0.is_empty());
+            assert!(!display.media.models.is_empty() && !display.media.sounds.is_empty());
+            // Hold the simulation motion constant while comparing the display's definitions.
+            assert!(expected == rules_fingerprint(&display.rules, &grid.motion)?);
         }
     }
     Ok(())
@@ -393,37 +402,7 @@ fn scanner_starts_on_press_and_ghost_after_use() -> Result<(), String> {
 }
 
 pub(super) fn p3563_optional_media_preserves_definitions_and_hit_motion() -> Result<(), String> {
-    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("missing P3563 package")?;
-    let mut client = Client::open_with_region(data.as_ref(), Region::Cn)?;
-    for teams in [false, true] {
-        let mut load = |purpose| -> Result<_, String> {
-            let mut bank = RaceItems::field_for_grid(
-                &mut client,
-                "village_R01",
-                vec![1; 3],
-                &[[0.; 3]],
-                teams,
-                purpose,
-            )?;
-            bank.load_all_gear(&mut client)?;
-            Ok(bank)
-        };
-        let grid = load(Purpose::Grid)?;
-        let story = load(Purpose::Story)?;
-        assert!(grid.media.models.is_empty() && grid.media.sounds.is_empty());
-        assert!(!story.media.models.is_empty() && !story.media.sounds.is_empty());
-        let expected = rules_fingerprint(&grid.rules, &grid.motion)?;
-        let actual = rules_fingerprint(&story.rules, &story.motion)?;
-        assert!(expected == actual, "P3563 teams={teams}");
-        #[cfg(feature = "desktop")]
-        {
-            let display = load(Purpose::Display)?;
-            assert!(display.motion.0.is_empty());
-            assert!(!display.media.models.is_empty() && !display.media.sounds.is_empty());
-            assert!(expected == rules_fingerprint(&display.rules, &grid.motion)?);
-        }
-    }
-    Ok(())
+    check_optional_media(3563)
 }
 
 pub(super) fn p3563_rocket_pair_never_grants_resistance() -> Result<(), String> {

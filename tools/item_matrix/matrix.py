@@ -181,9 +181,21 @@ def verify_oracle(doc, source=None, checker_module=None):
     if matrix_names!=playable:
         raise ValueError(f'matrix names differ from Item::parse registry: missing={sorted(playable-matrix_names)} extra={sorted(matrix_names-playable)}')
     macro = code[braced_body(code, 'macro_rules! items')]
+    # Registry IDs identify items on the wire. Two different items share
+    # the cola rocket texture, so only the icon lookup may alias them.
+    ids = {kind: item_id for kind, _, item_id in entries}
+    if len(set(ids.values())) != len(entries) or (ids.get('CokeRocket'), ids.get('CokeRocketWorldCup')) != (30, 39):
+        raise ValueError('item IDs must remain distinct even for shared icons')
+    item_id_body = macro[braced_body(macro, 'pub const fn item_id(self) -> u8')]
+    if not re.fullmatch(r'\s*match\s+self\s*\{\s*\$\(Self::\$kind\s*=>\s*\$id\),\+\s*\}\s*', item_id_body):
+        raise ValueError('item_id must return the registered ID')
     slot_id_body = macro[braced_body(macro, 'pub const fn slot_id(self) -> u8')]
-    if re.fullmatch(r'\s*match\s+self\s*\{\s*\$\(Self::\$kind\s*=>\s*\$slot\),\+\s*\}\s*',slot_id_body) is None:
-        raise ValueError('slot_id macro must return the original $slot expression')
+    shared = re.fullmatch(
+        r'\s*match\s+self\s*\{\s*Self::(\w+)\s*=>\s*Self::(\w+)\.item_id\(\)\s*,'
+        r'\s*_\s*=>\s*self\.item_id\(\)\s*,?\s*\}\s*', slot_id_body
+    )
+    if not shared or tuple(ids.get(kind) for kind in shared.groups()) != (39, 30):
+        raise ValueError('slot_id must preserve the shared cola rocket icon')
     parse_body = macro[braced_body(macro, 'pub fn parse(name: &str) -> Option<Self>')]
     if re.fullmatch(r'\s*match\s+name\s*\{\s*\$\(\$name\s*=>\s*Some\(Self::\$kind\),\)\+\s*_\s*=>\s*None\s*\}\s*',parse_body) is None:
         raise ValueError('Item::parse match arms or None fallback changed')
@@ -191,8 +203,7 @@ def verify_oracle(doc, source=None, checker_module=None):
     slot_body = code[slot_range]
     shape=re.fullmatch(r'\s*if\s+let\s+Some\(item\)\s*=\s*Item::parse\(name\)\s*\{\s*return\s+f64::from\(item\.slot_id\(\)\)\s*;\s*\}\s*let\s+id\s*=\s*match\s+name\s*\{(?P<arms>.*)\}\s*;\s*(?P<tail>.*?)\s*',slot_body,re.S)
     if shape is None: raise ValueError('slot_icon function structure changed')
-    item_ids={kind:int(slot_id) for kind,_,slot_id in entries}
-    if item_ids.get('GoldRocket')!=32: raise ValueError('GoldRocket item slot ID must remain 32')
+    if ids.get('GoldRocket')!=32: raise ValueError('GoldRocket item slot ID must remain 32')
     parse_slot_arms(clean[slot_range][slice(*shape.span('arms'))])
     if re.fullmatch(r'f64::from\(id\)',shape.group('tail').strip()) is None:
         raise ValueError('slot_icon final return expression changed')

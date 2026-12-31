@@ -654,3 +654,43 @@ fn check_double_fly(target: usize, pet_blocks: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn ordinary_team_angel_protects_active_allies_from_the_rival_fly() -> Result<(), String> {
+    use Item::*;
+    let mut bank = test_rules(WaterFly);
+    bank.ordinary_p3563 = true;
+    bank.defs.extend(test_rules(Angel).defs);
+    bank.defs.get_mut(Angel.name()).unwrap().affect_ms = 3000;
+    let mut cars = [
+        racer(0, 0.),
+        racer(1, 10.),
+        racer(2, 20.),
+        racer(3, 30.),
+        racer(4, 40.),
+    ];
+    bank.karts.resize(cars.len(), 0);
+    bank.gear.resize(cars.len(), Default::default());
+    for (car, team) in cars.iter_mut().zip([1, 1, 2, 2, 2]) {
+        car.team = Some(team);
+    }
+    cars[4].active = false;
+    cars[4].finish_ms = Some(900.);
+    let mut game = ItemState::for_grid([1, 2, 3, 4, 5], 0, 42);
+    game.cars[0].slot = Some(WaterFly);
+    game.cars[3].slot = Some(Angel);
+    cars[0].pressed = true;
+    cars[3].pressed = true;
+    game.tick_on_course(&bank, &cars, 960, 60, 0, &mut NoCourse)?;
+    let protected: [bool; 5] = std::array::from_fn(|i| game.angel_active(i));
+    assert_eq!(protected, [false, false, true, true, false]);
+    cars[0].pressed = false;
+    cars[3].pressed = false;
+    let actions = game.tick_on_course(&bank, &cars, 2464, 154, 0, &mut NoCourse)?;
+    assert!(actions.is_empty());
+    assert!(game
+        .events
+        .iter()
+        .any(|e| e.item == WaterFly && e.target == 2 && e.outcome == Outcome::Blocked));
+    Ok(())
+}

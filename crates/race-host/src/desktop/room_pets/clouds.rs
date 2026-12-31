@@ -18,7 +18,7 @@ fn drive(grid: &mut Authority, delay: u64, samples: &[u32]) -> Result<Feed, Stri
         let inputs = [0, 1].map(|seat| {
             let held = Action {
                 forward: tick > 204 + if seat == 1 { delay } else { 0 },
-                swap: seat == 0 && tick == 284,
+                boost: seat == 0 && tick == 284,
                 ..Action::default()
             };
             let mut edges = [InputEdge::default(); 8];

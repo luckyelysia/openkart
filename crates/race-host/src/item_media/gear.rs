@@ -95,7 +95,7 @@ mod tests {
                 rules: ItemRules {
                     mode: Default::default(),
                     siren_kart_roll: true,
-                    explicit_fly_actions: false,
+                    ordinary_p3563: false,
                     draws: Draws::list(&["ufo".into()]),
                     defs: Default::default(),
                     gear: vec![Default::default(); 2],

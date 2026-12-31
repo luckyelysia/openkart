@@ -766,8 +766,11 @@ pub(super) async fn reconnect_at_step(
             let Some(items) = &mut peer.rules.items else {
                 continue;
             };
-            assert_eq!(items.revision, 50);
-            items.revision = 49;
+            assert_eq!(
+                items.revision,
+                openkart_race_host::match_rules::ITEM_REVISION
+            );
+            items.revision = 50;
         }
         let hello = Hello {
             seat,

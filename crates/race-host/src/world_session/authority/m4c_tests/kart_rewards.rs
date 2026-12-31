@@ -41,11 +41,11 @@ fn position(world: &mut WorldSession, ahead: f64) -> Result<(), String> {
 
 fn aim(step: u64, held: bool, previous: bool) -> Result<StepInput, &'static str> {
     let action = Action {
-        swap: held,
+        boost: held,
         ..Default::default()
     };
     let prior = Action {
-        swap: previous,
+        boost: previous,
         ..Default::default()
     };
     StepInput::from_edges(

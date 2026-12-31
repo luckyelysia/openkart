@@ -75,6 +75,7 @@ fn room_pickup_art_keeps_the_reserve_deadline_when_the_shield_is_used() -> Resul
             &["B".to_string()],
         )?;
         let ui = hud.ui.as_mut().unwrap();
+        assert_eq!(ui.changer_cards.len(), 2);
         ui.layout = DisplayLayout::from_metrics(size, 1., ui.logical_size, true);
         let shield = ui.pickup_images[&10];
         let banana = ui.pickup_images[&8];

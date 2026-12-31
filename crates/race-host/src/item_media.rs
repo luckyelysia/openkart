@@ -436,7 +436,7 @@ impl RaceItems {
             }
         }
         let n = karts.len();
-        let explicit_fly_actions = purpose != Purpose::Story
+        let ordinary_p3563 = purpose != Purpose::Story
             && mode == openkart_rules::race_items::ItemMode::Ordinary
             && c.is_p3563();
         let result = Self {
@@ -446,7 +446,7 @@ impl RaceItems {
             motion: Default::default(),
             rules: ItemRules {
                 mode,
-                explicit_fly_actions,
+                ordinary_p3563,
                 // Only ordinary solo and team races in these packs go straight to a hit.
                 siren_kart_roll: purpose == Purpose::Story
                     || !(c.is_p1141_to_p1616() || c.is_p2626()),
@@ -468,7 +468,7 @@ impl RaceItems {
                 story: purpose == Purpose::Story,
                 #[cfg(feature = "desktop")]
                 suppress_rear_warning: purpose == Purpose::Story && c.is_p3563(),
-                explicit_fly_actions,
+                explicit_fly_actions: ordinary_p3563,
                 models,
                 sounds,
                 cube_ms,

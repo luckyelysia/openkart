@@ -2,7 +2,14 @@
 
 中文完整说明 · [Match agreement](multiplayer.md#match-agreement)
 
-Item revision 50 changes the start window in ordinary P3563 individual
+Item revision 51 separates use and swap in ordinary P3563 individual and
+team rooms. Ctrl checks the manual dual boost window even with an empty
+slot. A new press releases any existing aim before checking the front slot.
+Holding swap cannot prolong aim. Ordinary rockets track the first eligible
+candidate on press. Later samples keep the current target on equal scores.
+Each available box gets a separate contact check in the same step.
+
+Item revision 50 changed the start window in ordinary P3563 individual
 and team item rooms. Pressing Forward can trigger a start boost. Releasing
 it cannot start or restart that boost. All rooms with item rules use the
 same revision, including rooms whose start behavior is unchanged.

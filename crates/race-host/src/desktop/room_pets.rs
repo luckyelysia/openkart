@@ -560,7 +560,7 @@ fn rocket_frames(
                 let mut edges = [InputEdge::default(); 8];
                 let held = Action {
                     right: short_turn && car.slot == 0 && (243..=260).contains(&tick),
-                    swap: car.slot == 0 && (tick == 284 || (extra && tick == 282)),
+                    boost: car.slot == 0 && (tick == 284 || (extra && tick == 282)),
                     forward: tick > 204 - u64::from(car.slot) * 9,
                     ..Action::default()
                 };
@@ -717,6 +717,13 @@ fn check_rocket_queue(extra: bool) -> Result<(), String> {
             }
         }
         assert_eq!(app.ticks, 300);
+        let obs = &app.session.as_ref().unwrap().last;
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .hud
+            .check_changer_hud(obs, Some(0));
         let mut expected = vec![];
         if seat == 0 {
             if extra {

@@ -15,6 +15,7 @@ mod rank_room;
 mod retired_objects;
 mod room_cube_admission;
 mod snow_pet;
+mod use_controls;
 mod water_pet_overlap;
 
 fn tap(t: u64, i: u64) -> StepInput {
@@ -25,7 +26,7 @@ fn tap(t: u64, i: u64) -> StepInput {
         t,
         Action::default(),
         &[true, false].map(|down| InputEdge {
-            action: crate::action::SWAP_SLOT,
+            action: crate::action::BOOST,
             down,
         }),
     )
@@ -288,7 +289,10 @@ fn m4c_unique_pickup_respawn() -> Result<(), String> {
             w.grid.contact_fixture(i.into(), pos, [0.; 3])?;
         }
         let saved = w.checkpoint()?;
-        assert_eq!(saved.header.rules.items.as_ref().unwrap().revision, 50);
+        assert_eq!(
+            saved.header.rules.items.as_ref().unwrap().revision,
+            crate::match_rules::ITEM_REVISION
+        );
         let mut old = saved.clone();
         for revision in 0..crate::match_rules::ITEM_REVISION {
             old.header.rules.items.as_mut().unwrap().revision = revision;
@@ -457,7 +461,7 @@ fn item_rooms_aim_guard_and_resolve_friendly_blasts() -> Result<(), String> {
             }
             let edges = down.map(|down| {
                 [InputEdge {
-                    action: crate::action::SWAP_SLOT,
+                    action: crate::action::BOOST,
                     down,
                 }]
             });
@@ -467,7 +471,7 @@ fn item_rooms_aim_guard_and_resolve_friendly_blasts() -> Result<(), String> {
                 step,
                 step,
                 Action {
-                    swap: held,
+                    boost: held,
                     ..Default::default()
                 },
                 edges.as_ref().map_or(&[], |row| row.as_slice()),
@@ -653,7 +657,7 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
             let mut storage = [InputEdge::default(); 8];
             let mut edges = prior[shooter].edges(previous, &mut storage).to_vec();
             edges.extend([true, false].map(|down| InputEdge {
-                action: crate::action::SWAP_SLOT,
+                action: crate::action::BOOST,
                 down,
             }));
             batch[shooter] = StepInput::from_edges(
@@ -772,7 +776,7 @@ fn m4c_eight_combined_branches() -> Result<(), String> {
         t,
         prior[0],
         &[true, false].map(|down| InputEdge {
-            action: crate::action::SWAP_SLOT,
+            action: crate::action::BOOST,
             down,
         }),
     )?;
@@ -859,10 +863,22 @@ fn full_contact_hides_cube_until_follower_can_collect() -> Result<(), String> {
         for _ in 0..210 {
             w.advance(&[])?;
         }
-        for _ in 210..212 {
-            w.grid.contact_fixture(0, stage, [0.; 3])?;
-            w.advance(&[])?;
-        }
+        // The first two placements share a contact pass. A second visit
+        // must not be necessary to grant the second slot, even after rewind.
+        let start_of_contact = w.checkpoint()?;
+        w.grid.contact_fixture(0, stage, [0.; 3])?;
+        w.advance(&[])?;
+        let first = w.items().unwrap().clone();
+        assert_eq!(first.cars[0].names().count(), 2);
+        assert_eq!(first.events.len(), 2);
+        assert_eq!(first.events[0].outcome, Outcome::Pickup(0));
+        assert_eq!(first.events[1].outcome, Outcome::Pickup(1));
+        assert!(first.presentation().validate(2, 211, boxes.len()));
+        w.restore(&start_of_contact)?;
+        w.grid.contact_fixture(0, stage, [0.; 3])?;
+        w.advance(&[])?;
+        assert_eq!(w.items().unwrap(), &first);
+        w.advance(&[])?;
         let before = w.checkpoint()?;
         let full = w.items().unwrap();
         assert_eq!(full.cars[0].names().count(), 2);
@@ -976,7 +992,7 @@ fn room_ground_trap_release() -> Result<(), String> {
             let drive = |t: u64| {
                 let action = |step| Action {
                     forward: (210..300).contains(&step),
-                    swap: step == fire,
+                    boost: step == fire,
                     ..Default::default()
                 };
                 let mut edges = [InputEdge::default(); 8];
@@ -1219,7 +1235,7 @@ fn ice_banana_in_mixed_rooms() -> Result<(), String> {
             let held = |id, n| Action {
                 forward: n >= if id == 1 { 210 } else { 313 },
                 right: id == 1 && (258..263).contains(&n),
-                swap: id == 1 && n == 304,
+                boost: id == 1 && n == 304,
                 ..Default::default()
             };
             for t in 0..304 {
@@ -1323,7 +1339,7 @@ fn first_water_fly_contact(a: &mut Authority) -> Result<(u64, u32, u32, Outcome)
         let before = a.items().unwrap().rng;
         advance_pair(a, t, |id, n| Action {
             forward: n >= if id == 1 { 204 } else { 195 },
-            swap: id == 1 && n == 313,
+            boost: id == 1 && n == 313,
             ..Default::default()
         })?;
         let state = a.items().unwrap();
@@ -1451,7 +1467,7 @@ fn two_shields_survive_mixed_room_rollback() -> Result<(), String> {
         super::m2_authority::start(&mut a)?;
         let held = |id, n| Action {
             forward: n >= if id == 1 { 204 } else { 195 },
-            swap: if id == 1 {
+            boost: if id == 1 {
                 // First water fly at 281. The press at +400 ms is too early.
                 matches!(n, 306 | 313 | 336)
             } else {
@@ -1786,7 +1802,7 @@ fn resistant_traps_replay_the_same_shield_contact_in_mixed_rooms() -> Result<(),
             let drive = |t: u64| {
                 let buttons = |step| Action {
                     forward: (210..300).contains(&step),
-                    swap: step == fire,
+                    boost: step == fire,
                     ..Default::default()
                 };
                 let mut edges = [InputEdge::default(); 8];
@@ -2600,22 +2616,28 @@ fn item_continuity_breakpoints() -> Result<(), String> {
 #[ignore = "P3563 and isolated ghost storage"]
 fn item_room_cancels_aim_on_explicit_cancel_and_input_timeout() -> Result<(), String> {
     let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
-    let mut options = crate::RaceOptions::new(1);
-    options.mode = crate::RaceMode::ItemSolo;
-    let mut prepared = PreparedRace::load(
-        data.as_ref(),
-        "village_R01",
-        "cotton5",
-        "bazzi",
-        options,
-        crate::Region::Cn,
-    )?;
     let policy = crate::host::inputs::Policy {
         hold_steps: 2,
         ..POLICY
     };
-    for action in [crate::action::BOOST, crate::action::SWAP_SLOT] {
-        let mut world = prepared.world_session(roster(2), policy, None)?;
+    let action = crate::action::BOOST;
+    for team in [false, true] {
+        let mut options = crate::RaceOptions::new(1);
+        options.mode = crate::RaceMode::grid(true, team);
+        let mut prepared = PreparedRace::load(
+            data.as_ref(),
+            "village_R01",
+            "cotton5",
+            "bazzi",
+            options,
+            crate::Region::Cn,
+        )?;
+        let drivers = if team {
+            roster(2).with_teams(vec![1, 2])?
+        } else {
+            roster(2)
+        };
+        let mut world = prepared.world_session(drivers, policy, None)?;
         world.enable_items(42, vec![[1e5; 3]])?;
         for _ in 0..210 {
             world.advance(&[])?;
@@ -3106,11 +3128,11 @@ fn room_rocket_draws_for_a_pet_without_a_defense_entry() -> Result<(), String> {
                 world.grid.contact_fixture(0, position, [0.; 3])?;
                 world.grid.contact_fixture(1, origin.position, [0.; 3])?;
                 let action = Action {
-                    swap: held,
+                    boost: held,
                     ..Default::default()
                 };
                 let prior = Action {
-                    swap: step != 210,
+                    boost: step != 210,
                     ..Default::default()
                 };
                 let mut buf = [InputEdge::default(); 8];

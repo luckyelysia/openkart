@@ -97,6 +97,7 @@ pub(super) fn advance(
     });
     #[cfg(test)]
     let frames = adjusted.as_deref().unwrap_or(frames);
+    let separate_swap = field.bank.ordinary_p3563;
     let cars = frames
         .iter()
         .enumerate()
@@ -108,9 +109,12 @@ pub(super) fn advance(
             distance: f.continuous_distance,
             finish_ms: f.finish_ms,
             active: eligible[i],
-            pressed: pressed(&batch[i]),
+            pressed: pressed(&batch[i], separate_swap),
             booster_ready: f.item_booster_ready,
-            held: batch[i].held & (32 | 128) != 0,
+            held: {
+                let held = crate::session::Action::from_mask(batch[i].held);
+                held.boost || (!separate_swap && held.swap)
+            },
             cancel: batch[i].frame().cancel
                 || matches!(
                     batch[i].decision,
@@ -121,9 +125,18 @@ pub(super) fn advance(
         })
         .collect::<Vec<_>>();
     let actions = state.tick_on_course(&field.bank, &cars, now, step, offset, sample)?;
-    Ok(actions
-        .into_iter()
-        .filter_map(|action| {
+    // The use edge can arm a manual dual burst before the slot check.
+    // Vehicle eligibility and the activation window belong to physics.
+    let bursts = cars.iter().enumerate().filter_map(|(i, car)| {
+        (field.bank.ordinary_p3563
+            && car.active
+            && car.pressed
+            && !car.cancel
+            && (3..=11).contains(&frames[i].booster_state))
+        .then_some((i, ItemReaction::ArmDualBoost))
+    });
+    Ok(bursts
+        .chain(actions.into_iter().filter_map(|action| {
             Some(match action {
                 Action::Boost(i, life_ms) => (i, ItemReaction::Boost { life_ms }),
                 Action::AnimalBoost(i, life_ms) => (i, ItemReaction::AnimalBoost { life_ms }),
@@ -146,15 +159,15 @@ pub(super) fn advance(
                 }
                 Action::Balloon(..) => return None,
             })
-        })
+        }))
         .collect())
 }
-pub(super) fn pressed(input: &StepInput) -> bool {
+fn pressed(input: &StepInput, separate_swap: bool) -> bool {
     input
         .frame()
         .edges
         .iter()
-        .any(|e| crate::host::session::action::uses_item(e.action as u32) && e.down != 0.)
+        .any(|e| crate::action::activates_item(e.action as u32, separate_swap) && e.down != 0.)
 }
 
 fn kart_ids(karts: impl Iterator<Item = Option<u16>>) -> Result<Vec<u16>, AdmissionError> {
@@ -246,9 +259,7 @@ impl WorldSession {
         for (i, row) in rows.iter().enumerate().skip(1) {
             row.rider.apply_to_slot(&mut bank.rules, i)?;
         }
-        let ordinary_p3563 = self.header.rules.mode.is_item()
-            && client.is_p3563()
-            && bank.rules.mode == openkart_rules::race_items::ItemMode::Ordinary;
+        let ordinary_p3563 = self.header.rules.mode.is_item() && bank.rules.ordinary_p3563;
         if ordinary_p3563 {
             // Equipped pets take these defense draws even without a matching entry.
             // Resolve each seat before hashing the effective room rules.

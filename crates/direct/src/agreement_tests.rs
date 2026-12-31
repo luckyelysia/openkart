@@ -50,8 +50,8 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
     assert_eq!(
         wire.rules_digest,
         [
-            231, 211, 128, 234, 38, 64, 208, 199, 217, 222, 197, 16, 52, 111, 227, 215, 221, 170,
-            114, 157, 52, 140, 190, 247, 143, 181, 3, 36, 68, 205, 89, 211
+            85, 214, 137, 198, 189, 126, 110, 57, 76, 130, 22, 22, 209, 101, 3, 246, 128, 75, 144,
+            167, 112, 3, 148, 71, 175, 172, 42, 216, 77, 187, 228, 101
         ]
     );
     let packet = encode(race, &wire)?;
@@ -89,7 +89,7 @@ fn direct_rule_vector_and_admission_errors() -> Outcome<()> {
         ("/contact", json!(2)),
         ("/items/revision", json!(2)),
         ("/items/revision", json!(48)),
-        ("/items/revision", json!(49)),
+        ("/items/revision", json!(50)),
         ("/items/seed", json!(1)),
         ("/items/digest", json!(vec![8; 32])),
     ] {
@@ -153,7 +153,7 @@ async fn quic_reports_rule_mismatch_to_driver_and_spectator() -> Outcome<()> {
         if let Some(revision) = physics {
             peer.rules.physics = revision;
         } else if reason == "rules.items.revision" {
-            peer.rules.items.as_mut().unwrap().revision = 49;
+            peer.rules.items.as_mut().unwrap().revision = 50;
         } else {
             peer.rules.items.as_mut().unwrap().seed = 12;
         }

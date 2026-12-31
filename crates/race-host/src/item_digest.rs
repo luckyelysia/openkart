@@ -39,7 +39,7 @@ pub(crate) fn rules_fingerprint(rules: &ItemRules, motion: &MotionBank) -> Resul
     serde_json::to_vec(&(
         rules.mode,
         rules.siren_kart_roll,
-        rules.explicit_fly_actions,
+        rules.ordinary_p3563,
         &rules.draws,
         timings,
         gear,
@@ -133,9 +133,9 @@ fn pack_specific_rules_affect_admission_without_a_resistance_row() -> Result<(),
         .0
         .insert(Item::Siren.name().into(), Default::default());
     let original = rules_fingerprint(&rules, &motion)?;
-    rules.explicit_fly_actions = true;
+    rules.ordinary_p3563 = true;
     assert_ne!(original, rules_fingerprint(&rules, &motion)?);
-    rules.explicit_fly_actions = false;
+    rules.ordinary_p3563 = false;
     rules.siren_kart_roll = false;
     assert_ne!(original, rules_fingerprint(&rules, &motion)?);
     Ok(())

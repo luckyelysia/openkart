@@ -42,7 +42,14 @@ fn room_use_keys_preserve_the_second_pickup_deadline() -> Result<(), String> {
         let queue = |w: &WorldSession| w.items().unwrap().cars[0].names().collect::<Vec<_>>();
         assert_eq!(queue(&world), ["shield", "banana"]);
         let saved = world.checkpoint()?;
-        for key in [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::KeyA] {
+        for key in [
+            KeyCode::ControlLeft,
+            KeyCode::ControlRight,
+            KeyCode::KeyA,
+            KeyCode::KeyS,
+            KeyCode::AltRight,
+        ] {
+            let swap = matches!(key, KeyCode::KeyS | KeyCode::AltRight);
             world.restore(&saved)?;
             let mut input = DrivingInput::new(ControlBindings::default());
             for step in 241..=258 {
@@ -60,6 +67,15 @@ fn room_use_keys_preserve_the_second_pickup_deadline() -> Result<(), String> {
                             down: edge.down,
                         })
                         .collect::<Vec<_>>();
+                    assert_eq!(edges.len(), 2);
+                    assert_eq!(
+                        edges[0].action,
+                        if swap {
+                            crate::action::SWAP_SLOT
+                        } else {
+                            crate::action::BOOST
+                        }
+                    );
                     actions.push(StepInput::from_edges(
                         RACE,
                         ParticipantId(1),
@@ -78,6 +94,12 @@ fn room_use_keys_preserve_the_second_pickup_deadline() -> Result<(), String> {
                         .filter(|e| e.owner == 0 && e.outcome == Outcome::Cast)
                         .map(|e| e.item)
                         .collect::<Vec<_>>();
+                    if swap {
+                        // No account cards, even when both items are ready.
+                        assert!(used.is_empty());
+                        assert_eq!(queue(&world), ["shield", "banana"]);
+                        continue;
+                    }
                     match step {
                         241 => {
                             assert!(used.is_empty());

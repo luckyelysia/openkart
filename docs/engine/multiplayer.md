@@ -216,16 +216,17 @@ always includes every secondary seat, even for identical loadouts.
 Recompute each entry locally before admission and use full-grid baselines
 for these rooms, including individual speed races.
 
-All rooms with item rules use revision 50. Only ordinary P3563 individual
+All rooms with item rules use [revision 51](item-authority.md).
+Revision 50 changed the start window. Only ordinary P3563 individual
 and team item rooms change how the start boost works. Releasing Forward
 during the start window no longer triggers a boost. Other rooms keep their
 start behavior. Drivers, spectators, reconnects, checkpoints, OKR recordings
-and settlement journals with item rules reject revisions 0–49. Races without
+and settlement journals with item rules reject revisions 0–50. Races without
 items keep their existing encoding.
 
 Item revision 49 added [driver actions](item-authority.md) to the item view
 on reliable baselines. The table fingerprint includes the boolean
-`explicit_fly_actions` immediately after the siren roll flag.
+`ordinary_p3563` (formerly `explicit_fly_actions`) immediately after the siren roll flag.
 
 Item revision 48 included the ordinary siren resistance roll in the item
 fingerprint. In P1141, P1243, P1616 and P2626 solo and team races, an
@@ -281,7 +282,7 @@ their competition identity. Earlier files remain in their own directories.
 
 Compute `rules_digest = SHA256("openkart.match/1\0" || JSON(rules))` with
 one trailing zero byte in the prefix. The [test vector](../../crates/direct/src/agreement_tests.rs)
-has digest `e7d380ea2640d0c7d9dec510346fe3d7ddaa729d348cbef78fb5032444cd59d3`.
+has digest `55d689c6bd7e6e394c821616d16503f6804b90a770039447afac2ad84dbbe465`.
 Keep IDs as unsigned 64-bit integers throughout parsing and encoding.
 The Python round trip uses race ID 9007199254740993 and participant ID
 18446744073709551615. A JSON parser that converts numbers to binary64
@@ -354,11 +355,13 @@ changes in slot order, leaving positions unchanged. A reset takes priority. Each
 at most one contact per step. Item boxes resolve by box index, distance at the
 end of the step and grid slot. The host reads box size and respawn time from
 the pack, and slot capacity from the kart. An empty box list selects the
-course markers. Press Ctrl or the legacy swap key to use an item.
+course markers. Press Ctrl to use an item. In ordinary P3563 rooms the
+swap binding requires a card and cannot fire an item.
 Story AI races and direct rooms share targeting, flight, defense and hit
 rules. Direct rooms use the individual or team draw table. Reset, teleport,
 finish and DNF exclude new hits. Teams score 10/8/6/5/4/3/2/1 in
-finish order, zero for DNF. Best rank then lower team ID break ties.
+finish order, zero for DNF. In item rooms the first finisher decides the
+winning team regardless of points.
 
 M6 carries these rules through [direct rooms](../../crates/direct/README.md),
 spectating and settlement recovery. Peers compare dynamic and contact flags,
@@ -562,14 +565,15 @@ TX/RX of 317071/32716 and 316860/32764 B/s. Neither run missed a step deadline.
 
 | Two-kart M6 fixture RTT | UDP loss | Contact IDs per run | Casts per run | Ranked per run |
 | --- | --- | ---: | ---: | ---: |
-| 50 ms | 0%, 5% | 31 | 1 | 2 |
-| 100 ms | 0%, 5% | 32 | 1 | 2 |
-| 200 ms | 0%, 5% | 35 | 1 | 2 |
+| 50 ms | 0%, 5% | 33 | 1 | 2 |
+| 100 ms | 0%, 5% | 33 | 1 | 2 |
+| 200 ms | 0%, 5% | 37 | 1 | 2 |
 
-The TCP/UDP fixture delays input datagrams and ordered route feedback on the
+The test driver uses the velocity in the received snapshot to adjust its
+steering lookahead for the round trip. The TCP/UDP fixture delays input datagrams and ordered route feedback on the
 simulation clock, with ±24 ms jitter rounded to 16 ms steps. Only input
 datagrams are dropped. All six runs verified reordering, duplicates, a 28-step
-disconnect and rejoin, drift exit, key release, one swap and cast, contact and
+disconnect and rejoin, drift exit, key release, one use and cast, contact and
 item deduplication and identical race, rank and team receipts within each run.
 This does not measure impaired QUIC congestion, two-machine latency or display
 response. The M7 fixture did not enable client prediction for extended

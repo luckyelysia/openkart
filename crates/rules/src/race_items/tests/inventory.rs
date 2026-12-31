@@ -239,6 +239,42 @@ mod slot_timing {
     }
 
     #[test]
+    fn adjacent_grid_cubes_grant_distinct_slots_in_one_contact_pass() -> Result<(), String> {
+        for teams in [false, true] {
+            let (mut rules, mut cars, _) = setup();
+            rules.ordinary_p3563 = true;
+            rules.cubes = vec![[-1., 0., 0.], [1., 0., 0.]];
+            if teams {
+                for (car, team) in cars.iter_mut().zip([1, 2, 2]) {
+                    car.team = Some(team);
+                }
+            }
+            let mut game = ItemState::new(3, rules.cubes.len(), 90);
+            tick(true, &mut game, &rules, &cars, 16)?;
+            assert_eq!(game.events.len(), 2);
+            for (i, event) in game.events.iter().enumerate() {
+                assert_eq!(event.owner, 1);
+                assert_eq!(event.outcome, Outcome::Pickup(i as u32));
+            }
+            assert_eq!(
+                game.cars[1].names().collect::<Vec<_>>(),
+                ["rocket", "rocket"]
+            );
+            assert_eq!(game.cars[1].usable_at, [516, 516, 0]);
+            let seed = game.rng;
+            cars[1].pressed = true;
+            tick(true, &mut game, &rules, &cars, 515)?;
+            assert!(game.events.is_empty());
+            assert_eq!(game.rng, seed);
+            tick(true, &mut game, &rules, &cars, 516)?;
+            assert_eq!(game.events[0].outcome, Outcome::Cast);
+            assert_eq!(game.cars[1].names().collect::<Vec<_>>(), ["rocket"]);
+            assert_eq!(game.cars[1].usable_at, [516, 0, 0]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn respawning_cube_fills_three_slots_with_independent_use_deadlines() -> Result<(), String> {
         let (mut rules, mut cars, mut game) = setup();
         rules.cube_ms = 160;

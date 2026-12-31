@@ -113,8 +113,9 @@ position. By default the camera follows that place through overtakes. Press
 Space to stay with the same driver or return to following the place.
 Hold Shift while selecting to cut immediately. Press 0 to return to the grid
 camera. A room admits 2–8 drivers
-and one spectator. With the default native controls, press Ctrl, S or
-right Alt to use a held item. Losing focus releases
+and one spectator. With the default native controls, press Ctrl to use a held item.
+In ordinary P3563 rooms, S and right Alt request a swap. Local profiles
+have no swap cards. Losing focus releases
 the controls while the race continues. The driver window title reports that
 driver’s team, held item and final team scores when applicable.
 
@@ -364,7 +365,7 @@ version 1 recordings and journals lacking structured rules.
 
 Protocol v4 and recording format v2 have independent versions. Verification and
 journal recovery also check the physics revision (7) and the revisions of enabled
-rules for contact (3), items (50) and teams (2). Keep the original files and use
+rules for contact (3), items (51) and teams (2). Keep the original files and use
 the matching build and assets for older revisions. Recovery checks finishes in
 step order, then by crossing time within a step, retaining published ranks on
 exact ties. Invalid crossing intervals prevent recovery from appending a commit marker.

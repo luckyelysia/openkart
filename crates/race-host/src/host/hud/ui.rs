@@ -553,7 +553,7 @@ pub(super) struct ChangerCards {
 
 impl HudRenderer {
     pub(crate) fn set_school_cards(&mut self, lesson: &crate::lessons::Session) {
-        if let Some(cards) = self.ui.as_mut().and_then(|ui| ui.changer_cards.as_mut()) {
+        if let Some(cards) = self.ui.as_mut().and_then(|ui| ui.changer_cards.first_mut()) {
             if let Some(count) = lesson.changer_count() {
                 cards.count = count;
                 cards.reorder_start_ms = lesson.reorder_start_ms();
@@ -632,34 +632,55 @@ fn build_ui_hud(
     }
     let (mut windows, mut opening) = OpeningWindows::load(client, vehicle.opening_tunes)?;
     const SWAP_TEMPLATE: &str = "stage_/speedIndiGame/slotChanger.bml";
-    let card_template = if modern_story
+    const CHANGE_TEMPLATE: &str = "stage_/speedIndiGame/itemChanger.bml";
+    let room_cards = !observer && final_mode.is_some_and(crate::RaceMode::is_item);
+    let story_swap = modern_story
         && vehicle
             .story
             .and_then(|m| m.items.as_ref())
-            .is_some_and(|items| !items.attack)
-    {
-        // The item stage mounts the same indicator even when the local
-        // player has no cards. Only the school drill supplies its own count.
-        crate::host::bootstrap::pack_content_switch(client, "itemCatSlotChanger")?
-            .unwrap_or(false)
-            .then_some(SWAP_TEMPLATE)
-    } else {
-        vehicle
-            .school
-            .filter(|c| c.p3563_school())
-            .and_then(|course| {
-                use crate::lessons::Kind;
-                match course.kind {
-                    Kind::Swap => Some(SWAP_TEMPLATE),
-                    Kind::ChangeItem => Some("stage_/speedIndiGame/itemChanger.bml"),
-                    _ => None,
-                }
-            })
-    };
-    if let Some(path) = card_template {
+            .is_some_and(|items| !items.attack);
+    let mut templates = Vec::new();
+    if room_cards || story_swap {
+        // Local rooms have no account card balance. Mount the enabled
+        // category indicators anyway, just as for AI item missions.
+        for (path, switch) in [
+            (SWAP_TEMPLATE, "itemCatSlotChanger"),
+            (CHANGE_TEMPLATE, "itemCatItemChanger"),
+        ] {
+            if (room_cards || path == SWAP_TEMPLATE)
+                && crate::host::bootstrap::pack_content_switch(client, switch)?.unwrap_or(false)
+            {
+                templates.push(path);
+            }
+        }
+    } else if let Some(course) = vehicle.school.filter(|c| c.p3563_school()) {
+        use crate::lessons::Kind;
+        match course.kind {
+            Kind::Swap => templates.push(SWAP_TEMPLATE),
+            Kind::ChangeItem => templates.push(CHANGE_TEMPLATE),
+            _ => {}
+        }
+    }
+    let mut card_nodes = Vec::new();
+    for path in templates {
+        use openkart_native_ui::host_tree::{find_xml_mut, set_xml_attr};
         let (_, mut window) = load_bml_xml(client, &[path.into()])?
             .ok_or_else(|| format!("Missing changer display {path}"))?;
-        openkart_native_ui::host_tree::set_xml_attr(&mut window, "name", "openkartChanger");
+        set_xml_attr(&mut window, "name", "openkartChanger");
+        // Both templates use identical child names under the item container.
+        let mut names = ["changerNum", "keyDisp", "exist"];
+        if path == CHANGE_TEMPLATE {
+            for (name, unique) in names
+                .iter_mut()
+                .zip(["changeCount", "changeKey", "changeIcon"])
+            {
+                let child = find_xml_mut(&mut window, name)
+                    .ok_or_else(|| format!("Missing {name} in {path}"))?;
+                set_xml_attr(child, "name", unique);
+                *name = unique;
+            }
+        }
+        card_nodes.push(names);
         windows.push(window);
     }
     let story_start = windows.len();
@@ -1187,20 +1208,18 @@ fn build_ui_hud(
             .collect(),
         story,
         school_limit_ms,
-        changer_cards: if card_template.is_some() {
-            Some(ChangerCards {
-                parent: hud_node(&doc.source, "item")?,
-                count: 0,
-                reorder_start_ms: None,
-                digits: hud_node(&doc.source, "changerNum")?,
-                icons: [
-                    hud_node(&doc.source, "keyDisp")?,
-                    hud_node(&doc.source, "exist")?,
-                ],
+        changer_cards: card_nodes
+            .into_iter()
+            .map(|[digits, key, icon]| {
+                Ok(ChangerCards {
+                    parent: hud_node(&doc.source, "item")?,
+                    count: 0,
+                    reorder_start_ms: None,
+                    digits: hud_node(&doc.source, digits)?,
+                    icons: [hud_node(&doc.source, key)?, hud_node(&doc.source, icon)?],
+                })
             })
-        } else {
-            None
-        },
+            .collect::<Result<_, String>>()?,
         panels,
         dashboard_source,
         dashboard_clock: None,
@@ -1647,7 +1666,7 @@ impl UiHud {
             rank: progress[0].1,
             lap: participant_progress.observed_lap.unwrap_or(obs.lap),
             slot_lock: participant_progress.slot_lock,
-            slot_reorder_start_ms: self.changer_cards.as_ref().and_then(|c| c.reorder_start_ms),
+            slot_reorder_start_ms: self.changer_cards.first().and_then(|c| c.reorder_start_ms),
             ..obs.hud_input(presentation, total_laps)
         };
         let dashboard = sample_dashboard.then(|| {
@@ -1736,7 +1755,7 @@ impl UiHud {
         }
         let mut horizontal_by_node: BTreeMap<u32, f64> =
             plan.horizontal_offsets.into_iter().collect();
-        if let Some(cards) = &self.changer_cards {
+        for cards in &self.changer_cards {
             // The client positions the item container beside the active slot.
             // The two changer templates keep their own vertical offsets inside it.
             let slot = openkart_race_hud::gameplay_slot_rect(
@@ -2006,7 +2025,7 @@ impl HudRenderer {
         renderer: &mut BevyRenderer,
     ) -> Result<[[f64; 4]; 6], String> {
         let ui = self.ui.as_ref().unwrap();
-        let cards = ui.changer_cards.as_ref().unwrap();
+        let cards = ui.changer_cards.first().unwrap();
         let geometry = renderer.ui_tree_geometry(ui.tree_id).map_err(msg)?;
         let bounds = |node| {
             openkart_native_ui::host_tree::decode_geometry_bounds(&geometry, node)
@@ -2026,7 +2045,7 @@ impl HudRenderer {
     pub(crate) fn check_changer_hud(&self, obs: &FrameObservation, cards: Option<u8>) {
         let ui = self.ui.as_ref().expect("missing HUD");
         let attr = |id, key| ui.node_values.attrs.get(&(id, key)).map(String::as_str);
-        assert_eq!(ui.changer_cards.is_some(), cards.is_some());
+        assert_eq!(!ui.changer_cards.is_empty(), cards.is_some());
         if let Some(count) = cards {
             for texture in ["changer", "time_num"] {
                 assert!(
@@ -2034,26 +2053,26 @@ impl HudRenderer {
                     "{texture}"
                 );
             }
-            let display = ui.changer_cards.as_ref().unwrap();
-            let position = if obs.slot_count == 2 {
-                "209 28"
-            } else {
-                "127 28"
-            };
-            assert_eq!(attr(display.parent, "adjust"), Some(position));
-            assert_eq!(
-                attr(display.digits, "text"),
-                Some(count.to_string().as_str())
-            );
-            for id in display.icons {
+            for display in &ui.changer_cards {
+                let position = if obs.slot_count == 2 {
+                    "209 28"
+                } else {
+                    "127 28"
+                };
+                assert_eq!(attr(display.parent, "adjust"), Some(position));
                 assert_eq!(
-                    attr(id, "enable"),
-                    Some(if count > 0 { "true" } else { "false" })
+                    attr(display.digits, "text"),
+                    Some(count.to_string().as_str())
                 );
+                for id in display.icons {
+                    assert_eq!(
+                        attr(id, "enable"),
+                        Some(if count > 0 { "true" } else { "false" })
+                    );
+                }
             }
         }
     }
-
     pub(crate) fn check_school_hud(
         &self,
         course: &crate::lessons::Course,

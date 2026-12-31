@@ -326,7 +326,7 @@ fn contact_feed(data: &std::path::Path, options: RaceOptions, items: bool) -> Re
         for i in 0..2 {
             let held = Action {
                 forward: items && tick > 204 - i * 9,
-                swap: items && i == 0 && tick == 284,
+                boost: items && i == 0 && tick == 284,
                 ..Default::default()
             };
             let edges = held

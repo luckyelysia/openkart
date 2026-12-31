@@ -290,7 +290,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                     left: x > 2. || drifting,
                     right: x < -2. && !drifting,
                     drift: drifting,
-                    swap: i == 0 && step == 300,
+                    boost: i == 0 && step == 300,
                     ..Default::default()
                 };
                 let mut buf = [InputEdge::default(); 8];
@@ -315,7 +315,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                     .frame()
                     .edges
                     .iter()
-                    .filter(|e| e.action as u32 == action::SWAP_SLOT && e.down != 0.)
+                    .filter(|e| e.action as u32 == action::BOOST && e.down != 0.)
                     .count();
                 inputs.push(input);
             }
@@ -395,7 +395,25 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
                     }
                     let [a, b, c] = snap.ahead.unwrap();
                     let delay = (rtt / 2 + (t * 17 % 49) - 24 + 8) / 16;
-                    routes[i].push_back((snap.end + delay, b.or(a).or(c).unwrap_or_default()));
+                    // Aim 25 m ahead of where the kart will be when the
+                    // steering input arrives. Use only the received baseline.
+                    let steer = match (b, c) {
+                        (Some(near), Some(far)) => {
+                            let speed = snap
+                                .state
+                                .velocity
+                                .iter()
+                                .map(|v| v * v)
+                                .sum::<f64>()
+                                .sqrt();
+                            let travel = speed * f64::from(rtt) / 1000.;
+                            // Keep the same angular dead zone at the longer range.
+                            let lead = (travel / 25.).min(1.) as f32;
+                            (near + (far - near) * lead) / (1. + lead)
+                        }
+                        _ => b.or(a).or(c).unwrap_or_default(),
+                    };
+                    routes[i].push_back((snap.end + delay, steer));
                 }
             }
         }
@@ -427,7 +445,7 @@ fn faults(rtt: u32, loss: u32) -> Outcome<Finish> {
 }
 
 #[test]
-fn r0_follow_recovers_lost_swap_across_baselines() -> Outcome<()> {
+fn r0_follow_recovers_lost_use_across_baselines() -> Outcome<()> {
     let race = RaceId(42);
     let id = ParticipantId(1);
     let roster = Roster::new(
@@ -458,7 +476,7 @@ fn r0_follow_recovers_lost_swap_across_baselines() -> Outcome<()> {
     for step in 6..11 {
         let input = seat.due()?.unwrap();
         for e in input.frame().edges.iter() {
-            if e.action as u32 == action::SWAP_SLOT {
+            if e.action as u32 == action::BOOST {
                 edges.push((step, e.down != 0.));
             }
         }
@@ -585,7 +603,7 @@ fn team_emp_resolves_by_committed_step_not_datagram_order() -> Outcome<()> {
                     Controls::from_edges(
                         held,
                         &[true, false].map(|down| InputEdge {
-                            action: action::SWAP_SLOT,
+                            action: action::BOOST,
                             down,
                         }),
                     )?

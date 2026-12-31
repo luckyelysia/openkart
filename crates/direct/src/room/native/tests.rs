@@ -1498,7 +1498,7 @@ fn check_room_on(
         let tap = |one: &mut NativeClient| -> Outcome<()> {
             one.drive(
                 Action {
-                    swap: true,
+                    boost: true,
                     ..Default::default()
                 }
                 .mask(),
@@ -1623,7 +1623,7 @@ fn check_room_on(
         assert_eq!(prior.status.item, Some(Prize::Banana));
         one.drive(
             Action {
-                swap: true,
+                boost: true,
                 ..Default::default()
             }
             .mask(),

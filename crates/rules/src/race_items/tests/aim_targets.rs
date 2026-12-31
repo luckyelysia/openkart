@@ -395,3 +395,87 @@ fn ordered_rockets_keep_the_first_equal_score_even_when_the_next_is_closer() -> 
     }
     Ok(())
 }
+
+#[test]
+fn ordinary_aim_ties_follow_registration_order_through_release() -> Result<(), String> {
+    for item in [Rocket, GoldRocket, TigerRocket, Magnet, SuperMagnet] {
+        let mut bank = test_rules(item);
+        bank.ordinary_p3563 = true;
+        for teams in [false, true] {
+            let mut cars = [racer(0, 0.), racer(1, 80.), racer(2, 40.)];
+            if teams {
+                for car in &mut cars {
+                    car.team = Some(if car.slot == 0 { 1 } else { 2 });
+                }
+            }
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[0].slot = Some(item);
+            for now in [0, 16, 32] {
+                cars[0].pressed = now == 0;
+                cars[0].held = now < 32;
+                game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+                if cars[0].held {
+                    assert_eq!(game.presentation().aim(0), Some(Some(1)), "{item:?}");
+                }
+            }
+            assert_eq!(game.casts[0].target, 1, "{item:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_new_press_releases_old_lock_before_checking_the_front_slot() -> Result<(), String> {
+    let mut bank = test_rules(Rocket);
+    bank.ordinary_p3563 = true;
+    bank.defs.extend(test_rules(Shield).defs);
+    bank.defs.extend(test_rules(SlotLock).defs);
+    for padlocked in [false, true] {
+        let mut cars = [racer(0, 0.), racer(1, 40.)];
+        let mut game = ItemState::new(2, 0, 42);
+        game.cars[0].slot = Some(Rocket);
+        game.cars[0].reserve[0] = Some(Shield);
+        if padlocked {
+            game.cars[1].slot = Some(SlotLock);
+        }
+        cars[0].held = true;
+        for now in [0, 16] {
+            cars[0].pressed = now == 0;
+            cars[1].pressed = now == 16 && padlocked;
+            game.tick_on_course(&bank, &cars, now, steps(now), 0, &mut NoCourse)?;
+        }
+        assert_eq!(game.presentation().aim(0), Some(Some(1)));
+        // A fresh edge fires the saved shot even if the target has moved.
+        cars[1].pos[0] = 100.;
+        cars[1].pressed = false;
+        cars[0].pressed = true;
+        game.tick_on_course(&bank, &cars, 32, 2, 0, &mut NoCourse)?;
+        assert_eq!(game.presentation().aim(0), None);
+        assert!(game.casts.iter().any(|c| c.item == Rocket && c.target == 1));
+        assert_eq!(game.cars[0].slot, padlocked.then_some(Shield));
+        assert_eq!(game.cars[0].shield_expiry() > 0, !padlocked);
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinary_rocket_tracks_the_first_candidate_before_switching_to_a_better_one(
+) -> Result<(), String> {
+    let mut bank = test_rules(Rocket);
+    bank.ordinary_p3563 = true;
+    let mut cars = [racer(0, 0.), racer(1, 80.), racer(2, 40.)];
+    cars[1].pos[0] = 8.;
+    cars[0].held = true;
+    cars[0].pressed = true;
+    let mut game = ItemState::for_grid([1, 2, 3], 0, 42);
+    game.cars[0].slot = Some(Rocket);
+    game.tick_on_course(&bank, &cars, 0, 0, 0, &mut NoCourse)?;
+    assert!(matches!(game.presentation().aims[0], Aim::Tracking(1, _)));
+    cars[0].pressed = false;
+    game.tick_on_course(&bank, &cars, 16, 1, 0, &mut NoCourse)?;
+    assert_eq!(game.presentation().aim(0), Some(Some(2)));
+    cars[0].held = false;
+    game.tick_on_course(&bank, &cars, 32, 2, 0, &mut NoCourse)?;
+    assert_eq!(game.casts[0].target, 2);
+    Ok(())
+}
