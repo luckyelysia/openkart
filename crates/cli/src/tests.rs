@@ -383,7 +383,14 @@ fn room_options_are_rejected_before_preflight_or_opening_session_channels() {
         "--pin",
         "abcd",
     ];
-    for option in ["--rider-color", "--color", "--race-equipment", "--profile"] {
+    assert!(Cli::try_parse_from(
+        ["openkart", "run"]
+            .into_iter()
+            .chain(invitation)
+            .chain(["--profile", "player.json"])
+    )
+    .is_ok());
+    for option in ["--rider-color", "--color", "--race-equipment"] {
         assert!(Cli::try_parse_from(
             ["openkart", "run"]
                 .into_iter()

@@ -320,7 +320,7 @@ fn speed_booster_on_short_course() -> Result<(), String> {
 #[ignore = "requires both CN packs"]
 fn driving() -> Result<(), String> {
     let dir = tempfile::tempdir().unwrap();
-    for (key, kart) in [(Id::Exam(0), "practiceR4"), (Id::School(1), "monster10")] {
+    for (key, kart) in [(Id::School(1), "monster10"), (Id::Exam(0), "practiceR4")] {
         let path = data(matches!(key, Id::Exam(_)));
         let mut s = Session::enter(&path, dir.path(), key, kart, "dao")?;
         assert!(
@@ -356,6 +356,13 @@ fn verify_directions(mut s: Session, expected_prompts: usize) -> Result<u32, Str
         for cue in f.cues {
             match cue {
                 LessonAction::PlayOk => direction += 1,
+                LessonAction::SetMotionLock { locked: false } if direction > 0 => {
+                    assert!(
+                        f.driver.speed_kmh.abs() < 0.1,
+                        "{key:?} after action {direction}: {} km/h",
+                        f.driver.speed_kmh
+                    );
+                }
                 LessonAction::ShowAction { name, .. } if name != "ok@zz" => prompts += 1,
                 _ => {}
             }

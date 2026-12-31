@@ -2064,13 +2064,19 @@ impl Desktop {
             // Older clients retain their final driving observation.
             // Entry and recovery submit the current lifecycle observation.
         } else if let Some(lesson) = &mut self.lesson {
-            if let Some(frame) = lesson.present(
+            let accepted = lesson.present(
                 &mut self.display,
                 &mut self.clock,
                 &mut self.input,
                 &mut self.ticks,
                 elapsed_ms,
-            )? {
+            )?;
+            let sample = if capture || !self.display.plan().input_active {
+                None
+            } else {
+                lesson.display_pose(&self.clock)?
+            };
+            if let Some(frame) = sample.or(accepted) {
                 world.project_drivers(
                     &mut session.engine,
                     &[frame],
@@ -2079,6 +2085,8 @@ impl Desktop {
                     None,
                     [false; 8],
                 )?;
+            }
+            if let Some(frame) = accepted {
                 session.last.project(&frame, self.ticks, false);
                 session.last.map_audio_cues.append(&mut lesson.audio_cues);
                 let scene = world.legacy()?;
@@ -2168,6 +2176,8 @@ impl Desktop {
                 }
             }
         } else {
+            let whole_millis =
+                session.last.phase == 2 && self.client.as_ref().is_some_and(Client::is_p3563);
             live::drive(
                 session,
                 &mut self.observer,
@@ -2175,6 +2185,7 @@ impl Desktop {
                 &mut self.input,
                 &mut self.ticks,
                 elapsed_ms,
+                whole_millis,
             )?;
             if session.last.finished {
                 self.display.stage_finish_event();
@@ -2311,10 +2322,9 @@ impl Desktop {
             self.settlement_complete = race.other_drivers() == 0 || race.ranks.is_some();
         }
         let obs = finished_obs;
-        // Lessons project a committed 16 ms pose. The host's 2 ms remainder
-        // can wrap between redraws of that same pose, sending the follow
-        // camera backwards in time and saturating its unsigned delta.
-        let render_remainder_ms = if capture || self.lesson.is_some() {
+        // Lesson and room poses carry their own sample clock. Adding the host remainder
+        // again can move the camera backwards on a repeated draw.
+        let render_remainder_ms = if capture || following || self.lesson.is_some() {
             0.
         } else {
             draw_clock.render_remainder_ms(self.clock.render_remainder_ms())

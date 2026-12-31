@@ -20,10 +20,25 @@ pub fn list_equipment(
     discovery::DisplayOrder::items(&mut client).equipment(slot, &mut items);
     Ok(items
         .into_iter()
-        .map(|item| AssetEntry {
-            aliases: Vec::new(),
-            id: item.key(slot),
-            name: item.title.or(item.internal),
+        .map(|item| {
+            let mut aliases = Vec::new();
+            let id = item.key(slot);
+            let mut name = item.title;
+            if slot == EquipmentSlot::RpLucciBonus && name.is_none() {
+                if let Some(card) = item
+                    .internal
+                    .as_deref()
+                    .and_then(crate::AwardBonus::for_card)
+                {
+                    aliases.extend(item.internal.iter().cloned());
+                    name = Some(card.label());
+                }
+            }
+            AssetEntry {
+                aliases,
+                id,
+                name: name.or(item.internal),
+            }
         })
         .collect())
 }

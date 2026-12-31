@@ -4,6 +4,49 @@ mod reconnect;
 mod seated;
 
 #[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn reward_cards_follow_the_driver_and_only_scale_supplied_awards() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    let rules: Rules = serde_json::from_str(
+        r#"{
+        "riders":[{"equipment":{"rpLucciBonusId":"rp_bc50","specialKitId":1}},
+                  {"equipment":{"rpLucciBonusId":2,"ridColorId":6}}],
+        "awards":[{"rp":20,"lucci":17},{"rp":11}]}"#,
+    )?;
+    let (_, grid) = prepare(&rules, Source::legacy(&data), "desert_I01", 2, RaceId(128))?;
+    let winner = Event {
+        id: 1,
+        step: 1,
+        slot: 1,
+        gate: 0,
+        lap: 1,
+        time_ms: 2.,
+        rank: 1,
+    };
+    let order = [
+        winner,
+        Event {
+            slot: 0,
+            rank: 2,
+            ..winner
+        },
+    ];
+    let cards = grid.award_bonuses();
+    assert_eq!(cards.len(), 2);
+    let rows = rules.result_details(2, &order, cards);
+    assert_eq!((rows[1].rp, rows[1].lucci), (Some(20), Some(34)));
+    assert_eq!((rows[0].rp, rows[0].lucci), (Some(16), None));
+    assert!(Rules::default().result_details(2, &order, cards).is_empty());
+    let shared: Rules = serde_json::from_str(r#"{"rider":{"equipment":{"rpLucciBonusId":1}}}"#)?;
+    let (_, common) = prepare(&shared, Source::legacy(&data), "desert_I01", 2, RaceId(129))?;
+    assert_eq!(common.award_bonuses().len(), 2);
+    for bonus in common.award_bonuses() {
+        assert_eq!(bonus.apply(Some(7), None), (Some(14), None));
+    }
+    Ok(())
+}
+
+#[test]
 fn result_awards_follow_rank_but_guilds_stay_with_the_original_seat() -> Outcome<()> {
     let rules: Rules = serde_json::from_str(
         r#"{"riders":[{"guild":" A "},{},{"guild":"B"}],"awards":[{"rp":0,"lucci":21},{"rp":4}]}"#,
@@ -26,14 +69,14 @@ fn result_awards_follow_rank_but_guilds_stay_with_the_original_seat() -> Outcome
             ..winner
         },
     ];
-    let rows = rules.result_details(3, &order);
+    let rows = rules.result_details(3, &order, &[]);
     assert_eq!(rows[0].guild.as_deref(), Some("A"));
     assert_eq!(rows[0].rp, None);
     assert_eq!(rows[1].rp, Some(4));
     assert_eq!(rows[1].lucci, None);
     assert_eq!(rows[2].guild.as_deref(), Some("B"));
     assert_eq!((rows[2].rp, rows[2].lucci), (Some(0), Some(21)));
-    assert!(Rules::default().result_details(3, &order).is_empty());
+    assert!(Rules::default().result_details(3, &order, &[]).is_empty());
     assert!(rules.validate_grid(4).is_err());
     Ok(())
 }
@@ -138,6 +181,7 @@ fn host_invitation_names_follow_grid_order_for_drivers_and_spectators() -> Outco
         cert: vec![1],
         token: [1; 32],
         nicknames: names.clone(),
+        choices: None,
         reconnect: false,
     };
     for (seat, reconnect) in [(3, false), (3, true), (0, false)] {
@@ -342,6 +386,26 @@ fn omitted_box_list_uses_course_markers_and_keeps_item_play_enabled() -> Outcome
         assert!(rules.items.unwrap().boxes.is_empty());
     }
     assert!(serde_json::from_str::<Rules>("{}")?.items.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_contact_switch_is_independent_of_item_mode() -> Outcome<()> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA")?;
+    for items in [false, true] {
+        for contact in [true, false] {
+            let mut spec = serde_json::json!({"contact": contact});
+            if items {
+                spec["items"] = serde_json::json!({"seed": 1});
+            }
+            let rules: Rules = serde_json::from_value(spec)?;
+            let (_, grid) = prepare(&rules, Source::legacy(&data), "desert_I01", 2, RaceId(38))?;
+            let agreed = Agreement::from(grid.manifest());
+            assert_eq!(agreed.rules.contact.is_some(), contact);
+            assert_eq!(agreed.rules.items.is_some(), items);
+        }
+    }
     Ok(())
 }
 
@@ -808,6 +872,7 @@ fn native_client_and_automatic_driver_agree_through_team_settlement() -> Outcome
         "desert_I01",
         Some(Rules {
             codes: Default::default(),
+            player_defaults: false,
             awards: vec![],
             profile_names: Vec::new(),
             riders: None,
@@ -1089,6 +1154,7 @@ fn content_prediction_and_native_rejoin() -> Outcome<()> {
             cert: vec![1],
             token: [1; 32],
             nicknames: vec![],
+            choices: None,
             reconnect: false,
         };
         let bytes = serde_json::to_vec(&invite)?;
@@ -1215,6 +1281,26 @@ fn bind_desktop(client: &mut NativeClient) -> Outcome<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "P3563 and QUIC loopback"]
+fn personal_grid_survives_rejoin_and_replay() -> Outcome<()> {
+    for items in [false, true] {
+        let mut rules = Rules {
+            player_defaults: true,
+            contact: true,
+            ..Rules::default()
+        };
+        if items {
+            rules.items = Some(ItemRules {
+                seed: 42,
+                boxes: vec![[100000.; 3]],
+            });
+        }
+        check_room("desert_I01", Some(rules), false)?;
+    }
+    Ok(())
+}
+
 fn check_room_on(
     track: &'static str,
     rules: Option<Rules>,
@@ -1244,6 +1330,62 @@ fn check_room_on(
     if let Some(config) = &rules {
         std::fs::write(&path, serde_json::to_vec(config)?)?;
     }
+    let rules = if rules.as_ref().is_some_and(|r| r.player_defaults) {
+        let select = |seat: &str, kart: &str, character: &str| -> Outcome<Rules> {
+            let file = root.join(format!("{seat}.json"));
+            let pin = transport::fingerprint(&Invite::load(&file)?.cert);
+            let mut r = Rules::load(Some(&path))?;
+            r.select_drivers(&addr, &file, &pin, || {
+                Ok(Choice {
+                    kart: Some(kart.into()),
+                    character: Some(character.into()),
+                    rider_color: Some(1),
+                    equipment: RaceEquipmentSelection {
+                        pet_id: Some(EquipmentItem::Id(if seat == "1" { 87 } else { 178 })),
+                        flying_pet_id: (seat == "1").then_some(EquipmentItem::Id(1)),
+                        balloon_id: (seat == "2").then_some(EquipmentItem::Id(1)),
+                        rid_color_id: (seat == "2").then_some(EquipmentItem::Id(6)),
+                        special_kit_id: (seat == "2").then_some(EquipmentItem::Id(1)),
+                        rp_lucci_bonus_id: (seat == "2").then_some(EquipmentItem::Id(4)),
+                        skid_mark_id: (seat == "2").then_some(EquipmentItem::Id(57)),
+                        goggle_id: (seat == "2").then_some(EquipmentItem::Id(251)),
+                        ..Default::default()
+                    },
+                })
+            })?;
+            let mut cached = Rules::load(Some(&path))?;
+            cached.select_drivers(&addr, &file, &pin, || panic!("retry must use frozen field"))?;
+            assert_eq!(serde_json::to_value(&r)?, serde_json::to_value(&cached)?);
+            Ok(r)
+        };
+        Some(std::thread::scope(|scope| -> Outcome<Rules> {
+            let guest = scope.spawn(|| select("2", "waveX", "brodi"));
+            let host = select("1", "DolphintubeXUN", "dao")?;
+            let other = guest.join().unwrap()?;
+            assert_eq!(serde_json::to_value(&host)?, serde_json::to_value(&other)?);
+            assert_eq!(host.at(0).kart(), "DolphintubeXUN");
+            assert_eq!(host.at(0).character(), "dao");
+            assert_eq!(host.at(1).kart(), "waveX");
+            assert_eq!(host.at(1).character(), "brodi");
+            assert_eq!(host.at(1).rider_color(), Some(1));
+            assert_eq!(
+                host.at(1).equipment().unwrap().skid_mark_id,
+                Some(EquipmentItem::Id(57))
+            );
+            assert_eq!(host.at(0).equipment().unwrap().skid_mark_id, None);
+            assert_eq!(
+                host.at(1).equipment().unwrap().pet_id,
+                Some(EquipmentItem::Id(178))
+            );
+            assert_eq!(
+                host.at(0).equipment().unwrap().flying_pet_id,
+                Some(EquipmentItem::Id(1))
+            );
+            Ok(host)
+        })?)
+    } else {
+        rules
+    };
     let launch = |name: &str,
                   gate: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>|
      -> Outcome<NativeClient> {
@@ -2512,7 +2654,10 @@ fn item_continuity_cell() -> Outcome<()> {
         &m,
         &rules,
         rows,
-        &rules.finish(grid.pending().ok_or("no settlement")?.as_ref()),
+        &rules.finish(
+            grid.pending().ok_or("no settlement")?.as_ref(),
+            grid.award_bonuses(),
+        ),
     )?;
     record::verify(root.join("race.okr").to_str().unwrap(), source)?;
     println!("verified steps={steps} pickup={}", pickup.unwrap());
@@ -2579,6 +2724,18 @@ fn projected_dual_audio_survives_a_cold_seated_baseline() -> Outcome<()> {
         sink.flush()?;
         let view = rx.borrow();
         let frames = &view.as_ref().unwrap().as_ref().unwrap().frames;
+        let mut expected = FrameObservation::default();
+        driver
+            .motion
+            .unwrap()
+            .project_gauges(&mut expected.dashboard);
+        let mut received = FrameObservation::default();
+        frames[0]
+            .motion
+            .unwrap()
+            .project_gauges(&mut received.dashboard);
+        assert!(received.dashboard.dual_booster_state.is_some());
+        assert_eq!(received.dashboard, expected.dashboard);
         let obs = FrameObservation {
             booster_state: frames[0].booster_state,
             ..Default::default()

@@ -1,5 +1,8 @@
 //! Isolated LAN rooms. Invite files are bearer secrets.
 mod admission;
+mod selections;
+pub use selections::Choice;
+pub(crate) use selections::Pick;
 pub mod code;
 mod display;
 mod native;
@@ -78,6 +81,9 @@ struct Invite {
     nicknames: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reconnect: bool,
+    // None for fixed grids, empty while choosing, populated for retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choices: Option<Vec<Choice>>,
 }
 /// Notify the host before a desktop loader opens the course, other vehicles
 /// and renderer. The worker also requests protection before headless setup.
@@ -178,6 +184,8 @@ pub struct Rules {
     // Hosting controls stay local and never enter the agreement or recording.
     #[serde(skip)]
     codes: code::Mode,
+    #[serde(skip)]
+    player_defaults: bool,
     // Local display defaults. Never open paths supplied through rules or replay.
     #[serde(skip)]
     profile_names: Vec<Option<String>>,
@@ -192,7 +200,7 @@ pub struct Rules {
     teams: Option<Vec<u8>>,
     items: Option<ItemRules>,
 }
-/// Room selectors refer only to pack entries, never local profiles or tuning.
+/// Use pack selectors and race equipment only. Profile paths stay local.
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Rider {
@@ -202,6 +210,10 @@ struct Rider {
     guild: Option<String>,
     kart: Option<String>,
     character: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    equipment: Option<Box<RaceEquipmentSelection>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rider_color: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     goggle_id: Option<u16>,
     head_band_id: Option<u16>,
@@ -269,10 +281,17 @@ impl Finish {
 }
 
 impl Rules {
-    fn finish(&self, results: &openkart_race_host::authority::Results) -> Finish {
+    fn finish(
+        &self,
+        results: &openkart_race_host::authority::Results,
+        bonuses: &[openkart_race_host::AwardBonus],
+    ) -> Finish {
         let mut result = Finish::from(results);
-        result.details_by_seat =
-            self.result_details(results.manifest.roster.entries().len(), &result.ranked);
+        result.details_by_seat = self.result_details(
+            results.manifest.roster.entries().len(),
+            &result.ranked,
+            bonuses,
+        );
         result
     }
 
@@ -280,6 +299,7 @@ impl Rules {
         &self,
         count: usize,
         ranked: &[Event],
+        bonuses: &[openkart_race_host::AwardBonus],
     ) -> Vec<openkart_race_host::ResultDetail> {
         let mut details: Vec<_> = (0..count)
             .map(|seat| openkart_race_host::ResultDetail {
@@ -299,8 +319,11 @@ impl Rules {
                 .and_then(|i| self.awards.get(i as usize))
             {
                 let detail = &mut details[event.slot as usize];
-                detail.rp = award.rp;
-                detail.lucci = award.lucci;
+                let bonus = bonuses
+                    .get(event.slot as usize)
+                    .copied()
+                    .unwrap_or_default();
+                (detail.rp, detail.lucci) = bonus.apply(award.rp, award.lucci);
             }
         }
         if details.iter().all(|d| d == &Default::default()) {
@@ -481,21 +504,25 @@ impl Rules {
             .unwrap_or(CHARACTER)
     }
 
+    pub fn rider_color(&self) -> Option<u32> {
+        self.rider.as_ref()?.rider_color
+    }
+
     pub fn equipment(&self) -> Option<RaceEquipmentSelection> {
         let rider = self.rider.as_ref()?;
-        (rider.goggle_id.is_some()
-            || rider.head_band_id.is_some()
-            || rider.balloon_id.is_some()
-            || rider.pet_id.is_some()
-            || rider.flying_pet_id.is_some())
-        .then(|| RaceEquipmentSelection {
-            goggle_id: rider.goggle_id.map(EquipmentItem::Id),
-            head_band_id: rider.head_band_id.map(EquipmentItem::Id),
-            balloon_id: rider.balloon_id.map(EquipmentItem::Id),
-            pet_id: rider.pet_id.map(EquipmentItem::Id),
-            flying_pet_id: rider.flying_pet_id.map(EquipmentItem::Id),
-            ..Default::default()
-        })
+        let mut gear = rider.equipment.as_deref().cloned().unwrap_or_default();
+        for (slot, id) in [
+            (&mut gear.goggle_id, rider.goggle_id),
+            (&mut gear.head_band_id, rider.head_band_id),
+            (&mut gear.balloon_id, rider.balloon_id),
+            (&mut gear.pet_id, rider.pet_id),
+            (&mut gear.flying_pet_id, rider.flying_pet_id),
+        ] {
+            if let Some(id) = id {
+                *slot = Some(EquipmentItem::Id(id));
+            }
+        }
+        (gear != RaceEquipmentSelection::default()).then_some(gear)
     }
 }
 
@@ -588,7 +615,7 @@ impl<'a> GridReader<'a> {
         display: bool,
     ) -> Result<PreparedRace, String> {
         let (kart, character) = rider.selectors(source);
-        match self {
+        let mut driver = match self {
             Self::Single(data, options) => PreparedRace::load_room_driver(
                 data,
                 track,
@@ -612,7 +639,11 @@ impl<'a> GridReader<'a> {
                     *mode,
                 )
             }
+        }?;
+        if let Some(color) = rider.rider_color() {
+            driver.set_room_rider_color(color)?;
         }
+        Ok(driver)
     }
 }
 
@@ -764,7 +795,7 @@ fn baseline(
     Broadcast::new(a, seats, cursor, World::capture(a)).baseline(l, a, driver, render)
 }
 
-const SERVER_USAGE: &str = "direct-server [--rules FILE] [--room-codes | --guest-code] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA [NEW_INVITE_DIR] | --content DIR --kart ID --character ID IP:PORT COUNT TRACK [NEW_INVITE_DIR])...";
+const SERVER_USAGE: &str = "direct-server [--rules FILE] [--player-defaults] [--room-codes | --guest-code] [--seat-profile SEAT FILE]... [--rounds N] (IP:PORT COUNT TRACK DATA [NEW_INVITE_DIR] | --content DIR --kart ID --character ID IP:PORT COUNT TRACK [NEW_INVITE_DIR])...";
 const CLIENT_USAGE: &str = "direct-client [--rules FILE] [--drive|--display] IP:PORT TRACK DATA INVITE_JSON SHA256\n       direct-client [--rules FILE] [--drive|--display] --content DIR --kart ID --character ID IP:PORT TRACK INVITE_JSON SHA256";
 
 fn help_requested() -> bool {
@@ -781,6 +812,7 @@ pub fn server() -> Outcome<()> {
 
 Trusted LAN only. 127.0.0.1 is local to this machine.
 --rules FILE         Use the same rules file on every client.
+--player-defaults    Use each driver’s active profile equipment.
 --room-codes         Print private driver codes for a trusted LAN (TCP and UDP, same port).
 --guest-code         Only issue a code for seat 2 in a two-driver room.
 --seat-profile SEAT FILE  Load the nickname for one seat (1-based).
@@ -812,6 +844,12 @@ Share codes privately. For file invitations, verify the PIN through a trusted ch
     }
     let mut rooms = Vec::new();
     let mut remaining = args.as_slice();
+    if let [flag, rest @ ..] = remaining {
+        if flag == "--player-defaults" {
+            rules.player_defaults = true;
+            remaining = rest;
+        }
+    }
     match remaining {
         [flag, rest @ ..] if flag == "--room-codes" || flag == "--guest-code" => {
             rules.codes = if flag == "--guest-code" {
@@ -1081,16 +1119,20 @@ fn serve(
         .nicknames(n)
         .map_err(|e| rules.preflight_error(&source, track, e))?;
     let race = RaceId(u64::from_be_bytes(transport::random()?[..8].try_into()?));
-    let (_, mut a) = preflight(rules, source, track, n, race)?;
+    let roster = rules.roster(n, race)?;
+    let initial = if rules.player_defaults {
+        None
+    } else {
+        Some(preflight(rules, source.clone(), track, n, race)?.1)
+    };
     let rt = runtime()?;
     let _guard = rt.enter();
     let (ep, cert) = transport::server(bind.parse()?)?;
     let addr = ep.local_addr()?;
-    let (mut pending, mut requests) = transport::listen_room(ep.clone(), race);
+    let (mut pending, mut requests, picks) = transport::listen_room(ep.clone(), race);
     let mut reloads = [Reload::default(); 8];
-    let m = a.manifest().clone();
     #[cfg(test)]
-    let _active = soak::ActiveRoom::enter(m.roster.entries().len());
+    let _active = soak::ActiveRoom::enter(roster.entries().len());
     let mut tickets = vec![];
     let mut seats = vec![];
     let mut links: Vec<Option<Link>> = vec![];
@@ -1104,6 +1146,7 @@ fn serve(
         cert: cert.clone(),
         token: viewer.initial(),
         nicknames: nicknames.clone(),
+        choices: rules.player_defaults.then(Vec::new),
         reconnect: false,
     }
     .save(&Path::new(dir).join("watch.json"))?;
@@ -1112,7 +1155,7 @@ fn serve(
     let capacity = recording_capacity();
     let mut watch: Option<Link> = None;
     let mut invitations = Vec::new();
-    for e in m.roster.entries() {
+    for e in roster.entries() {
         let seat = e.slot + 1;
         let ticket = Ticket::new(seat)?;
         let invite = Invite {
@@ -1122,6 +1165,7 @@ fn serve(
             cert: cert.clone(),
             token: ticket.initial(),
             nicknames: nicknames.clone(),
+            choices: rules.player_defaults.then(Vec::new),
             reconnect: false,
         };
         invite.save(&Path::new(dir).join(format!("{seat}.json")))?;
@@ -1131,7 +1175,7 @@ fn serve(
             invitations.push(invite);
         }
         tickets.push(ticket);
-        let mut driver = Seat::new(&m.roster, e.participant, POLICY)?;
+        let mut driver = Seat::new(&roster, e.participant, POLICY)?;
         driver.tape.reserve(capacity);
         seats.push(driver);
         links.push(None);
@@ -1148,6 +1192,16 @@ fn serve(
             eprintln!("{} {seat}\n{code}", crate::player_text("private_code"));
         }
     }
+    let mut selections = selections::Lobby::new(picks);
+    let selected;
+    let (rules, mut a) = if let Some(a) = initial {
+        (rules, a)
+    } else {
+        selected = selections.collect(rules, race, &tickets, &viewer)?;
+        let (_, a) = preflight(&selected, source, track, n, race)?;
+        (&selected, a)
+    };
+    let m = a.manifest().clone();
     println!("ready=0/{n}");
     let lobby = Instant::now();
     a.begin_loading(0)?;
@@ -1168,6 +1222,7 @@ fn serve(
     loop {
         let begin = Instant::now();
         let t = a.steps();
+        selections.reply_to_late_joiners(&tickets, &viewer);
         // Keep the normal hello queue independent and bounded. Preparing
         // never replaces a live link or grants access to any room data.
         for _ in 0..8 {
@@ -1479,7 +1534,7 @@ fn serve(
     );
     let results = a.pending().ok_or("missing result")?;
 
-    let result = rules.finish(&results);
+    let result = rules.finish(&results, a.award_bonuses());
     let receipt = store.commit_room(results.clone(), &result)?;
     if receipt != store.commit_room(results, &result)? {
         return Err("duplicate settlement".into());

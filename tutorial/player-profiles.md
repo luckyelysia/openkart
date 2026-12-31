@@ -69,8 +69,9 @@ the original automatic selections still apply.
   `equipment.colorId` paints both kart and rider. `--rider-color` wins.
 - `equipment` accepts the complete [equipment object](../docs/gameplay/race-equipment.md#loadout-fields),
   including older garage families, pets, clothing, decals, lights and effects.
-  You can store `ridColorId`, `specialKitId` and `rpLucciBonusId`. Solo races
-  reject them because they require a name display, item race or rewards ledger.
+  `ridColorId` paints live and podium name cards. `rpLucciBonusId` scales supplied
+  room awards. `specialKitId` stores the selection. The AI team and boss modes
+  required to spend a kit are unavailable in regular races.
 - `stockExceed: true` clears a lower-priority Exceed change. Omit it to inherit.
   Do not combine it with `equipment.exceed` in the same file.
 

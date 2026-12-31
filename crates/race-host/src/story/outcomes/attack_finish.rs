@@ -230,7 +230,7 @@ fn attack_rocket_commits_on_press_and_releases_the_saved_lock() -> Result<(), St
                 verdict.max(impact),
                 verdict.max(impact) + 16,
             ] {
-                items.present_attack_result(now, s.last.position);
+                items.present_result(now, s.last.position);
                 sounds += items
                     .bank
                     .media

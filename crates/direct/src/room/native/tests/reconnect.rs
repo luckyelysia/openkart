@@ -154,7 +154,7 @@ fn run_gap(
     // Stop every remaining driver together so the final step and complete
     // retirement list have independent expectations for each gap.
     let pending = a.pending().ok_or("missing settlement")?;
-    let result = rules.finish(&pending);
+    let result = rules.finish(&pending, a.award_bonuses());
     assert_eq!(result.steps, attempt + LIMITS.grace_steps + 2);
     assert_eq!(result.dnf, (1..=u64::from(count)).collect::<Vec<_>>());
     assert!(result.ranked.is_empty());

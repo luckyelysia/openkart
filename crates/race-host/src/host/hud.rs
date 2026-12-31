@@ -179,6 +179,7 @@ pub(crate) struct VehicleDashboard<'a> {
     pub observer: bool,
     pub room_mode: Option<crate::RaceMode>,
     pub primary_slot: usize,
+    pub name_colors: &'a [Option<crate::rider_extras::NameColors>],
     pub kart_items_by_seat: &'a [Option<u16>],
     pub item_mode: bool,
     pub animal_icon: Option<u16>,

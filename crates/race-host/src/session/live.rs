@@ -204,8 +204,14 @@ pub(crate) fn drive(
     input: &mut DrivingInput,
     ticks: &mut u32,
     elapsed_ms: f64,
+    whole_millis: bool,
 ) -> Result<(), String> {
-    if let Some(sim_ms) = clock.accumulate(elapsed_ms) {
+    let advanced = if whole_millis {
+        clock.accumulate_millis(elapsed_ms)
+    } else {
+        clock.accumulate(elapsed_ms)
+    };
+    if let Some(sim_ms) = advanced {
         let edges = input.take_edges_through(sim_ms);
         *ticks += 1;
         advance_observed(session, observer, sim_ms, &edges)?;

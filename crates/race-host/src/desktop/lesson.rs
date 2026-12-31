@@ -221,6 +221,7 @@ impl Run {
         bank.load_items(client, pool)?;
         bank.media.models.retain(|key, _| key.starts_with("devil"));
         bank.media.sounds.retain(|key, _| key.starts_with("devil"));
+        bank.media.inset_driver_count = Some(self.session.roster().entries().len());
         self.items = Some(bank.media);
         Ok(())
     }
@@ -241,6 +242,14 @@ impl Run {
     pub(super) fn clear(&mut self) {
         self.held = Action::default();
         self.change_at = None;
+    }
+
+    pub(super) fn change_key(&self) -> KeyCode {
+        if self.course().p3563_school() {
+            KeyCode::KeyZ
+        } else {
+            KeyCode::KeyX
+        }
     }
 
     pub(super) fn change(&mut self, event_at_ms: f64) -> bool {
@@ -297,13 +306,27 @@ impl Run {
             title.push_str(&format!(" · {:.2} s", f64::from(limit) / 1000.));
         }
         if let Some((item, remaining)) = self.session.inventory() {
-            title.push_str(&format!(" · {item} · X: change ({remaining})"));
+            let key = if self.change_key() == KeyCode::KeyZ {
+                "Z"
+            } else {
+                "X"
+            };
+            title.push_str(&format!(" · {item} · {key}: change ({remaining})"));
         }
         if let Some((name, _)) = self.hint {
             let hint = driving_prompt(name);
             title.push_str(&format!(" · {hint}"));
         }
         title
+    }
+
+    pub(super) fn display_pose(
+        &mut self,
+        clock: &SimulationClock,
+    ) -> Result<Option<crate::RolloutFrame>, String> {
+        let committed = self.next_ms - f64::from(TICK_MS);
+        let age = (clock.sim_ms() - committed + clock.render_remainder_ms()) as u32;
+        self.session.display_pose(age)
     }
 
     pub(super) fn school_countdown(&self) -> bool {
@@ -486,13 +509,13 @@ mod tests {
 
     #[test]
     #[ignore = "requires local CN school pack"]
-    fn physical_z_does_not_spend_a_swap_or_replacement_card() -> Result<(), String> {
+    fn movement_input_does_not_dispatch_card_events() -> Result<(), String> {
         let dir = tempfile::tempdir().unwrap();
         for step in [8, 19] {
             let mut run = enter(lessons::Id::School(step), dir.path())?;
             let mut input = DesktopInput::new(Default::default());
             let mut ticks = 0;
-            input.press(KeyCode::KeyZ, false, 4000.);
+            input.press(KeyCode::KeyX, false, 4000.);
             let frame = run.drive(&mut input, 4016., &mut ticks)?.unwrap();
             assert_eq!(frame.phase, 2);
             assert!(!run.held.swap);

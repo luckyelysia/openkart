@@ -44,6 +44,7 @@ fn story_uses_stock_karts_and_only_explicit_gear_while_normal_races_keep_the_bui
     ]});
     let mut gear = json!({
         "kartItemId":1603, "xunProgression":skills,
+        "ridColorId":6, "specialKitId":8, "rpLucciBonusId":5,
         "xunParts":{"engine":30,"handle":30,"wheel":30,"booster":30},
         "partsBoosterEffect12Id":1, "partsTailLamp12Id":1, "petId":1, "goggleId":1
     });

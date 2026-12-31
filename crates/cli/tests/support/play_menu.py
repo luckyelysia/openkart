@@ -49,6 +49,12 @@ try:
         screen("5", "输入正整数")
         screen("3\r", "高速公路", "棉花糖", "开始比赛")
         screen("\x1b[3~", "已撤销", "棉花糖")
+        screen("6", "胎印", "护目镜")
+        screen("\r", "黄金沙痕印迹")
+        screen("黄金沙痕\r", "黄金沙痕印迹", "护目镜")
+        screen("\x1b", "保存为默认", "将所选装备写入档案")
+        screen("\x1b", "主菜单")
+        screen("4", "快速竞速赛", "快速道具赛")
         screen("\x1b", "主菜单")
     os.write(master, b"\x1b")
     assert child.wait(timeout=10) == 0

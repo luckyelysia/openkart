@@ -16,7 +16,7 @@ pub(super) struct Room {
 }
 
 enum Mode {
-    Quick,
+    Quick(tempfile::TempPath),
     Host {
         count: String,
         rounds: String,
@@ -80,7 +80,7 @@ impl Menu<'_> {
             let pending = if action == "3" {
                 None
             } else {
-                if !matches!(action.as_str(), "1" | "5" | "4") {
+                if !matches!(action.as_str(), "1" | "6" | "5" | "4") {
                     return Err(text("invalid").into());
                 }
                 let default = if action == "5" {
@@ -94,7 +94,7 @@ impl Menu<'_> {
                 let Some(track) = self.select("tracks")? else {
                     return Ok(());
                 };
-                let rules = if action == "1" {
+                let rules = if matches!(action.as_str(), "1" | "6") {
                     String::new()
                 } else if let Some(path) = field("rules", "")? {
                     path
@@ -102,7 +102,7 @@ impl Menu<'_> {
                     return Ok(());
                 };
                 let mode = match action.as_str() {
-                    "1" => Mode::Quick,
+                    "1" | "6" => Mode::Quick(quick_rules(action == "6")?),
                     "5" => Mode::Join,
                     _ => {
                         let Some(count) = field("seats", "2")? else {
@@ -210,9 +210,27 @@ impl Menu<'_> {
     }
 }
 
+// Both local processes read the same file. Keep it with the menu selection
+// for repeat races. Guests receive the rules through their room code.
+fn quick_rules(items: bool) -> Result<tempfile::TempPath, String> {
+    let mut rules = serde_json::json!({"contact": true});
+    if items {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos();
+        rules["items"] = serde_json::json!({"seed": seed});
+    }
+    let mut file = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut file, &rules).map_err(|e| e.to_string())?;
+    Ok(file.into_temp_path())
+}
+
 impl Room {
     fn rules(&self, cmd: &mut Command) {
-        if !self.rules.is_empty() {
+        if let Mode::Quick(path) = &self.mode {
+            cmd.arg("--rules").arg(path.as_os_str());
+        } else if !self.rules.is_empty() {
             cmd.arg("--rules").arg(&self.rules);
         }
     }
@@ -241,6 +259,7 @@ impl Room {
         }
         let mut cmd = Command::new(server);
         self.rules(&mut cmd);
+        cmd.arg("--player-defaults");
         let count = match &self.mode {
             Mode::Host { count, rounds } => {
                 cmd.arg("--room-codes");
@@ -249,7 +268,7 @@ impl Room {
                 }
                 count.as_str()
             }
-            Mode::Quick => {
+            Mode::Quick(_) => {
                 cmd.arg("--guest-code");
                 "2"
             }
@@ -258,7 +277,7 @@ impl Room {
         cmd.args([&self.address, count, &self.track])
             .arg(&menu.data)
             .arg(&folder);
-        if matches!(self.mode, Mode::Quick) {
+        if matches!(self.mode, Mode::Quick(_)) {
             let dir = Path::new(&folder);
             quick_host(&mut cmd, |address, pin| {
                 eprintln!("{}  {}  {}", text("tracks"), self.track, address);
@@ -327,6 +346,31 @@ fn quick_host(
         }
         Ok(())
     })
+}
+
+#[test]
+fn quick_room_shares_contact_rules_with_host_and_driver() -> Result<(), String> {
+    for items in [false, true] {
+        let room = Room {
+            address: String::new(),
+            track: String::new(),
+            rules: String::new(),
+            mode: Mode::Quick(quick_rules(items)?),
+        };
+        let mut server = Command::new("direct-server");
+        let mut driver = Command::new("openkart");
+        room.rules(&mut server);
+        room.rules(&mut driver);
+        assert!(server.get_args().eq(driver.get_args()));
+        let mut args = server.get_args();
+        assert_eq!(args.next().unwrap(), "--rules");
+        let path = Path::new(args.next().unwrap());
+        let rules = openkart_direct::room::Rules::load(Some(path)).map_err(|e| e.to_string())?;
+        let spec = serde_json::to_value(rules).unwrap();
+        assert_eq!(spec["contact"], true);
+        assert_eq!(spec["items"]["seed"].is_u64(), items);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, unix))]

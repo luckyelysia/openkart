@@ -135,7 +135,8 @@ pub(super) fn dual_boost_policy(
     option_auto: bool,
 ) -> (bool, bool) {
     let enabled = modern
-        && grade >= 7.
+        // The practice slot has no catalog grade. The mapped body still has to support dual boost.
+        && (item_id == Some(0) || grade >= 7.)
         && matches!(
             mode,
             crate::RaceMode::TimeAttack
@@ -949,6 +950,16 @@ mod tests {
 
     #[test]
     fn p3563_dual_eligibility_matches_stage_ready_cases() {
+        for (modern, id, expected) in [
+            (true, Some(0), true),
+            (true, None, false),
+            (false, Some(0), false),
+        ] {
+            assert_eq!(
+                dual_boost_policy(RaceMode::SpeedSolo, 0., modern, "practice", id, false, true),
+                (expected, expected)
+            );
+        }
         // Native stage at the start of the ready window, at 200 km/h.
         // See P3563_DRIVING_ALIGNMENT.md and native-dual.json.
         for mode in [RaceMode::TimeAttack, RaceMode::InfiniteBoost] {

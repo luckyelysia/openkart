@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 mod binary;
 mod delivery;
-mod hud_values;
+pub(crate) mod hud_values;
 #[derive(Resource, Default)]
 struct Deliveries(BTreeMap<(u32, u32), delivery::Pending>);
 #[derive(Default)]

@@ -188,7 +188,7 @@ pub(super) fn launch_race(
         {
             return Err("Direct invitations require a native run window".into());
         }
-        Some(room::configure(&mut args)?)
+        Some(room::configure(&mut args, &resolved)?)
     } else {
         None
     };
@@ -452,7 +452,9 @@ pub(super) fn launch_race(
         let screenshot = args.screenshot.clone();
         let (mut race, share, _) = load()?;
         if remember {
-            race_selection = Some(crate::progress::Selection::from(&share));
+            let mut last = crate::progress::Selection::from(&share);
+            last.gear = args.menu_equipment.clone().unwrap_or_default();
+            race_selection = Some(last);
         }
         #[cfg(feature = "capture")]
         if args.fixture_capture.is_some() {

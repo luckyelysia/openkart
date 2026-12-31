@@ -1,6 +1,69 @@
 use super::*;
 
+#[test]
+fn result_timer_detonates_once_without_another_racing_step() -> Result<(), String> {
+    use test_fixtures::{field, test_rules, NoCourse};
+    let rules = test_rules(Item::TimeBomb);
+    let mut state = ItemState::new(3, 0, 42);
+    let mut cars = field();
+    cars[0].pressed = true;
+    state.cars[0].slot = Some(Item::TimeBomb);
+    state.tick_on_course(&rules, &cars, 0, 0, 0, &mut NoCourse)?;
+    let step = state.step;
+    let at = state.casts[0].impact;
+    let positions = [[42., 1., 2.]; 3];
+    assert!(state.advance_result_timers(&rules, &positions, at - 1));
+    assert_eq!(state.presentation().active[0].phase, "use");
+    assert!(state.advance_result_timers(&rules, &positions, at + 1));
+    assert_eq!(state.presentation().active[0].phase, "set");
+    assert_eq!(state.casts[0].from, positions[0]);
+    assert!(!state.advance_result_timers(&rules, &positions, at + 1));
+    let end = state.casts[0].end;
+    assert!(state.advance_result_timers(&rules, &positions, end));
+    assert!(state.casts.is_empty());
+    assert_eq!(step, state.step);
+    Ok(())
+}
+
 impl ItemState {
+    // A settled mission no longer runs contacts, AI or inventory. Keep
+    // already armed timers on their original clock without scoring hits.
+    pub fn advance_result_timers(
+        &mut self,
+        bank: &ItemRules,
+        positions: &[Point],
+        now: u32,
+    ) -> bool {
+        if now <= self.now || !self.casts.iter().any(|c| c.item.timer()) {
+            return false;
+        }
+        self.now = now;
+        let mut casts = std::mem::take(&mut self.casts);
+        casts.retain_mut(|c| {
+            if !c.item.timer() {
+                return true;
+            }
+            if !c.hit && now >= c.impact {
+                let Some(&pos) = positions.get(c.owner) else {
+                    return false;
+                };
+                c.hit = true;
+                c.flight = None;
+                self.deploy_area(c, pos, bank.defs[c.item.name()].life("set"));
+            }
+            !c.hit || now < c.end
+        });
+        self.casts = casts;
+        true
+    }
+
+    fn deploy_area(&mut self, c: &mut Cast, pos: Point, life: u32) {
+        if c.item.timer() {
+            c.from = pos;
+        }
+        self.phase_at(c, "set", c.impact, life);
+    }
+
     pub(super) fn advance_cast(
         &mut self,
         bank: &ItemRules,
@@ -189,10 +252,7 @@ impl ItemState {
                 || item.barrier()
                 || item.projected_trap()
             {
-                if item.timer() {
-                    c.from = field[i].pos;
-                }
-                self.phase_at(c, "set", c.impact, d.life("set"));
+                self.deploy_area(c, field[i].pos, d.life("set"));
             } else if item.ground() {
                 self.phase(c, "set", d.life("set"));
             } else {

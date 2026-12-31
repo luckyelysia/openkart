@@ -1,7 +1,9 @@
 //! Terminal front end. Catalogs, checks, writes and launches all go through
 //! printable commands. Keep input and navigation here, game rules elsewhere.
 pub(crate) mod call;
+mod gear;
 pub(crate) mod picker;
+pub use gear::Gear;
 mod race;
 mod room;
 pub(crate) mod ui;
@@ -108,6 +110,7 @@ fn launch_story(argv: &[OsString], selected: String) -> Result<(), String> {
 struct Menu<'a> {
     config: Option<&'a Path>,
     data: PathBuf,
+    has_profile: bool,
     last: race::Race,
     room: Option<room::Room>,
     catalogs: std::cell::RefCell<std::collections::HashMap<String, ui::Browser>>,
@@ -141,6 +144,7 @@ fn read_input(key: &str, default: &str) -> Result<String, String> {
                 ui::t("trusted"),
                 &[
                     ("1", "quick"),
+                    ("6", "quick_items"),
                     ("2", "join"),
                     ("3", "repeat"),
                     ("4", "host"),
@@ -222,6 +226,9 @@ impl Menu<'_> {
             }
             return catalogs.get_mut(kind).unwrap().pick(kind);
         }
+        self.catalog_choice(kind, None)
+    }
+    fn catalog_choice(&self, kind: &str, category: Option<&str>) -> Result<Option<String>, String> {
         // list --search can see localized aliases omitted from the list JSON.
         #[derive(serde::Deserialize)]
         struct Item {
@@ -230,11 +237,28 @@ impl Menu<'_> {
         }
         let list = |query: Option<&str>| -> Result<Vec<Item>, String> {
             let mut cmd = self.command(&["list", kind, "--json"])?;
+            if let Some(tag) = category {
+                cmd.arg("--category").arg(tag);
+            }
             if let Some(query) = query {
                 cmd.arg(format!("--search={query}"));
             }
             json(&mut cmd)
         };
+        if ui::active() {
+            let tag = category.unwrap_or(kind);
+            let mut catalogs = self.catalogs.borrow_mut();
+            if !catalogs.contains_key(tag) {
+                let mut rows = vec![ui::Entry::action("", "default")];
+                rows.extend(list(None)?.into_iter().map(|item| {
+                    let mut row = ui::Entry::action(&item.id, "default");
+                    row.name = item.name.unwrap_or_else(|| item.id.clone());
+                    row
+                }));
+                catalogs.insert(tag.into(), ui::Browser::load(tag, rows));
+            }
+            return catalogs.get_mut(tag).unwrap().pick(tag);
+        }
         let rows: Vec<_> = list(None)?
             .into_iter()
             .map(|item| picker::Row {
@@ -351,6 +375,7 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
     let mut menu = Menu {
         config,
         data,
+        has_profile: shown["profile"].is_string(),
         last: Default::default(),
         room: Default::default(),
         catalogs: Default::default(),

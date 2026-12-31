@@ -59,6 +59,9 @@ pub(super) fn per_race(args: &RunArgs) -> Result<RaceEquipmentSelection, String>
         .map(|path| machine::race::read_equipment(path, args.one_shot))
         .transpose()?
         .unwrap_or_default();
+    if let Some(gear) = &args.menu_equipment {
+        per_race = gear.selection()?;
+    }
     if let Some(row) = args.kart_item_id {
         if per_race.kart_item_id.replace(row).is_some() {
             return Err("--kart-item-id duplicates --race-equipment kartItemId".into());

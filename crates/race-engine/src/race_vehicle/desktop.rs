@@ -371,6 +371,8 @@ fn booster_plans(
     options: RaceVehicleOptions<'_>,
 ) -> Vec<BoosterPlan> {
     let mut plans = Vec::new();
+    let dual = options.grade > 6 || visual["dualBoosterEnabled"] == true;
+    let instant = visual["instantGaugeRechargeOnDepletion"] == true;
     let custom = &visual["customDualBooster"];
     let stock_transform = visual["customTransformOnDual"] != true;
     for (index, attachment) in visual["attachments"]
@@ -414,14 +416,14 @@ fn booster_plans(
         for (kind, name) in [(1, "booster"), (2, "boosterTeam"), (3, "boosterPlay")] {
             add(kind, family_type, &[name]);
         }
-        if options.grade > 6
+        if dual
             && (custom.is_null()
                 || custom["attachments"]
                     .as_array()
                     .is_some_and(|slots| slots.contains(attachment)))
         {
             let family_type = custom["type"].as_str().unwrap_or(family_type);
-            if matches!(options.grade, 8 | 9) {
+            if instant || matches!(options.grade, 8 | 9) {
                 add(8, family_type, &["boosterDualIdle_S", "boosterDualIdle"]);
                 add(9, family_type, &["boosterDual_S", "boosterDual"]);
                 add(10, family_type, &["boosterDualIdle_T"]);
@@ -458,7 +460,7 @@ fn booster_plans(
     if let Some(name) = options
         .exceed_wave
         .or_else(|| visual["exceedWaveType"].as_str())
-        .filter(|s| !s.is_empty() && matches!(options.grade, 7..=9))
+        .filter(|s| !s.is_empty() && (instant || matches!(options.grade, 7..=9)))
     {
         plans.push(BoosterPlan {
             object: root,

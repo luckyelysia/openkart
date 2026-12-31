@@ -50,7 +50,7 @@ profile: player.json
 
 - `kart` 和 `character` 接受准确的资源键或显示名。车型对应多行时用 `equipment.kartItemId` 指定。性能改装和宠物可自动匹配唯一车行。
 - 可选整数 `riderColor` 只改变角色颜色，`equipment.colorId` 同时影响车和角色。命令行 `--rider-color` 优先。
-- `equipment` 支持[完整装备字段](../docs/gameplay/race-equipment.md#loadout-fields)，包括各代改装、宠物、服饰、贴花、车牌、尾灯和特效。名字喷漆 `ridColorId`、必杀技 `specialKitId` 和奖励卡 `rpLucciBonusId` 可保存。单人竞速缺少名字显示、道具赛或奖励结算逻辑，带这些字段会明确报错。
+- `equipment` 支持[完整装备字段](../docs/gameplay/race-equipment.md#loadout-fields)，包括各代改装、宠物、服饰、贴花、车牌、尾灯和特效。名字喷漆 `ridColorId`、必杀技 `specialKitId` 和奖励卡 `rpLucciBonusId` 可保存。昵称喷漆用于赛中和领奖台名牌。奖励卡只加成房间提供的基础奖励。普通比赛不会触发必杀技，当前没有 AI 组队或 Boss 赛的必杀技库存与施放流程。
 - `stockExceed: true` 清除下层配置继承来的换型，省略则继承。同一文件中不能同时设置 `equipment.exceed`。
 
 从高到低依次为本次运行的快捷参数、`--race-equipment`、所选 profile、YAML 的 `loadout.byKart` 和 `loadout.default`。每个装备字段整体替换，尾灯与涂装各自的不同代际互斥。换车时保留其他槽位并重新校验兼容性。`--profile FILE` 替换默认文件，`--no-profile` 跳过默认文件，`--no-loadout-defaults` 跳过 YAML 的两层装备。

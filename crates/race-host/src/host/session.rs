@@ -270,15 +270,25 @@ impl SimulationClock {
     /// up to `MAX_FRAME_ADVANCE_MS` per frame, retaining any remaining backlog
     /// for subsequent frames rather than dropping elapsed time.
     pub fn accumulate(&mut self, elapsed_ms: f64) -> Option<f64> {
+        self.accumulate_units(elapsed_ms, Self::SUBSTEP_MS)
+    }
+
+    // The local driver integrates up to 2 ms at a time, including a final
+    // 1 ms slice. Keep the fractional millisecond for the next display.
+    pub(crate) fn accumulate_millis(&mut self, elapsed_ms: f64) -> Option<f64> {
+        self.accumulate_units(elapsed_ms, 1.)
+    }
+
+    fn accumulate_units(&mut self, elapsed_ms: f64, unit: f64) -> Option<f64> {
         if elapsed_ms.is_finite() && elapsed_ms > 0.0 {
             self.accumulator_ms += elapsed_ms;
         }
         let budget = self.accumulator_ms.min(self.max_frame_advance_ms);
-        let steps = (budget / Self::SUBSTEP_MS).floor();
+        let steps = (budget / unit).floor();
         if steps <= 0.0 {
             return None;
         }
-        let advance = steps * Self::SUBSTEP_MS;
+        let advance = steps * unit;
         self.accumulator_ms = (self.accumulator_ms - advance).max(0.0);
         self.sim_ms += advance;
         Some(self.sim_ms)
@@ -1394,6 +1404,21 @@ mod tests {
         let observation = decode_race_reply_with_feedback(&reply, &previous).unwrap();
         assert!(observation.reset_kart_action);
         assert_eq!(observation.wrong_way_since, None);
+    }
+
+    #[test]
+    fn device_millis_include_the_final_short_physics_slice() {
+        let mut clock = SimulationClock::new();
+        for (delta, end) in [
+            (8.5, 8.),
+            (8.5, 17.),
+            (9., 26.),
+            (1., 27.),
+            (501., 527.),
+            (0., 528.),
+        ] {
+            assert_eq!(clock.accumulate_millis(delta), Some(end));
+        }
     }
 
     #[test]

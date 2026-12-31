@@ -15,23 +15,29 @@ pub(super) fn is_window(node: &Value) -> bool {
     xml_attr(node, "name") == Some(WINDOW)
 }
 
-pub(super) fn window(client: &mut Client<'_>, count: usize) -> Result<Value, String> {
+pub(super) fn window(
+    client: &mut Client<'_>,
+    colors: &[Option<crate::rider_extras::NameColors>],
+) -> Result<Value, String> {
     let path = format!("{ROOT}/riderNames.bml");
     let (_, template) = load_bml_xml(client, std::slice::from_ref(&path))?
         .ok_or_else(|| format!("Missing {path}"))?;
     if xml_attr(&template, "name") != Some("ridernamecard") {
         return Err(format!("Missing ridernamecard in {path}"));
     }
-    let mut cards = Vec::with_capacity(count);
-    for slot in 0..count {
+    let mut cards = Vec::with_capacity(colors.len());
+    for (slot, paint) in colors.iter().enumerate() {
         let mut card = template.clone();
         set(&mut card, "name", &format!("podium.card.{slot}"));
         set(&mut card, "visible", "false");
         let rider = find_xml_mut(&mut card, "rid").ok_or("Missing podium rider name")?;
         set(rider, "name", &format!("podium.rider.{slot}"));
         set(rider, "literalText", "true");
-        set(rider, "textColor", "white");
-        set(rider, "textColor2", "black");
+        let (fill, outline) = paint
+            .as_ref()
+            .map_or(("white", "black"), |[a, b]| (a.as_str(), b.as_str()));
+        set(rider, "textColor", fill);
+        set(rider, "textColor2", outline);
         let team = find_xml_mut(&mut card, "team").ok_or("Missing podium team badge")?;
         set(team, "name", &format!("podium.team.{slot}"));
         set(team, "visible", "false");
@@ -265,7 +271,18 @@ mod tests {
     fn p3563_podium_names_follow_slots_and_hide_culled_cards() -> Result<(), String> {
         let data = std::env::var_os("OPENKART_TEST_P3563_DATA").ok_or("Missing P3563 Data")?;
         let mut client = Client::open_with_region(data.as_ref(), crate::Region::Cn)?;
-        let window = window(&mut client, 3)?;
+        let mut gear = crate::RaceEquipmentSelection {
+            rid_color_id: Some(crate::EquipmentItem::Id(6)),
+            ..Default::default()
+        };
+        let paint = crate::rider_extras::resolve(&mut client, &mut gear)?.colors;
+        let mut window = window(&mut client, &[None, None, paint])?;
+        let plain = find_xml_mut(&mut window, "podium.rider.0").unwrap();
+        assert_eq!(xml_attr(plain, "textColor"), Some("white"));
+        assert_eq!(xml_attr(plain, "textColor2"), Some("black"));
+        let tinted = find_xml_mut(&mut window, "podium.rider.2").unwrap();
+        assert_eq!(xml_attr(tinted, "textColor"), Some("255 255 210 0"));
+        assert_eq!(xml_attr(tinted, "textColor2"), Some("255 255 0 0"));
         assert!(is_window(&window));
         let mut tree = FlatTreeBuilder::new();
         tree.emit(&window, None);

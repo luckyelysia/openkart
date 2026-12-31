@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 fn f(v: f64) -> f64 {
     v as f32 as f64
 }
-pub(super) struct TachometerValues {
+pub(crate) struct TachometerValues {
     pub display_speed: f64,
     pub layer_threshold: f64,
     pub inc_gauge: bool,
@@ -36,7 +36,7 @@ pub(super) struct TachometerValues {
 }
 
 impl TachometerValues {
-    pub(super) fn compute(
+    pub(crate) fn compute(
         a: &[f64],
         flags: &[u8],
         draft_on: bool,

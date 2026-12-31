@@ -207,6 +207,7 @@ impl MemoryResults {
 }
 
 pub struct Authority {
+    award_bonuses: Vec<crate::AwardBonus>,
     world: WorldSession,
     manifest: Manifest,
     loaded: [bool; 8],
@@ -522,7 +523,20 @@ impl PreparedRace {
             return Err("Invalid first_finish_steps".into());
         }
         self.0.request_digests();
+        // Grid admission consumes peers in starting order. Preserve their resolved
+        // cards independently of finish order and of the local camera selection.
+        let card = |driver: &PreparedRace| driver.0.legacy().map(|r| r.bonus).unwrap_or_default();
+        let mut award_bonuses = vec![card(self)];
+        let peers = peers.inspect(|peer| {
+            if let Ok(driver) = peer {
+                award_bonuses.push(card(driver));
+            }
+        });
         let world = self.world_with_peers_detailed(roster, policy, None, peers)?;
+        // A shared grid loads a single driver template for every seat.
+        if award_bonuses.len() == 1 {
+            award_bonuses.resize(world.header.roster.entries().len(), award_bonuses[0]);
+        }
         let ([collision, checkpoints, vehicle], dynamic) = self.0.digests()?;
         let ([track, _, _], _) = self.0.selection();
         let manifest = Manifest {
@@ -536,6 +550,7 @@ impl PreparedRace {
             limits,
         };
         Ok(Authority {
+            award_bonuses,
             world,
             manifest,
             loaded: [false; 8],
@@ -562,6 +577,10 @@ pub(super) struct Cursor {
 }
 
 impl Authority {
+    pub fn award_bonuses(&self) -> &[crate::AwardBonus] {
+        &self.award_bonuses
+    }
+
     /// Bound local speculative work independently of the server admission
     /// window. The last confirmed step can lag behind real time after loss.
     pub const MAX_FORECAST_STEPS: u32 = 64;

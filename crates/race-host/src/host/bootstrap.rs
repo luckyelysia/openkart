@@ -1960,6 +1960,11 @@ fn configure_race_kart(
     )?;
     if practice {
         presentation["p872Transform"] = mapped["p872Transform"].clone();
+        // Unlisted practice models have no grade row. Their physics still
+        // advertises dual boost and instant acceleration to the renderer.
+        presentation["dualBoosterEnabled"] = mapped["dualBoosterEnabled"].clone();
+        presentation["instantGaugeRechargeOnDepletion"] =
+            mapped["instantGaugeRechargeOnDepletion"].clone();
     }
 
     let driving_parameters = KartRuntimeParameters::from_spec(&spec);

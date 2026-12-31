@@ -1993,7 +1993,7 @@ fn ui_fallback_without_mq_game_final_keeps_live_team_cards_and_crossing() -> Res
     let pack = client.resource_version()?;
     let mode = crate::RaceMode::SpeedTeam;
     let tacho = Some("gui_/tachometer/dual/tacho.bml");
-    let mut windows = vec![podium_names::window(&mut client, 2)?];
+    let mut windows = vec![podium_names::window(&mut client, &[None, None])?];
     windows.extend(room_notice::windows(&mut client)?);
     let mut doc = vehicle_document(
         &windows,

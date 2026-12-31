@@ -627,3 +627,59 @@ fn card_timeout_releases_steering_and_keeps_the_lesson_slots() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn default_speed_kart_arms_dual_and_clears_the_jump() -> Result<(), String> {
+    let data = data(false);
+    let dir = tempfile::tempdir().unwrap();
+    let course = list(&data)?
+        .into_iter()
+        .find(|c| c.key == Id::School(10))
+        .unwrap();
+    let mut s = Session::enter(
+        &data,
+        dir.path(),
+        course.key,
+        course.school_kart.as_deref().unwrap(),
+        "dao",
+    )?;
+    // Recorded steering and pedal input, encoded as (button mask, ticks).
+    // No pose, speed, gauge, or item state is injected.
+    #[rustfmt::skip]
+    let controls = [
+        (0, 186), (5, 17), (25, 17), (9, 17), (5, 34), (1, 17), (25, 17), (5, 17),
+        (9, 34), (1, 17), (9, 17), (1, 51), (5, 51), (1, 17), (5, 17), (21, 17),
+        (6, 17), (1, 17), (5, 22), (25, 17), (9, 17), (0, 3), (1, 14), (9, 17),
+        (1, 17), (33, 1), (1, 50), (5, 34), (25, 34), (69, 1), (5, 16), (9, 34),
+        (1, 17), (5, 34), (0, 3), (1, 14), (5, 17), (9, 17), (5, 17), (9, 17),
+        (21, 17), (0, 3), (1, 14), (5, 17), (37, 1), (5, 33), (1, 51), (9, 34),
+        (1, 17), (5, 17), (9, 17), (5, 34), (9, 34), (1, 16),
+    ];
+    let mut launched = false;
+    let mut landed = false;
+    for (buttons, ticks) in controls {
+        for _ in 0..ticks {
+            let frame = s.advance(Action::from_mask(buttons), false, false)?;
+            let o = s.observe(DRIVER)?;
+            #[cfg(feature = "desktop")]
+            if o.section == 19 && o.distance < 850. {
+                for age in [1, 8, 15] {
+                    let sample = s.display_pose(age)?.expect("active driving sample");
+                    assert_eq!(
+                        sample.pose_clock.unwrap().1,
+                        frame.driver.time_ms + f64::from(age)
+                    );
+                }
+                assert_eq!(s.observe(DRIVER)?.position, o.position);
+            }
+            launched |= o.section == 19 && !o.grounded && o.booster_state == 10;
+            landed |= launched && o.grounded;
+            if let Some(verdict) = frame.verdict {
+                assert!(landed && verdict.passed && o.crashes == 0);
+                return Ok(());
+            }
+        }
+    }
+    Err("Expected a clean finish after the jump".into())
+}

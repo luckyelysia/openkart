@@ -221,7 +221,7 @@ pub struct RunArgs {
         long, value_name = "HOST:PORT", requires_all = ["invite", "pin", "track"],
         conflicts_with_all = [
             "local_player", "story", "plan", "share", "headless", "screenshot",
-            "profile", "race_equipment", "speed", "era", "laps",
+            "race_equipment", "speed", "era", "laps",
             "mode", "ghost", "record", "records", "records_dir", "region", "p872_stock",
             "rider_color", "skid_mark", "exhaust", "tail_light", "wrap", "color", "plate", "decal"
         ]
@@ -379,6 +379,8 @@ pub struct RunArgs {
     /// Bare equipment JSON for this race (schema --protocol openkart.race-equipment/1). Use kartItemId for performance or pets. Pipe with - (1 MiB).
     #[arg(long, value_name = "FILE|-")]
     pub race_equipment: Option<PathBuf>,
+    #[arg(long, hide = true, conflicts_with_all=["race_equipment","connect","story","plan","share"])]
+    pub menu_equipment: Option<play::Gear>,
     #[command(flatten)]
     pub appearance: Appearance,
 }

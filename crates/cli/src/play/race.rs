@@ -8,6 +8,7 @@ pub(super) struct Race {
     character: Option<String>,
     speed: Option<String>,
     laps: Option<u32>,
+    gear: super::Gear,
 }
 
 impl From<crate::progress::Selection> for Race {
@@ -18,6 +19,7 @@ impl From<crate::progress::Selection> for Race {
             character: row.character,
             speed: Some(row.speed),
             laps: Some(row.laps),
+            gear: row.gear,
         }
     }
 }
@@ -52,6 +54,9 @@ impl Race {
             rows.push(row);
         }
         rows.extend([
+            ui::Entry::action("6", "gear"),
+            ui::Entry::action("s", "save_race"),
+            ui::Entry::action("p", "save_gear"),
             ui::Entry::action("c", "check"),
             ui::Entry::action("0", "reset"),
             ui::Entry::action("", "start"),
@@ -71,27 +76,42 @@ impl Race {
                 cmd.arg(name).arg(id);
             }
         }
+        if !self.gear.is_empty() {
+            cmd.arg("--menu-equipment")
+                .arg(serde_json::to_string(&self.gear).map_err(|e| e.to_string())?);
+        }
         if let Some(n) = self.laps {
             cmd.arg("--laps").arg(n.to_string());
         }
         Ok(cmd)
     }
 
-    fn preview(&self, menu: &Menu) -> Result<Self, String> {
+    fn preview(&self, menu: &Menu) -> Result<crate::progress::Selection, String> {
         #[derive(serde::Deserialize)]
         struct Preflight {
             race: crate::Share,
         }
         let result: Preflight = call::json(self.command(menu)?.arg("--dry-run"))?;
-        let preview = Self::from(crate::progress::Selection::from(&result.race));
+        let mut preview = crate::progress::Selection::from(&result.race);
         if !ui::active() {
-            preview.show("actual");
+            Self::from(preview.clone()).show("actual");
+            super::Gear::show(&result.race.profile.equipment)?;
         }
+        preview.gear = self.gear.clone();
         Ok(preview)
     }
 
     fn show(&self, heading: &str) {
         eprintln!("{}", text(heading));
+        if !self.gear.is_empty() {
+            if let Err(e) = self
+                .gear
+                .selection()
+                .and_then(|selection| super::Gear::show(&selection))
+            {
+                eprintln!("openkart: {e}");
+            }
+        }
         for (key, value) in [
             ("tracks", &self.track),
             ("karts", &self.kart),
@@ -122,6 +142,13 @@ impl Menu<'_> {
             let row: crate::progress::Selection =
                 call::json(&mut self.command(&["progress", "--last-race", "--json"])?)?;
             choice = row.into();
+        } else {
+            let mut cmd = self.command(&["progress", "--default-race", "--json"])?;
+            match call::json::<Option<crate::progress::Selection>>(&mut cmd) {
+                Ok(Some(saved)) => choice = saved.into(),
+                Ok(None) => (),
+                Err(e) => eprintln!("openkart: {e}"),
+            }
         }
         // The menu owns a draft. Only the run command can remember a race.
         let mut draft = choice;
@@ -200,13 +227,37 @@ impl Menu<'_> {
                             }
                         }
                     }
+                    "6" => draft.gear.edit(self)?,
+                    "p" if draft.gear.is_empty() => return Err(text("gear_empty").into()),
+                    "p" if !self.has_profile => return Err(text("gear_no_profile").into()),
+                    "p" => {
+                        Race {
+                            gear: draft.gear.clone(),
+                            ..Default::default()
+                        }
+                        .preview(self)?;
+                        draft.gear.save(self)?;
+                        return Ok(text("gear_saved").into());
+                    }
+                    "s" => {
+                        let actual = draft.preview(self)?;
+                        let mut cmd = self.command(&["progress"])?;
+                        cmd.arg("--save-default-race")
+                            .arg(serde_json::to_string(&actual).map_err(|e| e.to_string())?);
+                        call::read(&mut cmd)?;
+                        draft = actual.into();
+                        if !ui::active() {
+                            eprintln!("{}", text("race_saved"));
+                        }
+                        return Ok(text("race_saved").into());
+                    }
                     "0" => draft = Race::default(),
                     "c" => {
-                        checked = Some(draft.preview(self)?);
+                        checked = Some(draft.preview(self)?.into());
                         return Ok(text("actual").into());
                     }
                     "" => {
-                        let actual = draft.preview(self)?;
+                        let actual: Race = draft.preview(self)?.into();
                         let result: serde_json::Value =
                             call::json(draft.command(self)?.arg("--remember"))?;
                         self.last = actual.clone();

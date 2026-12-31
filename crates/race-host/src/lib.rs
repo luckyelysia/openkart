@@ -33,6 +33,8 @@ pub mod lessons;
 mod loading_text;
 pub mod match_rules;
 pub mod options;
+mod rider_extras;
+pub use rider_extras::AwardBonus;
 mod selection_stock;
 pub mod session;
 pub use session::ResultDetail;
@@ -293,6 +295,22 @@ impl GridPack {
 pub struct PreparedRace(Race, openkart_race_engine::SharedCourse);
 
 impl PreparedRace {
+    /// Use the same local palette as the focused desktop driver.
+    pub fn set_room_rider_color(&mut self, id: u32) -> Result<(), String> {
+        let client = self
+            .0
+            .legacy_mut()?
+            .pack
+            .prepared
+            .as_mut()
+            .ok_or("Missing room palette")?;
+        let paint = discovery::PaintTable::load(client)
+            .by_color_id(id)
+            .ok_or_else(|| format!("rider color {id} is unavailable in this client pack"))?;
+        self.0.set_rider_paint(paint)?;
+        self.0.set_rider_color_id(id)
+    }
+
     /// Local route center lines for a top-down display after bootstrap.
     pub fn course_lines(&self) -> Option<Vec<Vec<[f64; 3]>>> {
         match &self.0.source {
@@ -438,6 +456,7 @@ impl SelectionPurpose {
 use SelectionPurpose as LegacySelection;
 
 struct LegacyRace {
+    bonus: AwardBonus,
     pack: RacePack,
     kart_identity: Option<(u16, String)>,
     driving_era: Era,
@@ -571,6 +590,7 @@ struct ItemLoadout {
 }
 
 pub(crate) struct VisualAssets {
+    pub(crate) name_colors: Option<rider_extras::NameColors>,
     pub(crate) track: VisualAsset,
     pub(crate) kart: VisualAsset,
     pub(crate) character: VisualAsset,
@@ -1250,32 +1270,7 @@ impl Race {
                 legacy_stock = Some(fields);
             }
         }
-        for (slot, selector, reason) in [
-            (
-                EquipmentSlot::SpecialKit,
-                &selection.special_kit_id,
-                "requires an item race",
-            ),
-            (
-                EquipmentSlot::RpLucciBonus,
-                &selection.rp_lucci_bonus_id,
-                "requires a rider reward ledger",
-            ),
-            (
-                EquipmentSlot::RidColor,
-                &selection.rid_color_id,
-                "requires a rider name display",
-            ),
-        ] {
-            if let Some(selector) = selector {
-                let catalog = host::cosmetics::equipment_catalog(&mut client)?;
-                let row = catalog.select(slot, selector, 0., kart_id)?;
-                return Err(format!(
-                    "{} item {} {reason}, which is unavailable in desktop solo races",
-                    row.tag, row.id
-                ));
-            }
-        }
+        let extras = rider_extras::resolve(&mut client, &mut selection)?;
         let (rider, decorations) =
             host::cosmetics::resolve_rider(&mut client, character, &selection)?;
         let character_item_id = rider.character;
@@ -1411,11 +1406,13 @@ impl Race {
             legacy_stock,
             options,
             source: RaceSource::Legacy(Box::new(LegacyRace {
+                bonus: extras.bonus,
                 pack,
                 kart_identity: item_identity,
                 driving_era,
                 preparation: training.then(Default::default),
                 visuals: Some(VisualAssets {
+                    name_colors: extras.colors,
                     track: track_asset,
                     kart: VisualAsset::new(kart_asset, kart_path, &kart_bytes, false),
                     character: VisualAsset::new(

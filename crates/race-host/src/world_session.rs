@@ -235,9 +235,8 @@ impl PreparedRace {
 }
 
 impl WorldSession {
-    #[cfg(feature = "desktop")]
-    pub(crate) fn lock_driver_motion(&mut self) -> Result<(), String> {
-        Ok(self.grid.lock_primary_motion()?)
+    pub(crate) fn set_driver_motion_lock(&mut self, locked: bool) -> Result<(), String> {
+        Ok(self.grid.set_primary_motion_lock(locked)?)
     }
 
     pub(crate) fn bind_school_resources(&mut self, race: &mut PreparedRace) -> Result<(), String> {
@@ -360,6 +359,45 @@ impl WorldSession {
     pub fn steps(&self) -> u32 {
         self.grid.revision().simulation
     }
+    // Sample the actual held controls through the uncommitted part of the
+    // current step. Neither the command queue nor the lesson judge advances.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn display_pose(&mut self, age_ms: u32) -> Result<Option<RolloutFrame>, String> {
+        if self.steps() == 0 {
+            return Ok(None);
+        }
+        let mut frame = self.grid.frames()[0];
+        if frame.phase != 2
+            || frame.camera_mode != 1
+            || frame.reset_kart_action
+            || frame.finish_ms.is_some()
+        {
+            return Ok(None);
+        }
+        let step = self.steps();
+        let now = f64::from(step.saturating_sub(1)) * f64::from(crate::TICK_MS) + f64::from(age_ms);
+        let input = crate::host::inputs::InputFrame::decode(&[now, 0., 0.], false)?;
+        let saved = self.grid.checkpoint()?;
+        let sample = self
+            .grid
+            .advance(std::iter::once(&input))
+            .map(|_| self.grid.frames()[0]);
+        self.grid.restore(&saved)?;
+        let pose = sample?;
+        if pose.reset_kart_action || pose.phase != 2 || pose.finish_ms.is_some() {
+            return Ok(None);
+        }
+        frame.position = pose.position;
+        frame.velocity = pose.velocity;
+        frame.right = pose.right;
+        frame.forward = pose.forward;
+        frame.up = pose.up;
+        frame.average_wheel_hit_normal = pose.average_wheel_hit_normal;
+        frame.wheel_contact = pose.wheel_contact;
+        frame.pose_clock = Some((step, pose.time_ms));
+        Ok(Some(frame))
+    }
+
     pub fn generation(&self) -> u32 {
         self.grid.revision().generation
     }

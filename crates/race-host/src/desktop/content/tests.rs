@@ -519,6 +519,7 @@ fn check_live_feedback(gpu: Gpu) -> Result<(), String> {
             &mut app.input,
             &mut app.ticks,
             TICK_MS.into(),
+            false,
         )?;
         if tick == 350 {
             // Face backwards on the start straight. Leave detection, its

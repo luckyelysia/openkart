@@ -164,13 +164,11 @@ impl Desktop {
             }
             ElementState::Pressed
                 if plan.input_active
-                    && key == KeyCode::KeyX
                     && !repeat
                     && self.session.as_ref().is_some_and(|s| s.last.phase == 2)
-                    && self
-                        .lesson
-                        .as_mut()
-                        .is_some_and(|lesson| lesson.change(event_at_ms)) =>
+                    && self.lesson.as_mut().is_some_and(|lesson| {
+                        lesson.change_key() == key && lesson.change(event_at_ms)
+                    }) =>
             {
                 Ok(None)
             }

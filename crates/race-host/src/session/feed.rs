@@ -520,6 +520,10 @@ impl FrameObservation {
         self.wheel_contact = frame.wheel_contact;
         self.reset_kart_action = frame.reset_kart_action;
         self.dashboard.frame_tick_ms = frame.time_ms as u32;
+        self.dashboard.wall_clock_ms = self.dashboard.frame_tick_ms;
+        if let Some(motion) = &frame.motion {
+            motion.project_gauges(&mut self.dashboard);
+        }
         self.dashboard.display_speed = frame.speed_kmh;
         self.dashboard.state_code = frame.booster_state;
         self.dashboard.main_ratio = frame.gauge_ratio;

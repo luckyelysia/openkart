@@ -247,6 +247,7 @@ mod tests {
             cert: vec![1, 2, 3],
             token: [seat; 32],
             nicknames: Vec::new(),
+            choices: None,
             reconnect: false,
         }
     }
@@ -288,7 +289,13 @@ mod tests {
         };
         let host = |addr| {
             let _guard = rt.enter();
-            Lobby::publish(addr, "ring", &rules, (1..=8).map(invite).collect())
+            let drivers = (1..=8)
+                .map(|seat| Invite {
+                    choices: Some(vec![]),
+                    ..invite(seat)
+                })
+                .collect();
+            Lobby::publish(addr, "ring", &rules, drivers)
         };
         let lobby = host("127.0.0.1:0".parse()?)?;
         let old = lobby.codes[0].1.clone();
@@ -305,6 +312,7 @@ mod tests {
             assert_eq!(dest.pin, transport::fingerprint(&[1, 2, 3]));
             let ticket = Invite::load(&dir.join("invite.json"))?;
             assert_eq!(ticket.seat, *seat);
+            assert!(ticket.choices.is_some_and(|c| c.is_empty()));
             assert_eq!(ticket.token, [*seat; 32]);
             let received = Rules::load(Some(&dir.join("rules.json")))?;
             assert!(received.contact && received.profile_names.is_empty());

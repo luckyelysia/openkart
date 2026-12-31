@@ -389,7 +389,14 @@ impl Insets {
         self.cuts.observe(&media.view, media.focus, clock);
         self.cuts.team = media.teams;
         self.field = [None; 8];
-        for (slot, (&p, m)) in media.positions.iter().zip(&media.poses).take(8).enumerate() {
+        let drivers = media.inset_driver_count.unwrap_or(8).min(8);
+        for (slot, (&p, m)) in media
+            .positions
+            .iter()
+            .zip(&media.poses)
+            .take(drivers)
+            .enumerate()
+        {
             let column = |i: usize| [m[i], m[i + 2], -m[i + 1]];
             self.field[slot] = Some(InsetPose {
                 position: p,
@@ -429,6 +436,20 @@ mod tests {
 
     fn trailing(field: &Field, focus: usize) -> Option<usize> {
         rear_target(field, focus, &Warning::default()).map(|(slot, _)| slot)
+    }
+
+    #[test]
+    fn effect_anchors_are_not_trailing_drivers() {
+        let mut media = crate::item_media::ItemMedia::default();
+        media.positions = vec![[0.; 3], [0., 0., 10.]];
+        media.poses = vec![[0.; 16]; 2];
+        media.poses[0][5] = -1.;
+        let mut insets = Insets::default();
+        insets.observe(&media, 0);
+        assert_eq!(trailing(&insets.field, 0), Some(1));
+        media.inset_driver_count = Some(1);
+        insets.observe(&media, 0);
+        assert_eq!(trailing(&insets.field, 0), None);
     }
 
     #[test]

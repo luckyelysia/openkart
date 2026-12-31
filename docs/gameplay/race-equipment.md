@@ -35,7 +35,9 @@ one. Catalog IDs and names are pack-relative.
 | `petId`, `flyingPetId` | item selector | Select independent ordinary pet (category 21) and flying-pet (category 52) rows. Both use the explicit-build path and require `kartItemId`. An ordinary pet adds the rider attachment model. A flying pet also needs its localized parameter definition; its physics deltas apply to the equipped driver even when hidden. The pack’s `inGameFlyingPetVisible` content entry (`enable`) controls rendering for all drivers in solo races, rooms and spectator views. If absent, flying pets are hidden by default. Only when the entry is absent, set `OPENKART_SHOW_FLYING_PET=1` to show or `0` to hide them locally. When enabled, the pet launches at countdown 2, reappears as a follower after movement and resets on Retry. |
 | `colorId`, `plateId`, `decalId`, `uniformId` | item selector | Select the authored palette, plate, kart decal, or rider costume. `colorId` applies to the kart and rider. A plate row must honor the kart's fixed plate restriction. |
 | `goggleId`, `headBandId`, `headPhoneId`, `handGearLId`, `balloonId`, `auraId` | item selector | Select authored rider or vehicle-mounted decorations. |
-| `ridColorId`, `specialKitId`, `rpLucciBonusId` | item selector | These rows can be listed, but desktop solo races reject them because their consumers are outside the current solo race path. |
+| `ridColorId` | item selector | Sets the text and outline of the rider's live and podium name cards. Team badges and kart paint remain independent. |
+| `specialKitId` | item selector | Stores a special skill selection. The regular race modes have no AI team or boss skill inventory. Equipping a kit grants no uses or ordinary item pickups. |
+| `rpLucciBonusId` | item selector | Applies the driver's card to supplied room awards. Missing amounts remain absent. This does not create an account balance. |
 | `skidMarkId`, `partsBoosterEffect12Id`, `partsTailLampId`, `partsTailLamp12Id`, `partsCoatingId`, `partsCoating12Id` | item selector | Select the same skid, exhaust, tail-light, and coating cosmetics as the CLI shortcuts below. The `partsTailLamp` and `partsTailLamp12`, or `partsCoating` and `partsCoating12`, categories are alternatives; do not supply both variants of one slot. |
 
 `classicProgression.points` follows the existing four-stat budget. The optional
@@ -127,8 +129,9 @@ rejects explicit equipment builds.
 
 - `namePaint`, a special ability, a double-use card, per-plate text, and plate
   font customization have no supported field or CLI option.
-- `specialKitId`, `rpLucciBonusId`, and `ridColorId` resolve to catalog rows
-  but are rejected in desktop solo races.
+- Time trials have no room awards. A selected card only changes amounts supplied
+  by a room. Local settlement rounds down each scaled amount to a whole unit
+  and caps it at the largest unsigned 32-bit value.
 - `plantParts` cannot select the old environment-map coating, and P2626 does
   not admit explicit equipment builds.
 

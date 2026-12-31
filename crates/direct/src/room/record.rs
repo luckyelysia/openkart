@@ -276,9 +276,10 @@ pub(super) fn verify(path: &str, source: Source) -> Outcome<()> {
             return Err(format!("replay divergence at step {step}").into());
         }
     }
-    let result = r
-        .rules
-        .finish(a.pending().ok_or("missing replay result")?.as_ref());
+    let result = r.rules.finish(
+        a.pending().ok_or("missing replay result")?.as_ref(),
+        a.award_bonuses(),
+    );
     if result != r.result {
         return Err("replay settlement mismatch".into());
     }

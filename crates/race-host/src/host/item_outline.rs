@@ -60,7 +60,12 @@ fn bomb(elapsed: u32) -> u32 {
 
 // The live rows are the references. Removing a cast reveals any surviving
 // one without needing to replay Enter/Leave events after a rewind or reconnect.
+#[cfg(test)]
 fn color(view: &ItemView, slot: usize) -> Option<u32> {
+    actor_color(view, slot, false)
+}
+
+fn actor_color(view: &ItemView, slot: usize, finished: bool) -> Option<u32> {
     view.active
         .iter()
         .filter_map(|row| {
@@ -69,7 +74,9 @@ fn color(view: &ItemView, slot: usize) -> Option<u32> {
             }
             let center = match (row.item, row.phase.as_str()) {
                 (Item::TimeBomb, "use") if row.owner == slot => bomb(view.now.wrapping_sub(row.at)),
-                (item, phase) if row.target == slot => pulse(item, phase, view.now, row.at)?,
+                (item, phase) if !finished && row.target == slot => {
+                    pulse(item, phase, view.now, row.at)?
+                }
                 _ => return None,
             };
             Some(((row.at, row.cast), center))
@@ -134,18 +141,18 @@ impl Outlines {
         view: &ItemView,
         actors: impl Iterator<Item = (usize, u32)>,
         projected: Option<&[crate::RolloutFrame]>,
+        finished: bool,
     ) {
         self.pending.clear();
         // Projection and mounted actors are focus-first. A finished camera
         // driver must not turn off an opponent who is still racing.
         for (index, (slot, actor)) in actors.enumerate() {
-            if projected
+            // A live self-cast owns its countdown even after the driver
+            // stops accepting hits. The resolver retires it at detonation.
+            let finished = projected
                 .and_then(|frames| frames.get(index))
-                .is_some_and(|f| f.finish_ms.is_some())
-            {
-                continue;
-            }
-            if let Some(center) = color(view, slot) {
+                .map_or(finished, |f| f.finish_ms.is_some());
+            if let Some(center) = actor_color(view, slot, finished) {
                 self.pending.push((actor, center));
             }
         }
@@ -301,7 +308,7 @@ mod tests {
     #[test]
     fn finished_focus_keeps_the_live_peer_on_late_join() {
         let mut outlines = Outlines::default();
-        let view = ItemView {
+        let mut view = ItemView {
             now: 1000,
             active: vec![
                 row(Item::Devil, "hit", 1000, 4000),
@@ -316,8 +323,13 @@ mod tests {
             },
             Default::default(),
         ];
-        outlines.stage(&view, [(2, 5), (1, 9)].into_iter(), Some(&frames));
-        assert_eq!(outlines.pending, [(9, 0x54aa00aa)]);
+        outlines.stage(&view, [(2, 5), (1, 9)].into_iter(), Some(&frames), true);
+        assert_eq!(outlines.pending, [(5, bomb(1000)), (9, 0x54aa00aa)]);
+        outlines.stage(&view, [(2, 5), (1, 9)].into_iter(), None, true);
+        assert_eq!(outlines.pending, [(5, bomb(1000))]);
+        view.now = 3000;
+        outlines.stage(&view, [(2, 5), (1, 9)].into_iter(), Some(&frames), true);
+        assert_eq!(outlines.pending, [(9, color(&view, 1).unwrap())]);
     }
 
     #[test]
@@ -330,7 +342,7 @@ mod tests {
         };
         let mut writes = vec![];
         for (actor, clear) in [(9, false), (5, false), (5, true)] {
-            outlines.stage(&view, [(1, actor), (2, 1)].into_iter(), None);
+            outlines.stage(&view, [(1, actor), (2, 1)].into_iter(), None, false);
             outlines
                 .publish(clear, |id, argb| {
                     writes.push((id, argb));

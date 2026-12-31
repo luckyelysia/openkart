@@ -9,10 +9,75 @@ use openkart_runtime::{
     Race,
 };
 
+// Resolve local selectors against the pack before submitting a seat. The
+// server never needs the profile path, player history or local race rules.
+fn profile_choice(args: &RunArgs, config: &crate::ResolvedConfig) -> Result<room::Choice, String> {
+    use crate::{AssetKind, EquipmentItem, KartChoice, Profile, RacePack};
+    if args.content.is_some() || args.no_profile {
+        return Ok(room::Choice::default());
+    }
+    let Some(path) = args.profile.as_deref().or(config.profile.as_deref()) else {
+        return Ok(room::Choice::default());
+    };
+    let player = Profile::load(path)?;
+    if player.stock_exceed && player.equipment.exceed.is_some() {
+        return Err("profile: stockExceed conflicts with equipment.exceed".into());
+    }
+    let data = crate::config::required_client(args.client.as_deref().or(config.client.as_deref()))?;
+    let (mut pack, catalog) = RacePack::discover(&data, room::REGION, &mut |_| {})?;
+    let choice = KartChoice::inherited(config, Some(&player));
+    let kart = match choice.row() {
+        Some(id) => catalog.resolve_item(AssetKind::Kart, &EquipmentItem::Id(id))?,
+        None => catalog.resolve(
+            AssetKind::Kart,
+            player
+                .kart
+                .as_deref()
+                .or(config.kart.as_deref())
+                .unwrap_or(room::KART),
+        )?,
+    };
+    if let Some(model) = player.kart.as_deref() {
+        if choice.row().is_some() && catalog.resolve(AssetKind::Kart, model)? != kart {
+            return Err("profile kart and equipment.kartItemId disagree".into());
+        }
+    }
+    let mut equipment = crate::race_loadout(config, args, &kart, &player, Default::default())?;
+    if equipment.uses_explicit_build() && equipment.kart_item_id.is_none() {
+        equipment.kart_item_id = Some(crate::kart_row(&mut pack, &kart)?);
+    }
+    let character = match crate::selection::character_item(args, &player, false, &mut equipment) {
+        Some(item) => catalog.resolve_item(AssetKind::Character, item)?,
+        None => catalog.resolve(
+            AssetKind::Character,
+            player
+                .character
+                .as_deref()
+                .or(config.character.as_deref())
+                .unwrap_or(room::CHARACTER),
+        )?,
+    };
+    // The resolved model is now authoritative on both the display and grid.
+    equipment.character_id = None;
+    Ok(room::Choice {
+        kart: Some(kart),
+        character: Some(character),
+        rider_color: player.rider_color,
+        equipment,
+    })
+}
+
 pub(super) fn configure(
     args: &mut RunArgs,
+    resolved: &crate::ResolvedConfig,
 ) -> Result<(room::Rules, room::Rules, Option<room::Source>), String> {
-    let rules = room::Rules::load(args.rules.as_deref())?;
+    let mut rules = room::Rules::load(args.rules.as_deref())?;
+    rules.select_drivers(
+        args.connect.as_deref().ok_or("missing address")?,
+        args.invite.as_deref().ok_or("missing invitation")?,
+        args.pin.as_deref().ok_or("missing server fingerprint")?,
+        || profile_choice(args, resolved),
+    )?;
     let rules = match (&args.kart, &args.character) {
         (Some(k), Some(c)) => rules.with_defaults(k, c),
         _ => rules,
@@ -53,6 +118,7 @@ pub(super) fn configure(
         args.laps = Some(room::LAPS);
         None
     };
+    args.rider_color = focus.rider_color();
     args.mode = Some(rules.mode().as_str().into());
     args.speed = Some("standard".into());
     args.ghost = Some("off".into());
@@ -182,5 +248,41 @@ fn action_file_never_reuses_the_rotated_invitation() -> std::io::Result<()> {
     assert_ne!(path, action_file(&invite, &"c".repeat(64), 1));
     std::fs::write(&path, b"cursor")?;
     assert_eq!(std::fs::read(&invite)?, b"rotated invitation");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn lan_uses_active_profile_without_a_remembered_race() -> Result<(), String> {
+    use crate::{EquipmentItem, ResolvedConfig};
+    let root = tempfile::tempdir().unwrap();
+    let mut config = ResolvedConfig::from_file(&root.path().join("player.yaml"), None)?;
+    let path = root.path().join("active.json");
+    std::fs::write(&path, r#"{"format":"openkart.profile/1","nickname":"private","kart":"waveX","character":"brodi","riderColor":1,"equipment":{"petId":178,"balloonId":1,"goggleId":251}}"#).unwrap();
+    config.profile = Some(path);
+    let mut args = RunArgs {
+        client: Some(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap().into()),
+        ..Default::default()
+    };
+    let driver = profile_choice(&args, &config)?;
+    assert_eq!(driver.kart.as_deref(), Some("waveX"));
+    assert_eq!(driver.character.as_deref(), Some("brodi"));
+    assert_eq!(driver.rider_color, Some(1));
+    assert_eq!(driver.equipment.pet_id, Some(EquipmentItem::Id(178)));
+    assert_eq!(driver.equipment.goggle_id, Some(EquipmentItem::Id(251)));
+    assert_eq!(driver.equipment.balloon_id, Some(EquipmentItem::Id(1)));
+    assert!(!serde_json::to_string(&driver).unwrap().contains("private"));
+    let other = root.path().join("other.json");
+    std::fs::write(
+        &other,
+        r#"{"format":"openkart.profile/1","equipment":{"kartItemId":1170,"characterId":1}}"#,
+    )
+    .unwrap();
+    args.profile = Some(other);
+    let second = profile_choice(&args, &config)?;
+    assert_eq!(second.kart.as_deref(), Some("dragonSaberX"));
+    assert!(second.character.is_some());
+    assert_eq!(second.equipment.kart_item_id, Some(1170));
+    assert!(second.equipment.pet_id.is_none());
     Ok(())
 }

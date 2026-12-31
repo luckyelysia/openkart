@@ -158,6 +158,7 @@ fn as04_failed_invite_save_removes_only_its_own_temporary_file() -> Outcome<()> 
         cert: vec![],
         token: transport::random()?,
         nicknames: vec![],
+        choices: None,
         reconnect: true,
     };
     let error = invite.save(&target).unwrap_err();

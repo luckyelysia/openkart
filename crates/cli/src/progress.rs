@@ -89,7 +89,7 @@ fn valid(id: &str) -> bool {
         })
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selection {
     pub track: String,
@@ -97,6 +97,8 @@ pub(super) struct Selection {
     pub character: Option<String>,
     pub speed: String,
     pub laps: u32,
+    #[serde(default, skip_serializing_if = "crate::play::Gear::is_empty")]
+    pub gear: crate::play::Gear,
 }
 
 impl From<&crate::Share> for Selection {
@@ -107,17 +109,36 @@ impl From<&crate::Share> for Selection {
             character: share.profile.character.clone(),
             speed: share.speed.clone(),
             laps: share.laps.get(),
+            gear: Default::default(),
         }
     }
 }
 
+const DEFAULT_RACE: &str = "default-selection.json";
+
 impl Selection {
     pub fn save(&self, dir: &Path) -> io::Result<()> {
+        self.write(dir, "last-selection.json")
+    }
+
+    fn default_race(dir: &Path) -> Result<Option<Self>, String> {
+        let path = dir.join(DEFAULT_RACE);
+        let file = match fs::File::open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        serde_json::from_reader(file)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn write(&self, dir: &Path, name: &str) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut temp, self)?;
         temp.as_file().sync_all()?;
-        temp.persist(dir.join("last-selection.json"))?;
+        temp.persist(dir.join(name))?;
         Ok(())
     }
 }
@@ -139,6 +160,10 @@ pub struct Args {
     /// Read the last remembered local race selection.
     #[arg(long, conflicts_with = "story_only", requires = "json")]
     last_race: bool,
+    #[arg(long, hide = true, conflicts_with_all = ["story_only", "last_race"], requires = "json")]
+    default_race: bool,
+    #[arg(long, hide = true, conflicts_with_all = ["story_only", "last_race", "default_race", "json"])]
+    save_default_race: Option<String>,
     /// Emit structured data for terminal clients.
     #[arg(long)]
     json: bool,
@@ -154,6 +179,15 @@ pub(super) fn show(config: Option<&Path>, args: Args) -> Result<(), String> {
         args.profile.as_deref().or(resolved.profile.as_deref())
     };
     let dir = directory(&resolved.config_path, profile, &data)?;
+    if args.default_race {
+        return crate::write_summary(io::stdout().lock(), &Selection::default_race(&dir)?);
+    }
+    if let Some(json) = args.save_default_race {
+        let selection: Selection = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        return selection
+            .write(&dir, DEFAULT_RACE)
+            .map_err(|e| e.to_string());
+    }
     if args.last_race {
         let file = std::fs::File::open(dir.join("last-selection.json"))
             .map_err(|e| format!("{} ({e})", crate::player_text("no_race")))?;
@@ -241,4 +275,29 @@ fn stored_progress_is_scoped_by_pack_and_rider() {
     assert_ne!(base, directory(&config, Some(&account), d).unwrap());
     fs::write(d.join("aaa.pk"), b"two").unwrap();
     assert_ne!(base, directory(&config, None, d).unwrap());
+}
+
+#[test]
+fn saved_default_is_independent_of_last_race() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    assert!(Selection::default_race(dir).unwrap().is_none());
+    let mut choice = Selection {
+        track: "desert_I01".into(),
+        kart: Some("practiceV1".into()),
+        character: Some("dao".into()),
+        speed: "auto".into(),
+        laps: 3,
+        gear: Default::default(),
+    };
+    choice.write(dir, DEFAULT_RACE).unwrap();
+    choice.laps = 5;
+    choice.save(dir).unwrap();
+    assert_eq!(Selection::default_race(dir).unwrap().unwrap().laps, 3);
+    choice.laps = 2;
+    choice.write(dir, DEFAULT_RACE).unwrap();
+    assert_eq!(Selection::default_race(dir).unwrap().unwrap().laps, 2);
+    let last: Selection =
+        serde_json::from_slice(&fs::read(dir.join("last-selection.json")).unwrap()).unwrap();
+    assert_eq!(last.laps, 5);
 }

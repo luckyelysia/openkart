@@ -373,6 +373,9 @@ fn plan(
             use crate::EquipmentSlot::*;
             let e = &profile.equipment;
             for (slot, choice, field) in [
+                (RidColor, &e.rid_color_id, "ridColorId"),
+                (SpecialKit, &e.special_kit_id, "specialKitId"),
+                (RpLucciBonus, &e.rp_lucci_bonus_id, "rpLucciBonusId"),
                 (FlyingPet, &e.flying_pet_id, "flyingPetId"),
                 (Pet, &e.pet_id, "petId"),
                 (Color, &e.color_id, "colorId"),

@@ -247,7 +247,7 @@ pub(super) fn layout(
     }
     let breaks: &[usize] = match view.page {
         Page::Home => &[4, 6],
-        Page::Race => &[5, 7],
+        Page::Race => &[6, 10],
         _ => &[],
     };
     let slots = room - lines.len();

@@ -44,6 +44,7 @@ pub(super) fn config_selectors<'a>(
 ) -> Option<[&'a str; 3]> {
     if args.story.is_some()
         || args.race_equipment.is_some()
+        || args.menu_equipment.is_some()
         || profile.is_some()
         || resolved.loadout.is_some()
     {

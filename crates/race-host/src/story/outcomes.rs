@@ -258,7 +258,13 @@ fn attack(m: &mut Mission, s: &mut HeadlessSession, mut now: f64) -> Result<(), 
             s.advance(now, edges)?;
             Ok(())
         };
-    let targets = m.items.as_ref().unwrap().bank.media.targets.len();
+    let media = &m.items.as_ref().unwrap().bank.media;
+    let targets = media.targets.len();
+    #[cfg(feature = "desktop")]
+    if targets > 0 {
+        assert_eq!(media.inset_driver_count, Some(1));
+        assert_eq!(media.positions.len(), targets + 1);
+    }
     if targets == 0 {
         // Pick up the booster, then apply throttle outside the launch window.
         advance(s, 16., &[])?;
@@ -2025,5 +2031,17 @@ fn story_direction_controls_preserve_stationary_recovery_on_retry() -> Result<()
         assert_eq!(shown, raw, "{id}");
         assert_eq!(reset.is_some(), stationary, "{id}");
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_player_equipment_is_independently_fixed() -> Result<(), String> {
+    let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, _) = RacePack::discover(data.as_ref(), Region::Cn, &mut |_| {})?;
+    let free = pack.story_mission("extra1:10:0")?;
+    assert_eq!((free.kart, free.character), (Some(8), None));
+    let fixed = pack.story_mission("chapter_tomb:1:0")?;
+    assert_eq!((fixed.kart, fixed.character), (Some(1539), Some(1)));
     Ok(())
 }

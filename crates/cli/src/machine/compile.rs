@@ -252,6 +252,9 @@ pub(super) fn verify(
     let e = &p.equipment;
     let equipment = pack.equipment_catalog().map_err(catalog::invalid_pack)?;
     for (slot, choice) in [
+        (RidColor, &e.rid_color_id),
+        (SpecialKit, &e.special_kit_id),
+        (RpLucciBonus, &e.rp_lucci_bonus_id),
         (Plate, &e.plate_id),
         (Color, &e.color_id),
         (Decal, &e.decal_id),

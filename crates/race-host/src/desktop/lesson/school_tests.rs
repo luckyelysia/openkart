@@ -608,6 +608,22 @@ fn check_turn_camera(step: u8) -> Result<(), String> {
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = mount_school(&data, step, dir.path(), false)?;
+    let loaded = app
+        .world
+        .as_mut()
+        .unwrap()
+        .legacy()?
+        .hud
+        .loaded_lesson_hints();
+    let expected: std::collections::BTreeSet<_> = app
+        .lesson
+        .as_ref()
+        .unwrap()
+        .session
+        .route_actions()
+        .collect();
+    assert!(!expected.is_empty());
+    assert_eq!(loaded, expected.into_iter().collect::<Vec<_>>());
     let camera = |app: &mut Desktop| {
         app.world
             .as_mut()
@@ -622,20 +638,41 @@ fn check_turn_camera(step: u8) -> Result<(), String> {
     for _ in 0..16 {
         draw_school(&mut app, 16)?;
     }
-    // Two draws of one turning pose. The host substep remainder goes
+    // Two samples in one driving step. The host substep remainder goes
     // from 1 ms to 0 ms without a new lesson tick.
     draw_school(&mut app, 17)?;
     let first = camera(&mut app)?;
     let ticks = app.ticks;
     assert_eq!(app.clock.accumulator_ms(), 1.);
     assert_eq!(app.lesson.as_ref().unwrap().hint.is_some(), step == 6);
+    assert_eq!(
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .hud
+            .loaded_lesson_hints(),
+        loaded
+    );
     draw_school(&mut app, 9)?;
     assert_eq!(ticks, app.ticks);
     assert_eq!(app.clock.accumulator_ms(), 0.);
-    assert_eq!(first, camera(&mut app)?, "camera moved on a repeated pose");
+    let second = camera(&mut app)?;
+    assert_ne!(first, second, "driver froze between two committed steps");
+    let turn = (40..43)
+        .map(|i| (first[i] - second[i]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    assert!(turn < 0.04, "camera snapped on a clock wrap: {turn}");
+    draw_school(&mut app, 0)?;
+    assert_eq!(
+        second,
+        camera(&mut app)?,
+        "a redraw advanced the same pose twice"
+    );
     draw_school(&mut app, 6)?;
     assert_eq!(app.ticks, ticks + 1);
-    assert_ne!(first, camera(&mut app)?, "camera froze on the next pose");
+    assert_ne!(second, camera(&mut app)?, "camera froze on the next pose");
     app.release_candidate();
     Ok(())
 }
@@ -805,4 +842,128 @@ fn run_tutorial_step(data: PathBuf, step: u8, directory: &std::path::Path) -> Re
     assert_eq!(outcome, Outcome::Finished);
     app.release_candidate();
     Ok(app.tutorial_passed(outcome))
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_charges_and_renders_instant_acceleration() -> Result<(), String> {
+    if crate::desktop::tests::ran_in_fresh_process() {
+        return Ok(());
+    }
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = mount_school(&data, 12, dir.path(), false)?;
+    draw_school(&mut app, 0)?;
+    assert!(app.input.logical("forward", true, 3000.));
+    draw_school(&mut app, 3008)?;
+    let mut activated = false;
+    for _ in 0..75 {
+        let run = app.lesson.as_mut().unwrap();
+        let local = run.session.roster().entries()[0].participant;
+        let o = run.session.observe(local)?;
+        let x = o.ahead[2].or(o.ahead[1]).unwrap_or_default()[0];
+        let at = app.clock.sim_ms() + 1.;
+        app.input.logical("left", x > 1., at);
+        app.input.logical("right", x < -1., at);
+        let hud = &app.session.as_ref().unwrap().last.dashboard;
+        if hud.exceed.usable && !activated {
+            assert!(hud.instant_ratio >= hud.exceed.usable_threshold_ratio.unwrap());
+            app.input.press(KeyCode::KeyX, false, at);
+            activated = true;
+        }
+        draw_school(&mut app, if activated { 32 } else { 144 })?;
+        let s = app.session.as_ref().unwrap();
+        if s.last.dashboard.exceed.active {
+            let scene = app.world.as_mut().unwrap().legacy()?;
+            let evidence: serde_json::Value =
+                serde_json::from_str(&scene.race_vehicle_evidence(&s.engine)?).unwrap();
+            let sources = evidence["boosters"].as_array().unwrap();
+            for kind in [8, 9] {
+                assert!(sources.iter().any(|m| m["kind"] == kind));
+            }
+            if sources.iter().any(|m| {
+                m["kind"] == 7 && m["visible"] == true && m["indices"].as_u64().unwrap() > 0
+            }) {
+                app.release_candidate();
+                return Ok(());
+            }
+        }
+    }
+    Err(format!(
+        "missing instant acceleration, activated={activated}"
+    ))
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_replacement_card_uses_its_displayed_key() -> Result<(), String> {
+    if crate::desktop::tests::ran_in_fresh_process() {
+        return Ok(());
+    }
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = mount_school(&data, 19, dir.path(), false)?;
+    draw_school(&mut app, 0)?;
+    draw_school(&mut app, 3488)?;
+    for (key, expected) in [
+        (KeyCode::KeyX, ("timeBomb", 1)),
+        (KeyCode::KeyZ, ("magnet", 0)),
+    ] {
+        app.keyboard_input(PhysicalKey::Code(key), ElementState::Pressed, false, 0.)?;
+        draw_school(&mut app, 32)?;
+        assert_eq!(
+            app.lesson.as_ref().unwrap().session.inventory(),
+            Some(expected)
+        );
+        app.keyboard_input(PhysicalKey::Code(key), ElementState::Released, false, 0.)?;
+    }
+    app.release_candidate();
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
+fn school_duel_camera_advances_between_steps_on_the_opening_climb() -> Result<(), String> {
+    if crate::desktop::tests::ran_in_fresh_process() {
+        return Ok(());
+    }
+    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut app, _) = mount_school(&data, 21, dir.path(), false)?;
+    draw_school(&mut app, 0)?;
+    app.input.logical("forward", true, 3000.);
+    draw_school(&mut app, 3008)?;
+    let mut heights = Vec::new();
+    for step in 0..340 {
+        let run = app.lesson.as_mut().unwrap();
+        let local = run.session.roster().entries()[0].participant;
+        let o = run.session.observe(local)?;
+        let x = o.ahead[2].or(o.ahead[1]).unwrap_or_default()[0];
+        let at = app.clock.sim_ms() + 1.;
+        app.input.logical("left", x > 1., at);
+        app.input.logical("right", x < -1., at);
+        app.input
+            .logical("boost", o.slots[0] == 6. && step % 2 == 0, at);
+        if step < 270 {
+            run.drive(&mut app.input, app.clock.step_fixed(16.), &mut app.ticks)?;
+            continue;
+        }
+        for _ in 0..2 {
+            draw_school(&mut app, 8)?;
+            let eye = app
+                .world
+                .as_mut()
+                .unwrap()
+                .legacy()?
+                .follow_camera(&app.session.as_ref().unwrap().engine)?;
+            heights.push(eye[45]);
+        }
+    }
+    // On a sustained climb every display sample should rise, including
+    // the sample halfway between consecutive committed frames.
+    assert!(heights
+        .windows(32)
+        .any(|span| span[31] - span[0] > 1. && span.windows(2).all(|p| p[1] > p[0])));
+    app.release_candidate();
+    Ok(())
 }

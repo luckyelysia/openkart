@@ -130,12 +130,15 @@ fn repeated_split_screen_draws_preserve_dynamic_track_state() -> Result<(), Stri
     assert!(app.pause_menu_open());
     let paused = snapshot(&mut app);
     let before = app.clock.sim_ms();
+    // The first racing frame consumed the countdown's pending millisecond.
+    assert_eq!(before, 3223.);
+    assert_eq!(app.clock.render_remainder_ms(), 0.);
     draw(&mut app, 37)?;
     assert_eq!(app.clock.sim_ms(), before);
     assert!(snapshot(&mut app) == paused);
     app.pause_input(PauseIntent::Resume)?;
     draw(&mut app, 5)?;
-    assert_eq!(app.clock.sim_ms(), before + 6.);
+    assert_eq!(app.clock.sim_ms(), before + 5.);
     let budget = app.clock.max_frame_advance_ms();
     app.clock.accumulate(1.);
     app.restart_race()?;
@@ -1413,7 +1416,7 @@ fn static_time_attack_escape_keeps_only_live_backlog() -> Result<(), String> {
         key(&mut app, ArrowUp, Released)?;
         draw(&mut app, 100)?;
         let mut trace = Vec::new();
-        // Repeat with 201 ms of legitimate debt, including a partial substep.
+        // The next driving frame must also consume the final 1 ms slice.
         for backlog in [0., 201.] {
             if backlog > 0. {
                 draw(&mut app, 701)?;
@@ -1447,7 +1450,7 @@ fn static_time_attack_escape_keeps_only_live_backlog() -> Result<(), String> {
         } else {
             assert_eq!(
                 trace,
-                [((0., 0.), 16., 16., 0.), ((0., 201.), 216., 216., 1.)]
+                [((0., 0.), 16., 16., 0.), ((0., 201.), 217., 217., 0.)]
             );
             reference = trace;
         }

@@ -52,6 +52,8 @@ impl Connection {
         pin: &str,
         rules: Rules,
     ) -> Outcome<Self> {
+        let mut rules = rules;
+        rules.select_drivers(addr, file, pin, || Ok(Choice::default()))?;
         let invite = Invite::load(file)?;
         rules.roster(invite.count, RaceId(invite.race))?;
         if invite.seat > invite.count {

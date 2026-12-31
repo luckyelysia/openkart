@@ -34,14 +34,15 @@ on each machine. Older servers omit this cue.
 
 Use the same build, track and locally installed P3563 data on every machine.
 The native window requires a server that supports full driver frames. Rooms
-use the CN region, standard speed, one lap and a shared loadout by default.
-Replace `YOUR_TRACK` with an exact track ID. Leave vehicle, profile, equipment, local record, ghost, story and
+use the CN region, standard speed, one lap and the host’s race rules.
+Replace `YOUR_TRACK` with an exact track ID. Leave vehicle, equipment, local record, ghost, story and
 lap options unset. Two-machine testing with human drivers is still pending.
 
 New release builds put `direct-server` beside the native runner. Keep both
 files together. Run `openkart play` and press `4` for LAN.
 
-- **1 · Quick host and play** opens a two-driver room. Confirm the host's LAN
+- **1 · Quick speed** and **6 · Quick items** open two-driver rooms with kart
+  contact enabled. Confirm the host's LAN
   address and pick a track. You join seat 1 automatically. Send the entire
   `OK1-` line privately to the second driver. Closing the window in the
   lobby cancels the room. After the start, the server saves the result and replay.
@@ -49,9 +50,22 @@ files together. Run `openkart play` and press `4` for LAN.
   rules and seat invitation and verifies the server certificate automatically.
 - **3 · Repeat** repeats the last successful action. Each race gets fresh codes.
 - **4 · Custom server** sets rules, driver count, rounds and an optional
-  directory. Share one code per driver. To drive, use your own code in a second terminal.
+  directory. Set `"contact": true` in the rules file to enable kart contact in
+  speed or item races. Set it to `false` or omit it to disable contact.
+  Share one code per driver. To drive, use your own code in a second terminal.
 - **5 · Join by file** keeps the manual file and PIN workflow for spectators
   and hosts that only issue files.
+
+Menu rooms use each driver's active local profile for the kart, character,
+tuning, pets and cosmetics. A Free Race preset is optional and has no effect
+on the room. Explicit room fields take precedence. The race window loads
+after all drivers join. A reconnect keeps the agreed equipment. Only the race
+selection is shared with peers, spectators and replays. Profile files and
+paths stay local. Use matching builds. Players can select a profile with
+`--profile FILE` or skip it with `--no-profile`.
+
+For manual hosting, add `--player-defaults` after any
+`--rules FILE` and before the room code options to enable this behavior.
 
 Use a trusted LAN. Check the suggested private IP, especially with a VPN or
 multiple network adapters. Loopback is local only. Allow TCP for encrypted
@@ -153,7 +167,9 @@ gesture in that mode and keeps their DNF.
 
 Use matching protocol v4 clients and servers. The host may set a `guild` per
 rider and add `"awards":[{"rp":35,"lucci":100},{"rp":20,"lucci":75}]` to
-the room rules to show RP and Lucci by final place. Both values are optional.
+the room rules to specify base RP and Lucci by final place. Both values are optional.
+Each rider’s card scales the supplied values once at settlement, rounding down
+and capping each amount at 4294967295.
 These labels do not credit accounts. The direct server leaves perfect wins
 unspecified.
 

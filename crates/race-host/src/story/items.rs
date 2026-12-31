@@ -477,6 +477,12 @@ impl StoryItems {
             }
             self.live_targets = vec![true; points.len()];
             self.bank.media.targets.clone_from(&self.live_targets);
+            // Attack markers replace the field after the player. They can
+            // receive shots, but never occupy a rear camera seat.
+            #[cfg(feature = "desktop")]
+            {
+                self.bank.media.inset_driver_count = Some(1);
+            }
             self.bank.media.positions.truncate(1);
             self.bank.media.positions.extend_from_slice(&points);
             self.target_points = points;
@@ -723,10 +729,19 @@ impl StoryItems {
 
     // Existing projectiles keep moving during the result hold. Do not
     // accept input, collect cubes or revise the already decided report.
-    pub(crate) fn present_attack_result(&mut self, now: u32, p: Point) {
+    pub(crate) fn present_result(&mut self, now: u32, p: Point) {
         if self.p3563_attack && !self.game.casts.is_empty() && now > self.game.now {
             self.advance_attack_flights(now, p);
             self.publish_attack_view(now);
+        } else if self.p3563_ai_items && !self.school {
+            let media = &mut self.bank.media;
+            media.positions[0] = p;
+            if self
+                .game
+                .advance_result_timers(&self.bank.rules, &media.positions, now)
+            {
+                media.accept_view(self.game.presentation(), now);
+            }
         }
     }
 

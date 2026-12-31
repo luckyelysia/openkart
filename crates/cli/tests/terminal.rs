@@ -158,7 +158,7 @@ fn menu_uses_catalog_search_and_keeps_the_resolved_preview_visible() {
     }
     assert!(log.contains("--track village_R01 --kart cotton_9th --character dao --dry-run"));
     let (_, tail) = log.split_once("Resolved race settings").unwrap();
-    assert!(!tail.contains("default") && !tail.contains("Current choices"));
+    assert!(!tail.contains("沿用默认 / default") && !tail.contains("Current choices"));
     assert!(!root.path().join("session.yaml").exists());
 }
 
@@ -443,5 +443,63 @@ fn bare_terminal_restores_input_and_keeps_setup_optional() {
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn default_race_survives_restart_and_failed_preflight() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let menu = |input| {
+        let out = invoke(root.path(), &["play", "--client", &data], input);
+        let trace = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{trace}");
+        trace
+    };
+    let saved = menu("1\n5\n4\ns\nb\nq\n");
+    assert!(saved.contains("Free race defaults saved"), "{saved}");
+    let changed = menu("1\n5\n2\nb\n1\n4\ninvalid-speed\ns\nb\nq\n");
+    assert!(
+        changed.contains("invalid-speed") && !changed.contains("--save-default-race"),
+        "{changed}"
+    );
+    let loaded = menu("1\nc\nb\nq\n");
+    assert!(
+        loaded.contains("--laps 4 --dry-run") && loaded.contains("Resolved race settings"),
+        "{loaded}"
+    );
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn equipment_preset_and_profile_are_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    std::fs::write(home.join("session.yaml"), "profile: player.json\n").unwrap();
+    let profile = home.join("player.json");
+    let initial = r#"{"format":"openkart.profile/1","nickname":"player","kart":"waveX","character":"brodi","equipment":{"balloonId":1}}"#;
+    std::fs::write(&profile, initial).unwrap();
+    let play = |input| {
+        let out = invoke(home, &["play", "--client", &data], input);
+        let trace = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            out.status.success() && !trace.contains("openkart:"),
+            "{trace}"
+        );
+        trace
+    };
+    let trace = play("1\n6\n1\n黄金沙痕\n1\n2\n1\n9\n1\nb\ns\nb\nq\n");
+    assert!(trace.contains("Free race defaults saved"), "{trace}");
+    assert_eq!(std::fs::read_to_string(&profile).unwrap(), initial);
+    let trace = play("1\n6\n-2\n17\n6\n18\n8\n19\n5\nb\np\nb\nq\n");
+    assert!(trace.contains("Equipment saved to profile"), "{trace}");
+    let updated: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(profile).unwrap()).unwrap();
+    assert_eq!(updated["nickname"], "player");
+    assert_eq!(
+        updated["equipment"],
+        serde_json::json!({"skidMarkId":57,"balloonId":1,"petId":200,"ridColorId":6,"specialKitId":8,"rpLucciBonusId":5})
     );
 }

@@ -558,6 +558,11 @@ impl StaticGrid {
     /// A scripted verdict can precede the finish gate. Apply the same lock
     /// as the ordinary finish event without producing another race result.
     pub fn lock_primary_motion(&mut self) -> core::Result<()> {
+        self.set_primary_motion_lock(true)
+    }
+
+    /// Scripted driving lessons release the same lock at the next prompt.
+    pub fn set_primary_motion_lock(&mut self, locked: bool) -> core::Result<()> {
         if self.failed {
             return Err("Rebuild failed grid");
         }
@@ -571,7 +576,7 @@ impl StaticGrid {
                 .as_mut()
                 .ok_or("Missing grid car")?
                 .with_kernel(k)
-                .motion_lock(true)
+                .motion_lock(locked)
         })
     }
 
@@ -931,7 +936,7 @@ impl RaceField {
                     (driver.camera_mode, rider),
                     self.slots[i],
                     prior.wrong_way,
-                );
+                )?;
                 if let Some(clock) = &mut self.progress.transform {
                     use openkart_simulation::app_runtime::Kernel;
                     k.physics(|phase| {
@@ -1064,7 +1069,7 @@ impl RaceField {
                 frame.drifting = physics.driving_events().0;
                 frame.wheel_contact = values[222] != 0.;
                 frame.booster_state = values[32 + 35] as u32;
-                frame.motion = Some(crate::KartMotion::from_physics(&physics));
+                frame.motion = Some(crate::KartMotion::from_physics(&physics)?);
                 if let Some(rider) = &mut frame.rider {
                     *rider = RiderPose {
                         pose_revision: rider.pose_revision,

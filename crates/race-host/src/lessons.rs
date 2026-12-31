@@ -669,6 +669,11 @@ impl Session {
         Ok((start(course, simulation, hints), Some(race)))
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn route_actions(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.hints.iter().flatten().copied()
+    }
+
     pub fn course(&self) -> &Course {
         &self.course
     }
@@ -762,6 +767,7 @@ impl Session {
             _ => return Ok(None),
         };
         media.suppress_rear_warning = self.course.p3563_school();
+        media.inset_driver_count = Some(self.roster().entries().len());
         Ok(Some(media))
     }
 
@@ -796,6 +802,32 @@ impl Session {
     }
 
     #[cfg(feature = "desktop")]
+    pub(crate) fn display_pose(
+        &mut self,
+        age_ms: u32,
+    ) -> Result<Option<crate::RolloutFrame>, String> {
+        if age_ms > 0
+            && age_ms < crate::TICK_MS
+            && self.course.p3563_school()
+            && self.verdict().is_none()
+        {
+            if let Simulation::Solo { world, .. } = &mut self.simulation {
+                return world.display_pose(age_ms);
+            }
+        }
+        Ok(None)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn projects_finish_items(&self) -> bool {
+        self.course.kind != Kind::Devil
+            && matches!(
+                self.simulation,
+                Simulation::Targets(_) | Simulation::SchoolItems(_)
+            )
+    }
+
+    #[cfg(feature = "desktop")]
     pub(crate) fn devil_view(&self) -> Option<openkart_rules::race_items::ItemView> {
         if self.course.kind != Kind::Devil {
             return None;
@@ -810,7 +842,7 @@ impl Session {
     #[cfg(feature = "desktop")]
     pub(crate) fn lock_driver_motion(&mut self) -> Result<(), String> {
         let grid = match &mut self.simulation {
-            Simulation::Solo { world, .. } => return world.lock_driver_motion(),
+            Simulation::Solo { world, .. } => return world.set_driver_motion_lock(true),
             Simulation::Ranked(field) => return field.lock_driver_motion(),
             Simulation::Items(field) => &mut field.grid,
             Simulation::SchoolItems(field) => &mut field.grid,
@@ -1012,7 +1044,14 @@ impl Session {
                 speed,
                 f64::from(action.left as u8) - f64::from(action.right as u8),
             );
+            let was_locked = self.attempt.locked;
             let cues = self.attempt.update(&self.course, &driver, obs)?;
+            // Neutral input alone lets the kart coast between exercises.
+            if was_locked != self.attempt.locked {
+                if let Simulation::Solo { world, .. } = &mut self.simulation {
+                    world.set_driver_motion_lock(self.attempt.locked)?;
+                }
+            }
             return self.commit_frame(driver, cues, self.course.kind != Kind::Driving);
         }
         self.commit_frame(driver, Vec::new(), false)

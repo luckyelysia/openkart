@@ -97,7 +97,7 @@ impl Run {
             };
             result.drive_to(&mut self.session, result.age_ms + step)?;
             let frame = result.advance(step);
-            if self.session.course().kind == lessons::Kind::Targets {
+            if self.session.projects_finish_items() {
                 if let Some(items) = &mut self.items {
                     self.session.project_items(items, &frame)?;
                 }

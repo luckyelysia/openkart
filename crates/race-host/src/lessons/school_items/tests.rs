@@ -704,3 +704,60 @@ fn p2626_pickup_drives() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn school_time_bomb_survives_crossing_and_expires_during_results() -> Result<(), String> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = open_p3563(8, dir.path())?;
+    let mut crossing = None;
+    for tick in 1..550 {
+        let x = s.observe(DRIVER)?.ahead[2].unwrap_or_default()[0];
+        let frame = s.advance(
+            Action {
+                forward: tick >= 186,
+                left: x > 3.,
+                right: x < -3.,
+                boost: tick == 360,
+                ..Default::default()
+            },
+            false,
+            false,
+        )?;
+        if frame.verdict.is_some() {
+            crossing = Some(frame.driver);
+            break;
+        }
+    }
+    let finish = crossing.unwrap();
+    assert!(finish.finish_ms.is_some());
+    let bomb = |s: &Session| {
+        field(s)
+            .item_view()
+            .active
+            .into_iter()
+            .find(|a| a.item == Item::TimeBomb)
+    };
+    let cast = bomb(&s).expect("live bomb at crossing");
+    let verdict = s.verdict();
+    s.lock_driver_motion()?;
+    let mut exploded = false;
+    for tick in 1..=310 {
+        let frame = s.advance_finish()?;
+        let view = field(&s).item_view();
+        exploded |= view
+            .cues
+            .iter()
+            .any(|e| e.item == Some(Item::TimeBomb) && e.phase == "set");
+        assert_eq!(view.now, frame.time_ms as u32);
+        if tick == 1 {
+            assert_eq!(bomb(&s).unwrap().cast, cast.cast);
+        }
+        assert_eq!(s.verdict(), verdict);
+        assert_eq!(frame.slots, finish.slots);
+    }
+    assert!(exploded);
+    assert!(bomb(&s).is_none());
+    Ok(())
+}

@@ -12,6 +12,31 @@ pub(super) struct Hints {
 }
 
 impl HudRenderer {
+    pub(crate) fn preload_lesson_hints(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        names: impl Iterator<Item = &'static str>,
+    ) -> Result<(), String> {
+        if let Some(hints) = &mut self.lesson {
+            for name in names {
+                hints.load(renderer, client, name)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loaded_lesson_hints(&self) -> Vec<&'static str> {
+        self.lesson
+            .as_ref()
+            .unwrap()
+            .scenes
+            .keys()
+            .copied()
+            .collect()
+    }
+
     pub(crate) fn set_lesson_hint(&mut self, cue: Option<(&'static str, u32)>) {
         if let Some(hints) = &mut self.lesson {
             hints.cue = cue;
@@ -29,6 +54,23 @@ impl Hints {
         }
     }
 
+    fn load(
+        &mut self,
+        renderer: &mut BevyRenderer,
+        client: &mut Client<'_>,
+        name: &'static str,
+    ) -> Result<(), String> {
+        if let std::collections::btree_map::Entry::Vacant(entry) = self.scenes.entry(name) {
+            // Direction keys already carry @zz. find_ui chooses the CN
+            // animation before the zero-duration shared placeholder.
+            let path = format!("stage_/common/action/{name}.1s");
+            let action =
+                scene::load_classic_action(renderer, client, self.session, name, &[&path])?;
+            entry.insert(action);
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare(
         &mut self,
         renderer: &mut BevyRenderer,
@@ -38,14 +80,7 @@ impl Hints {
     ) -> Result<(), String> {
         let cue = self.cue.filter(|_| visible);
         if let Some((name, _)) = cue {
-            if let std::collections::btree_map::Entry::Vacant(entry) = self.scenes.entry(name) {
-                // Direction keys already carry @zz. find_ui chooses the CN
-                // animation before the zero-duration shared placeholder.
-                let path = format!("stage_/common/action/{name}.1s");
-                let action =
-                    scene::load_classic_action(renderer, client, self.session, name, &[&path])?;
-                entry.insert(action);
-            }
+            self.load(renderer, client, name)?;
         }
         for (&name, action) in &mut self.scenes {
             let start = cue

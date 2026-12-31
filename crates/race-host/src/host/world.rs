@@ -1209,7 +1209,7 @@ impl WorldScene {
             return Ok(());
         };
         if mission.report.passed.is_some() {
-            items.present_attack_result(now, obs.position);
+            items.present_result(now, obs.position);
         }
         self.present_items(
             renderer,
@@ -1220,9 +1220,6 @@ impl WorldScene {
         )?;
         if mission.report.passed.is_some() {
             self.item_screens.reset();
-            self.outlines
-                .apply(renderer, self.view, true)
-                .map_err(msg)?;
         }
         Ok(())
     }
@@ -1322,10 +1319,17 @@ impl WorldScene {
                 });
             }
         }
+        if !racing || (obs.finished && self.projection.is_none()) {
+            self.outlines.begin_placements();
+        }
         let actors = std::iter::once((self.primary_slot, self.driver_actor))
             .chain(self.item_rivals.iter().map(|r| (r.slot, r.actor)));
-        self.outlines
-            .stage(&items.view, actors.clone(), self.projection.as_deref());
+        self.outlines.stage(
+            &items.view,
+            actors.clone(),
+            self.projection.as_deref(),
+            !racing || obs.finished,
+        );
         for (slot, actor) in actors {
             if let Some(state) = items.take_balloon(slot) {
                 self.pending_balloons.push((actor, state));
@@ -2573,9 +2577,12 @@ impl WorldScene {
             );
         }
 
+        let mut name_colors = vec![visuals.name_colors.clone(); driver_names.len()];
         let mut kart_items_by_seat = vec![boot.kart_item_id; driver_names.len()];
         for (i, peer) in peers.iter().enumerate() {
-            kart_items_by_seat[crate::desktop::room::grid_slot(primary_slot, i + 1)] = peer.kart;
+            let seat = crate::desktop::room::grid_slot(primary_slot, i + 1);
+            kart_items_by_seat[seat] = peer.kart;
+            name_colors[seat] = peer.assets.name_colors.clone();
         }
         let mut hud = HudRenderer::load(
             renderer,
@@ -2587,6 +2594,7 @@ impl WorldScene {
                 observer,
                 room_mode,
                 primary_slot,
+                name_colors: &name_colors,
                 kart_items_by_seat: &kart_items_by_seat,
                 item_mode: item_media.is_some()
                     || school.is_some_and(|course| {
@@ -2642,6 +2650,9 @@ impl WorldScene {
                 )
                 .collect::<Vec<_>>(),
         )?;
+        if let Some(lesson) = lesson {
+            hud.preload_lesson_hints(renderer, client, lesson.route_actions())?;
+        }
         hud.set_ghost_markers(recording_markers(&world_ghost));
         if hud.has_classic_rider() {
             match renderer.create_classic_rider_portrait(
@@ -2936,11 +2947,8 @@ impl WorldScene {
             };
         // Advance only presentation after the last authoritative frame.
         let time_ms = time_ms + self.hud.room.age_ms;
-        self.outlines.apply(
-            renderer,
-            self.view,
-            (obs.finished && self.projection.is_none()) || self.receipt.is_some(),
-        )?;
+        self.outlines
+            .apply(renderer, self.view, self.receipt.is_some())?;
         // Balloon rebirth uses the actor's displayed animation clock too.
         for (actor, state) in self.pending_balloons.drain(..) {
             renderer.map_balloon_item(self.view, actor, state, time_ms)?;

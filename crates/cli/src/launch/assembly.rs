@@ -94,8 +94,12 @@ pub(super) fn load_race(
     }
     let tuning = args.parts.is_some() || args.level.is_some();
     let explicit = tuning || args.flying_pet.is_some();
+    let menu_pet = args
+        .menu_equipment
+        .as_ref()
+        .is_some_and(|gear| gear.has_pet());
     let mut selected_parts = None;
-    if explicit || (strict && equipment.uses_explicit_build()) {
+    if explicit || menu_pet || (strict && equipment.uses_explicit_build()) {
         let row = match equipment.kart_item_id {
             Some(row) => row,
             None if explicit => {

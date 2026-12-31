@@ -92,6 +92,9 @@ pub(crate) struct ItemMedia {
     pub targets: Vec<bool>,
     #[cfg(feature = "desktop")]
     pub suppress_rear_warning: bool,
+    // Effect anchors can occupy extra slots after the actual drivers.
+    #[cfg(feature = "desktop")]
+    pub inset_driver_count: Option<usize>,
     pub positions: Vec<Point>,
     pub view: ItemView,
     pub poses: Vec<[f64; 16]>,
@@ -472,6 +475,8 @@ impl RaceItems {
                 models,
                 sounds,
                 cube_ms,
+                #[cfg(feature = "desktop")]
+                inset_driver_count: Some(n),
                 poses: vec![identity_mat4(); n],
                 positions: vec![[0.; 3]; n],
                 ..Default::default()

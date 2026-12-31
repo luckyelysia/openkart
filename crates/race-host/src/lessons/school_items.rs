@@ -443,17 +443,18 @@ impl Field {
 
     #[cfg(feature = "desktop")]
     pub(super) fn advance_finish(&mut self) -> Result<crate::RolloutFrame, String> {
-        super::coast_grid(&mut self.grid, &self.roster, &mut self.state.previous, true)?;
+        self.step_driver(Action::default(), false, false, &[], true)?;
         Ok(self.driver())
     }
 
-    pub(super) fn advance(
+    fn step_driver(
         &mut self,
         action: Action,
         change: bool,
         left: bool,
         timed: &[TimedInputEdge],
-    ) -> Result<Frame, String> {
+        finishing: bool,
+    ) -> Result<(), String> {
         let step = u64::from(self.grid.revision().simulation);
         let state = &mut self.state;
         let mut edges = [InputEdge::default(); 8];
@@ -466,15 +467,14 @@ impl Field {
         frame
             .edges
             .retain(|e| !crate::action::uses_item(e.action as u32));
-        // The stage checks the previous objective before dispatching this tick's events.
-        let prior = state.goal;
         self.grid.advance_with_item_routes(
             std::iter::once(&frame),
             [true; 8],
             |frames, eligible, offset, stunned, route| {
                 let f = frames[0];
                 let now = f.time_ms as u32;
-                let active = eligible[0]
+                let active = !finishing
+                    && eligible[0]
                     && f.phase == 2
                     && f.lap <= 1
                     && (f.elapsed_ms as u32) <= self.limit
@@ -506,6 +506,11 @@ impl Field {
                     offset,
                     route,
                 )?;
+                // Existing casts keep their clock and anchors during the result.
+                // No pickups, new objectives or impacts on the locked driver.
+                if finishing {
+                    return Ok(Vec::new());
+                }
                 if let Some(cubes) = &mut self.cubes {
                     state.goal |= cubes.update(
                         now,
@@ -544,6 +549,20 @@ impl Field {
             },
         )?;
         state.previous = action;
+        Ok(())
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        action: Action,
+        change: bool,
+        left: bool,
+        timed: &[TimedInputEdge],
+    ) -> Result<Frame, String> {
+        // The stage checks the previous objective before dispatching this tick's events.
+        let prior = self.state.goal;
+        self.step_driver(action, change, left, timed, false)?;
+        let state = &mut self.state;
         let f = self.grid.frames()[0];
         let verdict = judge(
             &f,

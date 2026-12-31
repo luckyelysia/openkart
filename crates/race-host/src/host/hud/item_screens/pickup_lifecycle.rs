@@ -54,6 +54,7 @@ fn room_pickup_art_keeps_the_reserve_deadline_when_the_shield_is_used() -> Resul
                 observer: false,
                 room_mode: Some(crate::RaceMode::grid(true, team)),
                 primary_slot: 0,
+                name_colors: &[],
                 kart_items_by_seat: &[Some(1), Some(1)],
                 item_mode: true,
                 animal_icon: None,

@@ -703,7 +703,7 @@ fn build_ui_hud(
     if let Some(mode) = final_mode {
         if enabled(RoomPart::Names) {
             windows.push(
-                podium_names::window(client, participant_names.len() + 1)
+                podium_names::window(client, vehicle.name_colors)
                     .inspect_err(|_| *failed = Some(RoomPart::Names))?,
             );
             groups.push((RoomPart::Names, windows.len()));

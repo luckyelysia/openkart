@@ -54,20 +54,91 @@ pub struct KartMotion {
     /// Personal instant acceleration gauge sent by team speed drivers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_exceed: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    gauges: Option<ProjectedGauges>,
+}
+
+// Optional on older recordings and room baselines. A seat change must
+// display the observed driver's gauges even without a local prediction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ProjectedGauges {
+    instant: f32,
+    threshold: f32,
+    usable: bool,
+    full: bool,
+    dual_mode: u32,
+    dual_state: u32,
+    charger_count: u32,
+    charger_capacity: u32,
+    charger_ms: u32,
+    charger_active: bool,
+    event: Option<openkart_race_hud::tachometer::BoosterHudEvent>,
 }
 
 impl KartMotion {
+    pub fn project_gauges(&self, hud: &mut openkart_race_hud::tachometer::Input) {
+        let Some(g) = self.gauges else { return };
+        hud.instant_ratio = g.instant.into();
+        hud.exceed.active = self.flags[0] != 0;
+        hud.exceed.usable = g.usable;
+        hud.exceed.full = g.full;
+        hud.exceed.usable_threshold_ratio = Some(g.threshold.into());
+        hud.dual_booster_mode = g.dual_mode;
+        hud.dual_booster_state = Some(g.dual_state);
+        hud.charger.count = g.charger_count;
+        hud.charger.capacity = g.charger_capacity;
+        hud.charger.duration_ms = g.charger_ms;
+        hud.charger.active = g.charger_active;
+        hud.booster_hud_event = g.event;
+        hud.normal_booster = g
+            .event
+            .and_then(|e| e.duration_ms.map(|duration| (e.at_ms, duration)));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn from_physics(physics: &PhysicsRead<'_>) -> Self {
-        Self {
+    pub(crate) fn from_physics(physics: &PhysicsRead<'_>) -> Result<Self, &'static str> {
+        let a = physics.numbers();
+        let t = crate::race::frame::hud_values::TachometerValues::compute(
+            a,
+            physics.flags(),
+            false,
+            physics.charger()?,
+            None,
+        );
+        let length = a[301] as f32;
+        Ok(Self {
+            gauges: Some(ProjectedGauges {
+                instant: if length == 0. {
+                    0.
+                } else {
+                    a[32 + 7] as f32 / length
+                },
+                threshold: t.exceed_usable_threshold_ratio as f32,
+                usable: t.exceed_usable,
+                full: t.exceed_full,
+                dual_mode: t.dual_booster_mode as u32,
+                dual_state: t.dual_booster_state as u32,
+                charger_count: t.charger_count as u32,
+                charger_capacity: t.charger_capacity as u32,
+                charger_ms: t.charger_duration_ms as u32,
+                charger_active: t.charger_active,
+                event: physics.booster_hud_event().map(|e| {
+                    openkart_race_hud::tachometer::BoosterHudEvent {
+                        sequence: e.sequence,
+                        at_ms: e.at_ms,
+                        duration_ms: e.duration_ms,
+                    }
+                }),
+            }),
             charger_active: physics.charger_audio_active(),
-            ..Self::capture(physics.numbers(), physics.flags())
-        }
+            ..Self::capture(a, physics.flags())
+        })
     }
 
     #[cfg(any(test, not(target_arch = "wasm32")))]
     pub(crate) fn capture(values: &[f64; 512], flags: &[u8; 36]) -> Self {
         Self {
+            gauges: None,
             values: MOTION_VALUES.map(|i| values[i]),
             flags: MOTION_FLAGS.map(|i| flags[i]),
             // The visual mode also covers unarmed windows. Only state 6
@@ -322,6 +393,8 @@ impl RolloutFrame {
                 m.values.into_iter().all(f64::is_finite)
                     && m.team_exceed
                         .is_none_or(|ratio| (0. ..=1.).contains(&ratio))
+                    && m.gauges
+                        .is_none_or(|g| g.instant.is_finite() && (0. ..=1.).contains(&g.threshold))
             })
     }
 
@@ -369,7 +442,7 @@ impl RolloutFrame {
         (camera_mode, rider): (u32, RiderPose),
         count: usize,
         mut wrong_way: bool,
-    ) -> Self {
+    ) -> Result<Self, &'static str> {
         let route = frame.driver.route;
         let phase = frame.life[0] as u32;
         let finished = matches!(phase, 3 | 4) || frame.life[3] > 0.;
@@ -393,7 +466,7 @@ impl RolloutFrame {
         slots[..count].copy_from_slice(&a[240..240 + count]);
         let (drifting, crashes) = physics.driving_events();
         let feedback = physics.driving_feedback();
-        Self {
+        Ok(Self {
             grid_vehicle_id: None,
             pose_clock: None,
             left_course: physics.left_course(),
@@ -417,7 +490,7 @@ impl RolloutFrame {
             camera_mode,
             average_wheel_hit_normal: vector(195),
             rider: Some(rider),
-            motion: Some(KartMotion::from_physics(&physics)),
+            motion: Some(KartMotion::from_physics(&physics)?),
             best_lap_ms: frame.life[5].max(0.),
             local_distance: route[2],
             completed_distance: route[3],
@@ -446,7 +519,7 @@ impl RolloutFrame {
             finish_ms,
             wrong_way: wrong_way && !reset_kart_action && !finished,
             reset_kart_action,
-        }
+        })
     }
 }
 
@@ -545,6 +618,30 @@ mod tests {
             ..resumed
         };
         assert!(!invalid.valid_presentation());
+    }
+
+    #[test]
+    fn room_gauges_survive_reconnect_and_legacy_samples_still_decode() {
+        let mut motion = KartMotion::capture(&[0.; 512], &[0; 36]);
+        let legacy = serde_json::to_value(motion).unwrap();
+        assert!(legacy.get("gauges").is_none());
+        assert_eq!(
+            serde_json::from_value::<KartMotion>(legacy).unwrap(),
+            motion
+        );
+        motion.gauges = Some(ProjectedGauges {
+            instant: 0.625,
+            threshold: 0.3,
+            usable: true,
+            ..Default::default()
+        });
+        let bytes = serde_json::to_vec(&motion).unwrap();
+        let remote: KartMotion = serde_json::from_slice(&bytes).unwrap();
+        let mut hud = openkart_race_hud::tachometer::Input::default();
+        remote.project_gauges(&mut hud);
+        assert_eq!(hud.instant_ratio, 0.625);
+        assert!(hud.exceed.usable);
+        assert_eq!(remote, motion);
     }
 
     #[test]

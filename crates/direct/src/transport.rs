@@ -104,7 +104,11 @@ const PREPARING: u32 = 4;
 const PREPARATION_EXPIRED: u32 = 5;
 type Requests<T> = mpsc::Receiver<(T, Pending)>;
 
-pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Requests<Preparing>) {
+pub(crate) fn listen_room(
+    ep: Endpoint,
+    race: RaceId,
+) -> (Requests<Hello>, Requests<Preparing>, Requests<room::Pick>) {
+    let (picks, selections) = mpsc::channel(16);
     let (tx, rx) = mpsc::channel(16);
     let (prepare, requests) = mpsc::channel(16);
     tokio::spawn(async move {
@@ -113,6 +117,7 @@ pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Reque
         let closed = async {
             tx.closed().await;
             prepare.closed().await;
+            picks.closed().await;
         };
         tokio::pin!(closed);
         loop {
@@ -128,6 +133,7 @@ pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Reque
             };
             let tx = tx.clone();
             let prepare = prepare.clone();
+            let picks = picks.clone();
             tokio::spawn(async move {
                 let _permit = permit;
                 let _ = tokio::time::timeout(Duration::from_secs(5), async {
@@ -143,6 +149,10 @@ pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Reque
                                     return Ok(());
                                 }
                             }
+                            if let Ok(pick) = decode::<room::Pick>(race, &bytes) {
+                                let _ = picks.try_send((pick, Pending(conn, send, recv)));
+                                return Ok(());
+                            }
                             // Advertise only the public envelope version before authentication.
                             conn.close(AGREEMENT_REJECTED.into(), invalid_invitation().as_bytes());
                             return Ok(());
@@ -155,7 +165,7 @@ pub(crate) fn listen_room(ep: Endpoint, race: RaceId) -> (Requests<Hello>, Reque
             });
         }
     });
-    (rx, requests)
+    (rx, requests, selections)
 }
 
 async fn open(addr: SocketAddr, der: &[u8], pin: &str) -> Outcome<(Endpoint, Connection)> {
@@ -206,6 +216,20 @@ pub(crate) async fn preparing(
     }
 }
 
+pub(crate) async fn select_riders(
+    addr: SocketAddr,
+    der: &[u8],
+    pin: &str,
+    race: RaceId,
+    pick: room::Pick,
+) -> Outcome<Vec<room::Choice>> {
+    let (_ep, c) = open(addr, der, pin).await?;
+    let (mut send, mut recv) = c.open_bi().await?;
+    write(&mut send, &encode(race, &pick)?).await?;
+    send.finish()?;
+    Ok(decode(race, &read(&mut recv, 8 * 8192).await?)?)
+}
+
 pub async fn connect(
     addr: SocketAddr,
     der: &[u8],
@@ -249,10 +273,12 @@ impl Ticket {
     pub fn initial(&self) -> Token {
         self.secret
     }
+    pub(crate) fn owns(&self, seat: u8, token: &Token) -> bool {
+        self.seat == seat && bool::from(self.secret.ct_eq(token))
+    }
+
     pub(crate) fn current(&self, request: &Preparing) -> bool {
-        self.seat != 0
-            && self.seat == request.reloading
-            && bool::from(self.secret.ct_eq(&request.token))
+        self.seat != 0 && self.owns(request.reloading, &request.token)
     }
     pub fn saved(&mut self) {
         self.retry = None
@@ -333,6 +359,16 @@ impl Drop for Link {
     }
 }
 impl Pending {
+    pub(crate) fn reply(self, bytes: Vec<u8>) {
+        let Pending(conn, mut send, _) = self;
+        tokio::spawn(async move {
+            if write(&mut send, &bytes).await.is_ok() && send.finish().is_ok() {
+                let _ = send.stopped().await;
+            }
+            drop(conn);
+        });
+    }
+
     pub(crate) fn preparation(self, available: bool) {
         let code = if available {
             PREPARING
@@ -584,7 +620,7 @@ async fn as05_preparing_only_listener_accepts_request() -> Outcome<()> {
     let (ep, der) = server("127.0.0.1:0".parse()?)?;
     let addr = ep.local_addr()?;
     let race = RaceId(1);
-    let (incoming, mut requests) = listen_room(ep, race);
+    let (incoming, mut requests, _) = listen_room(ep, race);
     drop(incoming);
     let request = Preparing {
         reloading: 1,
