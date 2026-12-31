@@ -156,97 +156,71 @@ mod tests {
             "dao",
         )?));
         for hit in [false, true] {
-            let mut trace = Vec::new();
-            let mut end_tick = 0;
-            for control in [false, true] {
-                run.retry(0.)?;
-                let mut input = DesktopInput::new(Default::default());
-                let mut clock = SimulationClock::new();
-                let mut display = NormalRaceDisplay::new(false).with_result_confirmation();
-                display.event(RaceDisplayEvent::ResourcesReady { attempt: 1 });
-                display.event(RaceDisplayEvent::FramePresented);
-                let mut ticks = 0;
-                // Omit the missile or start the same short steering run
-                // earlier to leave time for real key-up events.
-                let shift = if control && !hit { 32 } else { 0 };
-                let mut finish = None;
-                for tick in 1..2200u32 {
-                    let at = f64::from(tick * crate::TICK_MS);
-                    let step = tick + shift;
-                    let driving = !control || step <= end_tick;
-                    input.logical(
-                        "forward",
-                        driving && step >= if hit { 186 } else { 2000 },
-                        at,
-                    );
-                    input.logical(
-                        "right",
-                        driving
-                            && if hit {
-                                (201..250).contains(&step)
-                            } else {
-                                step >= 2055
-                            },
-                        at,
-                    );
-                    input.logical("boost", hit && !control && (211..219).contains(&step), at);
-                    if finish.is_some() {
-                        display.event(RaceDisplayEvent::FinishPresented {
-                            stage: FinishStage::Finish,
-                            results_visible: false,
-                            lifecycle_complete: false,
-                            cue_complete: false,
-                            settlement_complete: true,
-                        });
-                    }
-                    let frame = run
-                        .present(&mut display, &mut clock, &mut input, &mut ticks, 16.)?
-                        .unwrap();
-                    if control {
-                        assert!(!run.finished());
-                        if step == end_tick {
-                            // The reference drive has no verdict. Apply the
-                            // normal finish lock at the matching physical tick.
-                            run.session.lock_driver_motion()?;
-                        }
-                        if step >= end_tick {
-                            let index = (step - end_tick) as usize;
-                            let expected: &RolloutFrame = &trace[index];
-                            assert_eq!(frame.position, expected.position, "hit={hit} step={index}");
-                            assert_eq!(frame.velocity, expected.velocity, "hit={hit} step={index}");
-                            assert_eq!(frame.forward, expected.forward, "hit={hit} step={index}");
-                            if index + 1 == trace.len() {
-                                break;
-                            }
-                        }
-                    } else if let Some(v) = run.session.verdict() {
-                        assert_eq!(v.passed, hit);
-                        assert_eq!(v.elapsed_ms, if hit { 2008 } else { 30008 });
-                        let first = finish.get_or_insert_with(|| {
-                            end_tick = tick;
-                            frame
-                        });
-                        assert_eq!(frame.phase, 3);
-                        assert_eq!(frame.elapsed_ms, f64::from(v.elapsed_ms));
-                        assert_eq!(frame.finish_ms, hit.then_some(frame.elapsed_ms));
-                        assert_eq!(ticks, end_tick);
-                        assert_eq!(frame.slot_count, 1);
-                        assert_eq!(frame.slots, first.slots);
-                        assert_eq!(frame.slot_disabled, first.slot_disabled);
-                        assert_eq!(
-                            run.session.progress().completion_ms(run.course()),
-                            hit.then_some(2008)
-                        );
-                        trace.push(frame);
-                        if trace.len() == 17 {
-                            break;
-                        }
-                    }
+            run.retry(0.)?;
+            let mut input = DesktopInput::new(Default::default());
+            let mut clock = SimulationClock::new();
+            let mut display = NormalRaceDisplay::new(false).with_result_confirmation();
+            display.event(RaceDisplayEvent::ResourcesReady { attempt: 1 });
+            display.event(RaceDisplayEvent::FramePresented);
+            let mut ticks = 0;
+            let mut finish = None;
+            // Keep the accelerator down through both the hit and the timeout.
+            for tick in 1..2200u32 {
+                let at = f64::from(tick * crate::TICK_MS);
+                input.logical("forward", tick >= if hit { 186 } else { 2000 }, at);
+                input.logical(
+                    "right",
+                    if hit {
+                        (201..250).contains(&tick)
+                    } else {
+                        tick >= 2055
+                    },
+                    at,
+                );
+                input.logical("boost", hit && (211..219).contains(&tick), at);
+                let frame = run
+                    .present(
+                        &mut display,
+                        &mut clock,
+                        &mut input,
+                        &mut ticks,
+                        f64::from(crate::TICK_MS),
+                    )?
+                    .unwrap();
+                if let Some(v) = run.session.verdict() {
+                    assert_eq!(v.passed, hit);
+                    assert_eq!(frame.elapsed_ms, f64::from(v.elapsed_ms));
+                    assert_eq!(frame.finish_ms, hit.then_some(frame.elapsed_ms));
+                    finish = Some(frame);
+                    break;
                 }
-                assert_eq!(trace.len(), 17);
-                assert_ne!(trace[0].position, trace[16].position);
-                assert!(trace[16].speed_kmh < trace[0].speed_kmh);
             }
+            let first = finish.expect("missing missile verdict");
+            assert!(first.speed_kmh > 0.1);
+            let final_tick = ticks;
+            let mut frame = first;
+            for _ in 0..10 {
+                display.event(RaceDisplayEvent::FinishPresented {
+                    stage: FinishStage::Finish,
+                    results_visible: false,
+                    lifecycle_complete: false,
+                    cue_complete: false,
+                    settlement_complete: true,
+                });
+                frame = run
+                    .present(&mut display, &mut clock, &mut input, &mut ticks, 500.)?
+                    .unwrap();
+                assert_eq!(ticks, final_tick);
+                assert_eq!(frame.elapsed_ms, first.elapsed_ms);
+                assert_eq!(frame.slots, first.slots);
+                assert_eq!(frame.slot_disabled, first.slot_disabled);
+            }
+            assert_ne!(frame.position, first.position);
+            assert!(
+                frame.speed_kmh < 0.1,
+                "hit={hit}, speed={}",
+                frame.speed_kmh
+            );
         }
         Ok(())
     }

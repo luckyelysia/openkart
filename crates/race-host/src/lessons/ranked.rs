@@ -98,14 +98,7 @@ fn start(
 ) -> Result<(HeadlessSession, u32, Vec<ScenarioObservation>), String> {
     // The release phase restamps the NPC clock before each update.
     // Motion begins when the countdown enters the next phase.
-    start_with_lead(race, step, if step == 15 { 2000 } else { 3000 })
-}
-
-fn start_with_lead(
-    race: &mut PreparedRace,
-    step: u8,
-    lead_ms: i32,
-) -> Result<(HeadlessSession, u32, Vec<ScenarioObservation>), String> {
+    let lead_ms = if step == 15 { 2000 } else { 3000 };
     let grid = seats(step);
     let mut s = race.session_for_grid(grid[0], &mut [])?;
     let track = s.story_track.take().ok_or("Missing school course")?;

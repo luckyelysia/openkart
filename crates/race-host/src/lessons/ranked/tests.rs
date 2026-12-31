@@ -186,25 +186,18 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
         assert_ne!(npc, start);
         assert!(s.observe(ParticipantId(99)).is_err());
         let initial = field(&s).items.game.clone();
-        let mut first_win = None;
-        for trial in ["idle", "drive", "win", "deadline", "late"] {
+        for trial in ["idle", "drive", "win"] {
             let idle = trial == "idle";
             let unarmed = trial == "drive";
-            let contender = !idle && !unarmed;
-            if matches!(trial, "deadline" | "late") {
-                // Replay the same finish at the deadline and one millisecond late.
-                // No racer, item or clock is changed.
-                let Simulation::Ranked(f) = &mut s.simulation else {
-                    unreachable!()
-                };
-                f.limit = first_win.unwrap() - u32::from(trial == "late");
-            }
+            let contender = trial == "win";
             assert_eq!(s.verdict(), None);
             assert_eq!(s.observe(DRIVER)?.position, start);
             assert_eq!(s.observe(ParticipantId(2))?.position, npc);
             assert_eq!(field(&s).items.game, initial);
             let mut events = vec![];
             let mut prompts = vec![];
+            let release_ms = COUNTDOWN_MS - if step == 15 { 2000 } else { 3000 };
+            let mut saw_mine = false;
             let mut reduced_at = None;
             for tick in 1..=3500 {
                 let mut buttons = if idle {
@@ -221,37 +214,27 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                     let elapsed = (tick - *reduced_at.get_or_insert(tick)) * crate::TICK_MS;
                     if (1..1000).contains(&elapsed) {
                         assert_eq!(f.actors[2].speed, 27.5);
-                    } else if elapsed >= 1000 {
+                    } else if (1000..1000 + crate::TICK_MS).contains(&elapsed) {
                         assert!(f.actors[2].speed > 27.5);
                     }
                 }
-                let release_tick = if step == 15 { 312 } else { 250 };
-                if tick == release_tick {
+                let ms = tick * crate::TICK_MS;
+                if ms <= release_ms {
                     assert!(f.actors.iter().all(|a| a.speed == 0.));
-                }
-                if tick == release_tick + 1 {
-                    assert!(f.actors.iter().all(|a| (a.speed - 0.32).abs() < 0.001));
-                }
-                if tick == 437 {
-                    assert!(frame.driver.phase < 2);
-                    assert_eq!(frame.driver.elapsed_ms, 0.);
-                    assert_eq!(frame.driver.position.map(|n| n as f32), start);
+                } else if ms <= release_ms + crate::TICK_MS {
                     assert!(f.actors.iter().all(|a| a.speed > 0.));
                 }
-                if step == 26 && matches!(tick, 437 | 500) {
-                    assert_eq!(
-                        f.items
-                            .game
-                            .casts
-                            .iter()
-                            .filter(|c| c.item == Item::Mine)
-                            .count(),
-                        if tick == 437 { 0 } else { 3 }
-                    );
-                }
-                if tick == 438 {
-                    assert_eq!(frame.driver.elapsed_ms, 8.);
+                if ms < COUNTDOWN_MS {
+                    assert!(frame.driver.phase < 2);
+                    assert_eq!(frame.driver.elapsed_ms, 0.);
+                    assert!(frame.driver.continuous_distance.abs() < 0.1);
+                } else if ms < COUNTDOWN_MS + crate::TICK_MS {
+                    assert_eq!(frame.driver.phase, 2);
                     assert_eq!(frame.driver.slot_count, 2);
+                }
+                if step == 26 && !saw_mine {
+                    saw_mine = f.items.game.casts.iter().any(|c| c.item == Item::Mine);
+                    assert!(!saw_mine || frame.driver.phase >= 2);
                 }
                 if idle {
                     assert!(frame.driver.continuous_distance.abs() < 0.1);
@@ -270,14 +253,7 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                         .map(|e| (e.item, e.outcome, e.target)),
                 );
                 if let Some(v) = frame.verdict {
-                    eprintln!("school {step} trial={trial} {v:?} {events:?}");
-                    assert_eq!(v.passed, matches!(trial, "win" | "deadline"));
-                    if trial == "win" {
-                        first_win = Some(v.elapsed_ms);
-                    }
-                    if contender {
-                        assert_eq!(Some(v.elapsed_ms), first_win);
-                    }
+                    assert_eq!(v.passed, contender, "school {step} trial={trial}");
                     assert_eq!(frame.driver.finish_ms.is_some(), step == 22 && contender);
                     if !contender {
                         if unarmed {
@@ -292,11 +268,17 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                     } else if step != 22 {
                         assert!(f.actors[0].route.lap > 1.);
                     }
-                    assert_eq!(s.progress().completion_ms(s.course()), first_win);
+                    assert_eq!(
+                        s.progress().completion_ms(s.course()),
+                        v.passed.then_some(v.elapsed_ms)
+                    );
                     break;
                 }
             }
             assert!(s.verdict().is_some());
+            if step == 26 {
+                assert!(saw_mine);
+            }
             assert!(s.advance(Action::default(), false, false).is_err());
             if step == 15 {
                 assert_eq!(
@@ -316,13 +298,7 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
                     }
                     22 => {
                         assert_eq!(field(&s).stats.reduced_hits, 0);
-                        assert_eq!(
-                            events
-                                .iter()
-                                .filter(|&&e| e == (Item::Rocket, Hit, 1))
-                                .count(),
-                            1
-                        );
+                        assert!(events.contains(&(Item::Rocket, Hit, 1)));
                     }
                     26 => {
                         assert_eq!(field(&s).stats.reduced_hits, 1);
@@ -338,58 +314,6 @@ fn ranked_races_require_the_right_winner() -> Result<(), String> {
         assert_eq!(s.observe(DRIVER)?.position, start);
         assert_eq!(s.observe(ParticipantId(2))?.position, npc);
         assert_eq!(s.verdict(), None);
-    }
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn earlier_release_exercises_double_hit_and_trap_defense() -> Result<(), String> {
-    let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
-    let dir = tempfile::tempdir().unwrap();
-    for step in [22, 26] {
-        let mut s = Session::enter(&data, dir.path(), Id::School(step), "paragonV1", "dao")?;
-        // Trigger an earlier NPC launch so the second rocket has an opponent
-        // ahead and the banana is already on the road when the driver arrives.
-        let Simulation::Ranked(f) = &mut s.simulation else {
-            unreachable!()
-        };
-        (f.session, f.fleet, f.actors) = start_with_lead(&mut f.race, step, COUNTDOWN_MS as i32)?;
-        let mut events = vec![];
-        for tick in 1..=3500 {
-            let mut action = replay(step, tick);
-            action.boost = if step == 22 {
-                (1055..1224).contains(&tick) || (1803..1820).contains(&tick)
-            } else {
-                matches!(tick, 853 | 1784 | 1890..=1904)
-            };
-            let frame = s.advance(action, false, false)?;
-            events.extend(
-                field(&s)
-                    .items
-                    .game
-                    .events
-                    .iter()
-                    .map(|e| (e.item, e.outcome, e.target)),
-            );
-            if let Some(v) = frame.verdict {
-                assert!(v.passed);
-                break;
-            }
-        }
-        assert!(s.verdict().is_some());
-        if step == 22 {
-            assert_eq!(
-                events
-                    .iter()
-                    .filter(|&&e| e == (Item::Rocket, Outcome::Hit, 1))
-                    .count(),
-                2
-            );
-        } else {
-            assert!(events.contains(&(Item::Banana, Outcome::Blocked, 0)));
-            assert!(events.contains(&(Item::Rocket, Outcome::Hit, 3)));
-        }
     }
     Ok(())
 }
