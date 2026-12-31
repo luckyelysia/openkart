@@ -388,12 +388,13 @@ The `build` job:
 1. Checks out the repo, installs the Rust toolchain with the target triple,
    restores the Cargo cache, and installs the Linux GUI dependencies on the
    Ubuntu runner.
-2. Builds the CLI and training library separately so Cargo keeps desktop features out of the library.
-3. Packages the CLI, native preview receiver, guides, examples, licenses
+2. Builds the CLI and room server together, then the training library separately so Cargo keeps desktop features out of the library.
+3. Packages the CLI, `direct-server`, native preview receiver, guides, examples, licenses
    and notices. Each archive includes the C header, Python bindings and the
    platform's RL library under `target/release` for Python discovery.
    The [direct race guides](../crates/direct/README.md) ship in the archive.
-   Build `direct-server` and `direct-client` separately from the tagged source.
+   For the optional diagnostic client, run
+   `cargo build --release --locked -p openkart-direct --bin direct-client` from the tagged source.
 
 The `publish` job waits for all build artifacts, downloads them, generates
 `SHA256SUMS.txt` for all archives, and creates the GitHub Release for the tag
@@ -416,7 +417,7 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev libx11-dev lib
 
 # Cross-target release build example (add the target first)
 rustup target add x86_64-unknown-linux-gnu
-cargo build --release --locked -p openkart-cli --target x86_64-unknown-linux-gnu
+cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server --target x86_64-unknown-linux-gnu
 cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-gnu
 ```
 
@@ -442,6 +443,8 @@ cargo build --release --locked -p openkart-rl-ffi --target x86_64-unknown-linux-
 ├── LICENSE-MIT / LICENSE-APACHE
 ├── crates/
 │   ├── archive/             read-only pack/archive decoding
+│   ├── content/             static content v1 loading
+│   ├── content-tools/       offline packaging and validation
 │   ├── resources/           resource parsing, track/vehicle tables
 │   ├── native-ui/           native UI tree/layout/paint compute
 │   ├── race-hud/            race HUD state and presentation

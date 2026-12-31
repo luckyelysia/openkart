@@ -8,13 +8,11 @@ OpenKart 是用 Rust 编写的开源跨平台卡丁车竞速引擎和命令行�
 
 仓库不附带比赛资源包。运行比赛时，请用 `--client` 指定你有权使用的本地 `Data` 目录。
 
-**升级到 v5.5.0** 时，请房主、车手和观战者一起升级。[物理规则版本 7](docs/engine/multiplayer.zh-CN.md) 将个人纪录和带规则标识的影子分目录保存，旧成绩仍保留。回放旧版直连录像或恢复旧版结算日志时，请使用与文件匹配的旧版本。
+**联机时请房主、车手和观战者一起升级。** [物理规则版本 7](docs/engine/multiplayer.zh-CN.md) 将个人纪录和带规则标识的影子分目录保存，旧成绩仍保留。回放旧版直连录像或恢复旧版结算日志时，请使用与文件匹配的旧版本。
 
 从 v4.0 升级时，可先看 [v5.0 Alpha 迁移说明和平台验证情况](docs/archive/v5-alpha.md#从-v40-升级到-v50-alpha)。
 
 ## 快速开始
-
-安装后运行 `openkart play`。第一次按提示输入 `Data` 目录，预检成功后可选择是否保存。已配置时直接选自由比赛、课程、剧情、局域网或进度。菜单会在执行前逐条打印实际命令，方便复制。详见[终端操作说明](docs/player-journeys.zh-CN.md)。
 
 用一条命令安装或升级命令行工具：
 
@@ -26,12 +24,14 @@ curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.s
 irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
 ```
 
+安装后运行 `openkart play`。第一次按提示输入 `Data` 目录，预检成功后可选择是否保存。已配置时直接选自由比赛、课程、剧情、局域网或进度。菜单会在执行前逐条打印实际命令，方便复制。详见[终端操作说明](docs/player-journeys.zh-CN.md)。
+
 安装后用 `openkart update` 更新到 GitHub 最新稳定版，同时刷新已安装的 OpenKart 技能。用 `openkart update --check` 只查版本。旧版若没有这个命令，重跑上面的安装命令即可升级。
 
 可设置 `OPENKART_VERSION`、`OPENKART_INSTALL_DIR`，
 也可在 `install.sh` 中使用 `--version <tag>`、`--install-dir <dir>`，或在
 `install.ps1` 中使用 `-Version <tag>`、`-InstallDir <dir>` 来指定版本和目录。
-运行比赛时仍需用 `--client` 指向已有的本地 `Data` 目录。
+保存资源目录后，后续命令可省略 `--client`。
 
 装好 Git 和 Cargo 后，可用 `curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh -s -- --from-source` 或 `.\install.ps1 -FromSource` 编译安装最新的 `main`。
 
@@ -41,7 +41,7 @@ irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | ie
 openkart run --dry-run --one-shot --client "/path/to/Data"
 
 # 第一次设置时，将资源包路径保存到 ~/.openkart/config.yaml
-openkart config init --client /path/to/Data
+openkart config init --client "/path/to/Data"
 
 # 列出资源包里的可用资源
 openkart list tracks
@@ -79,7 +79,7 @@ openkart run --headless --ticks 300
 
 运行 `openkart lesson` 查看当前资源包的课程和通过记录。用 `openkart lesson play` 在终端输入左侧序号或完整课程 ID，输入 `q` 退出。也可直接用命令启动。P872 的 L3 计时考试用 `openkart lesson exam-25`，P3563 的第一课用 `openkart lesson school-1`。加 `--check` 只做准备检查。速度档 `--speed l3` 只影响行驶参数。
 
-`openkart run --story play` 在选关时标明多人条件。输入 `b` 返回选章，`q` 退出。下次用 `openkart run --story resume` 从上次关卡起点重玩。详见[存档与验收说明](docs/player-journeys.zh-CN.md)。
+`openkart run --story play` 在选关时标明多人条件。输入 `b` 返回选章，`q` 退出。下次用 `openkart run --story resume` 从上次关卡起点重玩。详见[剧情存档与续玩](docs/player-journeys.zh-CN.md#剧情选关与续玩)。
 
 ## 运行功能
 
@@ -113,7 +113,7 @@ openkart run --headless --ticks 300
 | Windows（x86_64） | `x86_64-pc-windows-msvc` | `.zip` |
 | Linux（x86_64） | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 
-下载对应平台的归档以及 `SHA256SUMS.txt`，校验校验和，解压出 `openkart`（Windows 上是 `openkart.exe`），然后放入 `PATH`。
+下载对应平台的归档以及 `SHA256SUMS.txt`，核对校验和后解压，将程序所在目录加入 `PATH`。要[开局域网房间](crates/direct/README.zh-CN.md)，请把同版本的 `direct-server` 和 `openkart` 放在一起（Windows 下均带 `.exe`）。
 
 在终端运行 `openkart skills install`，按编号选择一个或多个工具即可安装技能。仅在当前项目使用时，可在项目根目录加上 `--project`。WorkBuddy 用户请检查「已安装」列表，必要时上传并启用技能。
 
@@ -126,7 +126,7 @@ openkart run --headless --ticks 300
 从源码构建需要 Rust 1.95 或更高版本：
 
 ```sh
-cargo build --release -p openkart-cli
+cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server
 ```
 
 发布二进制位于 `target/release/openkart`（Windows 上为

@@ -9,7 +9,7 @@
 
 | 想做什么 | 先看这里 | 需要细节时 |
 | --- | --- | --- |
-| 首次配置、驾照考试、故事续玩和好友连赛 | [玩家路径优化与验收计划](player-journeys.zh-CN.md) | [直连比赛](../crates/direct/README.zh-CN.md) |
+| 首次配置、驾照考试、故事续玩和好友连赛 | [终端玩家指南](player-journeys.zh-CN.md) | [找回进度](player-journeys.zh-CN.md#找回进度) · [剧情选关](player-journeys.zh-CN.md#剧情选关与续玩) |
 | 开局或编写自动化脚本 | [CLI 操作流程](cli/reference.md) | [命令和参数参考](cli/commands.md) |
 | 让 Agent 操作 | [安装 Skill](cli/reference.md#agent-skill) | 运行 `openkart skills get --topic index` 查询本机版本的操作主题 |
 | 保存按键、车手或改装 | [配置与按键](../tutorial/configuration.zh-CN.md) | [玩家档案](../tutorial/player-profiles.zh-CN.md) |
@@ -23,7 +23,7 @@
 
 - **引擎规则**　驾驶与 AI · 道具行为 · 故事模式 · 课程规则 · [架构收敛进度](engine/architecture-stabilization.zh-CN.md)
 - **桌面表现**　开局与窗口恢复 · HUD 与结算 · 经典角色肖像 · [计时复测](desktop/desktop-timing.md) · [Metal 渲染实测](desktop/desktop-metal.zh-CN.md)
-- **回归验证**　[比赛回归检查](development.md#race-regressions) · [赛道扫描](testing/track-sweep.md) · [车辆参数接线检查](testing/parameter-wiring-guards.zh-CN.md) · 车辆扫描覆盖范围
+- **回归验证**　玩家流程 · [比赛回归检查](development.md#race-regressions) · [赛道扫描](testing/track-sweep.md) · [车辆参数接线检查](testing/parameter-wiring-guards.zh-CN.md) · 车辆扫描覆盖范围
 
 ## 历史记录
 

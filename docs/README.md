@@ -10,6 +10,7 @@ and the [Roadmap](roadmap.md).
 
 | I want to… | Start here | Go deeper |
 | --- | --- | --- |
+| Choose a lesson or resume a mission | [Terminal menu](cli/reference.md#terminal-menu) | [Local progress](cli/reference.md#local-course-progress) · [Player guide (中文)](player-journeys.zh-CN.md) |
 | Launch a race or automate it | [CLI workflows](cli/reference.md) | [Command and flag reference](cli/commands.md) |
 | Use OpenKart with an agent | [Install the skill](cli/reference.md#agent-skill) | Run `openkart skills get --topic index` to find a workflow for your build |
 | Save controls or a driver | [Configuration](../tutorial/configuration.md) | [Player profiles](../tutorial/player-profiles.md) |
@@ -22,7 +23,7 @@ and the [Roadmap](roadmap.md).
 ## Investigate implementation and tests
 
 - **Race logic.** The implementation notes in Chinese cover driving and AI,
-  items, story,
+  [items](engine/item-authority.md), story,
   course rules and [architecture milestones](engine/architecture-stabilization.zh-CN.md).
 - **Desktop.** Follow race entry and recovery through
   HUD and finish. See the classic portrait,

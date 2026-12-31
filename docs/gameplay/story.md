@@ -1,19 +1,41 @@
 # Story missions
 
-Use a local P3563 client pack. The following commands list chapters, show one chapter's steps, and start a driving mission. Use the step ID from the list. The optional last number selects the authored difficulty level and defaults to zero.
+To pick a mission in the terminal, run `openkart run --story play` with a
+configured pack. Press `b` to return to the chapter list or `q` to quit.
+Use `openkart run --story resume` to restart the last saved mission from
+its beginning. See [local progress](../cli/reference.md#local-course-progress)
+if you switched players or packs.
+
+## Inspect a mission before launching
+
+For a local P3563 pack, replace the path below and use the IDs returned
+by your pack. These queries leave the race window closed.
 
 ```sh
-openkart run --client /path/to/Data --story list
-openkart run --client /path/to/Data --story Castle_Episode1
-openkart run --client /path/to/Data --story Castle_Episode1:5
-openkart run --client /path/to/Data --story chapter3:15:0
+openkart run --client "/path/to/Data" --story list
+openkart run --client "/path/to/Data" --story list:Castle_Episode1
+openkart run --client "/path/to/Data" --story list:Castle_Episode1:5
+```
+
+Copy each row’s `querySelector` into the next query. A `defined` step lists
+difficulty levels, but its track assets may still be missing. Steps marked
+`requires_multiplayer` cannot be driven alone.
+
+To **start a race**, pass the chosen level’s `launchSelector` without the
+`list:` prefix. Omitting the last number selects level 0. For example,
+if your pack lists this selector, run
+
+```sh
+openkart run --client "/path/to/Data" --story Castle_Episode1:5:0
 ```
 
 The mission selects the track, laps and any required kart or character. The window title shows the goal. The desktop HUD shows the remaining time, pursuit distance, collision allowance and checkpoint feedback when applicable. Drive through a box and press the boost key to use the first item. A loadout such as `{"balloonId":1}` can be supplied with `--race-equipment loadout.json`. Story runs use separate results and leave time-trial records untouched.
 
-## Playing and testing
+## Testing
 
-Use `--story play` to choose a chapter and a step in the terminal. It prints a copyable command to stderr, runs just that step and exits. Edit the mission ID to play another step. Run each command separately. The regression script below starts its own headless races. Desktop sessions remember the last mission and passed missions in [local progress](../cli/reference.md#local-course-progress). Use `--story resume` to restart that mission. Headless tests do not update progress. The final report is printed to stdout. Story recordings supply the movement of opponents in Shadow, Tracing, Escape and KnockOut missions. These opponents use normal driver materials. Time-trial ghosts retain their translucent appearance.
+The terminal picker prints the selected command to stderr and runs one step.
+The regression script starts its own headless races and leaves progress unchanged.
+The final report is printed to stdout. Story recordings supply the movement of opponents in Shadow, Tracing, Escape and KnockOut missions. These opponents use normal driver materials. Time-trial ghosts retain their translucent appearance.
 
 ```sh
 cargo build -p openkart-cli

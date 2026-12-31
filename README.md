@@ -13,7 +13,7 @@ Direct3D 12 (DX12) or Vulkan on Windows, and Vulkan on Linux.
 The repository does not include a race resource pack. To run a race, point
 `--client` at a local `Data` directory you have the right to use.
 
-**Upgrading to v5.5.0** — Hosts, drivers and spectators should upgrade together.
+**Multiplayer upgrades** — Hosts, drivers and spectators should upgrade together.
 [Physics revision 7](docs/engine/multiplayer.md) keeps previous personal bests
 and tagged ghosts in separate directories. Use a matching older build for
 earlier direct-room recordings and settlement journals.
@@ -21,10 +21,6 @@ earlier direct-room recordings and settlement journals.
 Upgrading from v4.0? See [v5.0 Alpha changes and platform checks](docs/archive/v5-alpha.md).
 
 ## Quickstart
-
-After installation, run `openkart play`. Enter your Data directory and choose
-whether to save it after the preflight. The [terminal menu](docs/cli/reference.md#terminal-menu)
-prints every generated command before running it.
 
 Install or upgrade the CLI with one command:
 
@@ -36,6 +32,10 @@ curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.s
 irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
 ```
 
+After installation, run `openkart play`. Enter your Data directory and choose
+whether to save it after the preflight. The [terminal menu](docs/cli/reference.md#terminal-menu)
+prints every generated command before running it.
+
 Run `openkart update` to install the latest stable GitHub release and refresh
 installed OpenKart skills. Use `openkart update --check` to check versions only.
 For older builds without this command, repeat the installer above.
@@ -43,8 +43,7 @@ For older builds without this command, repeat the installer above.
 Set `OPENKART_VERSION` and
 `OPENKART_INSTALL_DIR`, or use `--version <tag>` / `--install-dir <dir>` in
 `install.sh` and `-Version <tag>` / `-InstallDir <dir>` in `install.ps1`, to
-choose a release and destination. Running a race still requires `--client` to
-point to an existing local `Data` directory.
+choose a release and destination. Once you save the Data path, you can omit `--client`.
 
 To build the latest `main` with Git and Cargo, use `curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.sh | sh -s -- --from-source` or `.\install.ps1 -FromSource`.
 
@@ -54,7 +53,7 @@ Check the Data directory containing `aaa.pk` before saving it. If you already ha
 openkart run --dry-run --one-shot --client "/path/to/Data"
 
 # Save the pack path to ~/.openkart/config.yaml on first use
-openkart config init --client /path/to/Data
+openkart config init --client "/path/to/Data"
 
 # List assets in the pack
 openkart list tracks
@@ -145,8 +144,8 @@ Every `v*` tag publishes native `openkart` builds to [GitHub Releases](https://g
 | Linux (x86_64) | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 
 Download the archive for your platform plus `SHA256SUMS.txt`, verify the
-checksum, extract `openkart` (or `openkart.exe` on Windows), and put it on your
-`PATH`.
+checksum and put the extracted folder on your `PATH`. Keep `direct-server` beside
+`openkart` (both have a `.exe` suffix on Windows) for [LAN hosting](crates/direct/README.md).
 
 Run `openkart skills install` in a terminal and choose one or more agents
 by number. For scripts, specify a target such as `--harness claude`.
@@ -166,7 +165,7 @@ the project root.
 Building from source requires Rust 1.95 or newer:
 
 ```sh
-cargo build --release -p openkart-cli
+cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server
 ```
 
 The release binary is `target/release/openkart`

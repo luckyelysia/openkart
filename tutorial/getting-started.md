@@ -21,7 +21,7 @@ Save your loadout in a [player profile](player-profiles.md) and use it with `ope
   pack's archive files. OpenKart reads it in place and read-only; it never
   writes into or modifies your pack.
 
-If you already have a release archive, skip to
+If `openkart --version` works, skip to
 [step 3: discover your assets](#3-discover-your-local-pack).
 
 ## 2. Install or build
@@ -38,16 +38,29 @@ for your platform and Rust target:
 | Windows (x86_64) | `x86_64-pc-windows-msvc` | `.zip` |
 | Linux (x86_64) | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 
-Download the archive and `SHA256SUMS.txt`, verify the checksum, extract
-`openkart` (`openkart.exe` on Windows), and put it on your `PATH`:
+Download the archive and `SHA256SUMS.txt` from the same release using the
+[GitHub Releases link](../README.md#install).
+In the download directory, set `name` to the filename without `.tar.gz`.
+This example uses Linux x86_64 v5.6.0. Continue only if the check prints `OK`.
 
 ```sh
-# macOS / Linux example
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-tar -xzf openkart-<version>-<target>.tar.gz
-export PATH="$PWD/openkart-<version>-<target>:$PATH"
+name=openkart-v5.6.0-x86_64-unknown-linux-gnu
+awk -v file="$name.tar.gz" '$2 == file' SHA256SUMS.txt | shasum -a 256 -c -
+```
+
+```sh
+tar -xzf "$name.tar.gz"
+export PATH="$PWD/$name:$PATH"
 openkart --version
 ```
+
+On Windows, run `Get-FileHash .\openkart-v5.6.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`
+in PowerShell with your downloaded filename. Compare the hash with the matching
+line in the checksum file before extracting. Add the folder containing
+`openkart.exe` to `PATH` and run `openkart --version`.
+
+To [host a LAN room](../crates/direct/README.md), keep `direct-server` next to
+`openkart` from the same archive (both end in `.exe` on Windows).
 
 ### Build from source
 
@@ -59,8 +72,7 @@ Install Rust 1.95 or newer with Cargo, then install the platform prerequisites:
   Debian/Ubuntu: `sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev`).
 
 ```sh
-cargo test --workspace
-cargo build --release -p openkart-cli
+cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server
 ```
 
 The release binary is `target/release/openkart`
@@ -127,7 +139,7 @@ openkart list characters
 Useful listing options:
 
 ```sh
-# List directly from a pack without reading the config file
+# Override the pack path for this command
 openkart list tracks --client /path/to/Data --region auto
 
 # Filter by asset ID or localized display name (case-insensitive)
@@ -286,6 +298,8 @@ asset contains the expected files (`track.1s` or localized track resources under
 
 ## Next steps
 
+- [Pick a lesson or resume a mission](../docs/cli/reference.md#local-course-progress) and check saved progress.
+- [Host or join a LAN race](../crates/direct/README.md) with a friend.
 - [Configuration and controls](configuration.md): full YAML reference, key names,
   speed grades, modes, ghosts, and copy-paste templates.
 - [Command reference](../docs/cli/commands.md) for flags and [race results](../docs/cli/reference.md#headless-json-output-schema) for JSON fields.

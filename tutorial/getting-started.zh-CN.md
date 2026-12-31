@@ -15,7 +15,7 @@
 - **Rust 1.95 或更高版本**（只有从源码构建时才需要）。
 - **本地 `Data` 目录**：即直接包含 `aaa.pk` 和资源包归档文件的文件夹。OpenKart 只在该目录内就地只读读取，绝不会写入或修改你的资源包。
 
-如果你已经下载了发布归档，可以直接跳到[第 3 步：发现本地资源包](#3-发现本地资源包)。
+已安装且能运行 `openkart --version` 时，可以直接跳到[第 3 步：发现本地资源包](#3-发现本地资源包)。
 
 ## 2. 安装或构建
 
@@ -30,15 +30,22 @@
 | Windows（x86_64） | `x86_64-pc-windows-msvc` | `.zip` |
 | Linux（x86_64） | `x86_64-unknown-linux-gnu` | `.tar.gz` |
 
-下载对应归档和 `SHA256SUMS.txt`，校验校验和，解压出 `openkart`（Windows 上为 `openkart.exe`），然后加入 `PATH`：
+从[安装页中的 GitHub Releases 链接](../README.zh-CN.md#安装) 下载同一版本的归档和 `SHA256SUMS.txt`，放在同一目录。下面以 Linux x86_64 的 v5.6.0 为例。把 `name` 改为下载文件去掉 `.tar.gz` 的名称。只有校验显示 `OK` 才继续解压。
 
 ```sh
-# macOS / Linux 示例
-shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-tar -xzf openkart-<version>-<target>.tar.gz
-export PATH="$PWD/openkart-<version>-<target>:$PATH"
+name=openkart-v5.6.0-x86_64-unknown-linux-gnu
+awk -v file="$name.tar.gz" '$2 == file' SHA256SUMS.txt | shasum -a 256 -c -
+```
+
+```sh
+tar -xzf "$name.tar.gz"
+export PATH="$PWD/$name:$PATH"
 openkart --version
 ```
+
+Windows 用 PowerShell 运行 `Get-FileHash .\openkart-v5.6.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256`，把文件名换成实际下载的版本。与校验文件中对应行一致后解压，将含有 `openkart.exe` 的目录加入 `PATH`，再运行 `openkart --version`。
+
+要[开局域网房间](../crates/direct/README.zh-CN.md)，请把同一归档中的 `direct-server` 和 `openkart` 放在同一目录（Windows 下均带 `.exe`）。
 
 ### 从源码构建
 
@@ -49,8 +56,7 @@ openkart --version
 - **Linux**：`pkg-config`、ALSA、X11 和 xkbcommon 开发包（Debian/Ubuntu 上执行 `sudo apt-get install -y pkg-config libasound2-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev`）。
 
 ```sh
-cargo test --workspace
-cargo build --release -p openkart-cli
+cargo build --release --locked -p openkart-cli -p openkart-direct --bin openkart --bin direct-server
 ```
 
 发布二进制位于 `target/release/openkart`（Windows 上为 `target\release\openkart.exe`）。可以把它加入 `PATH`，或者直接使用完整路径调用。
@@ -102,7 +108,7 @@ openkart list characters
 常用枚举参数：
 
 ```sh
-# 不读取配置文件，直接从指定资源包列出赛道
+# 本次指定资源目录
 openkart list tracks --client /path/to/Data --region auto
 
 # 按资源 ID 或本地化显示名称过滤（不区分大小写）
@@ -220,6 +226,8 @@ OpenKart 会在 stderr 输出可操作的错误信息，并以非零状态码退
 
 ## 下一步
 
+- 用[终端玩家指南](../docs/player-journeys.zh-CN.md)选课、续玩剧情或找回进度。
+- 和朋友开房请看[局域网直连](../crates/direct/README.zh-CN.md)。
 - [配置与按键](configuration.zh-CN.md)：完整 YAML 参考、按键名称、速度等级、模式、幽灵以及可直接复制的模板。
 - 查参数见[命令参考](../docs/cli/commands.md)，读结果见[比赛摘要](../docs/cli/reference.md#headless-json-output-schema)。
 - [架构说明](../docs/architecture.md)：各个 crate 与原生渲染器如何协作。

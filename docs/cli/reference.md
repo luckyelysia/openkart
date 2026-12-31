@@ -95,8 +95,10 @@ showroom and hosted sessions cannot use the second keyboard driver.
 External input (`--input-v1`) takes over driving and also excludes `--local-player`.
 
 For player commands, `--config <PATH>` is a global option and may appear before or after a
-subcommand. `openkart` with no arguments prints help and exits with the clap
-usage code.
+subcommand. With no arguments, `openkart` opens the [terminal menu](#terminal-menu)
+in an interactive terminal. If `CI` is set or any standard stream is redirected,
+it prints help and exits with the clap usage code. Use `openkart --help` to
+request help explicitly.
 
 ## Static content v1
 
@@ -498,6 +500,8 @@ Limits are 8 MiB on disk, 4 MiB decoded, eight riders and 65,536 total samples.
 | One run | Explicit options with `--one-shot` | Uses built-in defaults and the supplied pack. Reads an explicit profile only when requested. |
 | Default on this computer | [YAML configuration](#openkart-config) | Holds pack paths, video, audio, controls and the active profile reference |
 | Reusable driver | [Profile JSON](../../tutorial/player-profiles.md) | Holds nickname, kart, character and equipment. Switching the default changes the YAML reference. |
+| Last free race | `run --remember` or the free race menu | Restores track, kart, character, speed and laps with the current profile and settings. Inspect with `openkart progress --last-race --json`. |
+| Lessons and story | [Local progress](#local-course-progress) | Tracks course passes and story history by pack and player. Inspect with `openkart progress`. |
 | Portable race | [Share token](#exact-races-and-sharing) | Carries the selection. Each player supplies local assets. |
 
 Use `profile use` to switch the default without rebuilding the YAML. The
@@ -649,6 +653,11 @@ five-second result animation ends, press Enter to retry or Esc to exit.
 Course records and story history live under `~/.openkart/progress/`. The folder
 key combines the pack index digest and the profile path, or the config path
 when no profile is selected. Changing either can select a different history.
+To check another profile, run `openkart progress --profile "player.json"` with
+the same profile path used for the race. Use `openkart progress --no-profile`
+for the history tied to the configuration file. Supply the same `--client`
+and `--config` paths if you overrode them when playing.
+
 Ordinary desktop story sessions save the last mission and retain passes.
 Headless runs, screenshots, external sessions and `--records off` skip story
 history. Use `--story resume` to restart at the beginning of the last mission.
