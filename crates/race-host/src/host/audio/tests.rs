@@ -1420,7 +1420,7 @@ fn result_phase_stops_race_loops() {
             ..AudioConfig::default()
         },
         director: AudioDirector::default(),
-        school_countdown: false,
+        catch_up_countdown: false,
         output: Some(AudioOutput::new(mixer, None, bank)),
         status: AudioStatus::Active,
         missing_optional: Vec::new(),
@@ -1559,7 +1559,7 @@ fn pack_item_cues_survive_preload_and_produce_audio_without_a_device() -> Result
     let mut engine = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
-        school_countdown: false,
+        catch_up_countdown: false,
         output: Some(AudioOutput::new(mixer, None, AudioBank::default())),
         status: AudioStatus::Active,
         missing_optional: Vec::new(),
@@ -1744,7 +1744,7 @@ fn one_finish_event_drives_results_rider_and_cue_through_delayed_frames() {
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
-        school_countdown: false,
+        catch_up_countdown: false,
         output: Some(AudioOutput::new(mixer, None, bank)),
         status: AudioStatus::Active,
         missing_optional: Vec::new(),
@@ -2086,7 +2086,7 @@ fn truncated_wav_cannot_satisfy_required_bank_validation() {
 }
 
 #[test]
-fn school_countdown_catches_up_without_changing_room_join_audio() {
+fn catch_up_countdown_catches_up_without_changing_room_join_audio() {
     use AudioEvent::{CountdownBeep, CountdownGo};
     let mut frame = AudioFrame {
         phase: 2,
@@ -2144,7 +2144,7 @@ fn observed_peer_propulsion_follows_the_vehicle_and_releases_on_focus_change() -
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
-        school_countdown: false,
+        catch_up_countdown: false,
         output: Some(AudioOutput::new(mixer, None, AudioBank::default())),
         status: AudioStatus::Active,
         missing_optional: vec![],
@@ -2290,7 +2290,7 @@ fn observed_peer_propulsion_releases_burst_between_identical_states() {
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
-        school_countdown: false,
+        catch_up_countdown: false,
         output: Some(output),
         status: AudioStatus::Active,
         missing_optional: vec![],
@@ -2340,7 +2340,7 @@ fn observed_peer_propulsion_ready_is_independent_of_burst_and_focus() {
     let mut audio = AudioEngine {
         config: AudioConfig::default(),
         director: AudioDirector::default(),
-        school_countdown: false,
+        catch_up_countdown: false,
         output: Some(output),
         status: AudioStatus::Active,
         missing_optional: vec![],

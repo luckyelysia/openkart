@@ -466,7 +466,7 @@ struct Protection {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ItemState {
-    /// Only the modern multi-target school drill acquires in registration order.
+    /// Modern school and scenario rockets acquire in registration order.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ordered_rocket_targets: bool,
     // Keep registration order across the cast queue drain and checkpoint restore.
@@ -668,7 +668,6 @@ fn aim_at(
     other: Aim,
     ordered: bool,
 ) -> Aim {
-    let current = previous.candidate();
     let reserved = other.candidate();
     let mut body = [0.; 15];
     body[0..3].copy_from_slice(&car.pos);
@@ -678,7 +677,7 @@ fn aim_at(
         body[12 + a] = -m[4 + a];
     }
     let aim = crate::magnet::MagnetBody::from_words(&body);
-    let mut candidates = field
+    let targets = field
         .iter()
         .enumerate()
         .filter(|(j, p)| {
@@ -689,32 +688,47 @@ fn aim_at(
                     || matches!(item, Item::CokeRocket | Item::CokeRocketWorldCup)
                     || car.opponent(p))
         })
-        .map(|(j, p)| (j, aim.aim(p.pos), diff(p.pos, car.pos)))
-        .filter(|(_, score, _)| *score < 1.);
-    // A new school rocket acquires the first eligible dummy. Starting
-    // on the next update a strictly better score can move the lock.
-    let selected = if ordered && previous == Aim::Idle {
-        candidates.next()
-    } else {
-        candidates.min_by(|a, b| {
-            a.1.total_cmp(&b.1)
-                .then_with(|| (current == Some(b.0)).cmp(&(current == Some(a.0))))
-                .then_with(|| {
-                    if ordered {
-                        std::cmp::Ordering::Equal
-                    } else {
-                        a.2.total_cmp(&b.2)
-                    }
-                })
-        })
-    };
-    selected.map_or(Aim::Seeking, |(j, score, _)| {
-        if score < 0.5 {
-            Aim::Locked(j)
+        .map(|(j, p)| (j, p.pos));
+    previous.acquire(aim, car.pos, targets, ordered)
+}
+
+impl Aim {
+    /// Use the same sight cone and tracking states for vehicles and course
+    /// targets. Ordered rockets take the first eligible target on press.
+    pub fn acquire(
+        self,
+        sight: crate::magnet::MagnetBody,
+        origin: Point,
+        targets: impl Iterator<Item = (usize, Point)>,
+        ordered: bool,
+    ) -> Self {
+        let current = self.candidate();
+        let mut candidates = targets
+            .map(|(j, pos)| (j, sight.aim(pos), diff(pos, origin)))
+            .filter(|(_, score, _)| *score < 1.);
+        let selected = if ordered && self == Aim::Idle {
+            candidates.next()
         } else {
-            Aim::Tracking(j, score.to_bits())
-        }
-    })
+            candidates.min_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then_with(|| (current == Some(b.0)).cmp(&(current == Some(a.0))))
+                    .then_with(|| {
+                        if ordered {
+                            std::cmp::Ordering::Equal
+                        } else {
+                            a.2.total_cmp(&b.2)
+                        }
+                    })
+            })
+        };
+        selected.map_or(Aim::Seeking, |(j, score, _)| {
+            if score < 0.5 {
+                Aim::Locked(j)
+            } else {
+                Aim::Tracking(j, score.to_bits())
+            }
+        })
+    }
 }
 
 // At most one input per seat per grid step, including both window endpoints.

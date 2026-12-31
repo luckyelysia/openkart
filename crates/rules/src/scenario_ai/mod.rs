@@ -109,6 +109,7 @@ pub struct Actor {
     source: ActorSource,
     shared: PathDriver,
     last: Option<u32>,
+    countdown_remaining: Option<u32>,
     ex_started_at: Option<u32>,
     boost: Option<Boost>,
     pull: Option<V>,
@@ -150,6 +151,11 @@ enum ScenarioCommand {
         go: u32,
         racing: bool,
         interaction: bool,
+    },
+    StoryCountdown(Option<u32>),
+    StoryResult {
+        time: u32,
+        stop_all: bool,
     },
     StoryTick {
         time: u32,
@@ -210,6 +216,16 @@ impl ScenarioRequest {
             racing,
             interaction,
         })
+    }
+
+    /// Initialize the grid during the intro, then advance early starters.
+    pub fn story_countdown(remaining: Option<u32>) -> Self {
+        Self(ScenarioCommand::StoryCountdown(remaining))
+    }
+
+    /// Continue physical motion and reactions without decisions or contacts.
+    pub fn story_result(time: u32, stop_all: bool) -> Self {
+        Self(ScenarioCommand::StoryResult { time, stop_all })
     }
 
     pub fn story_tick(time: u32, racing: bool, interaction: bool) -> Self {
@@ -526,6 +542,7 @@ impl ScenarioFleet {
                 source,
                 shared,
                 last: None,
+                countdown_remaining: None,
                 ex_started_at: None,
                 boost: None,
                 pull: None,

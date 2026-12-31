@@ -3,7 +3,7 @@ use super::{
     race_equipment::RacePetModel,
     textures::{pack_rgba_texture, TextureSampler},
 };
-use crate::assets::{table_attr, Client};
+use crate::assets::Client;
 use openkart_race_engine::{
     resources::{ResourceAsset, ResourcePetAnimation},
     DriverPetModel, DriverPets, RuntimeError,
@@ -73,37 +73,15 @@ pub(super) fn flying_hit(row: &openkart_rules::race_items::Visible, focus: usize
         }
 }
 
-fn flying_pet_switch(root: &serde_json::Value) -> Option<bool> {
-    root["children"].as_array()?.iter().rev().find_map(|row| {
-        (row["name"] == "content" && table_attr(row, "name") == Some("inGameFlyingPetVisible"))
-            .then(|| matches!(table_attr(row, "enable"), Some("true" | "1")))
-    })
-}
-
 fn visibility(enabled: Option<bool>, preference: Option<&str>) -> bool {
     enabled.unwrap_or(preference == Some("1"))
 }
 
 pub(super) fn flying_pet_visible(client: &mut Client<'_>) -> Result<bool, String> {
     Ok(visibility(
-        pack_switch(client)?,
+        super::bootstrap::pack_content_switch(client, "inGameFlyingPetVisible")?,
         std::env::var("OPENKART_SHOW_FLYING_PET").ok().as_deref(),
     ))
-}
-
-fn pack_switch(client: &mut Client<'_>) -> Result<Option<bool>, String> {
-    // Later content entries replace earlier ones. Local preferences only fill a missing key.
-    let directory = format!("zeta_/{}/content", client.pack_region());
-    for stem in ["content", "config"] {
-        let paths = ["bml", "xml"].map(|ext| format!("{directory}/{stem}.{ext}"));
-        if let Some((path, bytes)) = client.find_first(&paths)? {
-            let root = super::bootstrap::parse_pack_table_root(&path, &bytes)?;
-            if let Some(enabled) = flying_pet_switch(&root) {
-                return Ok(Some(enabled));
-            }
-        }
-    }
-    Ok(None)
 }
 
 fn find(
@@ -424,7 +402,10 @@ fn flying_pet_switch_uses_last_enable_and_preserves_absence() {
     let switch = |rows: &str| {
         let xml =
             format!("<?xml version='1.0' encoding='UTF-16'?><contentList>{rows}</contentList>");
-        flying_pet_switch(&crate::assets::read_pack_document(xml.as_bytes()).unwrap())
+        super::bootstrap::content_switch(
+            &crate::assets::read_pack_document(xml.as_bytes()).unwrap(),
+            "inGameFlyingPetVisible",
+        )
     };
     assert_eq!(
         switch("<content name='itemCatFlyingPet' enable='true'/>"),

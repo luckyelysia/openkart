@@ -104,7 +104,7 @@ impl VehicleHudArt {
     }
 
     /// Use an authored action in the normal finish window and on its clock.
-    pub fn with_school_actions(mut self, duel: bool) -> Self {
+    pub fn with_mission_actions(mut self, duel: bool) -> Self {
         self.story_actions = true;
         self.finish_action = Some(if duel { "winner@zz" } else { "clear@zz" });
         self

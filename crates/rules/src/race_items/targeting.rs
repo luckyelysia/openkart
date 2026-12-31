@@ -145,10 +145,15 @@ impl Aim {
         }
     }
 
-    pub(super) fn release(self, field: &[Racer]) -> Option<usize> {
+    pub fn locked(self) -> Option<usize> {
         match self {
-            Self::Locked(j) if field.get(j).is_some_and(|p| p.active) => Some(j),
+            Self::Locked(j) => Some(j),
             _ => None,
         }
+    }
+
+    pub(super) fn release(self, field: &[Racer]) -> Option<usize> {
+        self.locked()
+            .filter(|&j| field.get(j).is_some_and(|p| p.active))
     }
 }

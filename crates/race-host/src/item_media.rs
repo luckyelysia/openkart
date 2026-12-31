@@ -91,7 +91,7 @@ pub(crate) struct ItemMedia {
     pub story_single_use_cubes: bool,
     pub targets: Vec<bool>,
     #[cfg(feature = "desktop")]
-    pub school: bool,
+    pub suppress_rear_warning: bool,
     pub positions: Vec<Point>,
     pub view: ItemView,
     pub poses: Vec<[f64; 16]>,
@@ -466,6 +466,8 @@ impl RaceItems {
                 opening_slot,
                 teams,
                 story: purpose == Purpose::Story,
+                #[cfg(feature = "desktop")]
+                suppress_rear_warning: purpose == Purpose::Story && c.is_p3563(),
                 explicit_fly_actions,
                 models,
                 sounds,

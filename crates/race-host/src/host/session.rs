@@ -360,6 +360,7 @@ pub struct NativeSession<E: RaceEngine> {
     pub(crate) story_fleet: Option<u32>,
     pub(crate) story_item_scenes: std::collections::BTreeMap<String, u32>,
     pub(crate) story_items_active: bool,
+    pub(crate) story_separate_swap: bool,
     pub(crate) story_use: bool,
     pub(crate) story_directions: Vec<u32>,
     pub(crate) story_held: u8,
@@ -422,6 +423,7 @@ impl<E: RaceEngine> NativeSession<E> {
             story_fleet: None,
             story_item_scenes: Default::default(),
             story_items_active: false,
+            story_separate_swap: false,
             story_use: false,
             story_directions: Vec::new(),
             story_held: 0,
@@ -787,6 +789,7 @@ impl<E: RaceEngine> NativeSession<E> {
         let story_held = &mut self.story_held;
         let story_use = &mut self.story_use;
         let story_active = self.story_items_active;
+        let separate_swap = self.story_separate_swap;
         let directions = &mut self.story_directions;
         directions.clear();
         input_packet(
@@ -798,6 +801,12 @@ impl<E: RaceEngine> NativeSession<E> {
                     directions.push(*action);
                 }
                 if story_active && action::uses_item(*action) {
+                    // Attack has no swap action. AI races require an account
+                    // card or entitlement, neither supplied by local profiles.
+                    // A rejected swap must never press or release the use key.
+                    if separate_swap && *action == action::SWAP_SLOT {
+                        return false;
+                    }
                     *story_use |= *down;
                     let bit = 1u8 << *action;
                     if *down {
@@ -992,6 +1001,7 @@ impl<E: RaceEngine> NativeSession<E> {
             }
         }
         self.story_items_active = false;
+        self.story_separate_swap = false;
         self.story_directions.clear();
         self.story_reset_target = None;
         self.story_use = false;

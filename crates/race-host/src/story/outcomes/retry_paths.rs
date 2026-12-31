@@ -598,3 +598,182 @@ fn pursuit_crossing_still_checks_the_current_distance_before_the_lap() -> Result
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_surface_verdict_follows_the_primary_contact_and_resets() -> Result<(), String> {
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for id in [
+        "chapter_black1:20:0",
+        "chapter_tomb:15:0",
+        "chapter_maple:8:0",
+        "chapter_tomb:9:0",
+        "chapter_tomb:3:0",
+        "chapter_tomb:13:0",
+        "chapter_nymph:10:0",
+        "chapter_tomb:6:0",
+        "chapter1:12:0",
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        let retires = !matches!(id, "chapter_tomb:6:0" | "chapter1:12:0");
+        for retry in [false, true] {
+            if retry {
+                restart(m, &mut s)?;
+            }
+            let mut tick = 0;
+            while s.last.elapsed_ms <= 0. {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                tick += 1;
+                assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+                assert!(tick < 600, "{id}");
+            }
+            // Only change the tag under the actual primary wheel. Let the
+            // production session select the triangle and judge the contact.
+            for tag in ["reset", "retire"] {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                tick += 1;
+                let io = s
+                    .engine
+                    .simulation_read(s.session, 2, 0, 0, 16, 25)
+                    .unwrap();
+                assert!(io[0] >= 0. && io[0] < io[24], "{id}");
+                let road = s
+                    .engine
+                    .simulation_read(s.session, 2, 1, 0, 4 * io[0] as u32, 1)
+                    .unwrap()[0] as usize;
+                let old = std::mem::replace(
+                    &mut s.story_track.as_mut().unwrap().road_surfaces[road],
+                    tag.to_owned(),
+                );
+                assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+                s.story_track.as_mut().unwrap().road_surfaces[road] = old;
+                assert_eq!(post_step(Some(m), &mut s)?, (false, None), "{id}");
+            }
+            if retry {
+                s.advance(f64::from(tick * TICK_MS), &[])?;
+                let result = post_step(Some(m), &mut s)?;
+                if retires {
+                    assert_eq!(result, (true, Some(false)), "{id}");
+                    assert_eq!(m.report.reason, Some("retire"), "{id}");
+                } else {
+                    assert_eq!(result, (false, None), "{id}");
+                }
+            }
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_launch_checks_both_edges_against_the_scheduled_go() -> Result<(), String> {
+    use crate::{action, host::TimedInputEdge};
+    let root = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+    let (mut pack, catalog) = RacePack::discover(Path::new(&root), Region::Cn, &mut |_| {})?;
+    for id in [
+        "chapter_tomb:2:0",
+        "chapter_tomb:1:0",
+        "chapter1:12:0",
+        "chapter_camelot:9:0",
+        "chapter_penguin:12:0",
+        "chapter_tomb:15:0",
+        "chapter_maple:8:0",
+    ] {
+        let mut race = load(pack, &catalog, id, None)?;
+        let mut s = race.start_headless(race.start_slot())?;
+        let m = race.story.as_mut().unwrap();
+        for (attempt, (press, release, expected)) in [
+            (-101, None, false),
+            (-100, None, true),
+            (-99, None, true),
+            (99, None, true),
+            (100, None, true),
+            (101, None, false),
+            (-200, Some(-100), true),
+            (99, Some(100), true),
+            (99, Some(101), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if attempt != 0 {
+                restart(m, &mut s)?;
+            }
+            let mut now = 0.;
+            let go = loop {
+                s.advance(now, &[])?;
+                post_step(Some(m), &mut s)?;
+                now += f64::from(TICK_MS);
+                if let Some(start) = s.last.countdown_start_ms {
+                    // Input edges use the caller clock. The countdown and
+                    // observation share a separate engine time origin.
+                    let remaining =
+                        start + openkart_race_hud::presentation::COUNTDOWN_MS - s.last.time_ms;
+                    break now - f64::from(TICK_MS) + remaining;
+                }
+                assert!(now < 10000., "{id}");
+            };
+            let mut edges = std::iter::once((press, true))
+                .chain(release.map(|r| (r, false)))
+                .map(|(offset, down)| TimedInputEdge {
+                    action: action::FORWARD,
+                    down,
+                    event_at_ms: go + f64::from(offset),
+                })
+                .peekable();
+            // The first frame gap spans the remaining countdown. A press
+            // outside the window must not be clamped into it by GO.
+            if attempt == 0 {
+                now = go + 144.;
+            }
+            while now < go + 160. {
+                let mut due = Vec::new();
+                while let Some(e) = edges.next_if(|e| e.event_at_ms <= now) {
+                    due.push(e);
+                }
+                s.advance_timed(now, &due)?;
+                post_step(Some(m), &mut s)?;
+                now += f64::from(TICK_MS);
+            }
+            assert!(edges.next().is_none());
+            assert_eq!(s.last.phase, 2, "{id}");
+            #[cfg(feature = "desktop")]
+            if attempt == 0 {
+                use crate::{AudioDirector, AudioEvent::*, AudioFrame};
+                let mut director = AudioDirector::default();
+                let frame = AudioFrame::from_observation(&s.last, m.laps);
+                let mut beats = || {
+                    director
+                        .frame_with_countdown(&frame, true)
+                        .into_iter()
+                        .filter(|e| matches!(e, CountdownBeep | CountdownGo))
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(
+                    beats(),
+                    [CountdownBeep, CountdownBeep, CountdownBeep, CountdownGo]
+                );
+                assert!(beats().is_empty());
+            }
+            assert_eq!(
+                s.last.booster_state == 1,
+                expected,
+                "{id} press={press} release={release:?}"
+            );
+        }
+        s.try_end()?;
+        let crate::RaceSource::Legacy(l) = race.source else {
+            unreachable!()
+        };
+        pack = l.pack;
+    }
+    Ok(())
+}

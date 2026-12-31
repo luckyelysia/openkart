@@ -529,6 +529,9 @@ fn draw_school(app: &mut Desktop, delta: u64) -> Result<(), String> {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
 fn school_swap_moves_the_mounted_slots() -> Result<(), String> {
+    if crate::desktop::tests::ran_in_fresh_process() {
+        return Ok(());
+    }
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let (mut app, course) = mount_school(&data, 8, dir.path(), false)?;
@@ -570,6 +573,9 @@ fn school_swap_moves_the_mounted_slots() -> Result<(), String> {
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA and an isolated offscreen GPU"]
 fn school_duel_launch() -> Result<(), String> {
+    if crate::desktop::tests::ran_in_fresh_process() {
+        return Ok(());
+    }
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = mount_school(&data, 21, dir.path(), false)?;
@@ -596,6 +602,9 @@ fn school_duel_launch() -> Result<(), String> {
 }
 
 fn check_turn_camera(step: u8) -> Result<(), String> {
+    if crate::desktop::tests::ran_in_fresh_process() {
+        return Ok(());
+    }
     let data = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let dir = tempfile::tempdir().unwrap();
     let (mut app, _) = mount_school(&data, step, dir.path(), false)?;

@@ -122,7 +122,7 @@ struct UiHud {
     test_finish: openkart_race_hud::finish::FinishNodes,
     story: crate::story::hud::Panels,
     school_limit_ms: Option<u32>,
-    school_cards: Option<ui::SchoolCards>,
+    changer_cards: Option<ui::ChangerCards>,
     tree_id: u32,
     opening: ui::OpeningWindows,
     lap_action_nodes: BTreeMap<&'static str, u32>,

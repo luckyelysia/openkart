@@ -322,6 +322,38 @@ fn dispatch_multiplayer_edge<K: core::Kernel>(
     }
     Ok(true)
 }
+
+#[cfg(feature = "desktop")]
+pub(crate) fn begin_story_result(
+    world: &mut World,
+    session: u32,
+    race: u32,
+    outcome: FinishOutcome,
+    verdict_ms: Option<f64>,
+) -> Result<(), RuntimeError> {
+    run(world, |params| {
+        let entity = params.owners.entity(session, race)?;
+        let (_, mut life) = params
+            .owners
+            .rows
+            .get_mut(entity)
+            .map_err(|_| error("Stale native race"))?;
+        let (life, driver) = resident::split(&mut life)?;
+        let mut driver = driver.with_kernel(&mut params.kernel);
+        if let Some(time) = verdict_ms.filter(|_| life.story_verdict_ms.is_none()) {
+            if life.word(3) == 0 {
+                driver.motion_lock(true)?;
+            }
+            driver.hold_story_water_motion();
+            life.clock.input.command(3, &[])?;
+            life.clock.story_verdict_ms = Some(time);
+        }
+        driver.camera_mode = 2;
+        driver.finish_motion = outcome.rider_motion();
+        Ok(())
+    })
+}
+
 #[derive(Resource)]
 struct Access(SystemState<SimulationParams<'static, 'static>>);
 pub(crate) fn initialize(world: &mut World) {

@@ -140,11 +140,7 @@ fn prepare<K: core::Kernel>(
     timed: bool,
     actions: &mut Vec<[f64; 5]>,
 ) -> core::Result<f64> {
-    clock.origin = shared.origin;
     let time = shared.effective;
-    driver.events.clear();
-    driver.gauge_full = false;
-    driver.acknowledge(input.acknowledged)?;
     if !timed {
         driver.update_moving_roads(time)?;
     }
@@ -232,6 +228,16 @@ pub(super) fn advance<K: core::Kernel>(
     let mut actions = Vec::new();
     let time = shared.effective;
     let timed = input.has_timed_edges();
+    life.origin = shared.origin;
+    driver.events.clear();
+    driver.gauge_full = false;
+    driver.acknowledge(input.acknowledged)?;
+    if let Some(verdict) = life.story_verdict_ms {
+        // Keep the locked driver's physics and moving surfaces live. Never
+        // judge a crossing, handle new input or write a record during the hold.
+        segment(&mut life, &mut driver, time, true)?;
+        return view(life.clock, &mut driver, verdict, &[]);
+    }
     let before_lap = prepare(life.clock, &mut driver, input, shared, timed, &mut actions)?;
     if matches!(life.word(0), 4 | 5) {
         if timed {
@@ -259,8 +265,18 @@ pub(super) fn advance<K: core::Kernel>(
             for (code, direction, buttons) in applied.commands() {
                 // Forward release still clears the throttle, but must not
                 // re-arm the launch boost in press-only rooms.
+                // A frame that crosses GO synchronizes physics to GO, but
+                // an earlier key still has its own launch eligibility.
+                let edge_at = if life.story_countdown && shared.countdown.is_some() && timed {
+                    scheduled
+                        .edge
+                        .event_at
+                        .map_or(at, |event| life.edge_time(event, input.now, time as u32))
+                } else {
+                    at
+                };
                 let window =
-                    !(press_only_start && code == 3) && life.execute(6, &[at as f64])?.0 != 0.;
+                    !(press_only_start && code == 3) && life.execute(6, &[edge_at as f64])?.0 != 0.;
                 if driver.driving_command(
                     code,
                     direction,

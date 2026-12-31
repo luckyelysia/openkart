@@ -1279,7 +1279,7 @@ impl Desktop {
                 .as_ref()
                 .is_some_and(lesson::Run::school_countdown)
             {
-                audio.enable_school_countdown();
+                audio.enable_catch_up_countdown();
             }
             if let Some(feed) = self
                 .race
@@ -1979,6 +1979,8 @@ impl Desktop {
 
         let race = self.race.as_mut().expect("loaded race");
         let following = race.feed.is_some();
+        let story_braking =
+            race.story.is_some() && self.client.as_ref().is_some_and(Client::is_p3563);
         if draw_clock == FixedRaceDraw::Prime {
             let sim_ms = self.clock.sim_ms();
             if let Some(feed) = &mut race.feed {
@@ -2040,14 +2042,14 @@ impl Desktop {
             // tracks must also avoid submitting a paused course packet.
             || (session.last.phase == 5
                 && (session.step_track_scene || !following))
-            || (self.story_result_at.is_some()
+            || (!story_braking && self.story_result_at.is_some()
                 && (!session.last.finished
                     || race
                         .story
                         .as_ref()
                         .is_some_and(|m| m.report.passed == Some(false))))
         {
-            // Keep an early story verdict on its final driving observation.
+            // Older clients retain their final driving observation.
             // Entry and recovery submit the current lifecycle observation.
         } else if let Some(lesson) = &mut self.lesson {
             if let Some(frame) = lesson.present(
@@ -2139,7 +2141,7 @@ impl Desktop {
                     }
                 }
             }
-        } else if session.last.finished {
+        } else if session.last.finished || self.story_result_at.is_some() {
             // A failed submission retries the same lifecycle and rider pose.
             // Finish frames never drain driving backlog or occluded wall time.
             if let Some(step) = self
@@ -2191,7 +2193,12 @@ impl Desktop {
             if let Some(outcome) = story_result {
                 session
                     .engine
-                    .begin_story_result(session.session, session.race, outcome)
+                    .begin_story_result(
+                        session.session,
+                        session.race,
+                        outcome,
+                        story_braking.then_some(session.last.time_ms),
+                    )
                     .map_err(|e| e.to_string())?;
             }
             if replace_clear {

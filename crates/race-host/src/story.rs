@@ -155,6 +155,7 @@ pub(crate) struct StoryTrack {
 }
 
 struct StoryFleet {
+    p3563: bool,
     player_slot: u8,
     drivers: Vec<ActorSource>,
     paths: Arc<[AiPath]>,
@@ -338,6 +339,25 @@ impl Mission {
                 || self.checkpoint.as_ref().is_some_and(|cp| cp.complete()))
     }
 
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) fn present_fleet_result<E: RaceEngine>(
+        &self,
+        engine: &mut E,
+        fleet: u32,
+        now: u32,
+    ) -> Result<(), String> {
+        if self.report.passed.is_some() && self.fleet.as_ref().is_some_and(|f| f.p3563) {
+            // An opponent crossing locks the entire grid. A local crossing
+            // or timeout locks the player and leaves opponents to coast
+            // after their own crossings. Active hits still run in both cases.
+            let stop_all = self.report.reason == Some("opponentFinished");
+            engine
+                .story_fleet_command(fleet, ScenarioRequest::story_result(now, stop_all))
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn fleet_start_slot(&self) -> Option<u8> {
         self.fleet.as_ref().map(|fleet| fleet.player_slot)
     }
@@ -501,7 +521,7 @@ impl Mission {
             {
                 items.publish_slot(session, self.report.items.as_mut().unwrap());
             }
-            session.story_items_active = true;
+            items.bind_inputs(session);
         }
         let time = obs.results.map_or(obs.elapsed_ms, |r| r.finish_ms);
         if self.report.passed.is_some() {
@@ -518,6 +538,18 @@ impl Mission {
                 .resolve(now, true, false, Some((true, "finishLine")));
             return Ok(true);
         }
+        // Resolve the previous contact before accepting a later crossing.
+        // A first contact on the crossing itself does not cause retirement.
+        if let Some(pending) = &mut self.pending_retirement {
+            if *pending && time > 0. {
+                self.report
+                    .resolve(time, obs.finished, false, Some((false, "retire")));
+                return Ok(!obs.finished);
+            }
+            if !*pending && !obs.finished && obs.lap <= self.laps {
+                *pending = on_retirement_surface(session)?;
+            }
+        }
         if let Some(pursuit) = &mut self.pursuit {
             // A new crossing may still trigger a distance event this frame.
             let crossing = self.timed_lap && obs.finished && obs.lap > self.laps;
@@ -531,19 +563,20 @@ impl Mission {
             self.p3563_knockout && self.knockout.as_ref().is_some_and(Knockout::uses_rank);
         // GO publishes the first standings, even when elapsed time is still zero.
         let before_start = time <= 0. && !(route_rank && obs.phase == 2);
-        // Resolve the previous contact before accepting a later crossing.
-        // A first contact on the crossing itself does not cause retirement.
-        if let Some(pending) = &mut self.pending_retirement {
-            if *pending && !before_start {
-                self.report
-                    .resolve(time, obs.finished, false, Some((false, "retire")));
-                return Ok(!obs.finished);
-            }
-            if !*pending && !obs.finished && obs.lap <= self.laps {
-                *pending = on_retirement_surface(session)?;
-            }
+        // A positive startTick releases a rival before GO. Only motion runs
+        // in this interval. Inventory and NPC casts keep their race clock.
+        let opening = before_start && session.story_fleet.is_some();
+        if before_start && self.fleet.is_none() {
+            return Ok(false);
         }
-        if before_start && (self.fleet.is_none() || session.story_fleet.is_some()) {
+        if opening
+            && !self.fleet.as_ref().is_some_and(|fleet| {
+                fleet.p3563
+                    && (obs.phase == 2
+                        || obs.countdown_start_ms.is_some()
+                            && fleet.drivers.iter().any(|a| a.start_tick != 0))
+            })
+        {
             return Ok(false);
         }
         // Check the previous deadline before a gate can grant additional time.
@@ -583,7 +616,9 @@ impl Mission {
                         .story_fleet_create(fleet.configuration(track, self.laps))
                         .map_err(|e| e.to_string())?;
                     session.story_fleet = Some(i);
-                    session.story_items_active = self.items.is_some();
+                    if let Some(items) = &self.items {
+                        items.bind_inputs(session);
+                    }
                     i
                 }
             };
@@ -598,12 +633,19 @@ impl Mission {
                         .story_interaction(session.session, session.race)
                         .map_err(|e| e.to_string())?
                 };
+                let request = if fleet.p3563 && obs.phase < 2 {
+                    let remaining = obs.countdown_start_ms.map(|start| {
+                        (start + openkart_race_hud::presentation::COUNTDOWN_MS - obs.time_ms)
+                            .ceil()
+                            .max(1.) as u32
+                    });
+                    ScenarioRequest::story_countdown(remaining)
+                } else {
+                    ScenarioRequest::story_tick(time as u32, racing, interaction)
+                };
                 let opponents = session
                     .engine
-                    .story_fleet_command(
-                        id,
-                        ScenarioRequest::story_tick(time as u32, racing, interaction),
-                    )
+                    .story_fleet_command(id, request)
                     .map_err(|e| e.to_string())?
                     .into_observations()?;
                 #[cfg(feature = "desktop")]
@@ -612,6 +654,9 @@ impl Mission {
                     driver.marker = self
                         .nine_seat_hud
                         .then(|| hud::marker(o.position, &o.body.matrix));
+                }
+                if opening {
+                    return Ok(false);
                 }
                 // The stage checks the local crossing after the entire fleet.
                 // A simultaneous finish supersedes the provisional NPC win,
@@ -852,7 +897,7 @@ impl RacePack {
         kart: &str,
         equipment: &mut crate::RaceEquipmentSelection,
     ) -> Result<(), String> {
-        self.prepare_story_kart(m, kart)?;
+        self.prepare_story_kart_row(m, kart, equipment.kart_item_id)?;
         let Some(id) = equipment
             .kart_item_id
             .filter(|id| m.kart.is_none_or(|fixed| fixed == *id))
@@ -875,10 +920,32 @@ impl RacePack {
     }
 
     pub fn prepare_story_kart(&mut self, m: &mut Mission, kart: &str) -> Result<(), String> {
+        self.prepare_story_kart_row(m, kart, None)
+    }
+
+    fn prepare_story_kart_row(
+        &mut self,
+        m: &mut Mission,
+        kart: &str,
+        selected: Option<u16>,
+    ) -> Result<(), String> {
         if let Some(items) = &mut m.items {
             let model = crate::assets::kart_model_id(kart);
             let registered = self.registered_kart(model)?;
             let client = self.prepared.as_mut().ok_or("race pack already consumed")?;
+            if client.is_p3563() {
+                // Equipment owns the actor's kart ID. A model-only preview
+                // can use a mission's fixed row only when it owns that model.
+                use crate::host::race_equipment::{selected_kart_identity, validate_kart_id};
+                let row = selected.or_else(|| {
+                    m.kart
+                        .filter(|&id| validate_kart_id(client, model, id).is_ok())
+                });
+                if let Some(id) = row {
+                    let (id, _) = selected_kart_identity(client, model, id)?;
+                    return items.bank.select_kart(client, id);
+                }
+            }
             // As in equipment resolution, prefer the graded registration.
             // Several ungraded items can share one model. A fixed story row
             // must survive that aliasing and still prove ownership.

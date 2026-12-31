@@ -761,7 +761,7 @@ impl Session {
             }
             _ => return Ok(None),
         };
-        media.school = self.course.p3563_school();
+        media.suppress_rear_warning = self.course.p3563_school();
         Ok(Some(media))
     }
 

@@ -253,6 +253,14 @@ mod tests {
         start: u32,
         grid_paths: bool,
     ) -> Result<crate::HeadlessSession, String> {
+        start_mission_with_story(level, start, grid_paths).map(|(s, _)| s)
+    }
+
+    fn start_mission_with_story(
+        level: &str,
+        start: u32,
+        grid_paths: bool,
+    ) -> Result<(crate::HeadlessSession, Mission), String> {
         let path = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
         let (mut pack, _) = RacePack::discover(path.as_ref(), Region::Cn, &mut |_| {})?;
         let mut m = pack.story_mission(level)?;
@@ -285,7 +293,7 @@ mod tests {
             (s.last.time_ms as u32, s.last.elapsed_ms as u32),
             (10000 + start, start - 3000)
         );
-        Ok(s)
+        Ok((s, race.story.take().unwrap()))
     }
 
     #[test]
@@ -329,6 +337,52 @@ mod tests {
         }
         assert!(game.casts.is_empty());
         Ok(())
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn story_local_water_motion_stops_at_lock_but_hit_expires() -> Result<(), String> {
+        let mut bank = scripted_items(3, false, &[Item::WaterFly])?;
+        let (mut s, mut m) = start_mission_with_story("Castle_Episode1:5:0", START, false)?;
+        let (mut game, _, _) = game::test_fixtures::water_fly_hit()?;
+        let fleet = s.story_fleet.unwrap();
+        let now = s.last.elapsed_ms as u32;
+        bank.motion.0.get_mut("waterFly").unwrap().hit(
+            &mut s,
+            fleet,
+            &mut game.casts[0],
+            now,
+            &[],
+        )?;
+        s.advance(f64::from(START + 16), &[])?;
+        s.last.finished = true;
+        s.last.lap = m.laps + 1;
+        assert_eq!(post_step(Some(&mut m), &mut s)?.1, Some(true));
+        s.engine
+            .begin_story_result(
+                s.session,
+                s.race,
+                FinishOutcome::BeatTarget,
+                Some(s.last.time_ms),
+            )
+            .map_err(|e| e.to_string())?;
+        let height = s.last.position[1];
+        for delta in (32..=1808).step_by(16) {
+            s.advance(f64::from(START + delta), &[])?;
+            let active = s
+                .engine
+                .story_item_reaction(s.session, s.race, ItemReaction::Observe)
+                .map_err(|e| e.to_string())?
+                .is_some();
+            if delta <= 1408 {
+                assert!(active);
+                assert!((s.last.position[1] - height).abs() < 0.01);
+            } else if delta > 1600 {
+                assert!(!active);
+            }
+        }
+        s.try_end()
     }
 
     // Load real definitions, with pickups placed outside the scripted field.
@@ -527,6 +581,7 @@ mod tests {
             | Item::DinoClawRocket
             | Item::DeliveryRocket
             | Item::PantherRocket
+            | Item::WaterFly
             | Item::HoneyBee => game.casts[0].impact.div_ceil(16) * 16,
             Item::Siren | Item::SirenShield => 16,
             Item::Oil | Item::Banana => {
@@ -557,6 +612,48 @@ mod tests {
             std::slice::from_ref(npc),
         )?;
         first_npc(s, ScenarioRequest::story_tick(now + 16, false, false))
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn story_result_finishes_fleet_water_motion_without_another_race_decision() -> Result<(), String>
+    {
+        let mut bank = scripted_items(3, false, &[Item::WaterFly])?;
+        for level in ["mecha_3:9:0", "chapter_tomb:10:0"] {
+            for opponent_first in [false, true] {
+                let (mut s, mut m) = start_mission_with_story(level, START, false)?;
+                let fleet = s.story_fleet.unwrap();
+                let now = s.last.elapsed_ms as u32;
+                let npc = first_npc(&mut s, ScenarioRequest::observe())?;
+                let hit = scripted_hit(&mut bank, &mut s, Item::WaterFly, now, &npc)?;
+                assert!(!hit.item_active);
+                // Inject only which side crosses. The resident fleet retains
+                // its original route length and the normal result decision.
+                s.advance(f64::from(START + 16), &[])?;
+                if opponent_first {
+                    assert!(hit.route.lap >= 1.);
+                    m.laps = hit.route.lap as u32 - 1;
+                } else {
+                    s.last.finished = true;
+                    s.last.lap = m.laps + 1;
+                }
+                assert_eq!(post_step(Some(&mut m), &mut s)?.1, Some(!opponent_first));
+                let mut lifted = false;
+                for delta in (32..=3200).step_by(16) {
+                    m.present_fleet_result(&mut s.engine, fleet, now + delta)?;
+                    let sample = first_npc(&mut s, ScenarioRequest::observe())?;
+                    lifted |= !sample.item_active && sample.position.z > hit.position.z + 0.1;
+                }
+                assert_eq!(lifted, !opponent_first, "{level}");
+                let recovered = first_npc(&mut s, ScenarioRequest::observe())?;
+                assert!(recovered.item_active);
+                assert_eq!(recovered.speed == 0., opponent_first);
+                assert_eq!(m.report.passed, Some(!opponent_first));
+                assert_eq!(m.report.finish_ms, Some(now + 16));
+                s.try_end()?;
+            }
+        }
+        Ok(())
     }
 
     #[test]

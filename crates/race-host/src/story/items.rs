@@ -53,23 +53,37 @@ impl AttackSlot {
             pickup_id: configured.filter(|id| (1..139).contains(id)).unwrap_or(7),
         }
     }
-    fn trigger(&mut self, pressed: bool, held: bool, cancel: bool, target: Option<usize>) -> bool {
-        let was_aiming = std::mem::take(&mut self.aim) != game::Aim::Idle;
-        if cancel || self.count == 0 {
-            return false;
-        }
-        if self.id != 7 {
-            return pressed;
-        }
-        if !pressed && !was_aiming {
-            return false;
+    // The current scenario slot is spent on press. Its independently held
+    // reticle remains live even with an empty slot or a new pickup.
+    fn rocket(
+        &mut self,
+        pressed: bool,
+        held: bool,
+        aim: game::Aim,
+        modern: bool,
+    ) -> Option<game::Aim> {
+        let previous = std::mem::take(&mut self.aim);
+        if previous == game::Aim::Idle {
+            if !pressed || self.count == 0 {
+                return None;
+            }
+            if modern {
+                self.count -= 1;
+            }
         }
         if held {
-            self.aim = target.map_or(game::Aim::Seeking, game::Aim::Locked);
-            false
-        } else {
-            target.is_some()
+            self.aim = aim;
+            return None;
         }
+        let released = if modern && previous != game::Aim::Idle {
+            previous
+        } else {
+            aim
+        };
+        if !modern && matches!(released, game::Aim::Locked(_)) {
+            self.count -= 1;
+        }
+        Some(released)
     }
     fn prepare_pickups(&self, cube_count: usize) -> Result<Vec<u32>, String> {
         if cube_count > 0 && !matches!(self.pickup_id, 6 | 7) {
@@ -93,35 +107,17 @@ impl AttackSlot {
     }
 }
 #[test]
-fn attack_rocket_holds_retargets_and_releases_once() {
+fn legacy_attack_spends_a_rocket_only_on_a_targeted_release() {
+    use game::Aim::*;
     let mut slot = AttackSlot::new(1, Some(7));
-    assert_eq!(slot.icon(), 7.);
-    assert!(!slot.trigger(true, true, false, None));
-    assert_eq!(slot.aim, game::Aim::Seeking);
-    assert!(!slot.trigger(false, true, false, Some(4)));
-    assert_eq!(slot.aim, game::Aim::Locked(4));
-    assert!(slot.trigger(false, false, false, Some(3)));
-    assert!(!slot.trigger(false, false, false, Some(3)));
-    assert!(!slot.trigger(true, true, false, Some(2)));
-    assert!(!slot.trigger(false, false, true, Some(2)));
-    assert!(!slot.trigger(true, true, false, Some(2)));
-    assert!(!slot.trigger(false, false, false, None));
-    assert_eq!(slot.aim, game::Aim::Idle);
-    assert!(slot.trigger(true, false, false, Some(1)));
+    assert_eq!(slot.rocket(true, true, Seeking, false), None);
+    assert_eq!(slot.rocket(false, false, Seeking, false), Some(Seeking));
+    assert_eq!(slot.count, 1);
+    assert_eq!(slot.rocket(true, true, Locked(4), false), None);
+    assert_eq!(slot.rocket(false, false, Locked(3), false), Some(Locked(3)));
+    assert_eq!(slot.count, 0);
 }
 
-#[test]
-fn attack_booster_pickup_uses_the_press_without_a_lock_or_release() {
-    let mut slot = AttackSlot::new(0, Some(6));
-    assert!(!slot.trigger(true, true, false, None));
-    slot.pickup();
-    assert_eq!(slot.icon(), 6.);
-    assert!(slot.trigger(true, true, false, None));
-    assert_eq!(slot.aim, game::Aim::Idle);
-    assert!(!slot.trigger(false, true, false, Some(1)));
-    assert!(!slot.trigger(false, false, false, Some(1)));
-    assert!(!slot.trigger(true, false, true, None));
-}
 #[test]
 fn story_attack_slot() {
     for n in [0, 1, 9, 12] {
@@ -169,7 +165,7 @@ fn as07_attack_cubes_allow_booster_rocket_and_default_fallbacks() {
         assert_eq!(slot.prepare_pickups(2).unwrap(), [0, 0]);
         slot.pickup();
         assert_eq!(slot.id, if id == Some(6) { 6 } else { 7 });
-        assert!(slot.trigger(true, false, false, Some(1)));
+        assert_eq!((slot.icon(), slot.count), (f64::from(slot.id), 1));
     }
 }
 
@@ -284,6 +280,33 @@ fn item_admission_and_reward_scope_preserve_their_own_defaults() {
 }
 
 impl StoryItems {
+    pub(super) fn bind_inputs<E: RaceEngine>(&self, s: &mut NativeSession<E>) {
+        s.story_items_active = true;
+        s.story_separate_swap = self.p3563_attack || self.p3563_ai_items;
+    }
+
+    fn take_use<E: RaceEngine>(&self, s: &mut NativeSession<E>) -> Result<bool, String> {
+        let pressed = std::mem::take(&mut s.story_use);
+        // The same edge checks for a dual burst before inspecting the slot.
+        // Physics owns the vehicle, speed and timing requirements.
+        if pressed
+            && (self.p3563_attack || self.p3563_ai_items)
+            && !s.story_cancel
+            && !s.last.reset_kart_action
+            && s.last.phase == 2
+            && (3..=11).contains(&s.last.booster_state)
+        {
+            s.engine
+                .story_item_reaction(
+                    s.session,
+                    s.race,
+                    openkart_simulation::race_driver::ItemReaction::ArmDualBoost,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(pressed)
+    }
+
     pub(super) fn load(
         c: &mut Client<'_>,
         source: Source<'_>,
@@ -467,21 +490,23 @@ impl StoryItems {
                 .collect();
         }
 
-        self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
-        self.game.story_ai = self.initial_ai;
-        self.game.assign_story_prizes(&self.cube_pool);
+        self.reset_game();
         Ok(())
     }
 }
 impl StoryItems {
+    fn reset_game(&mut self) {
+        self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
+        self.game.story_ai = self.initial_ai;
+        self.game.assign_story_prizes(&self.cube_pool);
+        self.game.ordered_rocket_targets = self.p3563_ai_items;
+    }
     pub fn reset(&mut self) {
         self.bank.media.reset();
         self.live_targets.fill(true);
         self.pickup_ms.fill(0);
         self.attack_slot = AttackSlot::new(self.initial_ammo, Some(self.attack_slot.pickup_id));
-        self.game = ItemState::new(self.bank.rules.karts.len(), self.bank.rules.cubes.len(), 1);
-        self.game.story_ai = self.initial_ai;
-        self.game.assign_story_prizes(&self.cube_pool);
+        self.reset_game();
     }
 }
 
@@ -668,6 +693,43 @@ fn p3563_story_npc_schedule_keeps_players_pool_separate() -> Result<(), String> 
 }
 
 impl StoryItems {
+    fn advance_attack_flights(&mut self, now: u32, p: Point) {
+        for shot in &mut self.game.casts {
+            if shot.hit {
+                continue;
+            }
+            if let Some(f) = &mut shot.flight {
+                f.update(
+                    now.into(),
+                    &matrix(p),
+                    Some(&matrix(self.target_points[shot.target - 1])),
+                );
+            }
+            if now >= shot.impact {
+                shot.hit = true;
+                self.live_targets[shot.target - 1] = false;
+                self.bank.media.cues.push("rocket-hit".into());
+            }
+        }
+        self.game.casts.retain(|c| c.end > now);
+    }
+
+    fn publish_attack_view(&mut self, now: u32) {
+        self.bank.media.targets.clone_from(&self.live_targets);
+        self.game.now = now;
+        self.bank.media.view = self.game.presentation();
+        self.bank.media.view.aims[self.bank.media.focus] = self.attack_slot.aim;
+    }
+
+    // Existing projectiles keep moving during the result hold. Do not
+    // accept input, collect cubes or revise the already decided report.
+    pub(crate) fn present_attack_result(&mut self, now: u32, p: Point) {
+        if self.p3563_attack && !self.game.casts.is_empty() && now > self.game.now {
+            self.advance_attack_flights(now, p);
+            self.publish_attack_view(now);
+        }
+    }
+
     pub fn attack_step<E: RaceEngine>(
         &mut self,
         s: &mut NativeSession<E>,
@@ -690,52 +752,40 @@ impl StoryItems {
                 self.bank.media.cues.push("eaten".into());
             }
         }
-        for shot in &mut self.game.casts {
-            if shot.hit {
-                continue;
-            }
-            if let Some(f) = &mut shot.flight {
-                f.update(
-                    now.into(),
-                    &matrix(p),
-                    Some(&matrix(self.target_points[shot.target - 1])),
-                );
-            }
-            if now >= shot.impact {
-                shot.hit = true;
-                self.live_targets[shot.target - 1] = false;
-                self.bank.media.cues.push("rocket-hit".into());
-            }
-        }
-        self.game.casts.retain(|c| c.end > now);
-        let pressed = std::mem::take(&mut s.story_use);
-        let mut body = [0.; 15];
-        body[..3].copy_from_slice(&p);
-        body[9..12].copy_from_slice(&s.last.right);
-        body[12..].copy_from_slice(&s.last.forward);
-        let aim = openkart_rules::magnet::MagnetBody::from_words(&body);
-        let target = self
-            .target_points
-            .iter()
-            .enumerate()
-            .map(|(i, q)| (i + 1, q))
-            .filter(|(i, q)| {
-                self.live_targets[*i - 1]
-                    && !self.game.casts.iter().any(|c| c.target == *i)
-                    && aim.aim(**q) < 1.
-            })
-            .min_by(|a, b| {
-                aim.aim(*a.1)
-                    .total_cmp(&aim.aim(*b.1))
-                    .then_with(|| diff(p, *a.1).total_cmp(&diff(p, *b.1)))
-            });
-        if self.attack_slot.trigger(
-            pressed,
-            s.story_held != 0,
-            s.story_cancel || s.last.reset_kart_action || s.last.finished,
-            target.map(|(i, _)| i),
-        ) {
-            if let Some((i, &q)) = target.filter(|_| self.attack_slot.id == 7) {
+        self.advance_attack_flights(now, p);
+        let pressed = self.take_use(s)?;
+        let slot = &mut self.attack_slot;
+        if s.story_cancel || s.last.reset_kart_action || s.last.finished {
+            slot.aim = game::Aim::Idle;
+        } else if slot.id == 7 && (slot.aim != game::Aim::Idle || (pressed && slot.count > 0)) {
+            let mut body = [0.; 15];
+            body[..3].copy_from_slice(&p);
+            body[9..12].copy_from_slice(&s.last.right);
+            body[12..].copy_from_slice(&s.last.forward);
+            let sight = openkart_rules::magnet::MagnetBody::from_words(&body);
+            let targets = self
+                .target_points
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(i, _)| {
+                    self.live_targets[*i] && !self.game.casts.iter().any(|c| c.target == *i + 1)
+                })
+                .map(|(i, q)| (i + 1, q));
+            let aim = if self.p3563_attack {
+                slot.aim.acquire(sight, p, targets, true)
+            } else {
+                match game::Aim::Idle.acquire(sight, p, targets, false) {
+                    game::Aim::Tracking(i, _) => game::Aim::Locked(i),
+                    aim => aim,
+                }
+            };
+            let released = slot.rocket(pressed, s.story_held != 0, aim, self.p3563_attack);
+            if let Some(i) = released
+                .and_then(game::Aim::locked)
+                .filter(|&i| self.live_targets[i - 1])
+            {
+                let q = self.target_points[i - 1];
                 let d = self
                     .bank
                     .rules
@@ -773,23 +823,29 @@ impl StoryItems {
                     end: now + d.use_ms + d.affect_ms,
                     hit: false,
                 });
-                self.attack_slot.count -= 1;
                 stats.used += 1;
                 self.bank.media.cues.push("rocket".into());
                 self.bank.media.release(0);
-            } else if self.attack_slot.id == 6 {
-                s.engine
-                    .story_local_item(
-                        s.session,
-                        s.race,
-                        "booster",
-                        [0.; 3],
-                        f64::from(s.item_parameters?.boost_ms),
-                    )
-                    .map_err(|e| e.to_string())?;
-                self.attack_slot.count -= 1;
-                stats.used += 1;
+            } else if self.p3563_attack && released.is_some() {
+                self.bank.media.cues.push("rocket-misfire".into());
+                self.bank.media.release(0);
             }
+        } else if slot.id == 6
+            && pressed
+            && slot.count > 0
+            && (!self.p3563_attack || s.last.item_booster_ready)
+        {
+            s.engine
+                .story_local_item(
+                    s.session,
+                    s.race,
+                    "booster",
+                    [0.; 3],
+                    f64::from(s.item_parameters?.boost_ms),
+                )
+                .map_err(|e| e.to_string())?;
+            slot.count -= 1;
+            stats.used += 1;
         }
         if self
             .live_targets
@@ -801,16 +857,13 @@ impl StoryItems {
                 .story_local_item(s.session, s.race, "stop", [0.; 3], 0.)
                 .map_err(|e| e.to_string())?;
         }
-        self.bank.media.targets.clone_from(&self.live_targets);
         stats.targets = self.live_targets.len();
         stats.destroyed = self.live_targets.iter().filter(|&&live| !live).count();
 
         stats.model_count = self.bank.media.models.len();
         stats.sound_count = self.bank.media.sounds.len();
         stats.cubes = self.bank.rules.cubes.len();
-        self.game.now = now;
-        self.bank.media.view = self.game.presentation();
-        self.bank.media.view.aims[self.bank.media.focus] = self.attack_slot.aim;
+        self.publish_attack_view(now);
         self.bank.media.poses = self
             .bank
             .media
@@ -961,6 +1014,7 @@ impl StoryItems {
         }
         let mut field = Vec::with_capacity(self.bank.rules.karts.len());
         let mut routes = [0; game::STORY_SEATS];
+        let local_press = self.take_use(s)?;
         for i in 0..self.bank.rules.karts.len() {
             let (pos, anchor, distance, pressed, route) = if i == 0 {
                 let f = &s.last;
@@ -968,7 +1022,7 @@ impl StoryItems {
                     f.position,
                     kart_pose(f.position, f.right, f.forward, f.up),
                     f.continuous_distance,
-                    std::mem::take(&mut s.story_use),
+                    local_press,
                     0,
                 )
             } else {

@@ -201,6 +201,7 @@ impl RacePack {
                 }
             }
             Some(StoryFleet {
+                p3563: c.is_p3563(),
                 player_slot: if rivals_first { count as u8 } else { 0 },
                 drivers,
                 paths: paths.into(),
@@ -397,9 +398,12 @@ impl RacePack {
             p3563_checkpoint: c.is_p3563()
                 && path == "checkPoint"
                 && attr(node, "type") == Some("32"),
+            // These stages sample the primary surface after world update.
+            // A positive crash limit overwrites that flag with the crash
+            // comparison before the next verdict.
             pending_retirement: (c.is_p3563()
-                && attr(node, "type") == Some("30")
-                && kind == "TimeAttack")
+                && matches!(attr(node, "type"), Some("30" | "36" | "37"))
+                && report.collision_limit.unwrap_or_default() == 0)
                 .then_some(false),
             lap_crossing_wins: c.is_p3563()
                 && (path == "checkPoint" || matches!(kind, "ItemAttack" | "ItemAttackCheckPoint")),

@@ -211,25 +211,48 @@ impl Actor {
             stop || self.shared.route_with(w)?[1] > config.total_laps as f64;
         self.previous = self.shared.state.position.course();
         let release = base as f64 - self.source.start_tick as f64;
-        // Unfreezing a school car stamps its motion clock at release.
-        if (now as f64) < release
-            || ((config.school_team() || config.exam == "school-22") && now as f64 == release)
-        {
-            self.last = Some(now);
+        let school = config.school_team() || config.exam == "school-22";
+        // Story item time stays at zero before GO. Retain only the part
+        // of the driving interval that elapsed in the countdown.
+        let remaining = if school { 0 } else { base };
+        if (now as f64) < release || (school && now as f64 == release) {
+            if remaining > 0 {
+                self.countdown_remaining = Some(0);
+            }
+            self.last = self.countdown_remaining.is_none().then_some(now);
             return Ok(());
+        }
+        let early_ms = self
+            .countdown_remaining
+            .take()
+            .unwrap_or_default()
+            .saturating_sub(remaining);
+        if remaining > 0 {
+            self.countdown_remaining = Some(remaining);
         }
         if self.source.ex && self.ex_started_at.is_none() {
             // The first eligible update starts this car's clock, even after a countdown.
-            self.ex_started_at = Some(now);
+            self.ex_started_at = Some(now.wrapping_sub(remaining));
             self.last = Some(now);
             self.shared.state.status = 1;
+        }
+        // A grid-wide result lock prevents the hit track from lifting
+        // the kart again. Let the ordinary release and gravity run on expiry.
+        if stop
+            && self
+                .effect
+                .as_ref()
+                .is_some_and(|e| !e.banana && now < e.until)
+        {
+            self.last = Some(now);
+            return Ok(());
         }
         if self.update_affect(now, |scene, node, elapsed| {
             w.kernel.scene_sample_authored_motion(scene, node, elapsed)
         })? {
             return Ok(());
         }
-        let dt = f(f(now as f64 - self.last.unwrap_or(now) as f64) * f(0.001));
+        let dt = f(f(now as f64 - self.last.unwrap_or(now) as f64 + early_ms as f64) * f(0.001));
         self.last = Some(now);
         if matches!(self.recovery, Some(Recovery::Pending)) {
             // The first recovery update starts the Ex clock.
@@ -317,9 +340,11 @@ impl Actor {
             f(s.speed * dt)
         } else {
             if self.shared.state.status == 1
-                && self
-                    .ex_started_at
-                    .is_some_and(|at| now.wrapping_sub(at) >= 2000)
+                && self.ex_started_at.is_some_and(|at| {
+                    now.wrapping_sub(self.countdown_remaining.unwrap_or_default())
+                        .wrapping_sub(at)
+                        >= 2000
+                })
             {
                 self.shared.state.status = 0;
             }

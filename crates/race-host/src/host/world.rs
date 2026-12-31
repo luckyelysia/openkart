@@ -909,7 +909,7 @@ impl ReplayProgress {
     }
 }
 struct WorldGhost {
-    duel: bool,
+    preroll: bool,
     result_sent: bool,
     #[cfg(test)]
     draws: std::ops::Range<usize>,
@@ -1187,6 +1187,7 @@ impl WorldScene {
     ) -> Result<(), String> {
         self.insets.begin(renderer, obs, self.primary_slot);
         if let Some(id) = fleet {
+            mission.present_fleet_result(renderer, id, now)?;
             renderer
                 .map_story_fleet_result(
                     self.view,
@@ -1207,6 +1208,9 @@ impl WorldScene {
         let Some(items) = mission.items.as_mut() else {
             return Ok(());
         };
+        if mission.report.passed.is_some() {
+            items.present_attack_result(now, obs.position);
+        }
         self.present_items(
             renderer,
             &mut items.bank.media,
@@ -1592,6 +1596,9 @@ impl WorldScene {
             .map(|m| m.npc_appearances.as_slice())
             .unwrap_or_default();
         let duel = school.is_some_and(|course| course.kind == crate::lessons::Kind::OutRun);
+        // P3563 story recordings and school duels both drive a live rival's
+        // rider and exhaust from the KSV throughout the start sequence.
+        let recorded_rival = duel || (client.is_p3563() && story.is_some() && ghost.is_some());
         let live_count = driver_names.len().checked_sub(1).ok_or("Missing driver")?;
         if primary_slot > live_count {
             return Err("Invalid primary driver slot".into());
@@ -2083,7 +2090,7 @@ impl WorldScene {
                             ghost_kart_root,
                             boot.modern_layout,
                         )?;
-                        if duel {
+                        if recorded_rival {
                             let shared = uploader.client.shared_kart_folder(
                                 ghost_kart_root,
                                 presentation["addModelFolder"].as_str(),
@@ -2404,7 +2411,7 @@ impl WorldScene {
                             .unwrap_or_else(|| format!("Ghost {}", index + 1))
                     };
                     world_ghost.push(WorldGhost {
-                        duel,
+                        preroll: recorded_rival,
                         result_sent: false,
                         #[cfg(test)]
                         draws: first_draw
@@ -2957,7 +2964,7 @@ impl WorldScene {
                 progress.replay(ghost.progress.last_distance, None);
                 continue;
             }
-            if ghost.duel && obs.phase < 2 {
+            if ghost.preroll && obs.phase < 2 {
                 // Elapsed race time is clamped to zero until GO. Sampling GO
                 // here would already latch the launch gesture and exhaust.
                 let replay = &ghost.progress;

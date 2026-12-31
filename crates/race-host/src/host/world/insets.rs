@@ -380,8 +380,8 @@ impl Insets {
         if media.spectator || !media.targets.is_empty() || media.focus >= 8 {
             return;
         }
-        // The school stage does not arm the rear-view warning channel.
-        self.stress.warning = if media.school {
+        // School and scenario stages leave the room warning channel unarmed.
+        self.stress.warning = if media.suppress_rear_warning {
             Warning::default()
         } else {
             Warning::observe(&media.view, media.focus)
@@ -498,13 +498,46 @@ mod tests {
         let mut insets = Insets::default();
         insets.observe(&media, 0);
         assert_eq!(insets.stress.warning.fly_remaining, Some(1000));
-        media.school = true;
+        media.suppress_rear_warning = true;
         insets.observe(&media, 0);
         assert_eq!(insets.stress.warning.fly_remaining, None);
         view.active[1].target = 1;
         assert_eq!(select(&view), Some((1, true)));
         view.now = 1000;
         assert_eq!(select(&view), Some((1, false)));
+    }
+
+    #[test]
+    #[ignore = "requires OPENKART_TEST_P3563_DATA"]
+    fn story_fly_keeps_the_caster_motion_without_a_room_warning() -> Result<(), String> {
+        use openkart_rules::race_items::{test_fixtures::*, ItemState};
+        let data = std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap();
+        let (mut pack, _) =
+            crate::RacePack::discover(data.as_ref(), crate::Region::Cn, &mut |_| {})?;
+        for id in ["chapter_camelot:9:0", "chapter_penguin:12:0"] {
+            let mut mission = pack.story_mission(id)?;
+            let media = &mut mission.items.as_mut().unwrap().bank.media;
+            let mut cars = field();
+            let mut game = ItemState::new(3, 0, 42);
+            game.cars[1].slot = Some(Item::WaterFly);
+            cars[1].pressed = true;
+            game.tick(
+                &test_rules(Item::WaterFly),
+                &cars,
+                0,
+                0,
+                0,
+                fixed_destination,
+            )?;
+            media.accept_view(game.presentation(), 0);
+            assert!(media.take_released(0).next().is_none());
+            assert_eq!(media.take_released(1).collect::<Vec<_>>(), [15]);
+            assert!(Warning::observe(&media.view, 0).fly_remaining.is_some());
+            let mut insets = Insets::default();
+            insets.observe(media, 0);
+            assert_eq!(insets.stress.warning.fly_remaining, None, "{id}");
+        }
+        Ok(())
     }
 
     #[test]

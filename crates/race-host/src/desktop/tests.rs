@@ -4,6 +4,8 @@ use super::keyboard::{
 use super::*;
 mod contact_motion;
 mod launch_motion;
+mod story_changer;
+mod story_replay_start;
 
 #[test]
 fn only_cleanly_ended_engines_are_reused_on_next_launch() {
@@ -24,7 +26,7 @@ fn only_cleanly_ended_engines_are_reused_on_next_launch() {
     assert_eq!(fresh.simulation_begin().unwrap(), first);
 }
 
-fn ran_in_fresh_process() -> bool {
+pub(super) fn ran_in_fresh_process() -> bool {
     // Disposing the Bevy app prevents other GPU tests from reusing this process.
     const CHILD: &str = "OPENKART_TEST_GPU_CHILD";
     if std::env::var_os(CHILD).is_none() {
@@ -509,12 +511,72 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
         Ok(())
     };
     draw(&mut app)?;
-    // Let the recordings finish ahead of an idle player. Retry through the
-    // result screen before testing the opposite outcome on the same grid.
+    // Accelerate on the straight shortly before the recordings reach the
+    // finish. Keep the throttle held across both verdicts.
+    let accelerate = |elapsed: f64, dt: f64| {
+        (elapsed < 26000. && elapsed + dt >= 26000.).then_some(crate::InputEdge {
+            action: crate::action::FORWARD,
+            down: true,
+        })
+    };
+    let check_braking = |app: &mut Desktop| -> Result<(), String> {
+        let start = app.session.as_ref().unwrap().last.clone();
+        let verdict = app.build_summary(Outcome::Finished).story.unwrap();
+        assert!(
+            start.speed_kmh > 1.,
+            "enter result in motion: {}",
+            start.speed_kmh
+        );
+        let now = Instant::now();
+        app.story_result_at = Some(now);
+        app.pacing = FramePacing::new(now);
+        assert!(app
+            .draw_candidate(|| now + Duration::from_millis(300))?
+            .is_none());
+        let after = &app.session.as_ref().unwrap().last;
+        assert_ne!(
+            after.position, start.position,
+            "the car should continue moving"
+        );
+        assert!(
+            after.speed_kmh < start.speed_kmh,
+            "held throttle: {} -> {}",
+            start.speed_kmh,
+            after.speed_kmh
+        );
+        assert_eq!(after.elapsed_ms, start.elapsed_ms);
+        assert!(!after.finished && after.results.is_none());
+        let passed = verdict.passed.unwrap();
+        app.world
+            .as_mut()
+            .unwrap()
+            .legacy()?
+            .hud
+            .check_mission_result(passed, !passed);
+        // Exercise the remaining locked simulation without waiting for
+        // real-time presentation or advancing the mission's verdict clock.
+        let session = app.session.as_mut().unwrap();
+        for _ in 0..18 {
+            session.advance(app.clock.step_fixed(250.), &[])?;
+        }
+        assert!(
+            session.last.speed_kmh < 0.1,
+            "passed={passed}, speed={}",
+            session.last.speed_kmh
+        );
+        assert_eq!(session.last.elapsed_ms, start.elapsed_ms);
+        assert!(!session.last.finished && session.last.results.is_none());
+        let report = app.build_summary(Outcome::Finished).story.unwrap();
+        assert_eq!(report.passed, verdict.passed);
+        assert_eq!(report.finish_ms, verdict.finish_ms);
+        assert_eq!(report.retired, verdict.retired);
+        Ok(())
+    };
     let mission = app.race.as_mut().unwrap().story.as_mut().unwrap();
     let session = app.session.as_mut().unwrap();
     for _ in 0..5000 {
-        session.advance(app.clock.step_fixed(32.), &[])?;
+        let edges = accelerate(session.last.elapsed_ms, 32.);
+        session.advance(app.clock.step_fixed(32.), edges.as_slice())?;
         if crate::story::post_step(Some(mission), session)?.0 {
             break;
         }
@@ -524,6 +586,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     assert!(!session.last.finished);
     draw(&mut app)?;
     assert!(app.story_result_at.is_some());
+    check_braking(&mut app)?;
     assert!(app
         .keyboard_input(
             PhysicalKey::Code(KeyCode::Enter),
@@ -587,7 +650,8 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     // local driver a lead for only that tick, against the distance order.
     for _ in 0..1200 {
         let dt = (27506. - session.last.elapsed_ms).min(32.);
-        session.advance(app.clock.step_fixed(dt), &[])?;
+        let edges = accelerate(session.last.elapsed_ms, dt);
+        session.advance(app.clock.step_fixed(dt), edges.as_slice())?;
         let overtake = session.last.elapsed_ms == 27506.;
         session.last.route_lap = if overtake { 2 } else { -1 };
         session.last.continuous_distance = -10000.;
@@ -607,6 +671,7 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     assert_eq!(mission.report.retired.len(), 3);
     assert!(!session.last.finished);
     let elapsed = session.last.elapsed_ms;
+    check_braking(&mut app)?;
     // A slow offscreen draw must not consume the result window under test.
     *app.story_result_at.as_mut().expect("result clock") = Instant::now();
     draw(&mut app)?;
@@ -638,6 +703,12 @@ fn knockout_victory_before_crossing_keeps_the_result_clock_running() -> Result<(
     }
     app.story_result_at = Some(Instant::now() - Duration::from_millis(3600));
     draw(&mut app)?;
+    app.world
+        .as_mut()
+        .unwrap()
+        .legacy()?
+        .hud
+        .check_mission_result(false, false);
     assert!(app.display.can_dismiss_results(true, true, true));
     if let Some(out) = std::env::var_os("OPENKART_TEST_STORY_CAPTURE") {
         let path = PathBuf::from(out).with_extension("result.png");

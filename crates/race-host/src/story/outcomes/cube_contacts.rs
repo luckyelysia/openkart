@@ -25,7 +25,15 @@ fn story_cube_contacts_across_launch_and_retry() -> Result<(), String> {
         // Locate a stationary cube on this driver's actual route. Record the
         // first contact time without intercepting or advancing the AI separately.
         let mut route = Vec::new();
-        for now in (0..=4000).step_by(16) {
+        // Sample GO in both the route probe and retries. The first eligible
+        // AI observation starts the driver's clock.
+        let frames = |end| {
+            (0..=2992)
+                .step_by(16)
+                .chain([3000])
+                .chain((3008..=end).step_by(16))
+        };
+        for now in frames(4000) {
             s.advance(f64::from(now), &[])?;
             assert_eq!(post_step(Some(m), &mut s)?, (false, None));
             route.push((now, m.items.as_ref().unwrap().bank.media.positions[1]));
@@ -63,11 +71,7 @@ fn story_cube_contacts_across_launch_and_retry() -> Result<(), String> {
                     Arrival::PlayerCloser | Arrival::Tied => hit,
                 };
                 let mut before = None;
-                for now in (0..=2992)
-                    .step_by(16)
-                    .chain([3000])
-                    .chain((3008..=hit + 64).step_by(16))
-                {
+                for now in frames(hit + 64) {
                     s.advance(f64::from(now), &[])?;
                     // Keep a player on the first cube during countdown. Only
                     // a positive racing observation may make a pickup.

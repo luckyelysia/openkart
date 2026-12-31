@@ -40,6 +40,22 @@ impl ScenarioFleet {
                     info: self.info_with(access, w)?,
                 })
             }
+            ScenarioCommand::StoryCountdown(remaining) => {
+                if let Some(remaining) = remaining {
+                    let mut actors = access.phase(&self.actors)?;
+                    self.drive_all(&mut actors, w, 0, remaining, false)?;
+                }
+                self.observe_with(access, w)
+                    .map(ScenarioResponse::Observations)
+            }
+            ScenarioCommand::StoryResult { time, stop_all } => {
+                if self.contacts_at.is_none_or(|last| time > last) {
+                    let mut actors = access.phase(&self.actors)?;
+                    self.drive_all(&mut actors, w, time, 0, stop_all)?;
+                    self.contacts_at = Some(time);
+                }
+                Ok(ScenarioResponse::Empty)
+            }
             ScenarioCommand::StoryTick {
                 time: now,
                 racing,

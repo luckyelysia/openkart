@@ -156,7 +156,7 @@ pub(crate) use presentation::{
 };
 #[cfg(feature = "diagnostics")]
 pub(crate) use race::automation as race_automation;
-pub use race::lifecycle::{RESTRICT_RACE_RECORDS, SET_RACE_RECORD_TARGET};
+pub use race::lifecycle::{RESTRICT_RACE_RECORDS, SET_RACE_RECORD_TARGET, STORY_COUNTDOWN};
 pub(crate) use race::{
     ai as race_ai, audio as race_audio, coordinator as race_coordinator, frame as race_frame,
     input as race_input, item_presentation as race_item_presentation, license_coins,

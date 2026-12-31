@@ -218,7 +218,7 @@ impl AudioDirector {
     pub(crate) fn frame_with_countdown(
         &mut self,
         frame: &AudioFrame,
-        school_countdown: bool,
+        catch_up_countdown: bool,
     ) -> Vec<AudioEvent> {
         let mut events = Vec::new();
         if self
@@ -241,9 +241,9 @@ impl AudioDirector {
         }
         // The lifecycle uses step 1 for preparation and steps 2–4 for 3/2/1.
         // Step 4 is retained when the race is released into phase 2.
-        if school_countdown {
-            // The lesson can advance several fixed steps before one draw.
-            // Its countdown issues every due beat before GO, in order.
+        if catch_up_countdown {
+            // School and story may advance several steps before one draw.
+            // Issue every due beat before GO, in order.
             for step in 2..=4 {
                 if self.prev_countdown_step < step && step <= frame.countdown_step {
                     events.push(AudioEvent::CountdownBeep);
@@ -255,7 +255,7 @@ impl AudioDirector {
         {
             events.push(AudioEvent::CountdownBeep);
         }
-        if (frame.phase == 2 || school_countdown && matches!(frame.phase, 3 | 4))
+        if (frame.phase == 2 || catch_up_countdown && matches!(frame.phase, 3 | 4))
             && frame.countdown_step == 4
             && !self.go_played
         {
@@ -342,7 +342,7 @@ pub enum AudioStatus {
 pub struct AudioEngine {
     config: AudioConfig,
     director: AudioDirector,
-    school_countdown: bool,
+    catch_up_countdown: bool,
     output: Option<AudioOutput>,
     status: AudioStatus,
     missing_optional: Vec<String>,
@@ -358,7 +358,7 @@ impl AudioEngine {
         Self {
             config,
             director: AudioDirector::default(),
-            school_countdown: false,
+            catch_up_countdown: false,
             output: None,
             status: AudioStatus::Headless,
             missing_optional: Vec::new(),
@@ -424,7 +424,7 @@ impl AudioEngine {
         Self {
             config,
             director: AudioDirector::default(),
-            school_countdown: false,
+            catch_up_countdown: false,
             output,
             status,
             missing_optional,
@@ -523,8 +523,8 @@ impl AudioEngine {
         }
     }
 
-    pub(crate) fn enable_school_countdown(&mut self) {
-        self.school_countdown = true;
+    pub(crate) fn enable_catch_up_countdown(&mut self) {
+        self.catch_up_countdown = true;
     }
 
     pub(crate) fn load_map_cue(&mut self, client: &mut Client<'_>, cue: (u32, u32), path: &str) {
@@ -541,14 +541,10 @@ impl AudioEngine {
         mission: &crate::story::Mission,
     ) {
         if let Some(output) = &mut self.output {
-            if client.is_p3563()
-                && matches!(
-                    mission.report.kind.as_str(),
-                    "KnockOut" | "CheckpointMaxSpeed" | "CheckpointTimeAttack"
-                )
-            {
-                // These stages name both cues explicitly. A missing asset must
-                // not leave the generic race cue selected for that outcome.
+            if client.is_p3563() {
+                self.catch_up_countdown = true;
+                // All scenario stages name the clear and retirement cues.
+                // Missing assets must not leave an ordinary race cue selected.
                 for (kind, path) in [
                     (ClipKind::Win, "sound_/bgm/main/clear.ogg"),
                     (ClipKind::Lose, "sound_/bgm/main/game_lose.ogg"),
@@ -556,16 +552,6 @@ impl AudioEngine {
                     output.bank.clips.remove(&kind);
                     if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
                         output.bank.clips.insert(kind, clip);
-                    }
-                }
-            } else if client.is_p3563() && mission.report.kind == "AiKart" {
-                // The scenario requests the named cue even in a numbered bank.
-                if let ResultMusic::Exact { path } = FinishOutcome::MissedTarget
-                    .cue(ResultMusicBank::Classic)
-                    .music
-                {
-                    if let Some(clip) = load_clip(client, path, &mut self.missing_optional) {
-                        output.bank.clips.insert(ClipKind::Lose, clip);
                     }
                 }
             }
@@ -735,7 +721,7 @@ impl AudioEngine {
         }
         for event in self
             .director
-            .frame_with_countdown(frame, self.school_countdown)
+            .frame_with_countdown(frame, self.catch_up_countdown)
         {
             output.play_event(&event, &self.config);
         }

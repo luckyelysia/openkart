@@ -252,7 +252,7 @@ fn escape(s: &mut Session) -> Result<(), String> {
             #[cfg(feature = "desktop")]
             if let Some(m) = &mut media {
                 s.project_items(m, &f.driver)?;
-                assert!(m.school);
+                assert!(m.suppress_rear_warning);
                 assert_eq!(m.take_released(0).next(), None);
                 for row in &m.view.active {
                     if row.phase == "use" {

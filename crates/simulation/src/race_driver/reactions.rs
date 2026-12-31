@@ -69,6 +69,7 @@ pub enum ItemReaction {
     Boost {
         life_ms: u32,
     },
+    ArmDualBoost,
     SirenBoost {
         life_ms: u32,
     },
@@ -157,6 +158,14 @@ impl super::Driver {
         (active, active && !self.item_stunned())
     }
 
+    /// A locked story rider keeps the existing water hit until its normal
+    /// deadline, but the scene can no longer move the kart.
+    pub fn hold_story_water_motion(&mut self) {
+        if let Some(hit) = self.reactions.hit.as_mut().filter(|h| h.escape.is_some()) {
+            hit.motion = None;
+        }
+    }
+
     pub fn item_stunned(&self) -> bool {
         self.reactions.hit.is_some()
     }
@@ -207,6 +216,13 @@ impl<K: Kernel> DriverKernel<'_, K> {
                         Ok(())
                     })?;
                 }
+                Ok(None)
+            }
+            ItemReaction::ArmDualBoost => {
+                self.kernel.physics(|p| {
+                    p.arm_dual();
+                    Ok(())
+                })?;
                 Ok(None)
             }
             ItemReaction::SirenBoost { life_ms } => {

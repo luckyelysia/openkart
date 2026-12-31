@@ -41,6 +41,12 @@ const CASES: &[(&str, &str, &str)] = &[
     ("chapter_1920y:1:0", "TimeAttack", "finishLine"),
     ("chapter_black2:9:0", "ItemAttack", "finishLine"),
     ("chapter_tomb:15:0", "ItemAttackCheckPoint", "finishLine"),
+    ("chapter_maple:19:0", "ItemAttackCheckPoint", "finishLine"),
+    (
+        "chapter_fengshen2:12:0",
+        "ItemAttackCheckPoint",
+        "finishLine",
+    ),
     ("Castle_Episode1:1:0", "Tracing", "overtook"),
     ("chapter_black2:1:0", "Shadow", "finishLine"),
     ("chapter_fengshen2:1:0", "Tracing", "overtook"),
@@ -244,34 +250,101 @@ fn frame(m: &mut Mission, s: &mut HeadlessSession, delta: u32) -> Result<(), Str
     Ok(())
 }
 
-fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
+fn attack(m: &mut Mission, s: &mut HeadlessSession, mut now: f64) -> Result<(), String> {
+    use crate::{action, InputEdge};
+    let mut advance =
+        |s: &mut HeadlessSession, dt: f64, edges: &[InputEdge]| -> Result<(), String> {
+            now += dt;
+            s.advance(now, edges)?;
+            Ok(())
+        };
     let targets = m.items.as_ref().unwrap().bank.media.targets.len();
     if targets == 0 {
+        // Pick up the booster, then apply throttle outside the launch window.
+        advance(s, 16., &[])?;
         s.last.position = m.items.as_ref().unwrap().bank.media.cubes[0].pos;
-        frame(m, s, 16)?;
-        s.story_use = true;
-        frame(m, s, 16)?;
+        post_step(Some(m), s)?;
+        while s.last.elapsed_ms < 320. {
+            advance(s, 16., &[])?;
+            post_step(Some(m), s)?;
+        }
+        advance(
+            s,
+            16.,
+            &[InputEdge {
+                action: action::FORWARD,
+                down: true,
+            }],
+        )?;
+        post_step(Some(m), s)?;
+        for _ in 0..10 {
+            if s.last.item_booster_ready {
+                break;
+            }
+            advance(s, 16., &[])?;
+            post_step(Some(m), s)?;
+        }
+        assert!(s.last.item_booster_ready);
+        advance(
+            s,
+            16.,
+            &[InputEdge {
+                action: action::BOOST,
+                down: true,
+            }],
+        )?;
+        post_step(Some(m), s)?;
         assert_eq!(m.report.items.as_ref().unwrap().used, 1);
         return Ok(());
     }
     for i in 0..targets {
         if m.report.items.as_ref().unwrap().ammo == 0 {
+            advance(s, 16., &[])?;
             let item = m.items.as_ref().unwrap();
-            s.last.position = item.bank.media.cubes.get(i).ok_or("missing ammo cube")?.pos;
-            frame(m, s, 16)?;
+            // A previous aim position can also touch a nearby cube. Use
+            // an uncollected box instead of assuming one box per shot.
+            s.last.position = item
+                .bank
+                .media
+                .cubes
+                .iter()
+                .find(|cube| cube.ready == 0)
+                .ok_or("no uncollected ammo cube")?
+                .pos;
+            post_step(Some(m), s)?;
         }
         let [x, y, z] = m.items.as_ref().unwrap().bank.media.positions[i + 1];
-        s.last.position = [x, y, z - 10.];
-        s.last.forward = [0., 0., 1.];
         let ammo = m.report.items.as_ref().unwrap().ammo;
-        s.story_use = true;
-        s.story_held = 1;
-        frame(m, s, 16)?;
-        let items = m.items.as_ref().unwrap();
-        assert_eq!(items.bank.media.view.aim(0), Some(Some(i + 1)));
-        assert_eq!(m.report.items.as_ref().unwrap().ammo, ammo);
-        s.story_held = 0;
-        frame(m, s, 16)?;
+        assert!(ammo > 0, "no ammo for target {i}, {:?}", m.report.items);
+        for down in [true, false] {
+            advance(
+                s,
+                16.,
+                &[InputEdge {
+                    action: action::BOOST,
+                    down,
+                }],
+            )?;
+            s.last.position = [x, y, z - 10.];
+            s.last.forward = [0., 0., 1.];
+            s.last.right = [1., 0., 0.];
+            post_step(Some(m), s)?;
+            if down {
+                let items = m.items.as_ref().unwrap();
+                assert_eq!(
+                    items.bank.media.view.aim(0),
+                    Some(Some(i + 1)),
+                    "elapsed={} reset={} finished={} cancel={} held={} stats={:?}",
+                    s.last.elapsed_ms,
+                    s.last.reset_kart_action,
+                    s.last.finished,
+                    s.story_cancel,
+                    s.story_held,
+                    m.report.items
+                );
+            }
+            assert_eq!(m.report.items.as_ref().unwrap().ammo, ammo - 1);
+        }
         assert_eq!(m.items.as_ref().unwrap().bank.media.view.aim(0), None);
         let hit = m
             .items
@@ -283,7 +356,11 @@ fn attack(m: &mut Mission, s: &mut HeadlessSession) -> Result<(), String> {
             .find(|c| c.target == i + 1 && !c.hit)
             .ok_or("no projectile")?
             .impact;
-        frame(m, s, hit.saturating_sub(s.last.elapsed_ms as u32).max(1))?;
+        while s.last.elapsed_ms < f64::from(hit) {
+            advance(s, 16., &[])?;
+            post_step(Some(m), s)?;
+            assert!(m.report.passed.is_none());
+        }
         assert_eq!(m.report.items.as_ref().unwrap().destroyed, i + 1);
     }
     Ok(())
@@ -338,8 +415,10 @@ fn challenge(
     reason: &str,
 ) -> Result<(), String> {
     assert_eq!(m.report.kind, kind);
+    let mut now = 0.;
     for tick in 0..225 {
-        s.advance(f64::from(tick * TICK_MS), &[])?;
+        now = f64::from(tick * TICK_MS);
+        s.advance(now, &[])?;
         m.update(s)?;
         if s.last.elapsed_ms > 0. {
             break;
@@ -380,7 +459,7 @@ fn challenge(
                 frame(m, s, 16)?;
             }
         }
-        "ItemAttack" | "ItemAttackCheckPoint" => attack(m, s)?,
+        "ItemAttack" | "ItemAttackCheckPoint" => attack(m, s, now)?,
         "AiKart" => {
             assert!(s.story_fleet.is_some() && m.report.opponents > 0);
             match m.report.mission.as_str() {
@@ -1567,6 +1646,7 @@ mod checkpoint_finish;
 mod cube_contacts;
 mod delivery_retry;
 mod grid;
+mod kart_identity;
 mod knockout_finish;
 mod npc_schedule;
 mod reset_targets;
@@ -1872,6 +1952,10 @@ fn story_direction_controls_preserve_stationary_recovery_on_retry() -> Result<()
             let mut reverse: Option<Vec<f64>> = None;
             let mut raw = None;
             let mut shown = None;
+            #[cfg(feature = "desktop")]
+            let mut audio = crate::AudioDirector::default();
+            #[cfg(feature = "desktop")]
+            let mut heard = None;
             let mut reset = None;
             for tick in 0..850 {
                 if let Some(pose) = &reverse {
@@ -1902,6 +1986,13 @@ fn story_direction_controls_preserve_stationary_recovery_on_retry() -> Result<()
                 if s.last.wrong_way_since.is_some() {
                     shown.get_or_insert(time);
                 }
+                #[cfg(feature = "desktop")]
+                if audio
+                    .frame(&s.audio_frame(m.laps, false, false))
+                    .contains(&crate::AudioEvent::WrongWay(true))
+                {
+                    heard.get_or_insert(time);
+                }
                 if reset.is_some() {
                     break;
                 }
@@ -1919,7 +2010,8 @@ fn story_direction_controls_preserve_stationary_recovery_on_retry() -> Result<()
                     reverse = Some(body);
                 }
             }
-            eprintln!("{id} {attempt} raw={raw:?} shown={shown:?} reset={reset:?}");
+            #[cfg(feature = "desktop")]
+            assert_eq!(heard, shown, "{id} attempt {attempt}");
             results.push((id, visible, stationary, raw, shown, reset));
         }
         s.try_end()?;

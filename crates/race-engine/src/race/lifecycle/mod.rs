@@ -18,6 +18,8 @@ pub(crate) const INITIAL_EFFECTIVE_TIME_MS: f64 = 10_000.;
 /// Disable records for the entire admitted race, including its retries.
 pub const RESTRICT_RACE_RECORDS: u32 = 21;
 pub const SET_RACE_RECORD_TARGET: u32 = 22;
+/// Process every due countdown step and judge launch edges on their own clock.
+pub const STORY_COUNTDOWN: u32 = 23;
 
 /// Both clocks use inclusive endpoints computed separately in unsigned milliseconds.
 /// A zero start is unscheduled. A wrapped endpoint leaves the interval empty.
@@ -368,6 +370,9 @@ pub struct Clock {
     /// Restore each driver's own countdown, racing or finish phase.
     resume_phase: u32,
     result_started_at: Option<u32>,
+    // A scripted result locks the car but does not create a lap crossing.
+    story_verdict_ms: Option<f64>,
+    story_countdown: bool,
     coordinator: crate::race_coordinator::Coordinator,
 }
 impl Clock {
@@ -384,6 +389,8 @@ impl Clock {
             low_speed: 0,
             resume_phase: 2,
             result_started_at: None,
+            story_verdict_ms: None,
+            story_countdown: false,
             coordinator: Default::default(),
         }
     }
@@ -484,31 +491,37 @@ impl Clock {
         completed
     }
     fn countdown(&mut self, now: u32, actions: &mut Vec<[f64; 5]>) {
-        let step = self.word(1);
-        let start = self.word(2);
-        let offset = match step {
-            0 => 6000,
-            1 => 3000,
-            2 => 2000,
-            3 => 1000,
-            4 => 0,
-            _ => return,
-        };
-        if now < start.wrapping_sub(offset) {
-            return;
-        }
-        self.set(1, (step + 1).min(4));
-        match step {
-            0 => actions.push([3., 0., 0., 0., 0.]),
-            1 => {
-                actions.push([4., 3., 0., 0., 0.]);
-                actions.push([5., 0., 0., 0., 0.]);
+        loop {
+            let step = self.word(1);
+            let start = self.word(2);
+            let offset = match step {
+                0 => 6000,
+                1 => 3000,
+                2 => 2000,
+                3 => 1000,
+                4 => 0,
+                _ => return,
+            };
+            if now < start.wrapping_sub(offset) {
+                return;
             }
-            2 | 3 => actions.push([4., (4 - step) as f64, 0., 0., 0.]),
-            _ => {
-                self.set(0, 2);
-                actions.push([6., start as f64, 0., 0., 0.]);
-                actions.push([7., 0., 0., 0., 0.]);
+            self.set(1, (step + 1).min(4));
+            match step {
+                0 => actions.push([3., 0., 0., 0., 0.]),
+                1 => {
+                    actions.push([4., 3., 0., 0., 0.]);
+                    actions.push([5., 0., 0., 0., 0.]);
+                }
+                2 | 3 => actions.push([4., (4 - step) as f64, 0., 0., 0.]),
+                _ => {
+                    self.set(0, 2);
+                    actions.push([6., start as f64, 0., 0., 0.]);
+                    actions.push([7., 0., 0., 0., 0.]);
+                    return;
+                }
+            }
+            if !self.story_countdown {
+                return;
             }
         }
     }
@@ -550,7 +563,7 @@ impl Clock {
     // callers need the state copied into a contiguous reply.
     fn execute(&mut self, op: u32, args: &[f64]) -> Result<(f64, Vec<[f64; 5]>), &'static str> {
         let count = match op {
-            0 | 1 | 5 | RESTRICT_RACE_RECORDS => 0,
+            0 | 1 | 5 | RESTRICT_RACE_RECORDS | STORY_COUNTDOWN => 0,
             20 => args.len().min(1),
             10 | 11 | 13 => 2,
             12 | 14 | SET_RACE_RECORD_TARGET => 1,
@@ -593,6 +606,7 @@ impl Clock {
                     self.records = RecordEligibility::Eligible;
                 }
                 self.result_started_at = None;
+                self.story_verdict_ms = None;
                 self.state[..12].fill(0.);
                 self.origin = None;
                 self.low_speed = 0;
@@ -700,6 +714,7 @@ impl Clock {
             7 => result = self.lap(arg(0), arg(1)) as u8 as f64,
             8 => {
                 self.result_started_at = None;
+                self.story_verdict_ms = None;
                 self.state.copy_from_slice(&args[..STATE]);
                 self.resume_phase = 2;
                 self.set(0, 5);
@@ -752,6 +767,7 @@ impl Clock {
                 }
                 result = f64::from(self.records.eligible());
             }
+            STORY_COUNTDOWN => self.story_countdown = true,
             RESTRICT_RACE_RECORDS => {
                 self.records = RecordEligibility::Restricted;
             }

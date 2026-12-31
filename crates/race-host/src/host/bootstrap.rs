@@ -1101,6 +1101,33 @@ pub(crate) fn parse_pack_table_root(path: &str, bytes: &[u8]) -> Result<Value, S
     crate::assets::read_pack_document(table_bytes(bytes)).map_err(|err| format!("{path}: {err}"))
 }
 
+#[cfg(feature = "desktop")]
+pub(super) fn content_switch(root: &Value, name: &str) -> Option<bool> {
+    root["children"].as_array()?.iter().rev().find_map(|row| {
+        (row["name"] == "content" && table_attr(row, "name") == Some(name))
+            .then(|| matches!(table_attr(row, "enable"), Some("true" | "1")))
+    })
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn pack_content_switch(
+    client: &mut Client<'_>,
+    name: &str,
+) -> Result<Option<bool>, String> {
+    // Later content entries replace earlier ones. Local preferences only fill a missing key.
+    let directory = format!("zeta_/{}/content", client.pack_region());
+    for stem in ["content", "config"] {
+        let paths = ["bml", "xml"].map(|ext| format!("{directory}/{stem}.{ext}"));
+        if let Some((path, bytes)) = client.find_first(&paths)? {
+            let root = parse_pack_table_root(&path, &bytes)?;
+            if let Some(enabled) = content_switch(&root, name) {
+                return Ok(Some(enabled));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn table_bytes(bytes: &[u8]) -> &[u8] {
     // This loader historically accepts a UTF-8 BOM before a UTF-16 BOM.
     let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
@@ -3246,6 +3273,11 @@ pub(crate) fn bootstrap_race<E: RaceEngine>(
         restore_opposite,
         restrict_race_records,
     )?;
+    if client.is_p3563() && story.is_some() {
+        engine
+            .race_lifecycle_command(session, race, openkart_race_engine::STORY_COUNTDOWN, &[])
+            .map_err(|err| err.to_string())?;
+    }
 
     let mut event_rows = Vec::with_capacity(admitted_events.len());
     let mut event_capabilities: Vec<Value> = Vec::new();

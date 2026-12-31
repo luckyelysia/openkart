@@ -82,16 +82,14 @@ impl BevyRenderer {
         session: u32,
         race: u32,
         outcome: openkart_race_hud::finish::FinishOutcome,
+        verdict_ms: Option<f64>,
     ) -> Result<(), RuntimeError> {
-        crate::race_lifecycle::edit_driver_local(
+        crate::race_lifecycle::closed::native_phase::begin_story_result(
             &mut *self.main_world()?,
             session,
             race,
-            |driver| {
-                driver.camera_mode = 2;
-                driver.finish_motion = outcome.rider_motion();
-                Ok(())
-            },
+            outcome,
+            verdict_ms,
         )
     }
 
