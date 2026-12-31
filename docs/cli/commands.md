@@ -671,14 +671,14 @@ Run a race from the local pack
 | `--dry-run` | `--connect`, `--plan`, `--remember`, `--screenshot`, `--story` |
 | `--remember` | `--connect`, `--content`, `--dry-run`, `--headless`, `--one-shot`, `--plan`, `--record`, `--records`, `--screenshot`, `--share`, `--story` |
 | `--content` | `--client`, `--remember` |
-| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--profile`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--remember`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
+| `--connect` | `--color`, `--decal`, `--dry-run`, `--era`, `--exhaust`, `--flying-pet`, `--ghost`, `--headless`, `--kart-item-id`, `--laps`, `--legacy-stock`, `--level`, `--local-player`, `--mode`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--plate`, `--race-equipment`, `--record`, `--records`, `--records-dir`, `--region`, `--remember`, `--rider-color`, `--screenshot`, `--share`, `--skid-mark`, `--speed`, `--story`, `--tail-light`, `--wrap` |
 | `--local-player` | `--connect`, `--headless`, `--plan`, `--share`, `--story` |
 | `--story` | `--connect`, `--dry-run`, `--flying-pet`, `--ghost`, `--kart-item-id`, `--laps`, `--level`, `--local-player`, `--mode`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--plan`, `--record`, `--remember`, `--share`, `--track` |
 | `--story-drive` | `--story-idle` |
 | `--story-idle` | `--story-drive` |
 | `--one-shot` | `--config`, `--connect`, `--plan`, `--records-dir`, `--remember`, `--screenshot`, `--story` |
 | `--plan` | `--connect`, `--dry-run`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--nickname`, `--no-inherited-performance`, `--one-shot`, `--parts`, `--record`, `--remember`, `--story` |
-| `--profile` | `--connect`, `--no-profile`, `--share` |
+| `--profile` | `--no-profile`, `--share` |
 | `--no-profile` | `--profile`, `--share` |
 | `--no-inherited-performance` | `--connect`, `--plan`, `--share`, `--story` |
 | `--share` | `--connect`, `--flying-pet`, `--kart-item-id`, `--level`, `--local-player`, `--no-inherited-performance`, `--no-profile`, `--parts`, `--profile`, `--remember`, `--story` |
