@@ -36,89 +36,223 @@ fn paint(s: &str, code: &str, color: bool) -> String {
         s.into()
     }
 }
+fn heading(title: &str, count: &str, w: usize, color: bool) -> String {
+    let brand = " // OpenKart";
+    let suffix = if w >= 40 { count } else { "" };
+    let prefix = if w >= 32 { brand } else { "" };
+    let name = fit(
+        &format!("  {title}"),
+        w.saturating_sub(prefix.width() + suffix.width() + 1),
+    );
+    let gap = " ".repeat(w.saturating_sub(prefix.width() + name.width() + suffix.width() + 1));
+    format!(
+        "{}{}{gap}{}",
+        paint(prefix, "1;36", color),
+        paint(&name, "1", color),
+        paint(suffix, "2", color)
+    )
+}
+
+fn tabs(axis: &super::Filter, active: Option<&str>, focus: bool, w: usize, color: bool) -> String {
+    let mut values = vec![t("all")];
+    values.extend(axis.values.iter().map(String::as_str));
+    let selected = values.iter().position(|v| Some(*v) == active).unwrap_or(0);
+    let lead = fit(
+        &format!(" {} {}  ", if focus { "›" } else { " " }, t(&axis.key)),
+        w.saturating_sub(6),
+    );
+    let limit = w.saturating_sub(lead.width() + 2);
+    let tab = fit(&format!("[{}]", values[selected]), limit);
+    let mut used = tab.width();
+    let (mut left, mut right) = (selected, selected);
+    loop {
+        let old = (left, right);
+        if left > 0 && used + values[left - 1].width() + 2 <= limit {
+            left -= 1;
+            used += values[left].width() + 2;
+        }
+        if right + 1 < values.len() && used + values[right + 1].width() + 2 <= limit {
+            right += 1;
+            used += values[right].width() + 2;
+        }
+        if old == (left, right) {
+            break;
+        }
+    }
+    let mut line = paint(&lead, if focus { "1;36" } else { "2" }, color);
+    line.push(if left > 0 { '‹' } else { ' ' });
+    for (i, v) in values.iter().enumerate().take(right + 1).skip(left) {
+        if i > left {
+            line.push_str("  ");
+        }
+        if i == selected {
+            line.push_str(&paint(
+                &tab,
+                if focus {
+                    "1;7;36"
+                } else if active.is_some() {
+                    "1;36"
+                } else {
+                    "1"
+                },
+                color,
+            ));
+        } else {
+            line.push_str(&paint(&fit(v, limit), "2", color && !focus));
+        }
+    }
+    if right + 1 < values.len() {
+        line.push('›');
+    }
+    line
+}
+
+fn item(
+    view: &View,
+    pos: &Position,
+    row: &super::Entry,
+    selected: bool,
+    w: usize,
+    color: bool,
+) -> String {
+    let mark = if selected { " › " } else { "   " };
+    let key = match view.page {
+        Page::Home | Page::Race | Page::Menu => format!("{:>2}   ", row.id),
+        _ => String::new(),
+    };
+    let name = if row.name.is_empty() {
+        &row.id
+    } else {
+        &row.name
+    };
+    let mut line = fit(&format!("{mark}{key}{name}"), w);
+    let width = line.width();
+    if selected {
+        line = paint(&line, "1;36", color);
+    } else if row.reason.is_some() {
+        line = paint(&line, "2", color);
+    } else if color && !key.is_empty() && line.starts_with(&format!("{mark}{key}")) {
+        line = format!(
+            "{mark}{}{}",
+            paint(&key, "2", true),
+            &line[mark.len() + key.len()..]
+        );
+    }
+    if w >= 56 && !row.tags.is_empty() {
+        let tags = row
+            .tags
+            .iter()
+            .filter(|(key, _)| {
+                !view
+                    .axes
+                    .iter()
+                    .zip(&pos.filters)
+                    .any(|(axis, filter)| axis.key == *key && filter.is_some())
+            })
+            .filter_map(|(key, value)| match key.as_str() {
+                "difficulty" => Some(format!("{} {value}", t(key))),
+                "engine" => Some(format!("{} {value:2}", t(key))),
+                "mode" => Some(value.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("  ·  ");
+        let tags = fit(&tags, w / 3);
+        if !tags.is_empty() && width + tags.width() + 4 <= w {
+            line.push_str(&" ".repeat(w - width - tags.width() - 2));
+            line.push_str(&paint(&tags, if selected { "36" } else { "2" }, color));
+        }
+    }
+    line
+}
+
+fn hint(view: &View, pos: &Position) -> String {
+    let Some(row) = view.hits.get(pos.row).map(|&i| &view.rows[i]) else {
+        return String::new();
+    };
+    let section = match view.page {
+        Page::Home => "home",
+        Page::Race => "race",
+        Page::Report => return t("report_hint").into(),
+        _ => return row.name.clone(),
+    };
+    let key = if row.id.is_empty() { "start" } else { &row.id };
+    super::translation(&format!("{section}_{key}"))
+        .unwrap_or(&row.name)
+        .to_owned()
+}
+
+fn help<'a>(view: &'a View, pos: &Position, w: usize) -> &'a str {
+    if !view.warning.is_empty() {
+        return &view.warning;
+    }
+    let key = match view.page {
+        Page::Report => "report_keys",
+        Page::Input { .. } if w < 42 => "compact_input",
+        Page::Input { .. } => "input_keys",
+        Page::Catalog(_) if !pos.query.is_empty() => "clear",
+        Page::Catalog(_) if !view.axes.is_empty() && w < 68 => "compact_filter",
+        Page::Catalog(_) if !view.axes.is_empty() => "filter_keys",
+        _ if w < 42 => "short",
+        Page::Race => "edit_keys",
+        Page::Home => "home_keys",
+        _ => "keys",
+    };
+    t(key)
+}
+
 pub(super) fn layout(
     view: &View,
     pos: &mut Position,
     w: usize,
     h: usize,
     color: bool,
-) -> (Vec<String>, usize, usize) {
+) -> (Vec<String>, usize, Option<usize>) {
     let mut lines = Vec::new();
     let rules = h >= 11;
-    let reserve = if rules { 4 } else { 2 };
-    let room = h - reserve;
-    let count = if view.rows.is_empty() {
+    let room = h - if rules { 3 } else { 2 };
+    let count = if matches!(view.page, Page::Home) {
+        format!("v{}", env!("CARGO_PKG_VERSION"))
+    } else if view.rows.is_empty() {
         String::new()
     } else {
         format!(
-            "{}/{}",
+            "{} / {}",
             pos.row + usize::from(!view.hits.is_empty()),
             view.hits.len()
         )
     };
-    let title = fit(
-        &format!(" OpenKart  /  {}", view.heading),
-        w.saturating_sub(count.width() + 2),
-    );
-    let gap = " ".repeat(w.saturating_sub(title.width() + count.width() + 1));
-    lines.push(paint(&format!("{title}{gap}{count}"), "1;36", color));
+    lines.push(heading(view.heading, &count, w, color));
     if room >= 6 {
         let info = match view.page {
-            Page::Catalog(Some(last)) => format!(" r  {}  {last}", t("last")),
-            _ => format!(" {}", view.details),
+            Page::Catalog(Some(last)) => format!("   r  {}  {last}", t("last")),
+            Page::Race if view.details.is_empty() => format!("   {}", t("setup_hint")),
+            _ => format!("   {}", view.details),
         };
         lines.push(paint(&fit(&info, w), "2", color));
     }
     let num_axes = view.axes.len().min(room.saturating_sub(lines.len() + 1));
     let first = (pos.group + 1).saturating_sub(num_axes);
     for i in first..first + num_axes {
-        let axis = &view.axes[i];
-        let active = pos.filters[i].as_ref();
-        let mut values = vec![t("all")];
-        values.extend(axis.values.iter().map(String::as_str));
-        let selected = values
-            .iter()
-            .position(|v| Some(*v) == active.map(String::as_str))
-            .unwrap_or(0);
-        let lead = format!(
-            " {} {}  ",
-            if pos.group == i { "›" } else { " " },
-            t(&axis.key)
-        );
-        let mut tabs = format!("[{}]", values[selected]);
-        let mut left = selected;
-        let mut right = selected;
-        let limit = w.saturating_sub(lead.width() + 3);
-        loop {
-            let old = (left, right);
-            if left > 0 && tabs.width() + values[left - 1].width() + 2 <= limit {
-                left -= 1;
-                tabs = format!("{}  {tabs}", values[left]);
-            }
-            if right + 1 < values.len() && tabs.width() + values[right + 1].width() + 2 <= limit {
-                right += 1;
-                tabs.push_str("  ");
-                tabs.push_str(values[right]);
-            }
-            if old == (left, right) {
-                break;
-            }
-        }
-        let line = format!(
-            "{lead}{}{tabs}{}",
-            if left > 0 { "‹" } else { "" },
-            if right + 1 < values.len() { "›" } else { "" }
-        );
-        lines.push(paint(
-            &fit(&line, w),
-            if pos.group == i { "36" } else { "2" },
+        lines.push(tabs(
+            &view.axes[i],
+            pos.filters[i].as_deref(),
+            pos.group == i,
+            w,
             color,
         ));
     }
-    if room > lines.len() + 8 {
+    if room > lines.len() + 6 {
         lines.push(String::new());
     }
-    let visible = room.saturating_sub(lines.len()).max(1);
+    let breaks: &[usize] = match view.page {
+        Page::Home => &[4, 6],
+        Page::Race => &[5, 7],
+        _ => &[],
+    };
+    let slots = room - lines.len();
+    let grouped = slots >= view.hits.len() + breaks.len();
+    let visible = if grouped { slots - breaks.len() } else { slots };
     pos.top = pos
         .top
         .min(pos.row)
@@ -128,71 +262,62 @@ pub(super) fn layout(
         lines.push(fit(&format!("   {}", t("empty")), w));
     }
     for (n, &idx) in view.hits.iter().enumerate().skip(pos.top).take(visible) {
-        let row = &view.rows[idx];
-        let label = match view.page {
-            Page::Catalog(_) if !row.name.is_empty() => row.name.clone(),
-            Page::Catalog(_) => row.id.clone(),
-            Page::Report => row.name.clone(),
-            _ => format!("{:>2}   {}", row.id, row.name),
-        };
-        let mark = if n == pos.row { " › " } else { "   " };
-        let mut s = fit(&format!("{mark}{label}"), w);
-        if n == pos.row {
-            s.push_str(&" ".repeat(w.saturating_sub(s.width())));
-            lines.push(paint(&s, "1;7;36", color));
-        } else {
-            lines.push(paint(&s, "2", color && row.reason.is_some()));
+        if grouped && breaks.contains(&n) {
+            lines.push(String::new());
         }
+        lines.push(item(view, pos, &view.rows[idx], n == pos.row, w, color));
     }
     lines.resize(room, String::new());
-    let rule = paint(&"─".repeat(w), "2", color);
     if rules {
-        lines.push(rule.clone());
+        lines.push(paint(&"─".repeat(w), "2", color));
     }
-    let placeholder = match view.page {
-        Page::Input { hint, .. } => hint,
-        Page::Catalog(_) => t("find"),
-        Page::Report => t("report_hint"),
-        _ => t("menu_hint"),
-    };
-    let query = if matches!(view.page, Page::Input { private: true, .. }) && !pos.query.is_empty() {
-        "********"
+    let cursor = if matches!(view.page, Page::Input { .. } | Page::Catalog(_)) {
+        let placeholder = match view.page {
+            Page::Input { hint, .. } => hint,
+            _ => t("find"),
+        };
+        let query =
+            if matches!(view.page, Page::Input { private: true, .. }) && !pos.query.is_empty() {
+                "********"
+            } else {
+                &pos.query
+            };
+        let value = tail(query, w.saturating_sub(4));
+        let field = if value.is_empty() {
+            paint(
+                &fit(&format!(" {placeholder}"), w.saturating_sub(4)),
+                "2",
+                color,
+            )
+        } else {
+            value.into()
+        };
+        lines.push(format!("{}{field}", paint(" ❯ ", "1;36", color)));
+        Some(value.width() + 3)
     } else {
-        &pos.query
+        lines.push(format!(
+            "{}{}",
+            paint(" • ", "36", color),
+            fit(&hint(view, pos), w.saturating_sub(3))
+        ));
+        None
     };
-    let value = tail(query, w.saturating_sub(4));
-    let field = if value.is_empty() {
-        paint(&fit(placeholder, w.saturating_sub(4)), "2", color)
+    let keys = fit(&format!("   {}", help(view, pos, w)), w);
+    if view.warning.is_empty() {
+        let mut footer = String::new();
+        for part in keys.split_inclusive(' ') {
+            let key = part.trim_end();
+            let normal = matches!(
+                key,
+                "↑↓" | "←→" | "Tab" | "Esc" | "Ctrl+R" | "Delete" | "Del" | "Enter" | "Backspace"
+            );
+            footer.push_str(&paint(part, "2", color && !normal && !key.is_empty()));
+        }
+        lines.push(footer);
     } else {
-        value.to_string()
-    };
-    lines.push(format!(" ❯ {field}"));
-    if rules {
-        lines.push(rule);
+        lines.push(paint(&keys, "33", color));
     }
-    let help = if !view.warning.is_empty() {
-        view.warning.as_str()
-    } else if matches!(view.page, Page::Report) {
-        t("report_keys")
-    } else if w < 42 {
-        t("short")
-    } else if matches!(view.page, Page::Race) {
-        t("edit_keys")
-    } else if matches!(view.page, Page::Input { .. }) {
-        t("input_keys")
-    } else if !pos.query.is_empty() {
-        t("clear")
-    } else if !view.axes.is_empty() {
-        t("filter_keys")
-    } else {
-        t("keys")
-    };
-    lines.push(paint(
-        &fit(&format!(" {help}"), w),
-        if view.warning.is_empty() { "2" } else { "33" },
-        color,
-    ));
-    (lines, visible, value.width() + 3)
+    (lines, visible, cursor)
 }
 
 pub(super) struct Frame {
@@ -226,21 +351,23 @@ impl Frame {
         if cols < 12 || rows < 7 {
             return Err(io::Error::other("Terminal too small"));
         }
-        let height = usize::from(rows - 1).min(20);
+        let height = usize::from(rows - 1).min(18);
         let width = usize::from(cols - 1).min(100);
         let (lines, visible, col) = layout(view, pos, width, height, self.color);
-        let bottom = if height >= 11 { 2 } else { 1 };
-        let mut buf = self.rewind();
+        let mut buf = format!("\x1b[?25l{}", self.rewind());
         buf.push_str(&lines.join("\x1b[K\r\n"));
-        buf.push_str(&format!("\x1b[J\x1b[{bottom}A\r\x1b[{col}C"));
+        buf.push_str("\x1b[J\x1b[1A\r");
+        if let Some(col) = col {
+            buf.push_str(&format!("\x1b[{col}C\x1b[?25h"));
+        }
         io::stderr().write_all(buf.as_bytes())?;
-        self.up = height - bottom - 1;
+        self.up = height - 2;
         Ok(visible)
     }
 }
 impl Drop for Frame {
     fn drop(&mut self) {
-        let _ = write!(io::stderr(), "{}\x1b[J", self.rewind());
+        let _ = write!(io::stderr(), "{}\x1b[J\x1b[?25h", self.rewind());
         let _ = crossterm::execute!(io::stderr(), crossterm::event::DisableBracketedPaste);
         if self.restore {
             let _ = terminal::disable_raw_mode();
@@ -253,7 +380,12 @@ impl Drop for Frame {
 pub(crate) fn loading(command: &str) -> io::Result<()> {
     let (cols, rows) = terminal::size()?;
     let width = usize::from(cols.saturating_sub(1)).clamp(2, 100);
-    let mut lines = vec![fit(&format!(" OpenKart  /  {}", t("loading")), width)];
+    let mut lines = vec![heading(
+        t("loading"),
+        "",
+        width,
+        std::env::var_os("NO_COLOR").is_none(),
+    )];
     let mut rest = command;
     while !rest.is_empty() && lines.len() < usize::from(rows.saturating_sub(1)) {
         let line = fit(rest, width);

@@ -92,6 +92,7 @@ pub(crate) enum Answer {
     Text(String),
 }
 pub(crate) enum Page<'a> {
+    Home,
     Menu,
     Race,
     Report,
@@ -322,8 +323,13 @@ pub(super) fn menu(
         .iter()
         .map(|(key, label)| Entry::action(key, label))
         .collect();
+    let page = if title == "home" {
+        Page::Home
+    } else {
+        Page::Menu
+    };
     Ok(
-        match choose(t(title), details, &rows, Page::Menu, pos).map_err(|e| e.to_string())? {
+        match choose(t(title), details, &rows, page, pos).map_err(|e| e.to_string())? {
             Answer::Pick(i) => rows[i].id.clone(),
             _ => "q".into(),
         },
@@ -523,6 +529,48 @@ mod tests {
         ));
     }
     #[test]
+    fn menu_guidance_and_catalog_editor_share_a_row() {
+        let session = Session(LANGUAGE.replace(Some(0)));
+        let mut rows = vec![Entry::action("1", "tracks"), Entry::action("2", "karts")];
+        rows[0].tags.push(("mode".into(), t("speed_game").into()));
+        rows[1].tags.push(("mode".into(), t("item_game").into()));
+        let mut view = View {
+            heading: t("home"),
+            details: "",
+            rows: &rows,
+            page: Page::Home,
+            axes: vec![],
+            hits: vec![],
+            warning: String::new(),
+        };
+        let mut pos = Position::default();
+        view.update(&mut pos);
+        for page in [Page::Home, Page::Race] {
+            view.page = page;
+            let (before, _, cursor) = frame::layout(&view, &mut pos, 80, 18, false);
+            assert!(cursor.is_none() && !before.join("").contains('❯'));
+            view.handle(&mut pos, Key::Down, false, 10);
+            let (after, _, _) = frame::layout(&view, &mut pos, 80, 18, false);
+            assert_ne!(before[16], after[16]);
+            assert_eq!(before[17], after[17]);
+        }
+        view.page = Page::Catalog(None);
+        view.axes = groups(&rows);
+        pos.filters = vec![Some(t("speed_game").into())];
+        view.update(&mut pos);
+        for cn in [true, false] {
+            session.region(cn);
+            for (w, h) in [(11, 6), (23, 7), (49, 11), (80, 18)] {
+                let (lines, _, cursor) = frame::layout(&view, &mut pos, w, h, false);
+                assert_eq!(cursor, Some(3));
+                assert!(lines[h - 2].contains('❯'));
+                assert_eq!(lines.len(), h);
+                assert!(lines.iter().all(|line| line.width() <= w));
+            }
+        }
+    }
+
+    #[test]
     fn scrolling_and_resizing_keep_the_editor_and_footer_in_place() {
         let session = Session(LANGUAGE.replace(Some(0)));
         let rows = vec![Entry::action("a", "race"); 50];
@@ -546,7 +594,7 @@ mod tests {
                     .iter()
                     .all(|s| s.width() <= w && !s.chars().any(char::is_control)));
                 assert!((pos.top..pos.top + visible).contains(&pos.row));
-                assert!(lines[h - if h >= 11 { 3 } else { 2 }].contains('❯'));
+                assert!(lines[h - 2].contains('❯'));
             }
         }
         view.page = Page::Race;
