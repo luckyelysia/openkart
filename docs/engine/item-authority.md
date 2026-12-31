@@ -1,6 +1,6 @@
 # Item authority and driver actions
 
-中文完整说明 · [Match agreement](multiplayer.md#match-agreement)
+[Match agreement](multiplayer.md#match-agreement)
 
 Item revision 51 separates use and swap in ordinary P3563 individual and
 team rooms. Ctrl checks the manual dual boost window even with an empty

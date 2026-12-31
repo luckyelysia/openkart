@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/suspace-lab/openkart/main/install.s
 irm https://raw.githubusercontent.com/suspace-lab/openkart/main/install.ps1 | iex
 ```
 
-安装后运行 `openkart play`。第一次按提示输入 `Data` 目录，预检成功后可选择是否保存。已配置时直接选自由比赛、课程、剧情、局域网或进度。菜单会在执行前逐条打印实际命令，方便复制。详见[终端操作说明](docs/player-journeys.zh-CN.md)。
+安装后运行 `openkart play`。第一次按提示输入 `Data` 目录，预检成功后可选择是否保存。已配置时直接选自由比赛、课程、剧情、局域网或进度。菜单会显示正在执行的查询命令。详见[终端操作说明](docs/player-journeys.zh-CN.md)。
 
 安装后用 `openkart update` 更新到 GitHub 最新稳定版，同时刷新已安装的 OpenKart 技能。用 `openkart update --check` 只查版本。旧版若没有这个命令，重跑上面的安装命令即可升级。
 
@@ -83,7 +83,7 @@ openkart run --headless --ticks 300
 
 ## 运行功能
 
-- 要复查故事关卡和资源，请看故事模式设计与实测范围。
+- 查看[剧情关卡与启动条件](docs/gameplay/story.md)。
 - 桌面模式通过系统音频输出播放本地资源包中的赛道背景音乐（BGM）和比赛音效。
 - 将 `video.antialiasing` 设为 `smaa` 可启用分三步渲染的 SMAA 抗锯齿，设为 `fxaa` 可启用 FXAA。
 - 用 `--ghost PATH.ksv` 播放幽灵回放。桌面模式下，`--ghost best` 会加载对应的本地最佳记录，并把录制时限内更快的完赛回放保存到 `~/.openkart/ghosts/`。

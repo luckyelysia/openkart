@@ -16,27 +16,21 @@ working directory and environment, using a POSIX shell or PowerShell on Windows.
 Queries consume the child command's JSON or YAML. Direct commands keep their
 normal stdout. Never post terminal logs containing private invitation paths.
 
-- On first use a one-shot preflight checks Data. Answer `y` or `yes` to save its path.
-  Path prompts accept matching straight or curly quotes. Numeric menu choices also accept full-width digits.
-  Creating a configuration again requires a new destination.
-- Browse ten rows per page. Enter a number or exact ID, type a keyword to
-  narrow results, use `/` to clear, `n` or `p` to page, `b` to go back, and
-  `q` to leave the current activity. Filtered rows retain their numbers.
-  Only matching numbers and IDs can be selected until the filter is cleared.
-  Numeric mission steps keep their original step IDs. Track, kart and
-  character searches run `list --search`, including localized aliases.
-  For the same pack and locale these lists use the same order as
-  `api catalog list`. Older menu numbers may change. Use exact IDs in scripts.
-  A filtered API offset is relative to the results, while a menu number always
-  refers to the unfiltered list. See the [Python example](../integration/public-api.md#from-catalog-lookup-to-a-simulation-in-python).
+- On first use, press Enter after the preflight to use Data once or choose
+  **Save and use** to keep the path.
+- In an interactive catalog, type a name or ID, move with ↑↓ and press Enter.
+  Use Tab to switch filter groups, ←→ to change categories and Ctrl+R to reset.
+  Esc clears a search before returning. Delete leaves the list directly.
+  Use exact IDs in scripts because menu numbers may change. See the
+  [Python example](../integration/public-api.md#from-catalog-lookup-to-a-simulation-in-python).
 - Closing a game window returns to the screen that launched it. The lesson
   and story menus refresh progress and retain the current page and search.
   Press `b` in a mission list to return to the same chapter page. Free races
   retain your choices, and LAN returns to the host/join menu. This navigation
   lasts for the current CLI session. Commands with an explicit course or
   mission ID still run once.
-- Press `c` to show the resolved settings from `run --dry-run`. Current choices
-  show explicit overrides and indicate which values use defaults. Enter starts a desktop
+- Select **Check setup** to show the resolved settings from `run --dry-run`. Current choices
+  show explicit overrides and indicate which values use defaults. Select **Start race** and press Enter to start a desktop
   race with `run --remember`. After the window exits normally it saves the
   resolved track, kart, character, speed and laps per player and pack.
   Press lowercase `l` at the main menu to review those choices before launching.

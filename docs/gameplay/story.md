@@ -33,7 +33,7 @@ The mission selects the track, laps and any required kart or character. The wind
 
 ## Testing
 
-The terminal picker prints the selected command to stderr and runs one step.
+The terminal picker returns to the mission list after the window closes.
 The regression script starts its own headless races and leaves progress unchanged.
 The final report is printed to stdout. Story recordings supply the movement of opponents in Shadow, Tracing, Escape and KnockOut missions. These opponents use normal driver materials. Time-trial ghosts retain their translucent appearance.
 
@@ -51,4 +51,4 @@ Use `--scripted` for the Rust integration tests. They load the pack, start a nat
 
 With `--scripted --all`, all resolved driving missions are tested. The seven scenarios with missing course assets are exercised separately on a test course and labeled RULE_ONLY. These results do not count as starts on their authored tracks. Missing assets still cause the full audit to exit nonzero. The original tracks must be present in the client pack for regular play.
 
-The audit only inspects references. A successful start does not verify all gameplay conditions. See implementation notes for assumptions and gaps.
+The audit only inspects references. A successful start does not verify all gameplay conditions.

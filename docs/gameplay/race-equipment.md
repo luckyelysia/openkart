@@ -224,5 +224,4 @@ The checked-in vehicle baseline uses a pack, an exact comma-separated set of
 ItemTable IDs, and a diagnostic key. New diagnostics and unclassified
 attributes or named mounts fail the scan.
 
-See P3563 and P872 vehicle sweep findings for the
-diagnostic counts.
+See [vehicle parameter checks](../testing/parameter-wiring-guards.zh-CN.md) for the test procedure.
