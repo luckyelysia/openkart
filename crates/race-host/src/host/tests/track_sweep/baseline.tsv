@@ -31,13 +31,6 @@ P3563	texture	Sea_ob_m_Afish	abyss_R02
 P3563	texture	Thor_Eff_2	camelot_R02,camelot_S03
 P3563	texture	Thor_Hammer	camelot_R02,camelot_S03
 P3563	texture	V_backs	forest_F01,ice_P01
-P3563	texture	ad_board_a	transFormer_I01,transFormer_R01,transFormer_R02
-P3563	texture	ad_board_b	transFormer_R01,transFormer_R02
-P3563	texture	ad_board_c	transFormer_I01,transFormer_R01
-P3563	texture	ad_fence_a	transFormer_I01,transFormer_R01,transFormer_R02
-P3563	texture	ad_fence_b	transFormer_R01,transFormer_R02
-P3563	texture	ad_fence_c	transFormer_R02
-P3563	texture	ad_start	transFormer_I01,transFormer_R01,transFormer_R02
 P3563	texture	bc_bott_side_00	world_C02,world_R02
 P3563	texture	bc_rail_add	world_C02,world_R02
 P3563	texture	bk_grass_y	china_R10
@@ -60,7 +53,6 @@ P3563	texture	cn_stadium18_t	world_I05
 P3563	texture	cn_wall00_j	china_I01,china_I09,china_S02,world_R04
 P3563	texture	cn_wall04_j	sword_I02
 P3563	texture	cn_wall31_t	china_C01,china_R01,china_R01_sn09,china_R01_sn10,china_R09
-P3563	texture	ct_neon_03	moonhill_R01_sn16,moonhill_R06,world_I02
 P3563	texture	ct_roadcenter_10	wkc_L01,wkc_R01
 P3563	texture	ct_side_h_j_01_02	moonhill_I02
 P3563	texture	de_house_door	camelot_I01,camelot_S02
@@ -204,13 +196,6 @@ P872	texture	M_roadside_i03_01 copy	tomb_R02
 P872	texture	M_waterdrop	gold_I01,gold_S03
 P872	texture	Practice-003	factory_A04,factory_I04
 P872	texture	V_backs	forest_F01
-P872	texture	ad_board_a	castle_I01,castle_I02,castle_R01,castle_S01,castle_S02,china_I01,china_I02,china_I04,china_I05,china_R01,china_R02,china_S01,factory_A04,factory_C001,factory_I01,factory_I02,factory_I03,factory_I04,factory_I05,factory_I07,factory_R01,factory_R02,fairy_I02,fairy_I03,fairy_I04,fairy_R01,forest_F01,forest_I01,forest_I02,forest_I03,forest_I04,forest_I05,forest_I06,forest_I07,forest_R02,forest_R04,forest_R05,forest_S01,forest_S02,forest_S03,gold_I01,gold_I02,gold_I03,gold_R01,gold_S01,gold_S02,gold_S03,ice_I01,ice_I01:track_xmas,ice_I02,ice_I02:track_xmas,ice_I03,ice_I03:track_xmas,ice_I04,ice_I04:track_xmas,ice_I05,ice_I05:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R02,ice_R02:track_xmas,ice_R03,ice_S01,moonhill_I01,moonhill_I02,moonhill_I03,moonhill_I04,moonhill_R01,moonhill_R02,nymph_I01,nymph_I02,nymph_I03,nymph_R01,pirate_I02,pirate_I03,pirate_I04,pirate_R01,pirate_R02
-P872	texture	ad_board_b	castle_I01,castle_I02,castle_R01,castle_S01,castle_S02,china_I01,china_I02,china_I04,china_I05,china_R01,china_R02,china_S01,factory_A04,factory_C001,factory_I01,factory_I02,factory_I03,factory_I04,factory_I05,factory_I07,factory_R01,factory_R02,fairy_I03,fairy_I04,fairy_R01,forest_F01,forest_I01,forest_I02,forest_I03,forest_I04,forest_I05,forest_I06,forest_I07,forest_R02,forest_R04,forest_R05,forest_S01,forest_S02,forest_S03,gold_I01,gold_I02,gold_I03,gold_I06,gold_R01,gold_S01,gold_S02,gold_S03,ice_A04,ice_I01,ice_I01:track_xmas,ice_I02,ice_I02:track_xmas,ice_I03,ice_I03:track_xmas,ice_I04,ice_I04:track_xmas,ice_I05,ice_I05:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R02,ice_R02:track_xmas,ice_R03,ice_S01,moonhill_I01,moonhill_I02,moonhill_I03,moonhill_I04,moonhill_R01,moonhill_R02,nymph_I01,nymph_I02,nymph_I03,nymph_R01,pirate_I01,pirate_I02,pirate_I03,pirate_I04,pirate_I05,pirate_R01,pirate_R02,pirate_R03,pirate_S01
-P872	texture	ad_board_c	castle_I01,castle_I02,castle_S01,castle_S02,china_I01,china_I02,china_I04,china_I05,china_R01,china_R02,china_S01,factory_A04,factory_I01,factory_I02,factory_I03,factory_I04,factory_I07,factory_R01,factory_R02,fairy_I02,fairy_I03,fairy_I04,fairy_R01,forest_F01,forest_I01,forest_I02,forest_I03,forest_I04,forest_I05,forest_I06,forest_I07,forest_R02,forest_R04,forest_R05,forest_S01,forest_S02,forest_S03,gold_I01,gold_I02,gold_I03,gold_I06,gold_R01,gold_S01,gold_S02,gold_S03,ice_A04,ice_I01,ice_I01:track_xmas,ice_I02,ice_I02:track_xmas,ice_I03,ice_I03:track_xmas,ice_I04,ice_I04:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R02,ice_R02:track_xmas,ice_R03,ice_S01,moonhill_I01,moonhill_I02,moonhill_I03,moonhill_I04,moonhill_R01,moonhill_R02,nymph_I01,nymph_I02,nymph_I03,nymph_R01,pirate_I01,pirate_I02,pirate_I03,pirate_I04,pirate_R01,pirate_R02
-P872	texture	ad_fence_a	castle_I01,castle_I02,castle_R01,castle_S01,castle_S02,china_D01,china_I01,china_I02,china_I04,china_R01,china_S01,factory_I01,factory_I03,factory_I05,factory_I07,factory_R01,fairy_I02,fairy_I03,fairy_R01,forest_I01,forest_I02,forest_I03,forest_I04,forest_I05,forest_I06,forest_I07,forest_R02,forest_R04,forest_R05,forest_S01,forest_S02,forest_S03,gold_I01,gold_I02,gold_I03,gold_I06,gold_R01,gold_S01,gold_S02,gold_S03,ice_C001,ice_C001:track_xmas,ice_I03,ice_I03:track_xmas,ice_I05,ice_I05:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R03,moonhill_I01,moonhill_I02,moonhill_I03,moonhill_I04,moonhill_R01,moonhill_R02,nymph_I03,nymph_R01,pirate_I01,pirate_I02,pirate_I03,pirate_I04,pirate_R02,pirate_R03,pirate_S01
-P872	texture	ad_fence_b	castle_I01,castle_I02,castle_R01,castle_S01,castle_S02,china_I01,china_I02,china_I04,china_R02,china_S01,factory_I01,factory_I03,factory_I05,factory_I07,factory_R01,factory_R02,fairy_I02,fairy_I03,fairy_I04,fairy_R01,forest_I01,forest_I02,forest_I03,forest_I04,forest_I05,forest_I07,forest_R02,forest_R04,forest_R05,forest_S01,forest_S02,forest_S03,gold_I01,gold_I02,gold_R01,gold_S01,gold_S03,ice_A04,ice_C001,ice_C001:track_xmas,ice_I03,ice_I03:track_xmas,ice_I04,ice_I04:track_xmas,ice_I05,ice_I05:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R03,ice_S01,moonhill_I02,moonhill_I03,moonhill_R01,moonhill_R02,nymph_I03,nymph_R01,pirate_I01
-P872	texture	ad_fence_c	castle_I01,castle_I02,castle_R01,castle_S01,castle_S02,china_I01,china_I02,china_I04,china_R01,china_R02,china_S01,factory_I07,fairy_I02,fairy_I03,fairy_I04,fairy_R01,forest_I05,forest_I06,forest_R04,gold_I01,gold_I03,gold_R01,gold_S01,gold_S02,gold_S03,ice_A04,ice_I03,ice_I03:track_xmas,ice_I05,ice_I05:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R03,pirate_I01,pirate_R03,pirate_S01
-P872	texture	ad_start	castle_I01,castle_I02,castle_R01,castle_S01,castle_S02,china_D01,china_I01,china_I02,china_I04,china_I05,china_R01,china_R02,china_S01,factory_A04,factory_C001,factory_I01,factory_I02,factory_I03,factory_I04,factory_I05,factory_I07,factory_R01,factory_R02,fairy_I02,fairy_I03,fairy_I04,fairy_R01,forest_I01,forest_I02,forest_I03,forest_I04,forest_I05,forest_I06,forest_I07,forest_R02,forest_R04,forest_R05,forest_S01,forest_S02,forest_S03,gold_I01,gold_I02,gold_I03,gold_I06,gold_R01,gold_S01,gold_S02,gold_S03,ice_A04,ice_I01,ice_I01:track_xmas,ice_I02,ice_I03,ice_I03:track_xmas,ice_I04,ice_I05,ice_I05:track_xmas,ice_I06,ice_I06:track_xmas,ice_R01,ice_R02,ice_R02:track_xmas,ice_R03,ice_S01,moonhill_I01,moonhill_I02,moonhill_I03,moonhill_I04,moonhill_R01,moonhill_R02,nymph_I01,nymph_I02,nymph_I03,nymph_R01,pirate_I01,pirate_I02,pirate_I03,pirate_I04,pirate_I05,pirate_R01,pirate_R02,pirate_R03,pirate_S01
 P872	texture	bone2	ice_R03
 P872	texture	cn_building06_j	village_R08
 P872	texture	cn_cement_25_j	china_I02,china_S01

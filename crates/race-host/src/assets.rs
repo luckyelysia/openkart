@@ -990,7 +990,11 @@ impl<'a> Client<'a> {
         if supplemental_karts {
             self.ensure_p2626_karts()?;
         }
-        if out.is_empty() || supplemental_karts {
+        // P3563 splits the same track namespace across RHO and RHO5. Finding
+        // one mounted course must not hide the supplemental courses or variants.
+        let supplemental_tracks =
+            self.is_p3563() && (needle == "track_" || needle.starts_with("track_/"));
+        if out.is_empty() || supplemental_karts || supplemental_tracks {
             self.ensure_rho5()?;
             if let Some(archives) = &self.rho5 {
                 for container in archives {

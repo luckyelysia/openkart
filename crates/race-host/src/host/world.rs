@@ -3736,7 +3736,9 @@ impl TextureUploader<'_, '_> {
                         .is_some_and(|(dir, _)| dir.eq_ignore_ascii_case(TRACK_EVENT_TEXTURE_ROOT));
                 let candidates = scene_texture_candidates(&name, directories, allow_explicit);
                 let slot = if red_textures.is_some_and(|set| set.contains(&name)) {
-                    if let Some((path, bytes)) = self.client.find_first(&candidates)? {
+                    if let Some((path, bytes)) =
+                        super::textures::find_scene_texture(self.client, &candidates)?
+                    {
                         let (size, mut rgba) = decode_image(&path, &bytes)?;
                         repaint_water(&mut rgba);
                         Some(self.upload_rgba(size, &rgba, sampler)?)
@@ -3839,14 +3841,25 @@ impl TextureUploader<'_, '_> {
         candidates: &[String],
         sampler: TextureSampler,
     ) -> Result<Option<PreparedTexture>, String> {
-        for path in candidates {
-            if let Some(id) = self.resident.get(&(path.to_ascii_lowercase(), sampler)) {
-                return Ok(Some(PreparedTexture::Resident(*id, path.clone())));
-            }
-        }
-        let Some((path, bytes)) = self.client.find_first(candidates)? else {
+        PreparedTexture::resolve(self.client, &self.resident, candidates, sampler)
+    }
+}
+
+impl PreparedTexture {
+    fn resolve(
+        client: &mut Client<'_>,
+        resident: &HashMap<(String, TextureSampler), u32>,
+        candidates: &[String],
+        sampler: TextureSampler,
+    ) -> Result<Option<Self>, String> {
+        // A previously uploaded fallback must not outrank the authored file.
+        // Let the pack choose the path before consulting the GPU cache.
+        let Some((path, bytes)) = super::textures::find_scene_texture(client, candidates)? else {
             return Ok(None);
         };
+        if let Some(&id) = resident.get(&(path.to_ascii_lowercase(), sampler)) {
+            return Ok(Some(Self::Resident(id, path)));
+        }
         let decoded = decode_texture(&path, &bytes).map_err(|err| format!("{path}: {err}"))?;
         let (layout, payload) = pack_texture(&decoded, sampler);
         Ok(Some(PreparedTexture::Pixels {
@@ -3877,15 +3890,16 @@ pub(crate) fn track_texture_directories(
         }
     }
     let mut directories = vec![track_root.to_owned()];
-    let texture_themes = metadata.tex_theme.as_deref().unwrap_or_default();
+    let texture_themes = metadata
+        .tex_theme
+        .as_deref()
+        .unwrap_or_default()
+        .split('|')
+        .filter(|name| MUSIC_THEMES.contains(name));
     // The course's additional texture themes are ordered fallbacks between
     // the primary theme and the common bank.
     for name in std::iter::once(theme)
-        .chain(
-            texture_themes
-                .split('|')
-                .filter(|name| MUSIC_THEMES.contains(name)),
-        )
+        .chain(texture_themes.clone())
         .chain(std::iter::once("common"))
     {
         let directory = format!("theme_/{name}/texture");
@@ -3893,7 +3907,7 @@ pub(crate) fn track_texture_directories(
             directories.extend([directory, format!("theme/{name}/texture")]);
         }
     }
-    let ads = advertisement_directories(client, theme)?;
+    let ads = advertisement_directories(client, theme, texture_themes)?;
     if diagnostics && client.is_p2626() {
         eprintln!("capture P2626 advertisement directories {ads:?}");
     }
@@ -3901,7 +3915,11 @@ pub(crate) fn track_texture_directories(
     Ok(directories)
 }
 
-fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec<String>, String> {
+fn advertisement_directories<'a>(
+    client: &mut Client<'_>,
+    theme: &str,
+    texture_themes: impl Iterator<Item = &'a str>,
+) -> Result<Vec<String>, String> {
     if client.legacy_time_attack().is_some() {
         let mut document = |path: &str| {
             let file = client
@@ -3931,7 +3949,18 @@ fn advertisement_directories(client: &mut Client<'_>, theme: &str) -> Result<Vec
                 1_000_000,
             ))?;
             let common = openkart_resources::text_archive_xml(&common.bytes)?;
-            return p3563_advertisement_directories(&general, &common, theme);
+            let mut paths = p3563_advertisement_directories(&general, &common, theme)?;
+            // A track can borrow its scenery from a theme with its own ad mapping.
+            // Some banks only supply boards and start banners. Keep the campaign's
+            // complete village set last so it only fills missing images.
+            for fallback in texture_themes.chain(std::iter::once("village")) {
+                for path in p3563_advertisement_directories(&general, &common, fallback)? {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+            return Ok(paths);
         }
     }
     if client.is_p2626() {

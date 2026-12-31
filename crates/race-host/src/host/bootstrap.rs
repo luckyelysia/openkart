@@ -1334,7 +1334,8 @@ fn map_event_texture_roots(
                 *status
             } else {
                 let candidates = scene_texture_candidates(name, directories, true);
-                let status = if client.find_first(&candidates)?.is_some() {
+                let status = if super::textures::find_scene_texture(client, &candidates)?.is_some()
+                {
                     Status::Found
                 } else if absence_authoritative {
                     Status::Missing

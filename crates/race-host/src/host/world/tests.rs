@@ -321,7 +321,7 @@ fn legacy_cn_race_textures_use_their_declared_banks() -> Result<(), String> {
         let data =
             std::env::var(format!("OPENKART_TEST_{pack}_DATA")).map_err(|e| e.to_string())?;
         let mut client = Client::open(Path::new(&data))?;
-        let directories = advertisement_directories(&mut client, "forest")?;
+        let directories = advertisement_directories(&mut client, "forest", std::iter::empty())?;
         check_advertisements(&mut client, &directories, "default/village")?;
         let plate = load_fixed_plate(&mut client, "pc방번호판")?.ok_or("missing fixed plate")?;
         assert_eq!(plate.1.len(), (plate.0[0] * plate.0[1] * 4) as usize);
@@ -745,4 +745,92 @@ impl WorldScene {
             })
             .collect()
     }
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn track_ads_follow_texture_theme_before_the_shared_bank() -> Result<(), String> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open(Path::new(&data))?;
+    let id = "transFormer_R01";
+    let track = client.read_track(id)?;
+    let directories = track_texture_directories(&mut client, parent(&track.path)?, id, false)?;
+    for (name, bank) in [
+        ("ad_board_a", "northeu"),
+        ("ad_start", "northeu"),
+        ("ad_fence_a", "village"),
+    ] {
+        let candidates = scene_texture_candidates(name, &directories, true);
+        let (path, bytes) = client
+            .find_first(&candidates)?
+            .ok_or_else(|| format!("Missing {name} in {directories:?}"))?;
+        assert_eq!(path, format!("zeta_/cn/ppl/ingame/tomb/{bank}/{name}.png"));
+        decode_texture(&path, &bytes)?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA"]
+fn resident_fallback_cannot_replace_a_promotional_texture() -> Result<(), String> {
+    let data = std::env::var("OPENKART_TEST_P872_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open(Path::new(&data))?;
+    let dirs = track_texture_directories(&mut client, "track_/desert_I04", "desert_I04", false)?;
+    let candidates = scene_texture_candidates("ad_fence_b_any", &dirs, true);
+    let sampler = TextureSampler::repeat_linear();
+    let preferred = "theme_/common/texture/ad_fence_b_any.png";
+    let fallback = "zeta_/cn/ppl/ingame/default/desert/ad_fence_b.png";
+    assert!(candidates.iter().any(|path| path == fallback));
+    let mut resident = HashMap::from([((fallback.to_owned(), sampler), 1)]);
+    let texture = PreparedTexture::resolve(&mut client, &resident, &candidates, sampler)?
+        .ok_or("missing promotional fence")?;
+    assert_eq!(
+        texture.install(&mut resident, |_, _| Ok(2))?,
+        (2, preferred.into())
+    );
+    let cached = PreparedTexture::resolve(&mut client, &resident, &candidates, sampler)?
+        .ok_or("missing cached fence")?;
+    assert_eq!(
+        cached.install(&mut resident, |_, _| Err("duplicate upload".into()))?,
+        (2, preferred.into())
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn regional_track_texture_respects_exact_files_and_theme_scope() -> Result<(), String> {
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").map_err(|e| e.to_string())?;
+    let mut client = Client::open(Path::new(&data))?;
+    for (id, name, expected) in [
+        (
+            "moonhill_R06",
+            "ct_neon_03",
+            Some("theme_/common/texture/ct_neon_03@cn.dds"),
+        ),
+        (
+            "moonhill_R06",
+            "ct_neon_04@zz",
+            Some("theme_/moonhill/texture/ct_neon_04@cn.dds"),
+        ),
+        (
+            "moonhill_P01",
+            "ct_neon_03",
+            Some("track_/moonhill_P01/ct_neon_03.dds"),
+        ),
+        ("brodi_I01", "fac_road00", None),
+    ] {
+        let dirs = track_texture_directories(&mut client, &format!("track_/{id}"), id, false)?;
+        let paths = scene_texture_candidates(name, &dirs, true);
+        let found = crate::host::textures::find_scene_texture(&mut client, &paths)?;
+        assert_eq!(
+            found.as_ref().map(|(path, _)| path.as_str()),
+            expected,
+            "{id} {name}"
+        );
+        if let Some((path, bytes)) = found {
+            decode_texture(&path, &bytes)?;
+        }
+    }
+    Ok(())
 }

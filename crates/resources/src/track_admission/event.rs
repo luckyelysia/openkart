@@ -812,6 +812,16 @@ fn parse_sound<'a>(marker: &EventMarker<'a>, placement: bool) -> Option<EventSou
     let panning = match marker.attributes.get("panning").copied() {
         None | Some("true") => true,
         Some("false") => false,
+        // Placement booleans consume a prefix. A failed conversion leaves
+        // the initialized flag on and does not discard the sound source.
+        Some(raw) if placement => {
+            let token = raw.trim_start_matches(|c: char| c.is_ascii_whitespace());
+            !["0", "false", "off"].iter().any(|prefix| {
+                token
+                    .get(..prefix.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(prefix))
+            })
+        }
         _ => return None,
     };
     // Placement times can be fractional milliseconds. Nested event markers
@@ -845,4 +855,34 @@ fn parse_sound<'a>(marker: &EventMarker<'a>, placement: bool) -> Option<EventSou
         timeline_offset: integer_default("timeLineOffset", -1.)?,
         timeline,
     })
+}
+
+#[test]
+fn placement_panning_preserves_default_without_relaxing_nested_events() {
+    for (token, expected) in [
+        ("flase", true),
+        ("fales", true),
+        ("", true),
+        ("1", true),
+        ("ON", true),
+        ("false", false),
+        ("  FaLsE ", false),
+        ("0", false),
+        ("Off!", false),
+    ] {
+        let marker = EventMarker::read(
+            "sound",
+            [
+                ("filename", "waterfall"),
+                ("panning", token),
+                ("minRadius", "70"),
+                ("maxRadius", "35"),
+            ]
+            .into_iter(),
+        );
+        let sound = parse_sound(&marker, true).unwrap();
+        assert_eq!(sound.panning, expected, "{token:?}");
+        assert_eq!((sound.max_radius, sound.min_radius), (35., 70.));
+        assert_eq!(parse_sound(&marker, false).is_some(), token == "false");
+    }
 }

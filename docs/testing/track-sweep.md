@@ -11,6 +11,49 @@ OPENKART_TEST_P872_DATA=/path/to/p872/Data \
 cargo test -p openkart-race-host --features desktop --lib original_pack_track_sweep -- --nocapture
 ```
 
+For a focused advertisement check, use the same pack variables with
+`cargo test -p openkart-race-host --features desktop --lib all_track_advertisements -- --nocapture`.
+It reads every `track*.1s` course model, including reverse and seasonal variants,
+and resolves each distinct `ad_` texture name through the desktop search paths.
+Each unique image must decode and contain a visible non-white pixel. Missing
+images fail this check even if listed in the general sweep baseline. This tests
+asset binding and image content without rendering a frame.
+
+To inspect all course textures, including skydomes and available event
+templates, run the same test with a report path. For example,
+
+```sh
+OPENKART_TEST_P3563_DATA=/path/to/p3563/Data \
+OPENKART_TEST_P872_DATA=/path/to/p872/Data \
+OPENKART_TEST_TEXTURE_REPORT=/tmp/track-textures.tsv \
+cargo test -p openkart-race-host --features desktop --lib all_track_advertisements -- --nocapture
+```
+
+The report lists unresolved names and images with no visible non-white
+pixels, once per model and name. White masks, glass and transparent effects
+can be intentional. These rows need review outside the advertisement checks.
+Decode errors and new missing references fail the test. The full scan uses
+`baseline.tsv` plus `model-textures.tsv` for extra references outside solo
+assembly. A known miss is scoped to the pack, course, model variant and
+texture name. It stays visible in the report. No exemption applies to ads.
+This inventory includes models that are never
+selected by solo gameplay. Its counts overlap the runtime report below and
+should be reviewed separately. On P3563 the inventory merges mounted and
+supplemental course directories before enumerating variants.
+
+For modern CN campaigns, the search keeps the primary theme and its mapping
+first, then follows the course's texture themes and their mappings. The same
+campaign's village bank fills remaining gaps. When a promotional model still
+references retired art, a suffixed fence can use the corresponding standard
+fence and a numbered sponsor panel can use board B. Exact names always win.
+
+Track textures with an authored `@zz` suffix try the active region first.
+For older unsuffixed references, exact files in either archive layer
+take precedence over regional and then `@zz` variants. This compatibility
+fallback stays inside the course and its declared texture directories.
+Missing images leave the material unbound. A cached substitute cannot
+override a higher-priority image.
+
 The default report is `/tmp/openkart-track-sweep.md`. Set
 `OPENKART_TEST_TRACK_REPORT` to write it elsewhere. The scanner opens packs
 read-only and retains one course graph at a time per scan thread. It covers
@@ -46,6 +89,10 @@ The P3563 and P872 scans apply these course and placement rules.
   retains its placement and vehicle response. It plays neither the missing
   model nor its attached effect sound. Standalone ambient audio is independent.
 
+Ambient placements keep panning enabled when a boolean cannot be parsed.
+The scan flags discarded sound placements separately from missing audio
+files. Nested event sounds keep their own parsing rules.
+
 The pack test checks the route graph and the start, finish and lap target
 installed into the route kernel. It opens track resources through the same
 candidate selection, scene, environment and audio plans used by desktop
@@ -58,8 +105,8 @@ property path. `baseline.tsv` identifies diagnostics by pack, course, category
 and symptom. Review new lines against the runtime owner before adding them.
 Keep both files free of local filesystem locations and asset contents.
 
-The combined texture, advertisement, and track assembly fixes yielded the
-following diagnostic counts in the read-only pack sweep, compared with
+The earlier texture, advertisement, and track assembly fixes yielded the
+following historical counts before the campaign and regional fallbacks, compared with
 `ee700e2`.
 
 | Pack | Before | After |

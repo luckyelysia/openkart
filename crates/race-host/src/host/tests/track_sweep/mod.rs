@@ -51,6 +51,23 @@ fn ignored_course(pack: &str, id: &str) -> Option<&'static str> {
     }
 }
 
+fn read_baseline(data: &str) -> Result<BTreeSet<String>, String> {
+    let mut baseline = BTreeSet::new();
+    for row in data
+        .lines()
+        .filter(|row| !row.is_empty() && !row.starts_with('#'))
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        let [pack, kind, detail, tracks] = fields.as_slice() else {
+            return Err("invalid track baseline row".into());
+        };
+        for id in tracks.split(',') {
+            baseline.insert(format!("{pack}\t{id}\t{kind}\t{detail}"));
+        }
+    }
+    Ok(baseline)
+}
+
 #[test]
 fn original_pack_track_sweep() -> Result<(), String> {
     let packs: Vec<_> = PACKS
@@ -81,19 +98,7 @@ fn original_pack_track_sweep() -> Result<(), String> {
             Ok((key, (state, reason)))
         })
         .collect::<Result<_, String>>()?;
-    let mut baseline = BTreeSet::new();
-    for row in BASELINE
-        .lines()
-        .filter(|row| !row.is_empty() && !row.starts_with('#'))
-    {
-        let fields: Vec<_> = row.split('\t').collect();
-        let [pack, kind, detail, tracks] = fields.as_slice() else {
-            return Err("invalid track baseline row".into());
-        };
-        for id in tracks.split(',') {
-            baseline.insert(format!("{pack}\t{id}\t{kind}\t{detail}"));
-        }
-    }
+    let baseline = read_baseline(BASELINE)?;
     let mut report = String::from("# OpenKart 地图与赛道扫描\n\n");
     report.push_str("范围为桌面单人计时赛与无限氮气共用的正向赛道几何。道具箱与金币、NPC、剧情、驾照、组队及反向赛道属于其他规则或课程。\n\n");
     let mut inventory = BTreeMap::<String, BTreeSet<String>>::new();
@@ -346,3 +351,5 @@ fn original_pack_track_sweep() -> Result<(), String> {
     }
     Ok(())
 }
+
+mod textures;

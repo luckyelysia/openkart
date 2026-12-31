@@ -25,7 +25,97 @@ pub(crate) fn scene_texture_candidates(
             }
         }
     }
+    // Old promotional models can outlive their art. Search every exact
+    // filename first, then use only the selected campaign's matching format.
+    if let Some(replacement) = promotion_fallback(stem) {
+        for directory in directories
+            .iter()
+            .filter(|d| d.starts_with("zeta_/cn/ppl/ingame/"))
+        {
+            candidates.push(format!("{directory}/{replacement}.png"));
+        }
+    }
     candidates
+}
+
+// Keep all track consumers on the same search order, including the event
+// visibility check. Never borrow a namesake from an unrelated theme.
+pub(crate) fn find_scene_texture(
+    client: &mut Client<'_>,
+    paths: &[String],
+) -> Result<Option<(String, Vec<u8>)>, String> {
+    let track = paths
+        .first()
+        .is_some_and(|p| p.starts_with("track_/") || p.starts_with("track/"));
+    if !track {
+        return client.find_first(paths);
+    }
+    let localized = |region: &str, tagged: bool| {
+        paths
+            .iter()
+            .filter_map(|path| {
+                let (stem, ext) = path.rsplit_once('.')?;
+                let (dir, name) = stem.rsplit_once('/')?;
+                if !["theme_", "theme", "track_", "track"].contains(&dir.split('/').next()?) {
+                    return None;
+                }
+                let base = if tagged {
+                    name.strip_suffix("@zz")?
+                } else {
+                    (!name.contains('@')).then_some(name)?
+                };
+                Some(format!("{dir}/{base}@{region}.{ext}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let tagged = paths[0].contains("@zz.");
+    if tagged {
+        let regional = localized(client.region(), true);
+        if let Some(found) = client.find_first(&regional)? {
+            return Ok(Some(found));
+        }
+    }
+    // A mounted campaign substitute must not shadow exact supplemental art.
+    let split = paths[0]
+        .rsplit_once('/')
+        .and_then(|(_, file)| file.rsplit_once('.'))
+        .and_then(|(name, _)| promotion_fallback(name))
+        .and_then(|base| {
+            let suffix = format!("/{base}.png");
+            paths.iter().position(|path| {
+                path.starts_with("zeta_/cn/ppl/ingame/") && path.ends_with(&suffix)
+            })
+        })
+        .unwrap_or(paths.len());
+    let (original, substitutes) = paths.split_at(split);
+    let exact = client.find_first(original)?;
+    if exact.is_some() || tagged {
+        return Ok(exact);
+    }
+    // Older models sometimes retain an unsuffixed name after the bank
+    // switches to regional files. Exhaust both archive layers first.
+    for region in [client.region().to_owned(), "zz".to_owned()] {
+        if let Some(found) = client.find_first(&localized(&region, false))? {
+            return Ok(Some(found));
+        }
+    }
+    if substitutes.is_empty() {
+        return Ok(None);
+    }
+    client.find_first(substitutes)
+}
+
+fn promotion_fallback(stem: &str) -> Option<&str> {
+    let tag = stem.strip_prefix("ad_")?;
+    if let Some((base @ ("ad_fence_a" | "ad_fence_b" | "ad_fence_c"), _)) = stem.rsplit_once('_') {
+        return Some(base);
+    }
+    // Numbered sponsor panels use the 2:1 board format. Board A can be 4:1.
+    let sponsor = tag.trim_end_matches(|c: char| c.is_ascii_digit());
+    (!sponsor.is_empty()
+        && sponsor.len() < tag.len()
+        && sponsor.bytes().all(|c| c.is_ascii_alphabetic()))
+    .then_some("ad_board_b")
 }
 
 #[derive(serde::Deserialize)]
@@ -472,6 +562,33 @@ pub(crate) fn compose_layered_actor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promotional_ads_keep_exact_assets_ahead_of_campaign_substitutes() {
+        let dirs = [
+            "track_/course".to_string(),
+            "zeta_/cn/ppl/ingame/current/desert".to_string(),
+        ];
+        for (name, replacement) in [
+            ("ad_brand02", "ad_board_b"),
+            ("ad_fence_c_brand", "ad_fence_c"),
+        ] {
+            let paths = scene_texture_candidates(name, &dirs, true);
+            assert_eq!(paths.len(), 7);
+            assert_eq!(paths[5], format!("{}/{name}.tga", dirs[1]));
+            assert_eq!(paths[6], format!("{}/{replacement}.png", dirs[1]));
+            assert_eq!(scene_texture_candidates(name, &dirs[..1], true).len(), 3);
+        }
+        for name in [
+            "ad_board_a",
+            "ad_start",
+            "ad_play_t_01",
+            "ad_fence_b",
+            "road02",
+        ] {
+            assert_eq!(promotion_fallback(name), None);
+        }
+    }
 
     #[test]
     fn aq_plate_clips_right_and_bottom_with_original_row_stride() {

@@ -201,6 +201,12 @@ pub(super) fn scan(
     }
     track.inventory(&graph)?;
     let features = track_admission::runtime_features_for_track(&graph, "time-attack", root)?;
+    for issue in rows(&features["courseSoundIssues"]) {
+        track.issue(
+            "skipped sound placement",
+            format!("{}: {}", issue["placementObjectId"], name(&issue["reason"])),
+        );
+    }
     for row in rows(&features["admissionLedger"]["records"]) {
         let kind = name(&row["occurrence"]["className"]);
         let reason = name(&row["reason"]);
@@ -497,7 +503,7 @@ fn scan_textures(
                 .is_some_and(|(dir, _)| dir == TRACK_EVENT_TEXTURE_ROOT);
         let candidates =
             crate::host::textures::scene_texture_candidates(texture, directories, explicit);
-        match client.find_first(&candidates)? {
+        match crate::host::textures::find_scene_texture(client, &candidates)? {
             Some((path, _)) => {
                 track.references.insert(path);
             }
