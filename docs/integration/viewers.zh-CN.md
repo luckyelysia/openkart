@@ -49,6 +49,10 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --region "$REGI
 python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 ```
 
+在上述展厅示例的 `--showroom` 后加 `--check-showroom-alpha`，可检查 Metal 接收端导入的首帧。
+选择有不透明车身且周围留有空白的车型。没有收到帧、缺少透明黑色背景或缺少不透明像素时测试失败。
+仅此检查会读回像素。详见[展厅透明合成](preview.zh-CN.md#展厅透明合成)。
+
 在可执行文件路径后紧跟 `--bench` 可测试 Metal 赛中性能。默认渲染尺寸为
 2560×1440 物理像素，目标为 360 fps。可用 `--render-size`、`--render-fps` 覆盖。
 示例持续给油，统计起跑后 0.5 至 5.5 秒内成功导入的纹理和帧间隔（含接收端抖动）。
@@ -75,12 +79,17 @@ python3 examples/session_control.py "$OPENKART" --bench --client "$PACK" \
 
 | 模式 | 操作 | `args` 字段 |
 |---|---|---|
-| 展厅 | `setDisplay` | 完整替换，必填 `kart`、`character`，可选数字 `color`、`uniformId`、`plateId`、`decalId` |
+| 展厅 | `setDisplay` | 完整替换，必填 `kart`、`character`，可选数字 `color`、`uniformId`、`plateId`、`decalId`、`petId`、`flyingPetId`、`balloonId`、`headBandId`、`goggleId`、`handGearLId`、`headPhoneId`、`auraId`，可选部件选择器字符串 `wrapId`、`tailLightId`、`exhaustId`，以及可选布尔值 `transformPreview` |
 | 展厅 | `orbit` | 归一化拖动位置 `x`、`y` 各 0–1，缩放 `zoom` 为 0.5–2 |
 | 复盘 | `pause`、`resume` | 无 |
 | 复盘 | `seek` | 录像时长内的 `positionMs` |
 | 复盘 | `setRate` | `rate` 为 0.1–8 |
 | 复盘 | `selectRider` | 从 0 开始的 `rider` |
+
+扩展装备字段需要 `--client`。部件选择器可用字符串形式的编号或带类别的编号，例如
+`"partsCoating12:3"`、`"partsTailLamp:5"` 和 `"partsBoosterEffect12:2"`。
+`transformPreview: true` 启用变形和加速特效。缺失或冲突的角色饰品可能被跳过，
+此时 `applied` 仅表示场景已切换。
 
 拖动时宿主只保留最新目标，松手后发送精确定位。定位、切车手和展厅操作会递增
 `revision`。用回执中的 `generation` 和 `firstSequence` 过滤已排队的旧帧，

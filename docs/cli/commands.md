@@ -809,7 +809,7 @@ Run a race with events, GPU preview or explicit desktop control
   Possible values: `lifecycle`, `drive`
 
 * `--replay <REPLAY>` — Read-only playback of one local KSV
-* `--showroom` — Hosted rotating garage with an exact kart and character
+* `--showroom` — Hosted kart and character preview. For transparent compositing, check preview.hosted.showroomAlpha in the session schema
 * `--at-ms <AT_MS>` — Playback position in milliseconds
 * `--view <VIEW>` — Replay camera (default chase)
 

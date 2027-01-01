@@ -15,7 +15,7 @@ def metal(library):
     """Return endpoint, inheritable descriptors and a bounded frame consumer."""
     import ctypes
     import uuid
-    bridge = ctypes.CDLL(library)
+    bridge = library if isinstance(library, ctypes.CDLL) else ctypes.CDLL(library)
     name = "org.openkart.preview." + uuid.uuid4().hex
     port = bridge.host_open(name.encode())
     if not port:
@@ -205,4 +205,17 @@ def demo(binary, args, preview=None):
 
 if __name__ == "__main__":
     library = os.environ.get("METAL_HOST")
-    sys.exit(demo(sys.argv[1], sys.argv[2:], metal(library) if library else None))
+    args = sys.argv[2:]
+    check_alpha = "--check-showroom-alpha" in args
+    if check_alpha:
+        import ctypes
+        if "--showroom" not in args or not library:
+            raise SystemExit("--check-showroom-alpha requires --showroom and METAL_HOST")
+        args.remove("--check-showroom-alpha")
+        library = ctypes.CDLL(library)
+        library.host_check_showroom_alpha.restype = None
+        library.host_check_showroom_alpha()
+    status = demo(sys.argv[1], args, metal(library) if library else None)
+    if check_alpha and not status and not library.host_showroom_alpha_passed():
+        raise SystemExit("Expected a showroom frame with transparent background and opaque model")
+    sys.exit(status)
