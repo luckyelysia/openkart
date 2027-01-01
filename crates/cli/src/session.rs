@@ -57,7 +57,7 @@ pub struct Channels {
     /// Read-only playback of one local KSV.
     #[arg(long,conflicts_with_all=["showroom","input_v1","headless","record","records","ghost","events_extra","nickname"])]
     pub replay: Option<std::path::PathBuf>,
-    /// Hosted rotating garage with an exact kart and character.
+    /// Hosted kart and character preview. For transparent compositing, check preview.hosted.showroomAlpha in the session schema.
     #[arg(long,requires_all=["kart","character","control_v1","preview_v1"],conflicts_with_all=["input_v1","headless","record","records","ghost","events_extra","nickname"])]
     pub showroom: bool,
     /// Playback position in milliseconds.
@@ -176,6 +176,12 @@ pub(super) fn preview_contract() -> Value {
     let mut preview = json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
            "desktopOnly":false,"hosted":{"ready":"firstRelease","maxDimension":4096,"fps":[15,360],"releaseTimeoutMs":5000},"slots":3,"frameBytes":64,"releaseBytes":24,
            "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]});
+    // A four-channel format alone does not specify the compositing convention.
+    preview["hosted"]["showroomAlpha"] = if cfg!(target_os = "macos") {
+        json!("premultiplied")
+    } else {
+        json!("unspecified")
+    };
     if cfg!(target_os = "linux") {
         preview["transport"] = json!("unixSeqpacket");
         preview["packetBytes"] = json!(112);

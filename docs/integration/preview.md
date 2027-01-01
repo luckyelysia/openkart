@@ -64,8 +64,14 @@ running. Use the event stream alone to avoid allocating any preview textures.
 
 ### Showroom compositing
 
-On macOS Metal, hosted `--showroom` textures retain a transparent background.
-Composite them over the host background with premultiplied alpha. Use `One`
+Read `preview.hosted.showroomAlpha` from `openkart schema --command session --json`.
+With `premultiplied`, hosted `--showroom` textures already have a transparent
+background. No extra switch is required. If the field is missing or
+`unspecified`, verify the imported pixels before relying on alpha. The BGRA
+or RGBA format alone does not establish how to composite the frame.
+
+On macOS Metal, preserve the imported texture’s alpha channel.
+Composite the frame over the host background with premultiplied alpha. Use `One`
 for the source and `OneMinusSourceAlpha` for the destination, giving
 `src.rgb + dst.rgb * (1 - src.a)`. Multiplying source color by alpha again
 darkens translucent edges. For a solid background, draw the background first,

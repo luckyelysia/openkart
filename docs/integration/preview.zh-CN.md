@@ -38,7 +38,11 @@ $env:OPENKART_GHOST_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 
 ### 展厅透明合成
 
-在 macOS Metal 上，托管 `--showroom` 的共享纹理保留透明背景。叠加到宿主背景时，
+运行 `openkart schema --command session --json`，读取 `preview.hosted.showroomAlpha`。
+`premultiplied` 表示托管 `--showroom` 已输出透明背景，无需额外开关。字段缺失或为
+`unspecified` 时，先验证接收端导入的实际像素，不能仅凭 BGRA 或 RGBA 格式判断。
+
+在 macOS Metal 上将展厅帧叠加到宿主背景时，
 使用预乘 Alpha 混合，源因子为 `One`，目标因子为 `OneMinusSourceAlpha`。
 颜色计算为 `src.rgb + dst.rgb * (1 - src.a)`。再次乘以源 Alpha 会使半透明边缘变暗。
 需要纯色背景时先绘制底色，再叠加展厅帧。直接复制纹理到不透明窗口会覆盖底色。

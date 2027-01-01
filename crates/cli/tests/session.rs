@@ -127,6 +127,14 @@ fn preview_and_viewer_discovery_match_session_requirements() {
     assert_eq!(leaf["preview"]["frameBytes"], 64);
     assert_eq!(leaf["preview"]["releaseBytes"], 24);
     assert_eq!(leaf["preview"]["slots"], 3);
+    assert_eq!(
+        leaf["preview"]["hosted"]["showroomAlpha"],
+        if cfg!(target_os = "macos") {
+            "premultiplied"
+        } else {
+            "unspecified"
+        }
+    );
     assert_eq!(leaf["preview"]["desktopOnly"], false);
     assert_eq!(
         leaf["hosted"]["liveRequires"],
