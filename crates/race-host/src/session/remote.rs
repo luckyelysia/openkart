@@ -250,6 +250,11 @@ fn read_line(
             }
             match reader.read(line) {
                 Err(e) if e.raw_os_error() == Some(232) => thread::sleep(Duration::from_millis(2)),
+                // Rust's Windows pipe reader maps ERROR_NO_DATA (232) from a
+                // PIPE_NOWAIT handle to BrokenPipe and returns Ok(0), just like
+                // end-of-pipe. Treat an empty read as "no message yet"; real
+                // disconnects are detected through the heartbeat/lost signal.
+                Ok(0) => thread::sleep(Duration::from_millis(2)),
                 result => {
                     line.truncate(result?);
                     break;
@@ -834,5 +839,49 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert!(remote.lost());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn empty_nonblocking_reads_wait_for_message_or_loss() {
+        struct NonBlockingPipe {
+            polls: usize,
+            payload: &'static [u8],
+            signals: Option<Arc<Signals>>,
+        }
+        impl Read for NonBlockingPipe {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.polls += 1;
+                if self.polls <= 2 {
+                    return Ok(0);
+                }
+                if let Some(signals) = &self.signals {
+                    signals.lost.store(true, Ordering::Release);
+                    return Ok(0);
+                }
+                let len = self.payload.len();
+                buf[..len].copy_from_slice(self.payload);
+                Ok(len)
+            }
+        }
+
+        let signals = Signals::default();
+        let mut reader = BufReader::new(NonBlockingPipe {
+            polls: 0,
+            payload: b"{\"op\":\"heartbeat\"}\n",
+            signals: None,
+        });
+        let mut line = Vec::new();
+        read_line(&mut reader, &mut line, &signals).unwrap();
+        assert_eq!(line, b"{\"op\":\"heartbeat\"}\n");
+
+        let lost_signals = Arc::new(Signals::default());
+        let mut reader = BufReader::new(NonBlockingPipe {
+            polls: 0,
+            payload: b"",
+            signals: Some(Arc::clone(&lost_signals)),
+        });
+        let err = read_line(&mut reader, &mut line, &lost_signals).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     }
 }
