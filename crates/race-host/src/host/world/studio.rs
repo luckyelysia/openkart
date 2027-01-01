@@ -465,16 +465,10 @@ impl Scene {
                 &mut bytes,
             )?;
         }
-        let transparent_showroom = !still
-            && self.look.is_none()
-            && overlay.is_none()
-            && !self.top
-            && std::env::var_os("OPENKART_SHOWROOM_TRANSPARENT")
-                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         gpu.port_frame(
             time,
             &commands,
-            if still || transparent_showroom {
+            if still {
                 &[0.; 4]
             } else if let Some(look) = &self.look {
                 &look.clear_color

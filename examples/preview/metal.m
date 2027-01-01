@@ -17,6 +17,31 @@ static void releaseFrame(mach_port_t reply, OKFrame frame) {
         mach_port_deallocate(mach_task_self(), reply);
 }
 
+#ifdef HOSTED
+// Opt-in test only. Check the imported IOSurface before returning its slot.
+static int alphaStatus;
+void host_check_showroom_alpha(void) { alphaStatus = -1; }
+int host_showroom_alpha_passed(void) { return alphaStatus == 1; }
+
+static bool showroomAlpha(id<MTLTexture> texture) {
+    NSUInteger w = texture.width, h = texture.height;
+    NSMutableData *pixels = [NSMutableData dataWithLength:w * h * 4];
+    if (!pixels) return false;
+    [texture getBytes:pixels.mutableBytes bytesPerRow:w * 4
+           fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    const uint8_t *bgra = pixels.bytes;
+    NSUInteger clear = 0, opaque = 0;
+    for (NSUInteger i = 0; i < w * h; ++i) {
+        const uint8_t *p = bgra + 4 * i;
+        if (p[3] == 0 && !(p[0] | p[1] | p[2])) ++clear;
+        if (p[3] == 255) ++opaque;
+    }
+    fprintf(stderr, "Showroom pixels: %lu transparent black, %lu opaque\n",
+            (unsigned long)clear, (unsigned long)opaque);
+    return clear > 0 && opaque > 0;
+}
+#endif
+
 // Validate the kernel-provided sender identity before mapping a surface.
 static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
                          CAMetalLayer *layer, uint64_t *last) {
@@ -64,6 +89,9 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     if (!texture) { releaseFrame(reply, f); return false; }
 
     if (!layer) {
+#ifdef HOSTED
+        if (alphaStatus == -1) alphaStatus = showroomAlpha(texture) ? 1 : 0;
+#endif
         // Import and validate only. A displaying owner defers release to GPU completion.
         releaseFrame(reply, f);
         return true;

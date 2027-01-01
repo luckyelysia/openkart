@@ -56,6 +56,12 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --region "$REGI
 python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 ```
 
+Add `--check-showroom-alpha` after `--showroom` in the example above to test
+the first frame imported by the Metal receiver. Use an opaque kart with space
+around it. The check fails on a missing frame, missing transparent black
+background or missing opaque pixels. Only this check reads pixels back.
+See [showroom compositing](preview.md#showroom-compositing).
+
 For a live Metal benchmark, put `--bench` immediately after the binary path.
 The defaults are 2560×1440 physical pixels and 360 fps. Override them with
 `--render-size` and `--render-fps`. The example holds throttle and measures
@@ -92,6 +98,12 @@ Omit `args` for heartbeat, exit, leave, pause and resume.
 | Replay | `seek` | `positionMs` within the recording |
 | Replay | `setRate` | `rate` in 0.1–8 |
 | Replay | `selectRider` | Zero-based `rider` |
+
+Extended equipment requires `--client`. Part selectors accept numeric strings
+or category-qualified IDs such as `"partsCoating12:3"`, `"partsTailLamp:5"`
+and `"partsBoosterEffect12:2"`. Set `transformPreview` to `true` for transformation
+and boost effects. Missing or conflicting rider decorations may be skipped.
+In that case `applied` confirms the scene change only.
 
 Coalesce pointer motions locally and send the final seek on release.
 A seek, rider switch or showroom change advances `revision`. Use the reply's
