@@ -229,7 +229,7 @@ pub(super) fn launch_race(
         Profile::prepare(&mut args, &mut resolved)?
     };
     let mut request = args.request(&resolved)?;
-    let mut story_directory = None;
+    let mut story_store = None;
     let mut race_selection = None;
     let memory = if remember {
         let rider = if args.no_profile {
@@ -288,16 +288,16 @@ pub(super) fn launch_race(
             } else {
                 args.profile.as_deref().or(resolved.profile.as_deref())
             };
-            story_directory = Some(crate::progress::directory(
+            story_store = Some(crate::progress::Store::new(
                 &resolved.config_path,
                 rider,
                 data,
             )?);
         }
         if interactive {
-            let saved = story_directory
-                .as_deref()
-                .map(crate::progress::Story::read)
+            let saved = story_store
+                .as_ref()
+                .map(crate::progress::Store::story)
                 .transpose()?
                 .unwrap_or_default();
             if id == "resume" {
@@ -453,6 +453,11 @@ pub(super) fn launch_race(
         let (mut race, share, _) = load()?;
         if remember {
             let mut last = crate::progress::Selection::from(&share);
+            last.ghost = args.ghost.as_deref().and_then(|value| match value {
+                "best" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            });
             last.gear = args.menu_equipment.clone().unwrap_or_default();
             race_selection = Some(last);
         }
@@ -491,7 +496,7 @@ pub(super) fn launch_race(
         }
     }
     if let Some(report) = &summary.story {
-        record_story(story_directory.as_deref(), report);
+        record_story(story_store.as_ref(), report);
         if let Some(line) = story_result_line(report, summary.elapsed_ms) {
             eprintln!("{line}");
         }
@@ -502,11 +507,12 @@ pub(super) fn launch_race(
     }))
 }
 
-fn record_story(directory: Option<&Path>, report: &openkart_runtime::story::Report) {
+fn record_story(
+    directory: Option<&crate::progress::Store>,
+    report: &openkart_runtime::story::Report,
+) {
     if let Some(dir) = directory {
-        if let Err(error) =
-            crate::progress::Story::record(dir, &report.mission, report.passed == Some(true))
-        {
+        if let Err(error) = dir.record(&report.mission, report.passed == Some(true)) {
             eprintln!("{}: {error}", crate::player_text("save_error"));
         }
     }

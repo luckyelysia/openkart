@@ -38,7 +38,10 @@ def run(executable, client, region, capture):
         row = model["kartItemIds"][0]
         invoke("api catalog tuning", pack + ["--kart-id", kart, "--kart-item-id",
                                             str(row), "--section", "tunes"])
-        player = {"format": "openkart.profile/1"}
+        # The first catalog entry can be an arena with zero native laps.
+        # Use the same explicit lap count for the CLI and plan.
+        track = items("tracks")[0]["id"]
+        player = {"format":"openkart.profile/1"}
         patch = invoke("api tune compile", pack, {
             "schema": "openkart.tune-compile/1", "profile": player,
             "kartId": kart, "kartItemId": row, "changes": {"resetPerformance": True},
@@ -46,12 +49,14 @@ def run(executable, client, region, capture):
         target = ["--profile", str(root / "player.json")]
         revision = invoke("api profile create", target, player)["resultRevision"]
         invoke("api profile patch", target + ["--if-revision", revision], patch)
-        spec = {"schema": "openkart.race-spec/1", "trackId": items("tracks")[0]["id"],
+        spec = {"schema": "openkart.race-spec/1", "trackId": track, "laps": 2,
                 "kartId": kart, "characterId": items("characters")[0]["id"],
                 "kartItemId": row, "profile": invoke("api profile read", target)["profile"]}
-        selectors = pack + ["--track", spec["trackId"], "--profile", target[1],
+        selectors = pack + ["--laps","2","--track", spec["trackId"], "--profile", target[1],
                             "--character", spec["characterId"], "--bypass-param-confirm"]
-        assert invoke("run", selectors + ["--dry-run"])["records"] == "off"
+        preview = invoke("run", selectors + ["--dry-run"])
+        assert preview["records"] == "off"
+        assert preview["sources"]["laps"] == "cli" and preview["race"]["laps"] == 2
         made = subprocess.run([executable, "share", "make", *selectors], cwd=root,
                               env=env, capture_output=True, text=True, timeout=180,
                               stdin=subprocess.DEVNULL)
@@ -69,6 +74,7 @@ def run(executable, client, region, capture):
         token = invoke("api share encode", [], plan)
         decoded = invoke("api share decode", [], token)
         assert client not in json.dumps(decoded)
+        assert "freeRace" not in decoded["profile"] and "progress" not in decoded["profile"]
         assert invoke("api race plan", pack, decoded)["resolved"]["kartId"] == kart
         simulate = binding + ["--ticks", "5"]
         receipt = invoke("api race simulate", simulate, plan)

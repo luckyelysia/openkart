@@ -5,6 +5,16 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+fn cached_trial(home: &Path) -> serde_json::Value {
+    let file = std::fs::read_dir(home.join(".openkart/cache"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path().join("time-trial.json"))
+        .find(|p| p.exists())
+        .unwrap();
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+}
+
 fn invoke(home: &Path, args: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_openkart"))
         .env("HOME", home)
@@ -84,7 +94,9 @@ fn guided_menu_queries_and_launches_are_reproducible() {
     let out = invoke(
         home,
         &flags,
-        &format!("“{data}”\nmaybe\nyes\n１\n１\n高速公路\nvillage_R01\nc\nb\n5\n3\n1\n4\nq\nq\n"),
+        &format!(
+            "“{data}”\nmaybe\nyes\n１\n１\n高速公路\nvillage_R01\nc\nb\n5\n5\nb\n3\n1\n4\nq\nq\n"
+        ),
     );
     let trace = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.success() && config.exists(), "{trace}");
@@ -197,7 +209,7 @@ fn cancelling_or_failing_join_does_not_enable_next_round() {
     let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
     let bad = root.path().join("missing invite.json");
     let input = format!(
-        "4\n5\n\nvillage_R01\n\nb\n4\n3\n4\n5\n\nvillage_R01\n\n'{}'\n{}\n4\n3\nq\n",
+        "4\n6\n\nvillage_R01\n\nb\n4\n4\n4\n6\n\nvillage_R01\n\n'{}'\n{}\n4\n4\nq\n",
         bad.display(),
         "0".repeat(64)
     );
@@ -414,7 +426,7 @@ fn code_join_retries_without_echoing_input_or_requesting_a_track() {
     let out = invoke(
         home.path(),
         &["play", "--client", data.to_str().unwrap()],
-        "4\n2\nOK1-malformed-private-value\nb\nb\nq\n",
+        "4\n3\nOK1-malformed-private-value\nb\nb\nq\n",
     );
     let log = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.success());
@@ -448,7 +460,7 @@ fn bare_terminal_restores_input_and_keeps_setup_optional() {
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn default_race_survives_restart_and_failed_preflight() {
+fn trial_remembers_each_edit_without_a_profile_or_save_action() {
     let root = tempfile::tempdir().unwrap();
     let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
     let menu = |input| {
@@ -457,23 +469,46 @@ fn default_race_survives_restart_and_failed_preflight() {
         assert!(out.status.success(), "{trace}");
         trace
     };
-    let saved = menu("1\n5\n4\ns\nb\nq\n");
-    assert!(saved.contains("Free race defaults saved"), "{saved}");
-    let changed = menu("1\n5\n2\nb\n1\n4\ninvalid-speed\ns\nb\nq\n");
+    let saved = menu("1\n5\n4\n7\n2\nb\nq\n");
     assert!(
-        changed.contains("invalid-speed") && !changed.contains("--save-default-race"),
+        !saved.contains("保存为默认") && !saved.contains("Save as default"),
+        "{saved}"
+    );
+    assert!(!root.path().join("session.player.json").exists());
+    assert!(!root.path().join("session.yaml").exists());
+    assert_eq!(
+        cached_trial(root.path()),
+        serde_json::json!({"laps":4,"ghost":true})
+    );
+    assert!(menu("1\nc\nb\nq\n").contains("--ghost best --laps 4 --dry-run"));
+    let disabled = menu("1\n7\n1\nc\nb\nq\n");
+    assert!(
+        disabled.contains("--ghost off --laps 4 --dry-run"),
+        "{disabled}"
+    );
+    let changed = menu("1\n5\n2\nb\n1\n4\ninvalid-speed\nb\nq\n");
+    assert!(
+        changed.contains("invalid-speed") && !changed.contains("profile edit"),
         "{changed}"
     );
     let loaded = menu("1\nc\nb\nq\n");
     assert!(
-        loaded.contains("--laps 4 --dry-run") && loaded.contains("Resolved race settings"),
+        loaded.contains("--ghost off --laps 2 --dry-run")
+            && loaded.contains("Resolved race settings"),
         "{loaded}"
     );
+    menu("1\n4\nauto\n7\n0\nb\nq\n");
+    assert_eq!(
+        cached_trial(root.path()),
+        serde_json::json!({"laps":2,"speed":"auto"})
+    );
+    menu("1\n0\nb\nq\n");
+    assert_eq!(cached_trial(root.path()), serde_json::json!({}));
 }
 
 #[test]
 #[ignore = "requires OPENKART_TEST_P3563_DATA"]
-fn equipment_preset_and_profile_are_separate() {
+fn saving_free_race_updates_profile_gear_and_keeps_other_slots() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path();
     let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
@@ -490,14 +525,27 @@ fn equipment_preset_and_profile_are_separate() {
         );
         trace
     };
-    let trace = play("1\n6\n1\n黄金沙痕\n1\n2\n1\n9\n1\nb\ns\nb\nq\n");
-    assert!(trace.contains("Free race defaults saved"), "{trace}");
-    assert_eq!(std::fs::read_to_string(&profile).unwrap(), initial);
-    let trace = play("1\n6\n-2\n17\n6\n18\n8\n19\n5\nb\np\nb\nq\n");
+    let trace = play("1\n6\n1\n黄金沙痕\n1\n2\n1\n9\n1\nb\nc\nb\nq\n");
+    assert!(trace.contains("Equipment saved to profile"), "{trace}");
+    assert!(
+        !trace.contains("修改昵称") && trace.contains("Resolved race settings"),
+        "{trace}"
+    );
+    let preset: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&profile).unwrap()).unwrap();
+    assert_eq!(preset["equipment"]["skidMarkId"], 57);
+    assert!(!home.join("player.json.garage.json").exists());
+    assert_eq!(preset["equipment"]["goggleId"], 258);
+    assert!(preset.get("freeRace").is_none());
+    assert!(!home.join(".openkart/cache").exists());
+    let trace = play("4\n7\ncotton4\ny\n8\ndao\n9\n-2\n12\n6\n13\n8\n14\n5\nb\nb\nq\n");
+    assert!(!trace.contains("修改昵称"), "{trace}");
     assert!(trace.contains("Equipment saved to profile"), "{trace}");
     let updated: serde_json::Value =
         serde_json::from_slice(&std::fs::read(profile).unwrap()).unwrap();
     assert_eq!(updated["nickname"], "player");
+    assert_eq!(updated["kart"], "cotton4");
+    assert_eq!(updated["character"], "dao");
     assert_eq!(
         updated["equipment"],
         serde_json::json!({"skidMarkId":57,"balloonId":1,"petId":200,"ridColorId":6,"specialKitId":8,"rpLucciBonusId":5})
@@ -523,31 +571,196 @@ fn garage_saves_one_slot_at_a_time_and_resets_only_vehicle_fields_on_swap() {
     let path = home.path().join("session.player.json");
     let read =
         || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
-    let log = run("1\n7\nGstormXUN\ny\ndao\n1\ntop\n1\nengine\n1\n2\n2\n3\ncolor\n2\nc\nb\nb\nq\n");
+    let log = run("6\nGstormXUN\ny\ndao\n1\ntop\n1\nengine\n1\n2\n2\nc\nb\nq\n");
     assert!(log.contains("Resolved race settings"), "{log}");
+    // Paint and skid marks are cabin gear across swaps and garage resets.
+    let mut player = read();
+    let personal = serde_json::json!({"colorId":1,"skidMarkId":57});
+    player["equipment"] = personal.clone();
+    std::fs::write(&path, player.to_string()).unwrap();
     let saved = read();
-    let eq = &saved["equipment"];
+    let file = home.path().join("session.player.json.garage.json");
+    let archive =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
+    let initial_archive = archive();
+    let eq = &initial_archive["GstormXUN"]["equipment"];
+    assert_eq!(saved["equipment"], personal);
     assert_eq!(eq["xunParts"]["wheel"], 30, "{log}");
     assert!(eq["xunParts"]["engine"].is_null());
     assert_eq!(eq["xunProgression"]["level"], 1);
-    assert_eq!(eq["colorId"], 1);
-    let log = run("1\n7\n\nb\n7\ncotton_9th\nn\nb\nq\n");
+    assert!(eq.get("colorId").is_none());
+    let log = run("6\n\nb\n6\ncotton_9th\nn\nq\n");
     assert!(
-        log.contains("Profile kart") && log.contains("Wheels  #30") && log.contains("Paint  #1"),
+        log.contains("Profile kart") && log.contains("Wheels  #30"),
         "{log}"
     );
     assert_eq!(read(), saved);
-    let log = run("1\n7\ncotton_9th\ny\nc\nb\nb\nq\n");
+    let log = run("1\n2\ncotton_9th\nn\nc\nb\nq\n");
+    assert!(log.contains("Resolved race settings"), "{log}");
+    assert_eq!(read(), saved);
+    let log = run("6\ncotton_9th\ny\nc\nb\nq\n");
     let swapped = read();
     assert_eq!(swapped["kart"], "cotton_9th", "{log}");
     assert_eq!(swapped["character"], "dao");
-    assert!(
-        swapped["equipment"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .all(|k| k == "kartItemId"),
-        "{swapped}"
-    );
+    assert_eq!(swapped["equipment"], personal);
     assert!(log.contains("Resolved race settings"), "{log}");
+    assert_eq!(archive().as_object().unwrap().len(), 1);
+    assert_eq!(archive(), initial_archive);
+    let log = run("5\n2\nGstormXUN\ny\nb\nq\n");
+    assert_eq!(read()["kart"], "GstormXUN", "{log}");
+    assert_eq!(read()["equipment"], personal);
+    assert_eq!(archive(), initial_archive);
+    let log = run("6\n\nb\nq\n");
+    assert!(log.contains("Wheels  #30"), "{log}");
+    run("6\n\n0\ny\nb\nq\n");
+    assert_eq!(archive(), serde_json::json!({}));
+    assert_eq!(read()["equipment"], personal);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn story_menu_inherits_only_the_saved_driver_for_a_fixed_kart() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let home = root.path();
+    std::fs::write(home.join("session.yaml"), "profile: player.json\n").unwrap();
+    let profile = home.join("player.json");
+    let initial = r#"{"format":"openkart.profile/1","kart":"cotton_9th","character":"dao"}"#;
+    std::fs::write(&profile, initial).unwrap();
+    let saved = invoke(home, &["play", "--client", &data], "1\n3\nbrodi\nb\nq\n");
+    assert!(
+        saved.status.success() && !String::from_utf8_lossy(&saved.stderr).contains("openkart:"),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let story = invoke(
+        home,
+        &[
+            "run",
+            "--client",
+            &data,
+            "--story",
+            "play",
+            "--headless",
+            "--ticks",
+            "1",
+        ],
+        "extra1\n11\n",
+    );
+    let trace = String::from_utf8_lossy(&story.stderr);
+    assert!(story.status.success(), "{trace}");
+    let result: serde_json::Value = serde_json::from_slice(&story.stdout).expect(&trace);
+    assert_eq!(result["story"]["mission"], "extra1:11");
+    assert_eq!(result["kart_item_id"], 8);
+    assert_eq!(result["character"], "brodi");
+    let account: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(profile).unwrap()).unwrap();
+    assert_eq!(account["character"], "brodi");
+    assert_eq!(account["kart"], "cotton_9th");
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn room_edits_the_same_profile_and_keeps_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let home = root.path();
+    let path = home.join("player.json");
+    std::fs::write(home.join("session.yaml"), "profile: player.json\n").unwrap();
+    let initial = serde_json::json!({"format":"openkart.profile/1","kart":"cotton_9th","character":"dao","equipment":{"balloonId":1,"goggleId":258},"progress":{"old":{"story":{"last":"extra1:11","passed":["extra1:11"]},"lessons":{"exams":{},"school":{"1":800},"license_grade":null}}}});
+    std::fs::write(&path, initial.to_string()).unwrap();
+    let run = |args: &str| {
+        let out = invoke(home, &["play", "--client", &data], args);
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !log.contains("openkart:") && !log.contains("exit status"),
+            "{log}"
+        );
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()
+    };
+    let saved=run("5\n1\n青柠\n2\nwaveX\ny\n3\nbrodi\n4\n-2\n12\n6\nb\nb\n1\n1\nvillage_R01\n4\ns1\n5\n4\n7\n1\n6\nb\nb\nq\n");
+    assert_eq!(saved["nickname"], "青柠");
+    assert_eq!(saved["kart"], "waveX");
+    assert_eq!(saved["character"], "brodi");
+    assert_eq!(
+        saved["equipment"],
+        serde_json::json!({"balloonId":1,"ridColorId":6})
+    );
+    assert_eq!(
+        cached_trial(home),
+        serde_json::json!({"track":"village_R01","speed":"s1","laps":4,"ghost":false})
+    );
+    assert!(saved.get("freeRace").is_none());
+    assert!(saved["progress"]["old"]["story"].get("last").is_none());
+    assert_eq!(
+        saved["progress"]["old"]["story"]["passed"],
+        initial["progress"]["old"]["story"]["passed"]
+    );
+    assert_eq!(
+        saved["progress"]["old"]["lessons"],
+        initial["progress"]["old"]["lessons"]
+    );
+    assert_eq!(run("7\n1\n5\n5\nb\n1\nc\nb\nq\n"), saved);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P3563_DATA"]
+fn clearing_local_cache_keeps_account_progress_and_garage() {
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let data = std::env::var("OPENKART_TEST_P3563_DATA").unwrap();
+    let pack = format!(
+        "{:x}",
+        Sha256::digest(fs::read(Path::new(&data).join("aaa.pk")).unwrap())
+    );
+    let profile = home.join("session.player.json");
+    let garage = home.join("session.player.json.garage.json");
+    let config = home.join("session.yaml");
+    let yaml = "profile: session.player.json\n";
+    fs::write(&config, yaml).unwrap();
+    let old = json!({"format":"openkart.profile/1","nickname":"Kai","kart":"GstormXUN","character":"brodi",
+        "equipment":{"kartItemId":1602,"xunParts":{"engine":30},"colorId":1,"skidMarkId":57},
+        "freeRace":{"track":"village_R01","speed":"standard","laps":4,"ghost":true},
+        "progress":{&pack:{"story":{"last":"extra1:11","passed":["chapter1:1"]},
+        "lessons":{"exams":{},"school":{"1":800},"license_grade":null}}}});
+    fs::write(&profile, old.to_string()).unwrap();
+    let open = || {
+        assert!(invoke(home, &["play", "--client", &data], "q\n")
+            .status
+            .success())
+    };
+    let history = || {
+        let out = invoke(
+            home,
+            &["progress", "--client", &data, "--story-only", "--json"],
+            "",
+        );
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    open();
+    assert_eq!(history()["last"], "extra1:11");
+    assert_eq!(cached_trial(home), old["freeRace"]);
+    let saved = fs::read(&profile).unwrap();
+    let clean: Value = serde_json::from_slice(&saved).unwrap();
+    assert!(clean.get("freeRace").is_none());
+    assert!(clean["progress"][&pack]["story"].get("last").is_none());
+    assert_eq!(clean["progress"][&pack]["lessons"]["school"]["1"], 800);
+    assert_eq!(clean["equipment"], json!({"colorId":1,"skidMarkId":57}));
+    let build = fs::read(&garage).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&build).unwrap()["GstormXUN"]["equipment"]["xunParts"]
+            ["engine"],
+        30
+    );
+    fs::rename(home.join(".openkart/cache"), home.join("discarded-cache")).unwrap();
+    open();
+    assert_eq!(history(), json!({"last":null,"passed":["chapter1:1"]}));
+    assert!(!home.join(".openkart/cache").exists());
+    assert_eq!(fs::read(&profile).unwrap(), saved);
+    assert_eq!(fs::read(&garage).unwrap(), build);
+    assert_eq!(fs::read_to_string(config).unwrap(), yaml);
 }

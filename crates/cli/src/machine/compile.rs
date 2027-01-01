@@ -63,6 +63,13 @@ impl Patch {
         self.add("equipment.kartItemId", row.map(Value::from))
     }
     pub fn finish(&self, before: &Profile) -> Result<(Value, Profile)> {
+        self.finish_selected(before, None)
+    }
+    pub fn finish_selected(
+        &self,
+        before: &Profile,
+        garage: Option<&files::cars::Snapshot>,
+    ) -> Result<(Value, Profile)> {
         let mut set = json!({});
         let mut unset = vec![];
         for (k, v) in &self.0 {
@@ -77,7 +84,7 @@ impl Patch {
         if bytes.len() > files::LIMIT {
             return Err(documents::invalid("--input"));
         }
-        let (after, _) = documents::apply(before, &bytes)?;
+        let (after, _) = documents::apply_selected(before, &bytes, garage)?;
         Ok((patch, after))
     }
 }

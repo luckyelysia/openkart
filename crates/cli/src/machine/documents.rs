@@ -158,7 +158,16 @@ fn slot<'a>(doc: &'a mut Value, key: &str) -> Result<&'a mut Value, Failure> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn apply(before: &Profile, bytes: &[u8]) -> Result<(Profile, Vec<Value>), Failure> {
+    apply_selected(before, bytes, None)
+}
+
+pub(super) fn apply_selected(
+    before: &Profile,
+    bytes: &[u8],
+    garage: Option<&super::cars::Snapshot>,
+) -> Result<(Profile, Vec<Value>), Failure> {
     let patch: ProfilePatch = strict_json(bytes, "--input")?;
     let bad = || invalid("--input");
     if patch.schema != "openkart.profile-patch/1"
@@ -169,6 +178,29 @@ pub(super) fn apply(before: &Profile, bytes: &[u8]) -> Result<(Profile, Vec<Valu
     }
     let mut keys = BTreeSet::new();
     let mut doc = json!(before);
+    if let Some(garage) = garage {
+        let model = patch
+            .set
+            .get("kart")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                before
+                    .kart
+                    .clone()
+                    .filter(|_| !patch.unset.iter().any(|k| k == "kart"))
+            });
+        let row = patch
+            .set
+            .get("equipment.kartItemId")
+            .and_then(Value::as_u64)
+            .and_then(|v| u16::try_from(v).ok());
+        if model != before.kart
+            || model.is_none() && row.is_some() && row != before.equipment.kart_item_id
+        {
+            doc = json!(garage.select(before, model, row)?);
+        }
+    }
     for (key, value) in patch
         .set
         .iter()
@@ -192,13 +224,13 @@ pub(super) fn apply(before: &Profile, bytes: &[u8]) -> Result<(Profile, Vec<Valu
     }
     let mut after: Profile = serde_json::from_value(doc).map_err(|_| bad())?;
     validate(&mut after, "--input")?;
-    // A model and an exact row may coexist. Changing the selector must
+    // A garage switch already selects the destination row. Other selector changes must
     // explicitly address any previously pinned row, and vice versa.
     for (a, b, selected, changed) in [
         (
             "kart",
             "equipment.kartItemId",
-            before.equipment.kart_item_id.is_some(),
+            garage.is_none() && before.equipment.kart_item_id.is_some(),
             before.kart != after.kart,
         ),
         (

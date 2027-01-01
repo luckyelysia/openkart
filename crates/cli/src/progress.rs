@@ -1,4 +1,6 @@
-//! Local progress is separate from time trial records and profile contents.
+//! Player progress lives in the active profile, keyed by the resource pack.
+//! Guests and older clients use the original sidecars.
+use openkart_runtime::lessons::{Course, Progress, ProgressStore};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -11,30 +13,205 @@ pub(super) fn directory(
     profile: Option<&Path>,
     data: &Path,
 ) -> Result<PathBuf, String> {
-    let mut key = Sha256::new();
-    key.update([u8::from(profile.is_some())]);
-    let rider = std::path::absolute(profile.unwrap_or(config)).map_err(|e| e.to_string())?;
-    key.update(rider.as_os_str().as_encoded_bytes());
-    let index = data.join("aaa.pk");
-    let mut source = fs::File::open(&index).map_err(|e| format!("{}: {e}", index.display()))?;
-    let mut pack = Sha256::new();
-    io::copy(&mut source, &mut pack).map_err(|e| e.to_string())?;
-    key.update(pack.finalize());
-    Ok(crate::config::home_dir()
-        .ok_or("Missing home directory")?
-        .join(".openkart")
-        .join("progress")
-        .join(format!("{:x}", key.finalize())))
+    Ok(Store::new(config, profile, data)?.replay_dir())
 }
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PackProgress {
+    pub story: Story,
+    pub lessons: Progress,
+}
+
+pub(super) struct Store {
+    legacy: PathBuf,
+    pub(crate) cache: crate::cache::Cache,
+    player: Option<PathBuf>,
+    pack: String,
+}
+
+impl Store {
+    pub fn new(config: &Path, profile: Option<&Path>, data: &Path) -> Result<Self, String> {
+        let mut key = Sha256::new();
+        key.update([u8::from(profile.is_some())]);
+        let rider = std::path::absolute(profile.unwrap_or(config)).map_err(|e| e.to_string())?;
+        key.update(rider.as_os_str().as_encoded_bytes());
+        let index = data.join("aaa.pk");
+        let mut source = fs::File::open(&index).map_err(|e| format!("{}: {e}", index.display()))?;
+        let mut pack = Sha256::new();
+        io::copy(&mut source, &mut pack).map_err(|e| e.to_string())?;
+        let hash = pack.finalize();
+        key.update(hash);
+        let legacy = crate::config::home_dir()
+            .ok_or("Missing home directory")?
+            .join(".openkart")
+            .join("progress")
+            .join(format!("{:x}", key.finalize()));
+        Ok(Self {
+            cache: crate::cache::Cache::new(config, &format!("{hash:x}"))?,
+            legacy,
+            player: profile.map(Path::to_owned),
+            pack: format!("{hash:x}"),
+        })
+    }
+
+    pub fn previous_defaults(&self) -> Result<Option<Selection>, String> {
+        Selection::default_race(&self.legacy)
+    }
+
+    fn replay_dir(&self) -> PathBuf {
+        self.cache
+            .directory()
+            .join(self.legacy.file_name().unwrap())
+    }
+
+    // Older builds wrote menu choices inline. Copy them only once, preserving
+    // any newer local choices. A later cache clear must not restore them.
+    pub fn migrate(&self, config: &Path) -> Result<(), String> {
+        let Some(path) = &self.player else {
+            return Ok(());
+        };
+        let profile = crate::Profile::load(path)?;
+        if profile.free_race.is_none() && !profile.progress.values().any(|p| p.story.last.is_some())
+        {
+            return Ok(());
+        }
+        crate::machine::update_progress(path, |p| {
+            if let Some(old) = p.free_race.take() {
+                if self.cache.trial().is_none() {
+                    self.cache.save_trial(&old.into())?;
+                }
+            }
+            for (pack, progress) in &mut p.progress {
+                if let Some(last) = progress.story.last.take() {
+                    let cache = crate::cache::Cache::new(config, pack)?;
+                    if cache.last_story().is_none() && valid(&last) {
+                        cache.remember_story(&last)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn saved(&self) -> Result<Option<PackProgress>, String> {
+        let Some(path) = &self.player else {
+            return Ok(None);
+        };
+        Ok(crate::Profile::load(path)?.progress.remove(&self.pack))
+    }
+
+    pub fn story(&self) -> Result<Story, String> {
+        let mut story = match self.saved()? {
+            Some(p) => p.story,
+            None => Story::read(&self.legacy)?,
+        };
+        story.validate()?;
+        if let Some(last) = self.cache.last_story().filter(|id| valid(id)) {
+            story.last = Some(last);
+        }
+        Ok(story)
+    }
+
+    pub fn import(&self, player: &mut crate::Profile) -> Result<(), String> {
+        if !player.progress.contains_key(&self.pack) {
+            let mut story = Story::read(&self.legacy)?;
+            if let Some(old) = story.last.take() {
+                if self.cache.last_story().is_none() {
+                    let _ = self.cache.remember_story(&old);
+                }
+            }
+            let lessons = Progress::read(&self.legacy).map_err(|e| e.to_string())?;
+            player
+                .progress
+                .insert(self.pack.clone(), PackProgress { story, lessons });
+        }
+        Ok(())
+    }
+
+    fn update<T>(
+        &self,
+        path: &Path,
+        f: impl FnOnce(&mut PackProgress) -> Result<T, String>,
+    ) -> Result<T, String> {
+        crate::machine::update_progress(path, |player| {
+            self.import(player)?;
+            let saved = player.progress.get_mut(&self.pack).unwrap();
+            saved.story.validate()?;
+            saved.lessons.validate().map_err(|e| e.to_string())?;
+            f(saved)
+        })
+    }
+
+    pub fn record(&self, mission: &str, passed: bool) -> Result<(), String> {
+        if !valid(mission) {
+            return Err("Invalid mission selector".into());
+        }
+        if let Some(path) = &self.player {
+            self.update(path, |p| {
+                p.story.attempt(mission, passed)?;
+                p.story.last = None;
+                Ok(())
+            })?;
+        } else {
+            Story::save_attempt(&self.legacy, mission, passed, false)?;
+        }
+        self.cache.remember_story(mission)
+    }
+}
+
+impl ProgressStore for Store {
+    fn load(&self) -> Result<Progress, String> {
+        if let Some(mut saved) = self.saved()? {
+            saved.lessons.validate().map_err(|e| e.to_string())?;
+            Ok(saved.lessons)
+        } else {
+            self.legacy.load()
+        }
+    }
+    fn complete(&self, course: &Course, elapsed: u32) -> Result<Progress, String> {
+        let Some(path) = &self.player else {
+            return self.legacy.complete(course, elapsed);
+        };
+        if !course.saves_progress() {
+            return self.load();
+        }
+        self.update(path, |p| {
+            p.lessons
+                .record(course, elapsed)
+                .map_err(|e| e.to_string())?;
+            Ok(p.lessons.clone())
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Story {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<String>,
     pub passed: BTreeSet<String>,
 }
 
 impl Story {
+    fn validate(&self) -> Result<(), String> {
+        if self.last.iter().chain(&self.passed).any(|id| !valid(id)) {
+            return Err("Invalid story progress".into());
+        }
+        Ok(())
+    }
+
+    fn attempt(&mut self, mission: &str, passed: bool) -> Result<(), String> {
+        if !valid(mission) {
+            return Err("Invalid mission selector".into());
+        }
+        self.last = Some(mission.into());
+        if passed {
+            self.passed.insert(mission.into());
+        }
+        Ok(())
+    }
+
     pub fn read(dir: &Path) -> Result<Self, String> {
         let path = dir.join("story-v1.json");
         let file = match fs::File::open(&path) {
@@ -47,13 +224,17 @@ impl Story {
         }
         let story: Self =
             serde_json::from_reader(file).map_err(|e| format!("{}: {e}", path.display()))?;
-        if story.last.iter().chain(&story.passed).any(|id| !valid(id)) {
+        if story.validate().is_err() {
             return Err(format!("Invalid story progress in {}", path.display()));
         }
         Ok(story)
     }
 
+    #[cfg(test)]
     pub fn record(dir: &Path, mission: &str, passed: bool) -> Result<(), String> {
+        Self::save_attempt(dir, mission, passed, true)
+    }
+    fn save_attempt(dir: &Path, mission: &str, passed: bool, legacy: bool) -> Result<(), String> {
         if !valid(mission) {
             return Err("Invalid mission selector".into());
         }
@@ -66,9 +247,9 @@ impl Story {
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let mut story = Self::read(dir)?;
-        story.last = Some(mission.into());
-        if passed {
-            story.passed.insert(mission.into());
+        story.attempt(mission, passed)?;
+        if !legacy {
+            story.last = None;
         }
         let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
         serde_json::to_writer(&mut tmp, &story).map_err(|e| e.to_string())?;
@@ -97,6 +278,8 @@ pub(super) struct Selection {
     pub character: Option<String>,
     pub speed: String,
     pub laps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost: Option<bool>,
     #[serde(default, skip_serializing_if = "crate::play::Gear::is_empty")]
     pub gear: crate::play::Gear,
 }
@@ -109,6 +292,7 @@ impl From<&crate::Share> for Selection {
             character: share.profile.character.clone(),
             speed: share.speed.clone(),
             laps: share.laps.get(),
+            ghost: None,
             gear: Default::default(),
         }
     }
@@ -162,8 +346,6 @@ pub struct Args {
     last_race: bool,
     #[arg(long, hide = true, conflicts_with_all = ["story_only", "last_race"], requires = "json")]
     default_race: bool,
-    #[arg(long, hide = true, conflicts_with_all = ["story_only", "last_race", "default_race", "json"])]
-    save_default_race: Option<String>,
     /// Emit structured data for terminal clients.
     #[arg(long)]
     json: bool,
@@ -178,23 +360,19 @@ pub(super) fn show(config: Option<&Path>, args: Args) -> Result<(), String> {
     } else {
         args.profile.as_deref().or(resolved.profile.as_deref())
     };
-    let dir = directory(&resolved.config_path, profile, &data)?;
+    let store = Store::new(&resolved.config_path, profile, &data)?;
+    let dir = &store.legacy;
     if args.default_race {
-        return crate::write_summary(io::stdout().lock(), &Selection::default_race(&dir)?);
-    }
-    if let Some(json) = args.save_default_race {
-        let selection: Selection = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-        return selection
-            .write(&dir, DEFAULT_RACE)
-            .map_err(|e| e.to_string());
+        return crate::write_summary(io::stdout().lock(), &store.previous_defaults()?);
     }
     if args.last_race {
-        let file = std::fs::File::open(dir.join("last-selection.json"))
+        let file = std::fs::File::open(store.replay_dir().join("last-selection.json"))
+            .or_else(|_| std::fs::File::open(dir.join("last-selection.json")))
             .map_err(|e| format!("{} ({e})", crate::player_text("no_race")))?;
         let selection: Selection = serde_json::from_reader(file).map_err(|e| e.to_string())?;
         return crate::write_summary(io::stdout().lock(), &selection);
     }
-    let story = Story::read(&dir).map_err(|reason| {
+    let story = store.story().map_err(|reason| {
         // Offer a read-only way back into the story. Never replace a
         // damaged save or disable recording silently.
         let retry = crate::play::call::cli(config, &["run", "--story", "play", "--records", "off"])
@@ -213,18 +391,19 @@ pub(super) fn show(config: Option<&Path>, args: Args) -> Result<(), String> {
             crate::player_text("story_recovery")
         )
     })?;
+    let report = serde_json::json!({"last":story.last,"passed":story.passed});
     if args.story_only && args.json {
-        return crate::write_summary(io::stdout().lock(), &story);
+        return crate::write_summary(io::stdout().lock(), &report);
     }
     let courses = if args.story_only {
         Vec::new()
     } else {
-        crate::lesson::rows(&openkart_runtime::lessons::list(&data)?, &dir)?
+        crate::lesson::rows(&openkart_runtime::lessons::list(&data)?, &store)?
     };
     if args.json {
         return crate::write_summary(
             io::stdout().lock(),
-            &serde_json::json!({"story":story,"courses":courses}),
+            &serde_json::json!({"story":report,"courses":courses}),
         );
     }
     println!(
@@ -288,6 +467,7 @@ fn saved_default_is_independent_of_last_race() {
         character: Some("dao".into()),
         speed: "auto".into(),
         laps: 3,
+        ghost: None,
         gear: Default::default(),
     };
     choice.write(dir, DEFAULT_RACE).unwrap();
@@ -300,4 +480,66 @@ fn saved_default_is_independent_of_last_race() {
     let last: Selection =
         serde_json::from_slice(&fs::read(dir.join("last-selection.json")).unwrap()).unwrap();
     assert_eq!(last.laps, 5);
+}
+
+#[test]
+#[ignore = "requires OPENKART_TEST_P872_DATA and OPENKART_TEST_P3563_DATA"]
+fn profile_keeps_first_clear_grade_story_and_legacy_progress_across_moves() -> Result<(), String> {
+    use openkart_runtime::lessons::{list, Id};
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("player.json");
+    let other = root.path().join("other.json");
+    let exams = PathBuf::from(std::env::var_os("OPENKART_TEST_P872_DATA").unwrap());
+    let school = PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
+    crate::Profile {
+        nickname: Some("Lime".into()),
+        ..Default::default()
+    }
+    .create(&profile)?;
+    crate::Profile::default().create(&other)?;
+    let mut store = Store::new(&profile, Some(&profile), &exams)?;
+    store.legacy = root.path().join("legacy");
+    Story::record(&store.legacy, "chapter2:4:1", true)?;
+    let old = store.legacy.join("lessons-v1.json");
+    fs::write(&old, r#"{"exams":{"1":1234},"school":{}}"#).unwrap();
+    assert_eq!(store.story()?.last.as_deref(), Some("chapter2:4:1"));
+    assert!(crate::Profile::load(&profile)?.progress.is_empty());
+    let courses = list(&exams)?;
+    let exam = courses.iter().find(|c| c.key == Id::Exam(0x45)).unwrap();
+    let first = courses.iter().find(|c| c.key == Id::Exam(1)).unwrap();
+    assert_eq!(store.complete(exam, 150000)?.license_grade(), Some(4));
+    store.record("chapter2:5", false)?;
+    fs::write(old, "bad").unwrap();
+    assert_eq!(
+        store.complete(exam, 120000)?.completion_ms(exam),
+        Some(150000)
+    );
+    assert_eq!(store.load()?.completion_ms(first), Some(1234));
+    let separate = Store::new(&other, Some(&other), &exams)?;
+    assert_eq!(separate.story()?, Story::default());
+    assert_eq!(separate.load()?.license_grade(), None);
+    let modern = Store::new(&profile, Some(&profile), &school)?;
+    assert_eq!(modern.story()?, Story::default());
+    let steps = list(&school)?;
+    let step = steps.iter().find(|c| c.key == Id::School(1)).unwrap();
+    modern.complete(step, 900)?;
+    let moved = root.path().join("moved.json");
+    fs::rename(&profile, &moved).unwrap();
+    let saved = crate::Profile::load(&moved)?;
+    assert_eq!(saved.nickname.as_deref(), Some("Lime"));
+    assert_eq!(saved.progress.len(), 2);
+    assert_eq!(
+        Store::new(&moved, Some(&moved), &school)?
+            .load()?
+            .completion_ms(step),
+        Some(900)
+    );
+    let restored = Store::new(&moved, Some(&moved), &exams)?;
+    assert_eq!(restored.load()?.license_grade(), Some(4));
+    assert!(restored.story()?.last.is_none());
+    let same_client = Store::new(&profile, Some(&moved), &exams)?;
+    assert_eq!(same_client.story()?.last.as_deref(), Some("chapter2:5"));
+    assert!(!fs::read_to_string(&moved).unwrap().contains("\"last\""));
+    assert!(restored.story()?.passed.contains("chapter2:4:1"));
+    Ok(())
 }

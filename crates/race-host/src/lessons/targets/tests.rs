@@ -29,12 +29,7 @@ fn field(s: &Session) -> &Field {
 
 fn check_save(s: &Session, expected: Option<u32>) {
     assert_eq!(s.progress().completion_ms(s.course()), expected);
-    assert_eq!(
-        Progress::read(&s.directory)
-            .unwrap()
-            .completion_ms(s.course()),
-        expected
-    );
+    assert_eq!(s.store.load().unwrap().completion_ms(s.course()), expected);
 }
 
 fn reset(s: &mut Session) -> Result<(), String> {

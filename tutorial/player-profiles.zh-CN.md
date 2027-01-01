@@ -4,7 +4,7 @@
 
 ## 新建档案，先试一局
 
-档案保存车、角色、外观和改装。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。
+档案保存车型 ID、角色和随身装备。车辆外观和改装保存在车库。先[设置资源目录](getting-started.zh-CN.md#3-发现本地资源包)。
 查出车和角色的完整 ID，把它们分别填到 KART 和 DRIVER。
 
 ```sh
@@ -17,7 +17,7 @@ openkart run --dry-run --profile player.json
 
 `profile init` 会创建文件，已有档案时跳过这一步。对比 `profile show` 的内容和
 预检返回的 `race.profile`。确认匹配后，运行 `openkart run --profile player.json`。
-这次选择不会切换默认档案。下一步可以[换装](#车辆外观)或[改车](#改装同一个文件)。
+这次选择不会切换默认档案。下一步可以[换装](#车辆外观)或[改车](#车辆改装)。
 
 ## 设为默认档案
 
@@ -35,9 +35,18 @@ profile: player.json
   "nickname": "小白",
   "kart": "KART",
   "character": "DRIVER",
-  "equipment": {
-    "colorId": "PAINT",
-    "skidMarkId": "MARK"
+  "equipment": {"colorId":"PAINT", "skidMarkId":"MARK"}
+}
+```
+
+喷漆和胎印随玩家保存。默认档案旁的 `garage.json` 只保存已改装车辆。自定义档案 `player.json` 对应 `player.json.garage.json`。没有文件或没有这辆车的记录时使用原厂配置。旧档案下次保存时自动迁移，同车型以车库已有记录为准。`profile show` 会展示合并结果。
+
+```json
+{
+  "KART": {
+    "equipment": {
+      "plateId": "PLATE"
+    }
   }
 }
 ```
@@ -53,7 +62,7 @@ profile: player.json
 - `equipment` 支持[完整装备字段](../docs/gameplay/race-equipment.md#loadout-fields)，包括各代改装、宠物、服饰、贴花、车牌、尾灯和特效。名字喷漆 `ridColorId`、必杀技 `specialKitId` 和奖励卡 `rpLucciBonusId` 可保存。昵称喷漆用于赛中和领奖台名牌。奖励卡只加成房间提供的基础奖励。普通比赛不会触发必杀技，当前没有 AI 组队或 Boss 赛的必杀技库存与施放流程。
 - `stockExceed: true` 清除下层配置继承来的换型，省略则继承。同一文件中不能同时设置 `equipment.exceed`。
 
-从高到低依次为本次运行的快捷参数、`--race-equipment`、所选 profile、YAML 的 `loadout.byKart` 和 `loadout.default`。每个装备字段整体替换，尾灯与涂装各自的不同代际互斥。换车时保留其他槽位并重新校验兼容性。`--profile FILE` 替换默认文件，`--no-profile` 跳过默认文件，`--no-loadout-defaults` 跳过 YAML 的两层装备。
+从高到低依次为本次运行的快捷参数、`--race-equipment`、所选 profile、YAML 的 `loadout.byKart` 和 `loadout.default`。每个装备字段整体替换，尾灯与涂装各自的不同代际互斥。换车时保留随身装备，按车型读取改装。`--profile FILE` 替换默认文件，`--no-profile` 跳过默认文件，`--no-loadout-defaults` 跳过 YAML 的两层装备。
 
 ## 编辑和预检
 
@@ -65,7 +74,7 @@ openkart profile edit --profile player.json --unset equipment.plateId
 openkart run --dry-run --profile player.json --ghost off --track TRACK
 ```
 
-`init` 不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。编辑通过格式校验后原子写入。`show` 和 `run --dry-run` 省略路径会读取默认配置。`run --dry-run` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、官方个人最佳成绩资格和运行选项。强化、部件和飞宠均可保存个人最佳成绩和幽灵。比赛摘要中的 `race_metadata` 记录本次配装及性能改装标志 `performanceModified`。
+`init` 不会覆盖已有文件。修改已有档案请用 `profile edit`。`--set` 接受 JSON 值，复杂对象请按所用终端的规则加引号。`--unset` 恢复继承。校验通过后分别原子写入有变化的文件。`show` 和 `run --dry-run` 省略路径会读取默认配置。`run --dry-run` 启动相同的模拟逻辑，不驾驶也不读取或保存个人成绩，输出合并结果、官方个人最佳成绩资格和运行选项。强化、部件和飞宠均可保存个人最佳成绩和幽灵。比赛摘要中的 `race_metadata` 记录本次配装及性能改装标志 `performanceModified`。
 
 [驾驶时代](../docs/gameplay/driving-eras.zh-CN.md) 默认由 `auto` 随速度档选择。跨时代对照时可用 `openkart run --dry-run --profile player.json --speed s1 --era modern` 预检。分享码中的 `auto` 会随速度档调整，用 `--era auto` 可取消分享码中固定的时代。
 
@@ -86,7 +95,7 @@ openkart run --dry-run --profile player.json --ghost best
 
 `profile edit` 只用 `--set PATH=JSON` 时仍可离线操作。加外观参数时需配置客户端或传 `--client`，先应用字段再应用外观参数，校验成功才保存。用 `profile edit --unset` 移除具体字段以恢复继承。纯外观保留官方 PB 资格，可用 `--ghost best`。请用 `run --dry-run` 核对叠加 YAML 后的实际结果。
 
-## 改装同一个文件
+## 车辆改装
 
 先查当前车的能力。下面两条修改命令针对不同车型，按实际情况选用。
 

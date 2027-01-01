@@ -95,7 +95,6 @@ fn pick_current(
 }
 
 const LOOKS: &[(&str, &[&str])] = &[
-    ("color", &["colorId"]),
     ("decal", &["decalId"]),
     ("plate", &["plateId"]),
     (
@@ -104,20 +103,11 @@ const LOOKS: &[(&str, &[&str])] = &[
     ),
     ("tail-light", &["partsTailLampId", "partsTailLamp12Id"]),
     ("exhaust", &["partsBoosterEffect12Id"]),
-    ("skid-mark", &["skidMarkId"]),
 ];
 
-#[derive(Deserialize)]
-struct Saved {
-    revision: String,
-    profile: Value,
-}
+use crate::play::account::{read, Saved};
 
-fn read(path: &Path) -> Result<Saved, String> {
-    call::json(call::cli(None, &["api", "profile", "read", "--profile"])?.arg(path))
-}
-
-fn confirm(key: &str) -> Result<bool, String> {
+pub(super) fn confirm(key: &str) -> Result<bool, String> {
     if ui::active() {
         return Ok(ui::menu(
             "garage",
@@ -378,13 +368,8 @@ impl Part {
 }
 
 impl Race {
-    fn create_profile(
-        &self,
-        menu: &Menu,
-        config: &Path,
-        kart: &str,
-    ) -> Result<Option<PathBuf>, String> {
-        let path = config.with_extension("player.json");
+    fn create_profile(&self, menu: &mut Menu, kart: &str) -> Result<Option<PathBuf>, String> {
+        let path = menu.config_path.with_extension("player.json");
         eprintln!("{}", path.display());
         if !confirm("garage_create")? {
             return Ok(None);
@@ -396,213 +381,365 @@ impl Race {
                 None => return Ok(None),
             },
         };
-        if !config.exists() {
-            call::read(&mut menu.command(&["config", "init"])?)?;
-        }
-        call::read(call::cli(None, &["profile", "init"])?.arg(&path).args([
-            "--kart",
-            kart,
-            "--character",
-            &character,
-        ]))?;
-        call::read(call::cli(menu.config, &["profile", "use", "--profile"])?.arg(&path))?;
+        menu.create_account(crate::Profile {
+            kart: Some(kart.into()),
+            character: Some(character),
+            ..Default::default()
+        })?;
         Ok(Some(path))
     }
 
-    pub(super) fn garage(&mut self, menu: &mut Menu) -> Result<(), String> {
-        'choose_car: loop {
-            let shown: Value = serde_yaml::from_slice(&call::read(&mut call::cli(
-                menu.config,
-                &["config", "show"],
-            )?)?)
-            .map_err(|e| e.to_string())?;
-            let path = shown["profile"].as_str().map(PathBuf::from);
-            let saved = path.as_deref().map(read).transpose()?;
-            let profile = saved.as_ref().map(|s| &s.profile).unwrap_or(&Value::Null);
-            let mut current = profile["kart"].as_str().map(str::to_owned);
-            let row_id = profile["equipment"]["kartItemId"]
-                .as_u64()
-                .and_then(|v| u16::try_from(v).ok());
-            if row_id.is_some() && current.is_none() {
-                let info: Value = call::json(&mut menu.command(&[
-                    "tune",
-                    "show",
-                    "--section",
-                    "tunes",
-                    "--json",
-                ])?)?;
-                current = info["kart"].as_str().map(str::to_owned);
-            }
-            let kart = if ui::active() {
+    pub(in crate::play) fn pick_kart(&self, menu: &mut Menu) -> Result<Option<String>, String> {
+        self.kart_menu(menu, false)
+    }
+
+    fn kart_menu(&self, menu: &mut Menu, home: bool) -> Result<Option<String>, String> {
+        loop {
+            let mut state = Garage::load(menu)?;
+            let (kart, edit) = if ui::active() {
                 let mut browser = menu.browser("karts")?;
-                if let Some(id) = browser.focus_kart(current.as_deref(), row_id) {
-                    current = Some(id);
+                let mut pos = Position::default();
+                if home {
+                    pos.row = browser
+                        .profile_index(state.current.as_deref(), state.row_id)
+                        .unwrap_or(0);
                 }
-                browser.pick("karts")?
+                let Some(pick) = browser.pick_kart(home.then_some(&mut pos))? else {
+                    return Ok(None);
+                };
+                pick
             } else {
-                menu.catalog_default("karts", None, current.as_deref())?
+                let Some(id) = menu.catalog_default("karts", None, state.current.as_deref())?
+                else {
+                    return Ok(None);
+                };
+                (id, true)
             };
-            let Some(kart) = kart else {
-                return Ok(());
-            };
-            let is_current = current
-                .as_ref()
-                .is_some_and(|s| s.eq_ignore_ascii_case(&kart));
-            let mut cmd = menu.command(&["tune", "show", "--json"])?;
-            cmd.arg("--kart").arg(&kart);
-            if let Some(id) = row_id.filter(|_| is_current) {
-                cmd.arg("--kart-item-id").arg(id.to_string());
+            if !home && !edit {
+                return Ok(Some(kart));
             }
-            let catalog: Catalog = match call::json(&mut cmd) {
-                Ok(c) => c,
-                Err(e) => {
-                    let variants = menu
-                        .catalogs
-                        .borrow()
-                        .get("karts")
-                        .and_then(|b| b.entry(&kart))
-                        .map(|r| r.rarities.clone())
-                        .unwrap_or_default();
-                    let input = if ui::active() {
-                        if variants.len() < 2 || is_current && row_id.is_some() {
-                            return Err(e);
-                        }
-                        let choices = variants
-                            .iter()
-                            .map(|(id, level)| {
-                                let mut r = row(id, &kart);
-                                r.rarities.push((*id, *level));
-                                r.highlight_kart(Some(*id));
-                                r.name.push_str(&format!("  #{id}"));
-                                r
-                            })
-                            .collect::<Vec<_>>();
-                        let Some(i) = pick(&choices)? else {
-                            return Ok(());
-                        };
-                        choices[i].id.clone()
-                    } else {
-                        ask("garage_row", "")?
-                    };
-                    if matches!(input.as_str(), "" | "b" | "q") {
-                        return Ok(());
-                    }
-                    let id = input.parse::<u16>().map_err(|_| e)?;
-                    call::json(
-                        menu.command(&["tune", "show", "--json"])?
-                            .arg("--kart")
-                            .arg(&kart)
-                            .arg("--kart-item-id")
-                            .arg(id.to_string()),
-                    )?
-                }
-            };
-            let (path, mut saved) = match (path, saved) {
-                (Some(path), Some(saved)) => (path, saved),
-                _ => {
-                    let config = Path::new(shown["config"].as_str().ok_or("Missing config path")?);
-                    let Some(path) = self.create_profile(menu, config, &kart)? else {
-                        return Ok(());
-                    };
-                    menu.has_profile = true;
-                    let saved = read(&path)?;
-                    (path, saved)
-                }
-            };
-            if current.is_some() && !is_current {
-                if !confirm("garage_switch")? {
-                    return Ok(());
-                }
-                saved = catalog.edit(menu, &path, &saved, &kart, &switch_car())?;
+            let result = state.edit_kart(self.clone(), menu, kart);
+            match result {
+                Ok(false) if home => return Ok(None),
+                Err(e) if !home => ui::report("garage", vec![e])?,
+                Err(e) => return Err(e),
+                _ => (),
             }
-            self.kart = Some(kart.clone());
-            let mut car = menu
-                .catalogs
-                .borrow()
-                .get("karts")
-                .and_then(|b| b.entry(&kart))
-                .cloned()
-                .unwrap_or_else(|| row("", &kart));
-            car.id = "v".into();
-            car.highlight_kart(Some(catalog.kart_item_id));
-            car.name.push_str(&format!(
-                "  ·  {kart}  #{}    {}",
-                catalog.kart_item_id,
-                text("garage_change")
-            ));
-            let mut pos = Position::default();
-            pos.row = 1;
-            loop {
-                let eq = &saved.profile["equipment"];
-                let rows = catalog.rows(eq, &car);
-                let key = if ui::active() {
-                    match ui::choose(
-                        text("garage"),
-                        text("garage_auto"),
-                        &rows,
-                        Page::Menu,
-                        &mut pos,
-                    )
-                    .map_err(|e| e.to_string())?
-                    {
-                        Answer::Pick(i) => rows[i].id.clone(),
-                        _ => return Ok(()),
-                    }
+        }
+    }
+}
+
+impl Menu<'_> {
+    pub(in crate::play) fn garage(&mut self) -> Result<(), String> {
+        Race::default().kart_menu(self, true).map(|_| ())
+    }
+}
+
+pub(super) struct Garage {
+    path: Option<PathBuf>,
+    saved: Option<Saved>,
+    current: Option<String>,
+    row_id: Option<u16>,
+    catalog: Option<Catalog>,
+}
+
+fn summary(eq: &Value, catalog: Option<&Catalog>) -> String {
+    let mut out = Vec::new();
+    for key in ["xunProgression", "classicProgression"] {
+        if let Some(level) = eq[key]["level"].as_u64().filter(|n| *n > 0) {
+            out.push(format!("{} {level}", text("garage_level")));
+        }
+    }
+    for key in ["xunParts", "xV1Parts", "plantParts"] {
+        if let Some(parts) = eq[key].as_object() {
+            for (slot, value) in parts.iter().filter(|(_, v)| !v.is_null()) {
+                let title = if key == "xunParts" {
+                    catalog
+                        .and_then(|c| c.parts.get(slot))
+                        .and_then(|s| s.options.iter().find(|p| value == p.id))
+                        .and_then(|p| p.title.clone())
                 } else {
-                    eprintln!("{}", text("garage"));
-                    for r in &rows {
-                        eprintln!("{}", r.name);
-                    }
-                    ask("garage_menu", "")?
+                    None
                 };
-                let args = match key.as_str() {
-                    "" if ui::active() => catalog.parts(
-                        eq,
-                        catalog.parts.keys().nth(pos.row - 2).map(String::as_str),
-                    )?,
-                    "v" => continue 'choose_car,
-                    "1" => catalog.parts(eq, None)?,
-                    "2" => {
-                        let levels = catalog
-                            .budgets
-                            .iter()
-                            .enumerate()
-                            .map(|(level, b)| row(level, format!("{} {b}", text("garage_budget"))))
-                            .collect::<Vec<_>>();
-                        pick_current(
-                            &levels,
-                            "garage_level",
-                            eq["xunProgression"]["level"].as_u64().unwrap_or(0) as usize,
-                        )?
-                        .map(|i| vec!["--level".into(), i.to_string()])
+                out.push(title.unwrap_or_else(|| {
+                    let id = value.get("itemId").unwrap_or(value);
+                    let label = match slot.as_str() {
+                        "engine" | "wheel" | "handle" | "booster" => text(slot),
+                        _ => slot,
+                    };
+                    format!(
+                        "{label} #{}",
+                        id.as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| id.to_string())
+                    )
+                }));
+            }
+        }
+    }
+    if let Some(items) = eq["factoryAbilities"].as_array().filter(|v| !v.is_empty()) {
+        out.push(format!("{} {}", text("factory_abilities"), json!(items)));
+    }
+    if let Some(level) = eq["exceed"]["upgradeLevel"].as_u64() {
+        out.push(format!("Exceed {level}"));
+    }
+    for &(key, fields) in LOOKS {
+        if let Some(value) = fields.iter().map(|f| &eq[*f]).find(|v| !v.is_null()) {
+            let id = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            let label = catalog
+                .and_then(|c| c.appearance.get(key))
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .find(|i| i.id == id || i.id.rsplit(':').next() == Some(&id))
+                })
+                .and_then(|i| i.name.as_deref());
+            out.push(
+                label
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("{} #{id}", text(key))),
+            );
+        }
+    }
+    out.join(" · ")
+}
+
+impl Garage {
+    pub(super) fn load(menu: &Menu) -> Result<Self, String> {
+        let path = menu.profile.clone();
+        let saved = path.as_deref().map(read).transpose()?;
+        let profile = saved.as_ref().map(|s| &s.profile).unwrap_or(&Value::Null);
+        let mut current = profile["kart"].as_str().map(str::to_owned);
+        let row_id = profile["equipment"]["kartItemId"]
+            .as_u64()
+            .and_then(|v| u16::try_from(v).ok());
+        if row_id.is_some() && current.is_none() {
+            let info: Value = call::json(&mut menu.command(&[
+                "tune",
+                "show",
+                "--section",
+                "tunes",
+                "--json",
+            ])?)?;
+            current = info["kart"].as_str().map(str::to_owned);
+        }
+
+        let mut catalog = None;
+        if ui::active() {
+            let eq = &profile["equipment"];
+            let mut browser = menu.browser("karts")?;
+            if let Some(i) = browser.profile_index(current.as_deref(), row_id) {
+                current = Some(browser.id(i).into());
+            }
+            if let Some(id) = &current {
+                if !summary(eq, None).is_empty() {
+                    let mut cmd = menu.command(&["tune", "show", "--json"])?;
+                    cmd.arg("--kart").arg(id);
+                    if let Some(item) = row_id {
+                        cmd.arg("--kart-item-id").arg(item.to_string());
                     }
-                    "3" => catalog.look(eq)?,
-                    "0" if confirm("garage_reset")? => Some(switch_car()),
-                    "0" => None,
-                    "c" => {
-                        let actual: Race = self.preview(menu)?.into();
-                        if ui::active() {
-                            ui::report(
-                                "actual",
-                                actual
-                                    .rows(menu)
-                                    .into_iter()
-                                    .take(5)
-                                    .map(|r| r.name)
-                                    .collect(),
-                            )?;
-                        }
-                        None
-                    }
-                    "b" | "q" => return Ok(()),
-                    _ => {
-                        eprintln!("{}", text("invalid"));
-                        None
-                    }
-                };
-                if let Some(args) = args {
-                    saved = catalog.edit(menu, &path, &saved, &kart, &args)?;
+                    catalog = call::json(&mut cmd).ok();
                 }
+            }
+            browser.set_profile(current.as_deref(), row_id, summary(eq, catalog.as_ref()));
+            if let Some(path) = &path {
+                for (id, build) in crate::machine::cars::cars(path)? {
+                    if current.as_ref() != Some(&id) {
+                        browser.mark_kart(id, summary(&json!(build.equipment), None));
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            path,
+            saved,
+            current,
+            row_id,
+            catalog,
+        })
+    }
+
+    fn edit_kart(&mut self, mut race: Race, menu: &mut Menu, kart: String) -> Result<bool, String> {
+        let Self {
+            path,
+            saved,
+            current,
+            row_id,
+            catalog,
+        } = self;
+        let row_id = *row_id;
+        let is_current = current
+            .as_ref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(&kart));
+        let parked = path
+            .as_deref()
+            .filter(|_| !is_current)
+            .map(|path| crate::machine::cars::for_kart(path, &kart))
+            .transpose()?
+            .unwrap_or_default();
+        let mut cmd = menu.command(&["tune", "show", "--json"])?;
+        cmd.arg("--kart").arg(&kart);
+        if let Some(id) = row_id
+            .filter(|_| is_current)
+            .or(parked.equipment.kart_item_id)
+        {
+            cmd.arg("--kart-item-id").arg(id.to_string());
+        }
+        let catalog: Catalog = match catalog
+            .take()
+            .filter(|_| is_current)
+            .map(Ok)
+            .unwrap_or_else(|| call::json(&mut cmd))
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let variants = menu
+                    .catalogs
+                    .borrow()
+                    .get("karts")
+                    .and_then(|b| b.entry(&kart))
+                    .map(|r| r.rarities.clone())
+                    .unwrap_or_default();
+                let input = if ui::active() {
+                    if variants.len() < 2 || is_current && row_id.is_some() {
+                        return Err(e);
+                    }
+                    let choices = variants
+                        .iter()
+                        .map(|(id, level)| {
+                            let mut r = row(id, &kart);
+                            r.rarities.push((*id, *level));
+                            r.highlight_kart(Some(*id));
+                            r.name.push_str(&format!("  #{id}"));
+                            r
+                        })
+                        .collect::<Vec<_>>();
+                    let Some(i) = pick(&choices)? else {
+                        return Ok(false);
+                    };
+                    choices[i].id.clone()
+                } else {
+                    ask("garage_row", "")?
+                };
+                if matches!(input.as_str(), "" | "b" | "q") {
+                    return Ok(false);
+                }
+                let id = input.parse::<u16>().map_err(|_| e)?;
+                call::json(
+                    menu.command(&["tune", "show", "--json"])?
+                        .arg("--kart")
+                        .arg(&kart)
+                        .arg("--kart-item-id")
+                        .arg(id.to_string()),
+                )?
+            }
+        };
+        let (path, mut saved) = match (path.take(), saved.take()) {
+            (Some(path), Some(saved)) => (path, saved),
+            _ => {
+                let Some(path) = race.create_profile(menu, &kart)? else {
+                    return Ok(false);
+                };
+                let saved = read(&path)?;
+                (path, saved)
+            }
+        };
+        if current.is_some() && !is_current {
+            if !confirm("garage_switch")? {
+                return Ok(false);
+            }
+            saved = catalog.edit(menu, &path, &saved, &kart, &[])?;
+        }
+        race.kart = Some(kart.clone());
+        let mut car = menu
+            .catalogs
+            .borrow()
+            .get("karts")
+            .and_then(|b| b.entry(&kart))
+            .cloned()
+            .unwrap_or_else(|| row("", &kart));
+        car.id = "v".into();
+        car.highlight_kart(Some(catalog.kart_item_id));
+        car.name.push_str(&format!(
+            "  ·  {kart}  #{}    {}",
+            catalog.kart_item_id,
+            text("garage_change")
+        ));
+        let mut pos = Position::default();
+        pos.row = 1;
+        loop {
+            let eq = &saved.profile["equipment"];
+            let rows = catalog.rows(eq, &car);
+            let key = if ui::active() {
+                match ui::choose(
+                    text("garage"),
+                    text("garage_auto"),
+                    &rows,
+                    Page::Menu,
+                    &mut pos,
+                )
+                .map_err(|e| e.to_string())?
+                {
+                    Answer::Pick(i) => rows[i].id.clone(),
+                    _ => return Ok(false),
+                }
+            } else {
+                eprintln!("{}", text("garage"));
+                for r in &rows {
+                    eprintln!("{}", r.name);
+                }
+                ask("garage_menu", "")?
+            };
+            let args = match key.as_str() {
+                "" if ui::active() => catalog.parts(
+                    eq,
+                    catalog.parts.keys().nth(pos.row - 2).map(String::as_str),
+                )?,
+                "v" => return Ok(true),
+                "1" => catalog.parts(eq, None)?,
+                "2" => {
+                    let levels = catalog
+                        .budgets
+                        .iter()
+                        .enumerate()
+                        .map(|(level, b)| row(level, format!("{} {b}", text("garage_budget"))))
+                        .collect::<Vec<_>>();
+                    pick_current(
+                        &levels,
+                        "garage_level",
+                        eq["xunProgression"]["level"].as_u64().unwrap_or(0) as usize,
+                    )?
+                    .map(|i| vec!["--level".into(), i.to_string()])
+                }
+                "3" => catalog.look(eq)?,
+                "0" if confirm("garage_reset")? => Some(switch_car()),
+                "0" => None,
+                "c" => {
+                    let actual: Race = race.preview(menu)?.into();
+                    if ui::active() {
+                        ui::report(
+                            "actual",
+                            actual
+                                .rows(menu)
+                                .into_iter()
+                                .take(5)
+                                .map(|r| r.name)
+                                .collect(),
+                        )?;
+                    }
+                    None
+                }
+                "b" | "q" => return Ok(false),
+                _ => {
+                    eprintln!("{}", text("invalid"));
+                    None
+                }
+            };
+            if let Some(args) = args {
+                saved = catalog.edit(menu, &path, &saved, &kart, &args)?;
             }
         }
     }

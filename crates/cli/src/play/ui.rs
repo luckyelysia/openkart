@@ -75,8 +75,17 @@ pub(crate) struct Entry {
     pub rarities: Vec<(u16, Option<u16>)>,
     #[serde(skip)]
     pub reason: Option<String>,
+    #[serde(skip)]
+    pub subtitle: Option<String>,
 }
 impl Entry {
+    pub(super) fn append_value(&mut self, value: &str) {
+        use unicode_width::UnicodeWidthStr;
+        self.name
+            .push_str(&" ".repeat(14usize.saturating_sub(self.name.width()).max(2)));
+        self.name.push_str(value);
+    }
+
     pub(super) fn highlight_kart(&mut self, item: Option<u16>) {
         let level = self
             .rarities
@@ -97,6 +106,7 @@ impl Entry {
             reason: None,
             accent: None,
             rarities: vec![],
+            subtitle: None,
         }
     }
 }
@@ -138,19 +148,35 @@ impl Rarity {
 
 pub(crate) enum Answer {
     Pick(usize),
+    Garage(usize),
     Back,
     Quit,
     Undo,
     Resume,
+    Repeat,
     Text(String),
 }
 pub(crate) enum Page<'a> {
     Home,
     Menu,
+    Cabin,
+    Network,
     Race,
     Report,
+    Karts {
+        modified: &'a HashMap<String, String>,
+        garage: bool,
+    },
     Catalog(Option<&'a str>),
-    Input { hint: &'a str, private: bool },
+    Input {
+        hint: &'a str,
+        private: bool,
+    },
+}
+impl Page<'_> {
+    fn is_catalog(&self) -> bool {
+        matches!(self, Self::Catalog(_) | Self::Karts { .. })
+    }
 }
 struct Filter {
     key: String,
@@ -198,7 +224,7 @@ struct View<'a> {
 }
 impl View<'_> {
     fn update(&mut self, pos: &mut Position) {
-        self.hits = if pos.query.is_empty() || !matches!(self.page, Page::Catalog(_)) {
+        self.hits = if pos.query.is_empty() || !self.page.is_catalog() {
             (0..self.rows.len()).collect()
         } else {
             let entries: Vec<_> = self
@@ -239,7 +265,7 @@ impl View<'_> {
         ctrl: bool,
         visible: usize,
     ) -> Option<Answer> {
-        let catalog = matches!(self.page, Page::Catalog(_));
+        let catalog = self.page.is_catalog();
         let input = matches!(self.page, Page::Input { .. });
         let last = self.hits.len().saturating_sub(1);
         self.warning.clear();
@@ -249,6 +275,9 @@ impl View<'_> {
             Key::Esc => return Some(Answer::Back),
             Key::Delete if matches!(self.page, Page::Race) => return Some(Answer::Undo),
             Key::Delete if catalog || input => return Some(Answer::Back),
+            Key::F(2) if matches!(self.page, Page::Karts { garage: false, .. }) => {
+                return self.hits.get(pos.row).copied().map(Answer::Garage)
+            }
             Key::Enter if input => return Some(Answer::Text(pos.query.clone())),
             Key::Enter => {
                 let &i = self.hits.get(pos.row)?;
@@ -286,6 +315,12 @@ impl View<'_> {
                     .map_or(0, |i| i + 1);
                 let next = (current + if key == Key::Right { 1 } else { n - 1 }) % n;
                 *focus = next.checked_sub(1).map(|i| values[i].clone());
+            }
+            Key::Char('l') if matches!(self.page, Page::Home) && !ctrl => {
+                return Some(Answer::Repeat)
+            }
+            Key::Char('r') if matches!(self.page, Page::Home) && !ctrl => {
+                return Some(Answer::Resume)
             }
             Key::Char('r') if ctrl && catalog => {
                 pos.filters.fill(None);
@@ -357,7 +392,9 @@ pub(crate) fn choose(
                     return Ok(out);
                 }
             }
-            Event::Paste(data) if matches!(view.page, Page::Input { .. } | Page::Catalog(_)) => {
+            Event::Paste(data)
+                if matches!(view.page, Page::Input { .. }) || view.page.is_catalog() =>
+            {
                 pos.query.extend(data.chars().filter(|c| !c.is_control()));
                 pos.row = 0;
                 view.update(pos);
@@ -384,6 +421,8 @@ pub(super) fn menu(
     Ok(
         match choose(t(title), details, &rows, page, pos).map_err(|e| e.to_string())? {
             Answer::Pick(i) => rows[i].id.clone(),
+            Answer::Repeat => "l".into(),
+            Answer::Resume => "r".into(),
             _ => "q".into(),
         },
     )
@@ -413,6 +452,7 @@ pub(super) fn input(key: &str, default: &str) -> Result<String, String> {
 
 #[derive(Default)]
 pub(super) struct Browser {
+    modified: HashMap<String, String>,
     rows: Vec<Entry>,
     position: Position,
 }
@@ -472,19 +512,77 @@ impl Browser {
         Self {
             rows,
             position: Position::default(),
+            modified: HashMap::new(),
         }
+    }
+    pub(super) fn id(&self, i: usize) -> &str {
+        &self.rows[i].id
     }
     pub(super) fn entry(&self, id: &str) -> Option<&Entry> {
         self.rows.iter().find(|r| r.id.eq_ignore_ascii_case(id))
     }
-    pub(super) fn focus_kart(
+    pub(super) fn modifications(&self, id: Option<&str>) -> Option<&str> {
+        self.modified.get(id?).map(String::as_str)
+    }
+    pub(super) fn mark_kart(&mut self, id: String, changes: String) {
+        if !changes.is_empty() {
+            self.modified.insert(id, changes);
+        }
+    }
+    pub(super) fn set_profile(
         &mut self,
         current: Option<&str>,
         item: Option<u16>,
+        changes: String,
     ) -> Option<String> {
+        self.modified.clear();
+        let i = self.profile_index(current, item)?;
+        if self.position.filters.is_empty()
+            && self.position.query.is_empty()
+            && self.position.row == 0
+        {
+            self.position.row = i;
+        }
+        let row = &mut self.rows[i];
+        row.highlight_kart(item);
+        if !changes.is_empty() {
+            self.modified.insert(row.id.clone(), changes);
+        }
+        Some(row.id.clone())
+    }
+    // A confirmed choice can be reopened from a different menu. Keep the
+    // selected item, but leave the previous search and filters behind.
+    fn remember_choice(&mut self, index: usize) -> String {
         self.position = Position::default();
-        let i = self
-            .rows
+        self.position.row = index;
+        self.rows[index].id.clone()
+    }
+    pub(super) fn pick_kart(
+        &mut self,
+        garage: Option<&mut Position>,
+    ) -> Result<Option<(String, bool)>, String> {
+        let garage_open = garage.is_some();
+        let page = Page::Karts {
+            modified: &self.modified,
+            garage: garage_open,
+        };
+        let selection = choose(
+            t("karts"),
+            "",
+            &self.rows,
+            page,
+            garage.unwrap_or(&mut self.position),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(match selection {
+            Answer::Pick(i) if !garage_open => Some((self.remember_choice(i), false)),
+            Answer::Pick(i) => Some((self.rows[i].id.clone(), false)),
+            Answer::Garage(i) => Some((self.rows[i].id.clone(), true)),
+            _ => None,
+        })
+    }
+    pub(super) fn profile_index(&self, current: Option<&str>, item: Option<u16>) -> Option<usize> {
+        self.rows
             .iter()
             .position(|r| item.is_some_and(|id| r.rarities.iter().any(|(n, _)| *n == id)))
             .or_else(|| {
@@ -496,10 +594,7 @@ impl Browser {
                 self.rows.iter().position(|r| {
                     current.is_some_and(|s| r.name == s || r.aliases.iter().any(|a| a == s))
                 })
-            })?;
-        self.position.row = i;
-        self.rows[i].highlight_kart(item);
-        Some(self.rows[i].id.clone())
+            })
     }
     pub(super) fn pick(&mut self, kind: &str) -> Result<Option<String>, String> {
         let selection = choose(
@@ -511,6 +606,7 @@ impl Browser {
         )
         .map_err(|e| e.to_string())?;
         Ok(match selection {
+            Answer::Pick(i) if kind == "characters" => Some(self.remember_choice(i)),
             Answer::Pick(i) => Some(self.rows[i].id.clone()),
             _ => None,
         })
@@ -518,7 +614,7 @@ impl Browser {
     pub(super) fn label(&self, id: &str) -> Option<&str> {
         self.rows
             .iter()
-            .find(|r| r.id == id && !r.name.is_empty())
+            .find(|r| r.id.eq_ignore_ascii_case(id) && !r.name.is_empty())
             .map(|r| r.name.as_str())
     }
 }
@@ -534,6 +630,7 @@ pub(super) fn report(title: &str, lines: Vec<String>) -> Result<(), String> {
             reason: None,
             accent: None,
             rarities: vec![],
+            subtitle: None,
         })
         .collect();
     choose(t(title), "", &rows, Page::Report, &mut Position::default())
@@ -569,27 +666,39 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
-    fn garage_focus_resets_search_and_uses_the_equipped_variant() {
+    fn garage_focus_preserves_race_search_and_uses_the_equipped_variant() {
         let _session = Session(LANGUAGE.replace(Some(0)));
         let mut rows = vec![Entry::action("a", "tracks"), Entry::action("b", "karts")];
         rows[1].rarities = vec![(4, Some(3)), (5, Some(5))];
         let mut browser = Browser::load("karts", rows);
         browser.position.query = "hidden".into();
         browser.position.filters = vec![Some("other".into())];
-        assert_eq!(browser.focus_kart(Some("b"), Some(5)).as_deref(), Some("b"));
-        assert_eq!(browser.position.row, 1);
-        assert!(browser.position.query.is_empty() && browser.position.filters.is_empty());
-        let view = View {
+        browser.set_profile(Some("b"), Some(5), "engine #30".into());
+        let mut pos = Position::default();
+        pos.row = browser.profile_index(Some("b"), Some(5)).unwrap();
+        assert_eq!(pos.row, 1);
+        assert_eq!(browser.position.query, "hidden");
+        assert_eq!(browser.position.filters.len(), 1);
+        let mut view = View {
             heading: "",
             details: "",
             rows: &browser.rows,
-            page: Page::Catalog(None),
+            page: Page::Karts {
+                modified: &browser.modified,
+                garage: false,
+            },
             axes: vec![],
             hits: vec![0, 1],
             warning: String::new(),
         };
-        let (lines, _, _) = frame::layout(&view, &mut browser.position, 24, 12, true);
+        let (lines, _, _) = frame::layout(&view, &mut pos, 80, 14, true);
+        assert!(lines.iter().any(|line| line.contains("engine #30")));
         let line = lines.iter().find(|s| s.contains("›")).unwrap();
+        assert!(line.contains(t("modified")));
+        assert!(matches!(
+            view.handle(&mut pos, Key::F(2), false, 5),
+            Some(Answer::Garage(1))
+        ));
         assert!(
             line.contains("\x1b[38;2;118;240;233m[") && line.contains("\x1b[38;2;118;240;233m]")
         );
@@ -643,6 +752,44 @@ mod tests {
             Some(Answer::Back)
         ));
     }
+    #[test]
+    fn rider_group_spacing_is_not_a_menu_choice() {
+        let _session = Session(LANGUAGE.replace(Some(0)));
+        for (count, gap, page) in [(5, 1, Page::Cabin), (9, 6, Page::Network)] {
+            let mut rows: Vec<_> = (0..count)
+                .map(|i| Entry::action(&i.to_string(), "gear"))
+                .collect();
+            rows[gap].name = "Current kart".into();
+            rows[gap].subtitle = Some("Engine · Wheels".into());
+            let mut view = View {
+                heading: t("home"),
+                details: "Menu",
+                rows: &rows,
+                page,
+                axes: vec![],
+                hits: vec![],
+                warning: String::new(),
+            };
+            let mut pos = Position::default();
+            view.update(&mut pos);
+            pos.row = gap - 1;
+            view.handle(&mut pos, Key::Down, false, count);
+            assert_eq!(pos.row, gap);
+            for h in [18, 10] {
+                let (lines, _, _) = frame::layout(&view, &mut pos, 80, h, false);
+                let i = lines
+                    .iter()
+                    .position(|s| s.contains("Current kart"))
+                    .unwrap();
+                if h == 18 {
+                    assert!(lines[i - 1].contains(t("loadout")));
+                    assert!(!lines[i + 1].contains("Engine"));
+                    assert!(lines[h - 2].contains("Engine"));
+                }
+            }
+        }
+    }
+
     #[test]
     fn menu_guidance_and_catalog_editor_share_a_row() {
         let session = Session(LANGUAGE.replace(Some(0)));
@@ -717,8 +864,8 @@ mod tests {
             view.handle(&mut pos, Key::Delete, false, 1),
             Some(Answer::Undo)
         ));
-        assert_eq!(t("race"), "自由比赛");
+        assert_eq!(t("race"), "计时赛");
         session.region(false);
-        assert_eq!(t("race"), "Free race");
+        assert_eq!(t("race"), "Time trial");
     }
 }

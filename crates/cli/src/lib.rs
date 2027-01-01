@@ -5,6 +5,7 @@ mod content;
 mod launch;
 mod lesson;
 mod machine;
+mod cache;
 mod progress;
 pub use machine::run_cli;
 mod params;
@@ -954,6 +955,7 @@ fn run_list(
                         .unwrap_or_default();
                     play::ui::Entry {
                         accent: None,
+                        subtitle: None,
                         rarities: levels
                             .get(
                                 &entry

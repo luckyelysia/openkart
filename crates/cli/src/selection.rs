@@ -120,6 +120,23 @@ pub(super) fn character_item<'a>(
     equipment.character_id.as_ref()
 }
 
+// The driver keeps their cosmetics and pets when moving to a different kart.
+pub(super) fn stock_vehicle(
+    equipment: RaceEquipmentSelection,
+) -> Result<RaceEquipmentSelection, String> {
+    Ok(RaceEquipmentSelection {
+        kart_item_id: None,
+        plate_id: None,
+        decal_id: None,
+        parts_coating_id: None,
+        parts_coating12_id: None,
+        parts_tail_lamp_id: None,
+        parts_tail_lamp12_id: None,
+        parts_booster_effect12_id: None,
+        ..machine::reset_build(equipment)?
+    })
+}
+
 pub(super) fn race_loadout(
     resolved: &ResolvedConfig,
     args: &RunArgs,

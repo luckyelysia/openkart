@@ -1,5 +1,5 @@
-//! Only explicit free-race choices travel with the preset. Unselected slots
-//! keep following the active profile and the selected kart's defaults.
+//! The cabin owns rider gear, including paint and skid marks. Keep the full
+//! slot list to decode older race presets containing vehicle cosmetics.
 use super::{ask, call, text, ui, Menu};
 use crate::{
     EquipmentSlot::{self, *},
@@ -24,6 +24,23 @@ const SLOTS: &[EquipmentSlot] = &[
     Exhaust,
     TailLight,
     Wrap,
+    RidColor,
+    SpecialKit,
+    RpLucciBonus,
+];
+
+const RIDER: &[EquipmentSlot] = &[
+    SkidMark,
+    Goggle,
+    HeadBand,
+    HeadPhone,
+    HandGearL,
+    Balloon,
+    Aura,
+    Uniform,
+    Pet,
+    FlyingPet,
+    Color,
     RidColor,
     SpecialKit,
     RpLucciBonus,
@@ -93,11 +110,61 @@ impl Gear {
         Ok(())
     }
 
-    pub(super) fn edit(&mut self, menu: &Menu) -> Result<(), String> {
+    pub(super) fn equipped_count(eq: &serde_json::Value) -> usize {
+        let gear = Self::equipped(eq);
+        RIDER
+            .iter()
+            .filter(|slot| slot.categories().iter().any(|c| gear.0.contains_key(c.0)))
+            .count()
+    }
+
+    pub(super) fn equipped(eq: &serde_json::Value) -> Self {
+        let mut gear = Self::default();
+        for slot in RIDER {
+            for &(tag, _, _) in slot.categories() {
+                if let Some(id) = eq[format!("{tag}Id")]
+                    .as_u64()
+                    .and_then(|v| u16::try_from(v).ok())
+                {
+                    gear.0.insert(tag.into(), id);
+                }
+            }
+        }
+        gear
+    }
+
+    fn persist(
+        &self,
+        menu: &mut Menu,
+        previous: &Self,
+        rider: &super::race::Race,
+    ) -> Result<(), String> {
+        if previous == self {
+            return Ok(());
+        }
+        let creating = menu.profile.is_none();
+        rider.apply_gear(menu, self.clone())?;
+        if !creating {
+            self.write(menu, previous)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn edit(
+        &mut self,
+        menu: &mut Menu,
+        rider: &super::race::Race,
+    ) -> Result<(), String> {
         if ui::active() {
             let mut pos = ui::Position::default();
+            for slot in RIDER {
+                if slot.categories().iter().any(|c| self.0.contains_key(c.0)) {
+                    let _ = menu.equipment_browser(slot.categories()[0].0);
+                }
+            }
             loop {
-                let mut rows: Vec<_> = SLOTS
+                let previous = self.clone();
+                let mut rows: Vec<_> = RIDER
                     .iter()
                     .enumerate()
                     .map(|(i, slot)| {
@@ -119,29 +186,43 @@ impl Gear {
                         row
                     })
                     .collect();
-                rows.push(ui::Entry::action("0", "reset"));
+                rows.push(ui::Entry::action("0", "gear_clear"));
                 rows.push(ui::Entry::action("b", "back"));
-                let ui::Answer::Pick(i) =
-                    ui::choose(text("gear"), "", &rows, ui::Page::Menu, &mut pos)
-                        .map_err(|e| e.to_string())?
+                let ui::Answer::Pick(i) = ui::choose(
+                    text("gear"),
+                    text("profile_auto"),
+                    &rows,
+                    ui::Page::Menu,
+                    &mut pos,
+                )
+                .map_err(|e| e.to_string())?
                 else {
                     return Ok(());
                 };
-                if let Some(&slot) = SLOTS.get(i) {
-                    if let Some(id) =
-                        menu.catalog_choice("equipment", Some(slot.categories()[0].0))?
-                    {
+                if let Some(&slot) = RIDER.get(i) {
+                    let key = slot.categories()[0].0;
+                    let selected = menu.equipment_browser(key)?.pick(key)?;
+                    if let Some(id) = selected {
                         self.replace(slot, (!id.is_empty()).then_some(id.as_str()))?;
                     }
-                } else if i == SLOTS.len() {
-                    self.0.clear();
+                } else if i == RIDER.len() {
+                    if ui::menu(
+                        "gear",
+                        text("gear_reset"),
+                        &[("n", "back"), ("y", "garage_yes")],
+                        &mut ui::Position::default(),
+                    )? == "y"
+                    {
+                        self.0.clear();
+                    }
                 } else {
                     return Ok(());
                 }
+                self.persist(menu, &previous, rider)?;
             }
         }
         loop {
-            for (i, slot) in SLOTS.iter().enumerate() {
+            for (i, slot) in RIDER.iter().enumerate() {
                 let selected = slot
                     .categories()
                     .iter()
@@ -149,11 +230,15 @@ impl Gear {
                     .unwrap_or_default();
                 eprintln!("{:>2}. {}{selected}", i + 1, text(slot.categories()[0].0));
             }
+            let previous = self.clone();
             let input = ask("gear_prompt", "")?;
             match input.as_str() {
                 "q" | "b" => return Ok(()),
                 "0" => {
-                    self.0.clear();
+                    if ask("gear_reset", "n")? == "y" {
+                        self.0.clear();
+                        self.persist(menu, &previous, rider)?;
+                    }
                     continue;
                 }
                 _ => {}
@@ -164,7 +249,7 @@ impl Gear {
                 .parse::<usize>()
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .and_then(|i| SLOTS.get(i))
+                .and_then(|i| RIDER.get(i))
                 .copied()
             else {
                 eprintln!("{}", text("invalid"));
@@ -177,6 +262,7 @@ impl Gear {
             {
                 self.replace(slot, Some(&id))?;
             }
+            self.persist(menu, &previous, rider)?;
         }
     }
 
@@ -192,11 +278,14 @@ impl Gear {
         Ok(())
     }
 
-    pub(super) fn save(&self, menu: &Menu) -> Result<(), String> {
+    fn write(&self, menu: &Menu, previous: &Self) -> Result<(), String> {
         let mut cmd = call::cli(menu.config, &["profile", "edit", "--default-profile"])?;
-        for slot in SLOTS {
+        for slot in RIDER {
             let categories = slot.categories();
-            if !categories.iter().any(|c| self.0.contains_key(c.0)) {
+            if !categories
+                .iter()
+                .any(|c| self.0.get(c.0) != previous.0.get(c.0))
+            {
                 continue;
             }
             for &(tag, _, _) in categories {
@@ -205,9 +294,6 @@ impl Gear {
                 } else {
                     cmd.arg("--unset").arg(format!("equipment.{tag}Id"));
                 }
-            }
-            if matches!(slot, Wrap) {
-                cmd.args(["--unset", "equipment.classicCoatingSlot"]);
             }
         }
         call::read(&mut cmd)?;

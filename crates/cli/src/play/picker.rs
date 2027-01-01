@@ -51,6 +51,7 @@ impl Cursor {
                     reason: row.blocked.clone(),
                     accent: None,
                     rarities: vec![],
+                    subtitle: None,
                 })
                 .collect();
             return Ok(

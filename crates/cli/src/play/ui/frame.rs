@@ -117,7 +117,9 @@ fn item(
 ) -> String {
     let mark = if selected { " › " } else { "   " };
     let key = match view.page {
-        Page::Home | Page::Race | Page::Menu => format!("{:>2}   ", row.id),
+        Page::Home | Page::Race | Page::Menu | Page::Cabin | Page::Network => {
+            format!("{:>2}   ", row.id)
+        }
         _ => String::new(),
     };
     let name = if row.name.is_empty() {
@@ -165,6 +167,16 @@ fn item(
         }
         (line, width)
     };
+    let mut width = width;
+    if let Page::Karts { modified, .. } = &view.page {
+        if modified.contains_key(&row.id) {
+            let badge = format!("  {}", t("modified"));
+            if width + badge.width() <= w {
+                width += badge.width();
+                line.push_str(&paint(&badge, "1;33", color));
+            }
+        }
+    }
     if w >= 56 && !row.tags.is_empty() {
         let tags = row
             .tags
@@ -197,8 +209,13 @@ fn hint(view: &View, pos: &Position) -> String {
     let Some(row) = view.hits.get(pos.row).map(|&i| &view.rows[i]) else {
         return String::new();
     };
+    if let Some(info) = &row.subtitle {
+        return info.clone();
+    }
     let section = match view.page {
         Page::Home => "home",
+        Page::Cabin => "cabin",
+        Page::Network => "network",
         Page::Race => "race",
         Page::Report => return t("report_hint").into(),
         _ => return row.name.clone(),
@@ -217,15 +234,43 @@ fn help<'a>(view: &'a View, pos: &Position, w: usize) -> &'a str {
         Page::Report => "report_keys",
         Page::Input { .. } if w < 42 => "compact_input",
         Page::Input { .. } => "input_keys",
-        Page::Catalog(_) if !pos.query.is_empty() => "clear",
-        Page::Catalog(_) if !view.axes.is_empty() && w < 68 => "compact_filter",
-        Page::Catalog(_) if !view.axes.is_empty() => "filter_keys",
+        Page::Karts { garage: false, .. } if w < 50 => "kart_short",
+        Page::Karts { garage: false, .. } if !pos.query.is_empty() => "kart_search",
+        Page::Karts { garage: false, .. } => "kart_keys",
+        _ if view.page.is_catalog() && !pos.query.is_empty() => "clear",
+        _ if view.page.is_catalog() && !view.axes.is_empty() && w < 68 => "compact_filter",
+        _ if view.page.is_catalog() && !view.axes.is_empty() => "filter_keys",
         _ if w < 42 => "short",
         Page::Race => "edit_keys",
         Page::Home => "home_keys",
         _ => "keys",
     };
     t(key)
+}
+
+fn detail_lines(info: &str, w: usize, indent: usize, limit: usize) -> Vec<String> {
+    if limit == 0 || w <= indent + 4 {
+        return vec![];
+    }
+    let mut result = Vec::new();
+    let mut line = String::new();
+    let width = w - indent;
+    for part in info.split(" · ") {
+        if !line.is_empty() && line.width() + part.width() + 3 > width {
+            if result.len() + 1 == limit {
+                line = fit(&line, width - 1) + "…";
+                break;
+            }
+            result.push(format!("{}{line}", " ".repeat(indent)));
+            line.clear();
+        }
+        if !line.is_empty() {
+            line.push_str(" · ");
+        }
+        line.push_str(part);
+    }
+    result.push(format!("{}{}", " ".repeat(indent), fit(&line, width)));
+    result
 }
 
 pub(super) fn layout(
@@ -252,11 +297,30 @@ pub(super) fn layout(
     lines.push(heading(view.heading, &count, w, color));
     if room >= 6 {
         let info = match view.page {
+            Page::Karts { modified, garage } => {
+                let selected = view.hits.get(pos.row).map(|&i| &view.rows[i].id);
+                let details = selected
+                    .and_then(|id| modified.get(id))
+                    .map(String::as_str)
+                    .unwrap_or_else(|| t(if garage { "garage_hint" } else { "kart_hint" }));
+                let summary = if selected.is_some_and(|id| modified.contains_key(id)) {
+                    format!("{}  {details}", t("modified"))
+                } else {
+                    format!("{}  {details}", t("garage_factory"))
+                };
+                let limit = if room >= 12 { 2 } else { 1 };
+                for line in detail_lines(&summary, w, 3, limit) {
+                    lines.push(paint(&line, "36", color));
+                }
+                String::new()
+            }
             Page::Catalog(Some(last)) => format!("   r  {}  {last}", t("last")),
             Page::Race if view.details.is_empty() => format!("   {}", t("setup_hint")),
             _ => format!("   {}", view.details),
         };
-        lines.push(paint(&fit(&info, w), "2", color));
+        if !info.is_empty() {
+            lines.push(paint(&fit(&info, w), "2", color));
+        }
     }
     let num_axes = view.axes.len().min(room.saturating_sub(lines.len() + 1));
     let first = (pos.group + 1).saturating_sub(num_axes);
@@ -272,14 +336,31 @@ pub(super) fn layout(
     if room > lines.len() + 6 {
         lines.push(String::new());
     }
-    let breaks: &[usize] = match view.page {
-        Page::Home => &[4, 6],
-        Page::Race => &[7, 11],
+    let sections: &[(usize, &str)] = match view.page {
+        Page::Cabin => &[(0, "identity"), (1, "loadout"), (4, "records")],
+        Page::Network => &[(0, "play_together"), (4, "advanced_rooms"), (6, "loadout")],
+        Page::Home => &[(4, "")],
+        Page::Race => &[(7, ""), (9, "")],
         _ => &[],
     };
-    let slots = room - lines.len();
-    let grouped = slots >= view.hits.len() + breaks.len();
-    let visible = if grouped { slots - breaks.len() } else { slots };
+    let mut slots = room - lines.len();
+    let mut extra = Vec::new();
+    if matches!(view.page, Page::Race) {
+        if let Some(info) = view.rows.iter().find_map(|r| r.subtitle.as_deref()) {
+            let indent = if w >= 62 { 22 } else { 8 };
+            extra = detail_lines(
+                info,
+                w,
+                indent,
+                slots.saturating_sub(view.hits.len()).min(2),
+            );
+            slots -= extra.len();
+        }
+    }
+    let grouped = slots >= view.hits.len() + sections.len();
+    let spaced = matches!(view.page, Page::Cabin | Page::Network)
+        && slots >= view.hits.len() + sections.len() + 2;
+    let visible = slots - if grouped { sections.len() } else { 0 } - if spaced { 2 } else { 0 };
     pos.top = pos
         .top
         .min(pos.row)
@@ -289,16 +370,34 @@ pub(super) fn layout(
         lines.push(fit(&format!("   {}", t("empty")), w));
     }
     for (n, &idx) in view.hits.iter().enumerate().skip(pos.top).take(visible) {
-        if grouped && breaks.contains(&n) {
-            lines.push(String::new());
+        if grouped {
+            if let Some(&(_, label)) = sections.iter().find(|(start, _)| *start == n) {
+                if spaced && n != 0 {
+                    lines.push(String::new());
+                }
+                if label.is_empty() {
+                    lines.push(String::new());
+                } else {
+                    let title = fit(&format!("   {}  ", t(label)), w);
+                    let rule = "─".repeat(w.min(49).saturating_sub(title.width()));
+                    lines.push(format!(
+                        "{}{}",
+                        paint(&title, "36", color),
+                        paint(&rule, "2", color)
+                    ));
+                }
+            }
         }
         lines.push(item(view, pos, &view.rows[idx], n == pos.row, w, color));
+        if view.rows[idx].subtitle.is_some() {
+            lines.extend(extra.iter().map(|s| paint(s, "2", color)));
+        }
     }
     lines.resize(room, String::new());
     if rules {
         lines.push(paint(&"─".repeat(w), "2", color));
     }
-    let cursor = if matches!(view.page, Page::Input { .. } | Page::Catalog(_)) {
+    let cursor = if matches!(view.page, Page::Input { .. }) || view.page.is_catalog() {
         let placeholder = match view.page {
             Page::Input { hint, .. } => hint,
             _ => t("find"),
@@ -336,7 +435,15 @@ pub(super) fn layout(
             let key = part.trim_end();
             let normal = matches!(
                 key,
-                "↑↓" | "←→" | "Tab" | "Esc" | "Ctrl+R" | "Delete" | "Del" | "Enter" | "Backspace"
+                "F2" | "↑↓"
+                    | "←→"
+                    | "Tab"
+                    | "Esc"
+                    | "Ctrl+R"
+                    | "Delete"
+                    | "Del"
+                    | "Enter"
+                    | "Backspace"
             );
             footer.push_str(&paint(part, "2", color && !normal && !key.is_empty()));
         }
@@ -378,7 +485,12 @@ impl Frame {
         if cols < 12 || rows < 7 {
             return Err(io::Error::other("Terminal too small"));
         }
-        let height = usize::from(rows - 1).min(18);
+        let max_height = if matches!(view.page, Page::Network) {
+            20
+        } else {
+            18
+        };
+        let height = usize::from(rows - 1).min(max_height);
         let width = usize::from(cols - 1).min(100);
         let (lines, visible, col) = layout(view, pos, width, height, self.color);
         let mut buf = format!("\x1b[?25l{}", self.rewind());

@@ -42,7 +42,7 @@ impl lessons::Session {
     /// A check builds the scene without opening a window or advancing a tick.
     pub fn launch(
         data: &std::path::Path,
-        directory: &std::path::Path,
+        directory: impl Into<lessons::ProgressSource>,
         key: lessons::Id,
         kart: &str,
         character: &str,
@@ -60,7 +60,7 @@ impl lessons::Session {
     /// must never advance a tutorial after closing the window or giving up.
     pub fn launch_tutorial_step(
         data: &std::path::Path,
-        directory: &std::path::Path,
+        directory: impl Into<lessons::ProgressSource>,
         key: lessons::Id,
         kart: &str,
         character: &str,
@@ -73,7 +73,7 @@ impl lessons::Session {
 
     fn prepare_desktop(
         data: &std::path::Path,
-        directory: &std::path::Path,
+        directory: impl Into<lessons::ProgressSource>,
         key: lessons::Id,
         kart: &str,
         character: &str,

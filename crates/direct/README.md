@@ -41,19 +41,19 @@ lap options unset. Two-machine testing with human drivers is still pending.
 New release builds put `direct-server` beside the native runner. Keep both
 files together. Run `openkart play` and press `4` for LAN.
 
-- **1 · Quick speed** and **6 · Quick items** open two-driver rooms with kart
+- **1 · Quick speed** and **2 · Quick items** open two-driver rooms with kart
   contact enabled. Confirm the host's LAN
   address and pick a track. You join seat 1 automatically. Send the entire
   `OK1-` line privately to the second driver. Closing the window in the
   lobby cancels the room. After the start, the server saves the result and replay.
-- **2 · Join by code** takes one paste. The client gets the address, track,
+- **3 · Join by code** takes one paste. The client gets the address, track,
   rules and seat invitation and verifies the server certificate automatically.
-- **3 · Repeat** repeats the last successful action. Each race gets fresh codes.
-- **4 · Custom server** sets rules, driver count, rounds and an optional
+- **4 · Repeat** repeats the last successful action. Each race gets fresh codes.
+- **5 · Custom server** sets rules, driver count, rounds and an optional
   directory. Set `"contact": true` in the rules file to enable kart contact in
   speed or item races. Set it to `false` or omit it to disable contact.
   Share one code per driver. To drive, use your own code in a second terminal.
-- **5 · Join by file** keeps the manual file and PIN workflow for spectators
+- **6 · Join by file** keeps the manual file and PIN workflow for spectators
   and hosts that only issue files.
 
 Menu rooms use each driver's active local profile for the kart, character,

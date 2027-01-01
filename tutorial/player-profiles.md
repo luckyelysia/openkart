@@ -4,7 +4,7 @@
 
 ## Create a driver and try one race
 
-A profile stores a kart, driver, appearance and tuning. Start with a
+A profile stores the kart ID, driver and rider gear. The garage stores kart appearance and tuning. Start with a
 [configured pack](getting-started.md#3-discover-your-local-pack). Use the
 full IDs from the first two commands for KART and DRIVER.
 
@@ -20,7 +20,7 @@ openkart run --dry-run --profile player.json
 Compare the saved selection from `profile show` with the preview's
 `race.profile`. If they match, run `openkart run --profile player.json`.
 This leaves the default profile unchanged. Next, try [appearance](#vehicle-appearance)
-or [tuning](#tune-the-same-file).
+or [tuning](#tune-your-kart).
 
 ## Make this driver the default
 
@@ -44,9 +44,18 @@ profile: player.json
   "nickname": "Snow",
   "kart": "KART",
   "character": "DRIVER",
-  "equipment": {
-    "colorId": "PAINT",
-    "skidMarkId": "MARK"
+  "equipment": {"colorId":"PAINT", "skidMarkId":"MARK"}
+}
+```
+
+The corresponding garage entry in `player.json.garage.json` holds the license plate. Paint and skid marks stay with the rider.
+
+```json
+{
+  "KART": {
+    "equipment": {
+      "plateId": "PLATE"
+    }
   }
 }
 ```
@@ -78,7 +87,7 @@ the original automatic selections still apply.
 The highest priority is explicit run flags, followed by `--race-equipment`,
 the selected profile, YAML `loadout.byKart`, then `loadout.default`. Each supplied
 equipment field replaces the whole field. Lamp and coating variants are
-mutually exclusive. Changing karts retains other slots and rechecks compatibility.
+mutually exclusive. Changing karts keeps rider gear and loads the destination kart’s garage entry.
 `--profile FILE` replaces the configured file. `--no-profile` skips it.
 `--no-loadout-defaults` skips both YAML equipment layers.
 
@@ -93,7 +102,7 @@ openkart run --dry-run --profile player.json --ghost off --track TRACK
 ```
 
 `init` refuses to overwrite files. Use `profile edit` for existing files. `--set` accepts a JSON value per field. Quote structured JSON for your shell. `--unset` restores
-inheritance. Edits replace the file atomically after schema validation.
+inheritance. Each changed file is replaced atomically after schema validation.
 `show` and `run --dry-run` can use the configured file when the path is omitted.
 `run --dry-run` boots the same simulation without driving or saving. Its JSON reports
 the merged selection, official personal-best eligibility and planned execution options. Performance upgrades and flying pets allow personal bests and ghost saving.
@@ -128,7 +137,7 @@ saved only after validation. Use `profile edit --unset` on the stored field to r
 inheritance. Cosmetic changes alone retain official PB eligibility and allow
 `--ghost best`. Use `run --dry-run` to include YAML defaults in the verdict.
 
-## Tune the same file
+## Tune your kart
 
 Inspect the selected model first. The two edits below target different vehicle
 families. Use the command that fits your kart.
@@ -246,5 +255,14 @@ The editor checks the profile against the garage without starting a race
 or reading records. `--dry-run` never writes. `--explain` includes the patch
 and context and still commits unless previewing. Use `--json` to read the
 file change, then replace `--dry-run` with `--if-revision "$REV"` using
-the preview revision. All changes go through one conditional update.
+the preview revision. The profile revision guards the edit.
+
+The player menu and `profile edit` keep a sparse garage beside the profile.
+The default `config.player.json` uses `garage.json`. Other profile paths append
+`.garage.json`. Only models with vehicle changes need entries. When you switch
+back, the model recovers its parts and appearance. Returning it to stock removes
+its entry. The profile selects the kart by ID and keeps rider equipment.
+Both `profile show` and `api profile read` include the selected garage build.
+The next save moves legacy vehicle equipment into the garage, keeping any
+existing build for the same model. Back up both files to move all builds.
 See [catalog and compilation](../docs/cli/reference.md#local-catalog-and-garage).

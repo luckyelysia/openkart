@@ -386,18 +386,18 @@ fn file_leaf_flags_effects_and_bilingual_help_match_the_parser() {
             "config profile",
             "config",
         ),
-        ("profile.read", "--profile", "profile", ""),
+        ("profile.read", "--profile", "profile garage", ""),
         (
             "profile.create",
             "--profile --input --dry-run",
-            "input",
-            "profile",
+            "input garage",
+            "profile garage",
         ),
         (
             "profile.patch",
             "--profile --input --if-revision --dry-run",
-            "profile input",
-            "profile",
+            "profile input garage",
+            "profile garage",
         ),
     ] {
         let path = format!("api.{name}");

@@ -77,12 +77,15 @@ pub(super) fn prepare(
             args.character.as_deref(),
         ) {
             _ if search => RacePack::discover(client, request.region, &mut |_| {}),
-            (Some(track), Some(kart), Some(character)) => RacePack::discover_for_race(
-                client,
-                request.region,
-                Some([track, kart, character]),
-                &mut |_| {},
-            ),
+            // Comparing the selected model to a profile's pinned kart needs both catalog rows.
+            (Some(track), Some(kart), Some(character)) if profile.is_none() => {
+                RacePack::discover_for_race(
+                    client,
+                    request.region,
+                    Some([track, kart, character]),
+                    &mut |_| {},
+                )
+            }
             _ if args.kart_item_id.is_some() => {
                 RacePack::discover(client, request.region, &mut |_| {})
             }

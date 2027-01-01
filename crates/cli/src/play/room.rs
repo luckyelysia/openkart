@@ -1,4 +1,4 @@
-use super::{ask, ask_path, call, text, Menu};
+use super::{account::CabinPage, ask, ask_path, call, race::Race, text, ui, Menu};
 use openkart_direct::room::{code, new_invitation_path};
 use std::{
     io::{BufRead, BufReader},
@@ -61,13 +61,57 @@ fn field(key: &str, default: &str) -> Result<Option<String>, String> {
 
 impl Menu<'_> {
     pub(super) fn network(&mut self) -> Result<(), String> {
+        let mut pos = ui::Position::default();
         loop {
-            let action = ask("network", "")?;
+            let player = self.player()?;
+            let equipment = serde_json::json!(player.as_ref().map(|p| &p.equipment));
+            let mut race = Race::from_player(player, None);
+            let action = if ui::active() {
+                if self.profile.is_some() {
+                    Race::refresh_kart(self)?;
+                }
+                let [kart, character, gear] = race.cabin_fields(self, ["7", "8", "9"], &equipment);
+                let rows = [
+                    ui::Entry::action("1", "quick"),
+                    ui::Entry::action("2", "quick_items"),
+                    ui::Entry::action("3", "join"),
+                    ui::Entry::action("4", "repeat"),
+                    ui::Entry::action("5", "host"),
+                    ui::Entry::action("6", "invite_join"),
+                    kart,
+                    character,
+                    gear,
+                ];
+                match ui::choose(
+                    ui::t("network"),
+                    ui::t("trusted"),
+                    &rows,
+                    ui::Page::Network,
+                    &mut pos,
+                )
+                .map_err(|e| e.to_string())?
+                {
+                    ui::Answer::Pick(i) => rows[i].id.clone(),
+                    _ => return Ok(()),
+                }
+            } else {
+                ask("network", "")?
+            };
             if matches!(action.as_str(), "b" | "q") {
                 return Ok(());
             }
-            if action == "2"
-                || (action == "3"
+            let page = match action.as_str() {
+                "7" => Some(CabinPage::Kart),
+                "8" => Some(CabinPage::Character),
+                "9" => Some(CabinPage::Equipment),
+                _ => None,
+            };
+            if let Some(page) = page {
+                self.cabin_page(page, &mut race, false)?;
+                continue;
+            }
+            if action == "3"
+                || (action == "4"
                     && self
                         .room
                         .as_ref()
@@ -77,13 +121,13 @@ impl Menu<'_> {
                 continue;
             }
             let mut folder = String::new();
-            let pending = if action == "3" {
+            let pending = if action == "4" {
                 None
             } else {
-                if !matches!(action.as_str(), "1" | "6" | "5" | "4") {
+                if !matches!(action.as_str(), "1" | "2" | "6" | "5") {
                     return Err(text("invalid").into());
                 }
-                let default = if action == "5" {
+                let default = if action == "6" {
                     "127.0.0.1:4555".into()
                 } else {
                     host_address()
@@ -94,7 +138,7 @@ impl Menu<'_> {
                 let Some(track) = self.select("tracks")? else {
                     return Ok(());
                 };
-                let rules = if matches!(action.as_str(), "1" | "6") {
+                let rules = if matches!(action.as_str(), "1" | "2") {
                     String::new()
                 } else if let Some(path) = field("rules", "")? {
                     path
@@ -102,8 +146,8 @@ impl Menu<'_> {
                     return Ok(());
                 };
                 let mode = match action.as_str() {
-                    "1" | "6" => Mode::Quick(quick_rules(action == "6")?),
-                    "5" => Mode::Join,
+                    "1" | "2" => Mode::Quick(quick_rules(action == "2")?),
+                    "6" => Mode::Join,
                     _ => {
                         let Some(count) = field("seats", "2")? else {
                             return Ok(());

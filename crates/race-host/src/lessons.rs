@@ -30,8 +30,10 @@ use openkart_rules::race_items::{
     Action as ItemAction, Cast, Item, ItemParameters, ItemState, Racer,
 };
 use openkart_simulation::race_driver::ItemReaction;
-pub use progress::Progress;
-use std::path::{Path, PathBuf};
+pub use progress::{Progress, ProgressSource, ProgressStore};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Verdict {
@@ -169,7 +171,7 @@ pub struct Session {
     course: Course,
     simulation: Simulation,
     attempt: Attempt,
-    directory: PathBuf,
+    store: Box<dyn ProgressStore>,
     progress: Progress,
 }
 
@@ -589,7 +591,7 @@ impl Session {
     // consume this selection, including the identical school recording.
     pub(crate) fn prepare_session(
         data: &Path,
-        directory: &Path,
+        source: impl Into<ProgressSource>,
         key: Id,
         kart: &str,
         character: &str,
@@ -602,10 +604,11 @@ impl Session {
         if course.kind == Kind::Unsupported {
             return Err("Unsupported course objective".into());
         }
+        let store = source.into().0;
         let progress = if course.p2626 {
             Progress::default()
         } else {
-            Progress::read(directory).map_err(|e| e.to_string())?
+            store.load()?
         };
         let mut race = course.prepare(data, kart, character)?;
         let start = |course: Course, simulation, hints| Self {
@@ -613,7 +616,7 @@ impl Session {
             attempt: Attempt::new(&course),
             course,
             simulation,
-            directory: directory.into(),
+            store,
             progress,
         };
         if course.kind == Kind::Ranked {
@@ -734,8 +737,7 @@ impl Session {
             elapsed_ms,
         }) = self.verdict()
         {
-            self.progress = Progress::complete(&self.directory, &self.course, elapsed_ms)
-                .map_err(|e| e.to_string())?;
+            self.progress = self.store.complete(&self.course, elapsed_ms)?;
         }
         Ok(())
     }

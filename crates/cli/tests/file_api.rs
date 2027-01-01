@@ -112,8 +112,7 @@ fn profile_lifecycle_revision_precedes_noop_and_noop_preserves_bytes_and_time() 
         applied["resultRevision"],
         run(root, &read, "", 0)["revision"]
     );
-    let compact =
-        r#"{"format":"openkart.profile/1","kart":"example","equipment":{"plateId":"007"}}"#;
+    let compact = r#"{"format":"openkart.profile/1","kart":"example","equipment":{}}"#;
     fs::write(p, compact).unwrap();
     fs::File::options()
         .write(true)
@@ -130,7 +129,7 @@ fn profile_lifecycle_revision_precedes_noop_and_noop_preserves_bytes_and_time() 
     assert_eq!(same["revision"], same["resultRevision"]);
     assert_eq!(fs::read_to_string(p).unwrap(), compact);
     assert_eq!(file.metadata().unwrap().modified().unwrap(), stamp);
-    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 3);
 }
 
 #[test]
@@ -245,7 +244,6 @@ fn malformed_or_conflicting_patches_leave_no_files() {
     for set in [
         json!({}),
         json!({"format":"openkart.profile/1"}),
-        json!({"kart":"other"}),
         json!({"equipment.kartId":1}),
         json!({"equipment":{}}),
         json!({"equipment.plantParts":[]}),
@@ -393,7 +391,7 @@ fn competing_updates_cannot_both_commit_a_revision() {
         serde_json::from_slice::<Value>(&outputs[1].stderr).unwrap()["code"].as_str(),
         Some("stale_revision" | "busy")
     ));
-    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 3);
 }
 
 #[test]
@@ -528,10 +526,13 @@ fn edit_combines_changes_and_protects_the_original_revision() {
     assert_eq!(applied["resultRevision"], preview["resultRevision"]);
     assert_eq!(run(root, &args, "", 5)["code"], "stale_revision");
     let saved: Value = serde_json::from_slice(&fs::read(target).unwrap()).unwrap();
-    assert_eq!(saved["equipment"], json!({"plateId":42,"colorId":3}));
+    assert_eq!(saved["equipment"], json!({"colorId":3}));
+    let garage: Value =
+        serde_json::from_slice(&fs::read(root.join("player.garage.json")).unwrap()).unwrap();
+    assert_eq!(garage["@default"]["equipment"], json!({"plateId":42}));
     assert!(saved.get("kart").is_none());
     assert_eq!(fs::read_to_string(settings).unwrap(), yaml);
-    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 3);
     for (tail, status) in [
         (&["--set", "kart=example"][..], 4),
         (&["--set", "riderColor=1", "--unset", "riderColor"], 2),
@@ -625,4 +626,65 @@ fn killed_writer_releases_the_lock_without_cleanup() {
     owner.kill().unwrap();
     owner.wait().unwrap();
     assert_eq!(run(root, &args, PATCH, 0)["committed"], true);
+}
+
+#[test]
+fn garage_owns_vehicle_slots_and_shares_the_profile_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join("config.player.json");
+    let garage = root.join("garage.json");
+    let p = file.to_str().unwrap();
+    let read = ["api", "profile", "read", "--profile", p];
+    let patch = ["api", "profile", "patch", "--profile", p, "--input", "-"];
+    let raw = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let set =
+        |v: Value| json!({"schema":"openkart.profile-patch/1","set":v,"unset":[]}).to_string();
+    let legacy = json!({"format":"openkart.profile/1","kart":"a","equipment":{"kartItemId":7,"balloonId":2,"colorId":5,"skidMarkId":57,"decalId":1}});
+    fs::write(&file, legacy.to_string()).unwrap();
+    assert_eq!(
+        run(root, &read, "", 0)["profile"]["equipment"]["decalId"],
+        1
+    );
+    assert!(!garage.exists());
+    preview_then_commit(root, &patch, &set(json!({"kart":"b"})));
+    assert_eq!(
+        raw()["equipment"],
+        json!({"balloonId":2,"colorId":5,"skidMarkId":57})
+    );
+    assert_eq!(
+        run(root, &read, "", 0)["profile"]["equipment"],
+        json!({"balloonId":2,"colorId":5,"skidMarkId":57})
+    );
+    preview_then_commit(root, &patch, &set(json!({"kart":"a"})));
+    assert_eq!(
+        run(root, &read, "", 0)["profile"]["equipment"],
+        legacy["equipment"]
+    );
+    let clean = fs::read(&file).unwrap();
+    let plan = preview_then_commit(root, &patch, &set(json!({"equipment.decalId":3})));
+    assert_eq!(fs::read(&file).unwrap(), clean);
+    assert_ne!(plan["revision"], plan["resultRevision"]);
+    let mut stale = patch.to_vec();
+    stale.extend(["--if-revision", plan["revision"].as_str().unwrap()]);
+    run(root, &stale, &set(json!({"equipment.decalId":4})), 5);
+    fs::write(&file, legacy.to_string()).unwrap();
+    preview_then_commit(root, &patch, &set(json!({"nickname":"Ada"})));
+    assert_eq!(
+        raw()["equipment"],
+        json!({"balloonId":2,"colorId":5,"skidMarkId":57})
+    );
+    assert_eq!(
+        run(root, &read, "", 0)["profile"]["equipment"]["decalId"],
+        3
+    );
+    fs::remove_file(&garage).unwrap();
+    assert_eq!(
+        run(root, &read, "", 0)["profile"]["equipment"],
+        json!({"balloonId":2,"colorId":5,"skidMarkId":57})
+    );
+    fs::write(&garage, "{").unwrap();
+    run(root, &patch, &set(json!({"nickname":"Ben"})), 4);
+    assert_eq!(raw()["nickname"], "Ada");
+    assert_eq!(fs::read_to_string(&garage).unwrap(), "{");
 }

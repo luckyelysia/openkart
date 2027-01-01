@@ -1,6 +1,6 @@
 //! Player entry to the existing local course sessions.
 use crate::{active_config_path, config, launch, progress, Profile, ResolvedConfig};
-use openkart_runtime::lessons::{self, Course, Id, Kind, Progress};
+use openkart_runtime::lessons::{self, Course, Id, Kind, ProgressStore};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -51,8 +51,8 @@ pub(super) struct Entry {
     pub tutorial_order: Option<usize>,
 }
 
-pub(super) fn rows(courses: &[Course], dir: &Path) -> Result<Vec<Entry>, String> {
-    let saved = Progress::read(dir).map_err(|e| e.to_string())?;
+pub(super) fn rows(courses: &[Course], store: &progress::Store) -> Result<Vec<Entry>, String> {
+    let saved = store.load()?;
     Ok(courses
         .iter()
         .map(|c| Entry {
@@ -101,9 +101,9 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
     let data = &config::required_client(request.client.as_deref())?;
     let profile = args.profile.as_deref().or(config.profile.as_deref());
     let courses = lessons::list(data)?;
-    let directory = progress::directory(&config.config_path, profile, data)?;
+    let store = progress::Store::new(&config.config_path, profile, data)?;
     let Some(id) = args.course else {
-        let mut entries = rows(&courses, &directory)?;
+        let mut entries = rows(&courses, &store)?;
         for (order, &key) in lessons::Tutorial::load(data)?.steps().iter().enumerate() {
             let row = entries
                 .iter_mut()
@@ -187,10 +187,11 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
         launch::desktop_options(&request, request.video.antialiasing.ensure_supported()?)?;
     let kart = kart.as_deref().unwrap_or(default_kart);
     eprintln!("{id} · {} · {} · kart={kart}", course.title, course.track);
+    let source = lessons::ProgressSource(Box::new(store));
     if args.tutorial_step {
         let passed = lessons::Session::launch_tutorial_step(
             data,
-            &directory,
+            source,
             course.key,
             kart,
             character.as_deref().unwrap_or("dao"),
@@ -200,7 +201,7 @@ pub(super) fn run(config_path: Option<&Path>, args: Args) -> Result<(), String> 
     }
     lessons::Session::launch(
         data,
-        &directory,
+        source,
         course.key,
         kart,
         character.as_deref().unwrap_or("dao"),

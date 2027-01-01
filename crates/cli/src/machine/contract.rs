@@ -69,6 +69,11 @@ fn profile(output: bool) -> Value {
     }
     json!({"type":"object","required":required,"additionalProperties":false,"properties":{
         "format":{"const":"openkart.profile/1"},"equipment":equipment(),
+        "freeRace":{"deprecated":true,"description":"Legacy time trial preferences, migrated to the local cache by play.","type":"object","additionalProperties":false,"required":["track","speed","laps"],
+            "properties":{"track":{"type":"string"},"speed":{"type":"string"},"laps":{"type":"integer","minimum":1,"maximum":u32::MAX},"ghost":{"type":"boolean"}}},
+        "progress":{"type":"object","additionalProperties":{"type":"object","required":["story","lessons"],"additionalProperties":false,
+            "properties":{"story":{"type":"object","required":["passed"],"properties":{"last":{"deprecated":true,"type":["string","null"]},"passed":{"type":"array","items":{"type":"string"}}}},
+            "lessons":{"type":"object","required":["exams","school"],"properties":{"exams":{"type":"object"},"school":{"type":"object"},"legacy":{"type":"object"},"license_grade":{"type":["integer","null"]}}}}}},
         "nickname":{"type":"string","description":"Display name, trimmed to at most 128 UTF-8 bytes with no internal control characters. Omitted or blank uses the race default."},
         "kart":{"type":"string"},"character":{"type":"string"},"riderColor":integer(u32::MAX),
         "stockExceed":{"type":"boolean"}}})
@@ -78,6 +83,8 @@ pub(super) fn patch() -> Value {
     let mut fields = profile(false)["properties"].take();
     let props = fields.as_object_mut().unwrap();
     props.remove("format");
+    props.remove("progress");
+    props.remove("freeRace");
     let equipment = props.remove("equipment").unwrap();
     for (key, shape) in equipment["properties"].as_object().unwrap() {
         props.insert(format!("equipment.{key}"), shape.clone());
@@ -238,8 +245,10 @@ pub(super) fn describe(path: &str, result: &mut Value) {
             patch()
         };
     }
-    result["effects"] =
-        json!({"reads":reads,"writes":if read {vec![]} else {vec![resource]},"dryRunWrites":[]});
+    if !config_file {
+        reads.push("garage");
+    }
+    result["effects"] = json!({"reads":reads,"writes":if read {vec![]} else if config_file {vec![resource]} else {vec![resource,"garage"]},"dryRunWrites":[]});
     result["maxFileBytes"] = json!(LIMIT);
     if read {
         let schema = format!("openkart.{resource}-read/1");

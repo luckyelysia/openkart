@@ -8,6 +8,9 @@ use openkart_runtime::{story, Outcome, Region};
 fn story_p3563_pass_refreshes_open_chapter() -> Result<(), String> {
     let data = std::path::PathBuf::from(std::env::var_os("OPENKART_TEST_P3563_DATA").unwrap());
     let home = tempfile::tempdir().unwrap();
+    let profile = home.path().join("rider.json");
+    crate::Profile::default().create(&profile)?;
+    let store = crate::progress::Store::new(&profile, Some(&profile), &data)?;
     let dir = home.path().join("progress");
     let mut browser = Browser::default();
     let mut log = Vec::new();
@@ -30,9 +33,9 @@ fn story_p3563_pass_refreshes_open_chapter() -> Result<(), String> {
 
     // Exercise both sides of the desktop save boundary with that report.
     launch::record_story(None, &report);
-    assert!(!dir.exists());
-    launch::record_story(Some(&dir), &report);
-    let saved = Story::read(&dir)?;
+    assert_eq!(store.story()?, Story::default());
+    launch::record_story(Some(&store), &report);
+    let saved = store.story()?;
     assert_eq!(saved.last.as_ref(), Some(&report.mission));
     assert_eq!(saved.passed.len(), 1);
     assert!(saved.passed.contains(&report.mission));

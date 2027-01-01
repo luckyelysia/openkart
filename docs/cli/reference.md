@@ -25,18 +25,52 @@ normal stdout. Never post terminal logs containing private invitation paths.
   [Python example](../integration/public-api.md#from-catalog-lookup-to-a-simulation-in-python).
 - Closing a game window returns to the screen that launched it. The lesson
   and story menus refresh progress and retain the current page and search.
-  Press `b` in a mission list to return to the same chapter page. Free races
+  Press `b` in a mission list to return to the same chapter page. Time trials
   retain your choices, and LAN returns to the host/join menu. This navigation
   lasts for the current CLI session. Commands with an explicit course or
   mission ID still run once.
-- Press `7` in Free race to open **Garage**. The picker focuses the profile kart.
+- The main menu has seven entries in order. Choose **Time trial**, **License tests**,
+  **Story mode**, **Multiplayer**, **My Room**, **Garage** or **Settings**.
+- Press `5` for **My Room**. Edit nickname, kart, character or equipment with
+  `1`–`4`. Changes save to the active profile. Press `5` for story and license progress.
+- Press `7` for **Settings** to view the game config or change the Data folder.
+- In **Time trial**, choose track with `1`, speed with `4` and laps with `5`.
+  If a legacy preset is available and no trial choices are cached, press `i` to
+  import it. Press `7` to set the ghost (default, off or personal best when
+  available). The menu remembers each confirmed selection immediately, even
+  if you leave before racing. Driver and kart changes update the active
+  profile. Guests keep these choices locally without creating a profile.
+  Delete undoes the last edit and updates the remembered choice. Press `0`
+  to return to the current profile and default race settings.
+  Time trial opens the My Room editors directly. Press `2` for the kart or
+  `3` for the driver. Selecting or cancelling returns you to Time trial.
+  Press `6` to change equipment. Changes save as you go. Press Esc on the
+  equipment list to return directly to the race setup.
+  In Multiplayer, press `7` for the kart, `8` for the driver or `9` for equipment.
+  Each editor returns directly to Multiplayer. In My Room and Multiplayer,
+  highlight the kart to see its modifications in the footer. The equipment
+  row shows how many slots are in use. Press Esc or `b` to go back.
+  Paint and skid marks follow the rider across kart changes and garage resets. Story missions with a fixed kart or driver keep their required choices.
+  The menu caches track, speed, laps and ghost mode under `~/.openkart/cache/`,
+  scoped by config path and pack. Direct runs ignore these menu preferences.
+  Opening an old profile in the menu migrates `freeRace` and story resume
+  positions to the local cache. Clearing that cache leaves account progress,
+  vehicle builds and settings intact.
+- Press `6` on the main menu to open **Garage**. The picker focuses the profile kart.
+  In **Time trial**, the kart list marks modified karts and shows the selected kart's
+  upgrades. Press F2 to edit it and return to the same search and filters.
   Press Enter to view installed parts, level and appearance. Each edit saves to
-  the profile immediately. Delete only undoes race draft changes. Confirming a
-  different kart resets vehicle upgrades and appearance to stock.
+  the garage immediately. Delete in Time trial leaves garage changes intact.
+  Switching karts restores the selected model's saved upgrades and appearance.
+  Unmodified models start at stock. The default profile uses an optional
+  `garage.json` beside `config.player.json`. Custom profile filenames append
+  `.garage.json`. Back up both files to retain parked vehicles. Only modified
+  models have garage entries. Returning to stock removes the entry.
 - Select **Check setup** to show the resolved settings from `run --dry-run`. Current choices
   show explicit overrides and indicate which values use defaults. Select **Start race** and press Enter to start a desktop
   race with `run --remember`. After the window exits normally it saves the
-  resolved track, kart, character, speed and laps per player and pack.
+  resolved track, kart, character, speed and laps per player and pack for replay.
+  This history leaves the profile defaults unchanged.
   Press lowercase `l` at the main menu to review those choices before launching.
   This starts a new race and applies the current profile and settings.
 - `openkart progress` shows recorded courses, completed missions and the last
@@ -46,10 +80,11 @@ normal stdout. Never post terminal logs containing private invitation paths.
   If the story file cannot be read, back it up. Run the suggested
   `run --story play --records off` command to play without reading or updating history.
 - For LAN play, see [hosting and joining](../../crates/direct/README.md).
-  Press 1 to host and drive and share the guest code privately. Press 2 to paste
-  a room code, 3 to repeat the last action, 4 for a custom server with one code
-  per driver, or 5 for a manual file and PIN. Each race gets new codes. Hosts get
-  a new directory each time. When replaying a printed single-room command,
+  Press 1 for a quick speed race or 2 for a quick item race. Share the guest
+  code privately. Press 3 to paste a room code, 4 to repeat the last action,
+  5 for a custom server with one code per driver, or 6 for a manual file and PIN.
+  Each race gets new codes. Hosts get a new directory each time.
+  When replaying a printed single-room command,
   omit the last directory argument or choose an unused path.
   The terminal does not save invitations or fingerprints in the race selection.
 
@@ -376,7 +411,7 @@ config, saved choices, capture settings, a local pack or personal records.
   complete field. Use the exact JSON types listed by
   `schema --command api.profile.patch --json`. Null assignments, unknown,
   repeated or overlapping paths, aliases and format changes fail.
-  When changing a selector with a pinned counterpart, explicitly set or
+  Setting `kart` selects the destination garage build. For other paired selectors with a pinned counterpart, explicitly set or
   unset the other field too. Resolve lamp, coating and stock Exceed conflicts
   in the same patch. Use `run --dry-run` separately for pack compatibility.
 
@@ -390,13 +425,18 @@ redirects and hard links between an input and its output are rejected.
 Creation never replaces an existing file.
 
 All file writes return `openkart.file-change/1`. Check `target`, the original
-byte `revision` (null for creation), the planned `resultRevision` and
+`revision` (null for creation), the planned `resultRevision` and
 `changes` with `path`, `before` and `after`. An empty path denotes the whole
 new document. Null denotes absence in a field change. `validation` is
 `offline`. A dry run takes no lock and writes nothing. It cannot test write
 permissions. `changed` reports a difference and `committed` records an actual
 write. Repeating an equivalent change preserves the original bytes and
 timestamp.
+
+Profile reads return the selected kart with its garage equipment applied.
+The saved profile keeps the model ID and rider equipment. The revision covers
+both files, including changes to the garage alone. Legacy inline vehicle
+equipment moves to the garage on save. Existing garage entries take priority.
 
 For updates, pass the preview's `revision` as `--if-revision`. Any byte
 change, even whitespace, can invalidate it. A stale revision fails before
@@ -648,15 +688,19 @@ failure. Closing the window ends the sequence.
 During a P3563 school run, Esc pauses or resumes the lesson. Once the
 five-second result animation ends, press Enter to retry or Esc to exit.
 
-Course records and story history live under `~/.openkart/progress/`. The folder
-key combines the pack index digest and the profile path, or the config path
-when no profile is selected. Changing either can select a different history.
+The active profile stores completed missions, first course clears and license grades
+under `progress`, grouped by the pack index digest. Moving this profile keeps
+the embedded progress. For an existing profile without progress for this pack,
+OpenKart reads its old files under `~/.openkart/progress/` and includes both
+sets of results the next time it saves progress. The old files remain intact.
+Without a profile, the config path and pack still identify the local history.
+Creating a profile from the menu carries over this pack's guest results.
 To check another profile, run `openkart progress --profile "player.json"` with
 the same profile path used for the race. Use `openkart progress --no-profile`
 for the history tied to the configuration file. Supply the same `--client`
 and `--config` paths if you overrode them when playing.
 
-Ordinary desktop story sessions save the last mission and retain passes.
+Ordinary desktop story sessions cache the last mission locally and retain passes in the active profile.
 Headless runs, screenshots, external sessions and `--records off` skip story
 history. Use `--story resume` to restart at the beginning of the last mission.
 `--story play` marks blocked missions, accepts `b` to go back and `q` to exit.

@@ -1,5 +1,6 @@
 //! Terminal front end. Catalogs, checks, writes and launches all go through
 //! printable commands. Keep input and navigation here, game rules elsewhere.
+mod account;
 pub(crate) mod call;
 mod gear;
 pub(crate) mod picker;
@@ -110,8 +111,8 @@ fn launch_story(argv: &[OsString], selected: String) -> Result<(), String> {
 struct Menu<'a> {
     config: Option<&'a Path>,
     data: PathBuf,
-    has_profile: bool,
-    last: race::Race,
+    profile: Option<PathBuf>,
+    config_path: PathBuf,
     room: Option<room::Room>,
     catalogs: std::cell::RefCell<std::collections::HashMap<String, ui::Browser>>,
 }
@@ -133,24 +134,10 @@ fn read_input(key: &str, default: &str) -> Result<String, String> {
                 &[("n", "once"), ("y", "persist"), ("b", "back")],
                 &mut pos,
             ),
-            "settings" => ui::menu(
+            "config_menu" => ui::menu(
                 key,
                 "",
                 &[("1", "show"), ("2", "change"), ("b", "back")],
-                &mut pos,
-            ),
-            "network" => ui::menu(
-                key,
-                ui::t("trusted"),
-                &[
-                    ("1", "quick"),
-                    ("6", "quick_items"),
-                    ("2", "join"),
-                    ("3", "repeat"),
-                    ("4", "host"),
-                    ("5", "invite_join"),
-                    ("b", "back"),
-                ],
                 &mut pos,
             ),
             _ => ui::input(key, default),
@@ -179,6 +166,9 @@ fn read_input(key: &str, default: &str) -> Result<String, String> {
 }
 
 impl Menu<'_> {
+    fn store(&self) -> Result<crate::progress::Store, String> {
+        crate::progress::Store::new(&self.config_path, self.profile.as_deref(), &self.data)
+    }
     fn command(&self, words: &[&str]) -> Result<Process, String> {
         let mut cmd = cli(self.config, words)?;
         cmd.arg("--client").arg(&self.data);
@@ -233,6 +223,28 @@ impl Menu<'_> {
             c.get_mut(kind).unwrap()
         }))
     }
+    fn equipment_browser(&self, tag: &str) -> Result<std::cell::RefMut<'_, ui::Browser>, String> {
+        let mut catalogs = self.catalogs.borrow_mut();
+        if !catalogs.contains_key(tag) {
+            #[derive(serde::Deserialize)]
+            struct Item {
+                id: String,
+                name: Option<String>,
+            }
+            let items: Vec<Item> =
+                json(&mut self.command(&["list", "equipment", "--json", "--category", tag])?)?;
+            let mut rows = vec![ui::Entry::action("", "gear_remove")];
+            rows.extend(items.into_iter().map(|item| {
+                let mut row = ui::Entry::action(&item.id, "default");
+                row.name = item.name.unwrap_or(item.id);
+                row
+            }));
+            catalogs.insert(tag.into(), ui::Browser::load(tag, rows));
+        }
+        Ok(std::cell::RefMut::map(catalogs, |c| {
+            c.get_mut(tag).unwrap()
+        }))
+    }
     fn catalog_choice(&self, kind: &str, category: Option<&str>) -> Result<Option<String>, String> {
         self.catalog_default(kind, category, None)
     }
@@ -258,20 +270,6 @@ impl Menu<'_> {
             }
             json(&mut cmd)
         };
-        if ui::active() {
-            let tag = category.unwrap_or(kind);
-            let mut catalogs = self.catalogs.borrow_mut();
-            if !catalogs.contains_key(tag) {
-                let mut rows = vec![ui::Entry::action("", "default")];
-                rows.extend(list(None)?.into_iter().map(|item| {
-                    let mut row = ui::Entry::action(&item.id, "default");
-                    row.name = item.name.unwrap_or_else(|| item.id.clone());
-                    row
-                }));
-                catalogs.insert(tag.into(), ui::Browser::load(tag, rows));
-            }
-            return catalogs.get_mut(tag).unwrap().pick(tag);
-        }
         let rows: Vec<_> = list(None)?
             .into_iter()
             .map(|item| picker::Row {
@@ -392,8 +390,8 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
     let mut menu = Menu {
         config,
         data,
-        has_profile: shown["profile"].is_string(),
-        last: Default::default(),
+        profile: shown["profile"].as_str().map(PathBuf::from),
+        config_path: path.clone(),
         room: Default::default(),
         catalogs: Default::default(),
     };
@@ -407,6 +405,9 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
         }
     };
     language(&menu.data);
+    if menu.profile.is_some() {
+        menu.store()?.migrate(&menu.config_path)?;
+    }
     let mut home = ui::Position::default();
     loop {
         let action = if ui::active() {
@@ -418,11 +419,9 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
                     ("2", "lessons"),
                     ("3", "story"),
                     ("4", "network"),
-                    ("5", "progress"),
-                    ("6", "settings"),
-                    ("l", "again"),
-                    ("r", "resume"),
-                    ("q", "leave"),
+                    ("5", "cabin"),
+                    ("6", "garage"),
+                    ("7", "settings"),
                 ],
                 &mut home,
             )?
@@ -430,14 +429,23 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
             eprintln!("\nOpenKart · {}", menu.data.display());
             ask("home", "")?
         };
+        if matches!(action.as_str(), "2" | "3" | "r")
+            && menu.profile.is_none()
+            && menu.config_path.exists()
+        {
+            if let Err(e) = menu.create_default_player(None) {
+                eprintln!("openkart: {e}");
+                continue;
+            }
+        }
         let result = match action.as_str() {
             "1" => menu.race(false),
             "2" => lessons(config, Some(&menu.data), None, None, None, false),
             "3" => menu.story(false),
             "4" => menu.network(),
-            "5" if ui::active() => menu.progress(),
-            "5" => run(&mut menu.command(&["progress"])?),
-            "6" => match ask("settings", "")?.as_str() {
+            "5" => menu.account(),
+            "6" => menu.garage(),
+            "7" => match ask("config_menu", "")?.as_str() {
                 "1" if ui::active() => {
                     let raw = call::read(&mut cli(config, &["config", "show"])?)?;
                     ui::report(
@@ -454,7 +462,6 @@ pub(super) fn start(config: Option<&Path>, client: Option<PathBuf>) -> Result<()
                         menu.data = data;
                         language(&menu.data);
                         menu.catalogs.get_mut().clear();
-                        menu.last = Default::default();
                         menu.room = Default::default();
                     }
                 }),

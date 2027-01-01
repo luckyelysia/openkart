@@ -1,4 +1,5 @@
 //! Explicit files only. The planner never creates a directory, lock or temp file.
+pub(crate) mod cars;
 use super::{documents, Api, ConfigApi, CreateOptions, Failure, ProfileApi, Update};
 use crate::profile_use;
 use same_file::Handle;
@@ -188,8 +189,10 @@ fn read(path: &Path, field: &'static str) -> Result<Value> {
     let bytes = input(path, field, None)?;
     let revision = revision(&bytes);
     if field == PROFILE {
+        let garage = cars::Snapshot::open(path)?;
+        let profile = garage.resolve(documents::profile(&bytes, PROFILE)?)?;
         Ok(
-            json!({"schema":"openkart.profile-read/1","revision":revision,"profile":documents::profile(&bytes,PROFILE)?}),
+            json!({"schema":"openkart.profile-read/1","revision":garage.revision(&bytes),"profile":profile}),
         )
     } else {
         Ok(
@@ -244,6 +247,9 @@ struct FileChange<'a> {
 
 impl FileChange<'_> {
     fn finish(self, dry_run: bool) -> Result<Value> {
+        self.commit(dry_run, || Ok(()))
+    }
+    fn commit(self, dry_run: bool, before_write: impl FnOnce() -> Result<()>) -> Result<Value> {
         let Self {
             path,
             field,
@@ -272,10 +278,12 @@ impl FileChange<'_> {
                 if bounded(locked.as_file(), field)? != *old {
                     return Err(conflict());
                 }
+                before_write()?;
                 if changed {
                     persist(path, &after, Some(md.permissions())).map_err(io_error(field))?;
                 }
             } else {
+                before_write()?;
                 persist(path, &after, None).map_err(io_error(field))?;
             }
         }
@@ -302,7 +310,7 @@ fn create(path: PathBuf, field: &'static str, options: CreateOptions) -> Result<
     let bytes = input(&options.input, INPUT, None)?;
     let (after, value) = if field == PROFILE {
         let p = documents::profile(&bytes, INPUT)?;
-        (p.bytes(), json!(p))
+        return cars::create(&path, &p, options.dry_run);
     } else {
         let value = documents::config(&bytes, &path, true)?;
         let yaml = serde_yaml::to_string(&value).map_err(|_| documents::invalid(INPUT))?;
@@ -316,6 +324,24 @@ fn create(path: PathBuf, field: &'static str, options: CreateOptions) -> Result<
         changes: vec![json!({"path":"","before":null,"after":value})],
     }
     .finish(options.dry_run)
+}
+
+/// Use the same locked replacement and conflict checks as interactive profile edits.
+pub(crate) fn update_progress<T>(
+    path: &Path,
+    change: impl FnOnce(&mut crate::Profile) -> std::result::Result<T, String>,
+) -> std::result::Result<T, String> {
+    let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let before = input(&path, PROFILE, None).map_err(|e| e.message)?;
+    let garage = cars::Snapshot::open(&path).map_err(|e| e.message)?;
+    let mut profile = garage
+        .resolve(documents::profile(&before, PROFILE).map_err(|e| e.message)?)
+        .map_err(|e| e.message)?;
+    let result = change(&mut profile)?;
+    garage
+        .save(&path, Some(before), &profile, vec![], false)
+        .map_err(|e| e.message)?;
+    Ok(result)
 }
 
 pub(super) enum Edit {
@@ -336,7 +362,15 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
     }
     let target = open(&path, field)?;
     let before = bounded(target.as_file(), field)?;
-    if options.if_revision.is_some_and(|r| r != revision(&before)) {
+    let garage = if field == PROFILE {
+        Some(cars::Snapshot::open(&path)?)
+    } else {
+        None
+    };
+    let rev = garage
+        .as_ref()
+        .map_or_else(|| revision(&before), |g| g.revision(&before));
+    if options.if_revision.is_some_and(|r| r != rev) {
         return Err(conflict());
     }
     let (after, changes) = match edit {
@@ -348,19 +382,16 @@ pub(super) fn update(path: PathBuf, edit: Edit, options: Update) -> Result<Value
         )?,
         Edit::SettingsInline(bytes) => super::settings::apply(&before, &bytes, &path, "--set")?,
         Edit::Patch(_) | Edit::Inline(_) => {
-            let original = documents::profile(&before, PROFILE)?;
+            let garage = garage.unwrap();
+            let original = garage.resolve(documents::profile(&before, PROFILE)?)?;
             let bytes = match edit {
                 Edit::Patch(source) => input(&source, INPUT, Some(&target))?,
                 Edit::Inline(bytes) if bytes.len() <= LIMIT => bytes,
                 _ => return Err(documents::invalid(INPUT)),
             };
-            let (new, changes) = documents::apply(&original, &bytes)?;
-            let after = if original == new {
-                before.clone()
-            } else {
-                new.bytes()
-            };
-            (after, changes)
+            let (new, changes) = documents::apply_selected(&original, &bytes, Some(&garage))?;
+            drop(target);
+            return garage.save(&path, Some(before), &new, changes, options.dry_run);
         }
         Edit::SetProfile(profile) => {
             let reference = profile

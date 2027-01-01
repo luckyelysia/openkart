@@ -11,9 +11,16 @@ pub enum Format {
     V1,
 }
 
+use crate::cache::FreeRace;
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) progress: std::collections::BTreeMap<String, crate::progress::PackProgress>,
+    // Read legacy files until the menu migrates them. Never applied to a direct run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) free_race: Option<FreeRace>,
     pub format: Format,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nickname: Option<String>,
@@ -60,7 +67,9 @@ impl Profile {
         let mut profile: Self = read(path)?;
         profile.nickname = profile_nickname(profile.nickname.as_deref())
             .map_err(|e| format!("Invalid nickname in {} ({e})", path.display()))?;
-        Ok(profile)
+        machine::cars::Snapshot::open(path)
+            .and_then(|garage| garage.resolve(profile))
+            .map_err(|e| e.message)
     }
 
     pub(crate) fn bytes(&self) -> Vec<u8> {
@@ -70,13 +79,7 @@ impl Profile {
     }
 
     pub(super) fn create(&self, path: &Path) -> Result<(), String> {
-        machine::persist(path, &self.bytes(), None).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                "profile already exists (use profile edit or choose a new path)".into()
-            } else {
-                format!("{}: {e}", path.display())
-            }
-        })
+        machine::cars::init(path, self)
     }
 
     pub fn prepare(
@@ -192,6 +195,8 @@ impl Share {
         // A share transfers vehicle selections, not the local driver's name.
         let mut portable = self.clone();
         portable.profile.nickname = None;
+        portable.profile.free_race = None;
+        portable.profile.progress.clear();
         let encoded = URL_SAFE_NO_PAD.encode(
             serde_json::to_vec(&serde_json::json!({"schema":"openkart.share/1","race":portable}))
                 .map_err(|e| e.to_string())?,
@@ -223,6 +228,8 @@ impl Share {
         }
         let mut race = env.race;
         race.profile.nickname = None;
+        race.profile.free_race = None;
+        race.profile.progress.clear();
         Ok(race)
     }
 }
@@ -582,6 +589,13 @@ mod tests {
                 kart: Some("test".into()),
                 character: Some("rider".into()),
                 nickname: Some("Private Racing Name".into()),
+                progress: [("private-pack".to_string(), Default::default())].into(),
+                free_race: Some(FreeRace {
+                    track: "local".into(),
+                    laps: 3.try_into().unwrap(),
+                    speed: "s1".into(),
+                    ghost: Some(true),
+                }),
                 ..Default::default()
             },
             region: Region::En,
@@ -608,6 +622,7 @@ mod tests {
             .contains("Private Racing Name"));
         let decoded = Share::decode(encoded).unwrap();
         assert!(decoded.profile.nickname.is_none());
+        assert!(decoded.profile.progress.is_empty() && decoded.profile.free_race.is_none());
         assert_eq!(decoded.token().unwrap(), share.token().unwrap());
 
         let command = share.command().unwrap();

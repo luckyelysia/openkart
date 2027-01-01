@@ -13,7 +13,7 @@ pub(super) use documents::typed_object;
 mod files;
 use crate::Cli;
 use clap::{Args, CommandFactory, Parser, Subcommand};
-pub(crate) use files::persist;
+pub(crate) use files::{cars, persist, update_progress};
 use serde_json::{json, Value};
 
 use std::{

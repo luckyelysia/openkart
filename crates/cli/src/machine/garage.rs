@@ -652,7 +652,8 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
         .ok_or_else(config_error)?;
     let path = std::path::absolute(target).map_err(|_| config_error())?;
     let bytes = files::input(&path, "--profile", None)?;
-    let revision = files::revision(&bytes);
+    let garage = files::cars::Snapshot::open(&path)?;
+    let revision = garage.revision(&bytes);
     if args
         .options
         .if_revision
@@ -661,7 +662,7 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
     {
         return Err(files::conflict());
     }
-    let before = documents::profile(&bytes, "--profile")?;
+    let before = garage.resolve(documents::profile(&bytes, "--profile")?)?;
     if vehicle
         && !args.switch()
         && before.kart.is_none()
@@ -729,15 +730,21 @@ pub(crate) fn edit(config: Option<&Path>, args: EditArgs) -> Result<()> {
             if args.appearance_requested() {
                 args.cosmetics(&mut pack, &t, &mut patch)?;
             }
-            args.intent(&t)?.apply(&before, &t, &mut patch)?;
-            let (doc, after) = patch.finish(&before)?;
+            // Resolve a new kart before applying explicit part/appearance overrides.
+            let base = if args.switch() && before.kart.as_ref() != Some(&id) {
+                garage.select(&before, Some(id.clone()), Some(row))?
+            } else {
+                before.clone()
+            };
+            args.intent(&t)?.apply(&base, &t, &mut patch)?;
+            let (doc, after) = patch.finish_selected(&before, Some(&garage))?;
             planned = Some(doc);
             compile::verify(&mut pack, &id, row, &after, &t)?;
         }
     }
     let doc = match planned {
         Some(doc) => doc,
-        None => patch.finish(&before)?.0,
+        None => patch.finish_selected(&before, Some(&garage))?.0,
     };
     let mut result = files::update(
         path,

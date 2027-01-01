@@ -2,8 +2,33 @@ use super::{Course, Id};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path};
 
-/// Per-rider sidecar. No changes to older player profiles or race records.
-#[derive(Default, Debug, Serialize, Deserialize)]
+/// A desktop client can keep course results in its own player save.
+pub trait ProgressStore: Send + Sync {
+    fn load(&self) -> Result<Progress, String>;
+    fn complete(&self, course: &Course, elapsed: u32) -> Result<Progress, String>;
+}
+impl ProgressStore for std::path::PathBuf {
+    fn load(&self) -> Result<Progress, String> {
+        Progress::read(self).map_err(|e| e.to_string())
+    }
+    fn complete(&self, course: &Course, elapsed: u32) -> Result<Progress, String> {
+        Progress::complete(self, course, elapsed).map_err(|e| e.to_string())
+    }
+}
+
+pub struct ProgressSource(pub Box<dyn ProgressStore>);
+impl From<&Path> for ProgressSource {
+    fn from(dir: &Path) -> Self {
+        Self(Box::new(dir.to_owned()))
+    }
+}
+impl From<&std::path::PathBuf> for ProgressSource {
+    fn from(dir: &std::path::PathBuf) -> Self {
+        dir.as_path().into()
+    }
+}
+
+#[derive(Clone, PartialEq, Default, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
     exams: BTreeMap<u8, u32>,
@@ -42,7 +67,7 @@ impl Progress {
 
     // The sidecar may be opened without any pack mounted. Only the five
     // active CN license exams grant grades. School steps never grant one.
-    fn validate(&mut self) -> io::Result<()> {
+    pub fn validate(&mut self) -> io::Result<()> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid lesson progress");
         if self
             .school
@@ -112,28 +137,39 @@ impl Progress {
             .open(directory.join("lessons.lock"))?;
         fs2::FileExt::lock_exclusive(&lock)?;
         let mut progress = Self::read(directory)?;
-        if progress.completion_ms(course).is_some() {
+        if !progress.record(course, elapsed)? {
             return Ok(progress);
         }
-        let (records, id) = match course.key {
-            Id::School(id) => {
-                let records = match course.legacy_pack {
-                    Some(pack) => progress.legacy.entry(pack.to_owned()).or_default(),
-                    None => &mut progress.school,
-                };
-                (records, id)
-            }
-            Id::Exam(id) => {
-                progress.license_grade = progress.license_grade.max(course.grade);
-                (&mut progress.exams, id)
-            }
-        };
-        records.insert(id, elapsed);
-        progress.validate()?;
         let mut tmp = tempfile::NamedTempFile::new_in(directory)?;
         serde_json::to_writer(&mut tmp, &progress)?;
         tmp.as_file().sync_all()?;
         tmp.persist(directory.join("lessons-v1.json"))?;
         Ok(progress)
+    }
+
+    /// First clear wins. Replays and unsaved practice never replace a result.
+    pub fn record(&mut self, course: &Course, elapsed: u32) -> io::Result<bool> {
+        if course.p2626 {
+            return Ok(false);
+        }
+        if self.completion_ms(course).is_some() {
+            return Ok(false);
+        }
+        let (records, id) = match course.key {
+            Id::School(id) => {
+                let records = match course.legacy_pack {
+                    Some(pack) => self.legacy.entry(pack.to_owned()).or_default(),
+                    None => &mut self.school,
+                };
+                (records, id)
+            }
+            Id::Exam(id) => {
+                self.license_grade = self.license_grade.max(course.grade);
+                (&mut self.exams, id)
+            }
+        };
+        records.insert(id, elapsed);
+        self.validate()?;
+        Ok(true)
     }
 }
