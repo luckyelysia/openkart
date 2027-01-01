@@ -27,7 +27,7 @@ openkart session --host hosted --render-size 960x640 --render-fps 60 \
   --input-v1 "$INPUT" --config "$CONFIG" --records off
 ```
 
-宿主创建并发消费的独立端点，指定固定物理尺寸和 15–120 fps。游戏不建窗口，
+宿主创建并发消费的独立端点，指定固定物理尺寸和 15–360 fps。游戏不建窗口，
 将画面与 HUD 直接合成到共享槽位。遵循[各平台的导入和归还规则](preview.zh-CN.md)。
 每一代先导入首帧，消费端 GPU 读完后归还，作为就绪确认。未确认或持续占满槽位
 超过五秒会超时。从控制端 hello 开始每 250 毫秒发送一次心跳。所有者断开或一秒
@@ -47,6 +47,20 @@ python3 examples/session_control.py "$OPENKART" --config "$CONFIG"
 python3 examples/session_control.py "$OPENKART" --client "$PACK" --region "$REGION" \
   --showroom --kart "$KART" --character "$CHARACTER"
 python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
+```
+
+在可执行文件路径后紧跟 `--bench` 可测试 Metal 赛中性能。默认渲染尺寸为
+2560×1440 物理像素，目标为 360 fps。可用 `--render-size`、`--render-fps` 覆盖。
+示例持续给油，统计起跑后 0.5 至 5.5 秒内成功导入的纹理和帧间隔（含接收端抖动）。
+
+`estimatedFreshRefreshPct` 估算 180 Hz 和 300 Hz 下能显示新画面的刷新占比。
+假设按固定间隔刷新，初始相位随机，每次取最新到达的纹理。每个导入间隔最多
+计入一个刷新周期，再将总和除以采样时长。估算未经过桌面合成器，也不含窗口
+可绘制表面的等待时间，不能替代高刷屏实测。
+
+```sh
+python3 examples/session_control.py "$OPENKART" --bench --client "$PACK" \
+  --track "$TRACK" --kart "$KART" --character "$CHARACTER"
 ```
 
 ## 展厅与复盘

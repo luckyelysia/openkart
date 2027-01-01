@@ -823,7 +823,7 @@ Run a race with events, GPU preview or explicit desktop control
   Possible values: `desktop`, `hosted`
 
 * `--render-size <WxH>` — Fixed physical extent for hosted sessions
-* `--render-fps <RENDER_FPS>` — Hosted rendering rate in frames per second (15 to 120)
+* `--render-fps <RENDER_FPS>` — Hosted rendering rate in frames per second (15 to 360)
 * `--events-extra <EVENTS_EXTRA>` — Subscribe independently of drive. Repeat for additional topics
 
   Possible values: `hud`, `edges`, `wheels`

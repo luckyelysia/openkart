@@ -75,8 +75,8 @@ pub struct Channels {
     /// Fixed physical extent for hosted sessions.
     #[arg(long,value_parser=size,value_name="WxH", conflicts_with_all=["width","height","windowed","fullscreen","headless","vsync"])]
     render_size: Option<[u32; 2]>,
-    /// Hosted rendering rate in frames per second (15 to 120).
-    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=120))]
+    /// Hosted rendering rate in frames per second (15 to 360).
+    #[arg(long,value_parser=clap::value_parser!(u32).range(15..=360))]
     render_fps: Option<u32>,
     /// Subscribe independently of drive. Repeat for additional topics.
     #[arg(long, value_enum, requires = "events_v1")]
@@ -174,7 +174,7 @@ pub(super) fn preview_contract() -> Value {
         &[]
     };
     let mut preview = json!({"schema":"openkart.preview/1","flag":"--preview-v1","backends":backends,
-           "desktopOnly":false,"hosted":{"ready":"firstRelease","maxDimension":4096,"fps":[15,120],"releaseTimeoutMs":5000},"slots":3,"frameBytes":64,"releaseBytes":24,
+           "desktopOnly":false,"hosted":{"ready":"firstRelease","maxDimension":4096,"fps":[15,360],"releaseTimeoutMs":5000},"slots":3,"frameBytes":64,"releaseBytes":24,
            "origin":"topLeft","hud":true,"formats":["bgra8unorm","rgba8unorm"]});
     if cfg!(target_os = "linux") {
         preview["transport"] = json!("unixSeqpacket");
