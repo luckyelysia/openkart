@@ -25,7 +25,10 @@ static bool receiveFrame(mach_port_t port, pid_t pid, id<MTLCommandQueue> queue,
     mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_TIMEOUT |
         MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
         MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
-    if (mach_msg(header, options, 0, sizeof(data), port, 0, MACH_PORT_NULL) != KERN_SUCCESS)
+    // Bound hosted waits to 1 ms so the owner can drain its control pipes.
+    // The windowed event loop must remain nonblocking.
+    mach_msg_timeout_t timeout = layer ? 0 : 1;
+    if (mach_msg(header, options, 0, sizeof(data), port, timeout, MACH_PORT_NULL) != KERN_SUCCESS)
         return false;
     mach_msg_audit_trailer_t *trailer = (void *)((char *)header + sizeof(OKFrameMessage));
     OKFrame f = data.msg.frame;

@@ -882,6 +882,7 @@ impl Desktop {
                     .map(|_| self.build_summary(outcome))
                     .ok_or_else(|| "cancelled during loading".into());
             }
+            let mut drew = false;
             if self.race.is_some() && Instant::now() >= next {
                 match self.display.plan().action {
                     RaceDisplayAction::LoadResources { attempt } => self.open_candidate(attempt),
@@ -890,7 +891,8 @@ impl Desktop {
                         let session = self.session.as_ref().ok_or("missing hosted session")?;
                         let preview = self.preview.as_mut().ok_or("shared preview unavailable")?;
                         if session.engine.gpu_lost() || preview.can_present(&session.engine)? {
-                            next = Instant::now() + interval;
+                            drew = true;
+                            next = pacing::hosted_deadline(next, Instant::now(), interval);
                             if let Some(outcome) = self.draw()? {
                                 return Ok(self.build_summary(outcome));
                             }
@@ -900,7 +902,15 @@ impl Desktop {
                     }
                 }
             }
-            thread::sleep(Duration::from_millis(2));
+            // Keep polling control and preview release messages during loading
+            // and backpressure, but never sleep a full poll past a future draw.
+            let poll = Duration::from_millis(2);
+            let now = Instant::now();
+            if next > now {
+                thread::sleep(poll.min(next - now));
+            } else if !drew {
+                thread::sleep(poll);
+            }
         }
     }
 
