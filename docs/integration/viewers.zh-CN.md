@@ -61,7 +61,7 @@ python3 examples/session_control.py "$OPENKART" --client "$PACK" --replay "$KSV"
 
 | 模式 | 操作 | `args` 字段 |
 |---|---|---|
-| 展厅 | `setDisplay` | 完整替换，必填 `kart`、`character`，可选数字 `color`、`uniformId`、`plateId`、`decalId` |
+| 展厅 | `setDisplay` | 完整替换，必填 `kart`、`character`，可选数字 `color`、`uniformId`、`plateId`、`decalId`、`petId`、`flyingPetId`、`balloonId`、`headBandId`、`goggleId`、`handGearLId`、`headPhoneId`、`auraId`，可选部件选择器字符串 `wrapId`、`tailLightId`、`exhaustId`，以及可选布尔值 `transformPreview` |
 | 展厅 | `orbit` | 归一化拖动位置 `x`、`y` 各 0–1，缩放 `zoom` 为 0.5–2 |
 | 复盘 | `pause`、`resume` | 无 |
 | 复盘 | `seek` | 录像时长内的 `positionMs` |

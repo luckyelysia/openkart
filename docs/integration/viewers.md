@@ -70,7 +70,7 @@ Omit `args` for heartbeat, exit, leave, pause and resume.
 
 | Mode | Operation | Fields inside `args` |
 |---|---|---|
-| Showroom | `setDisplay` | Full replacement with `kart`, `character` and optional numeric `color`, `uniformId`, `plateId`, `decalId` |
+| Showroom | `setDisplay` | Full replacement with `kart`, `character`, optional numeric `color`, `uniformId`, `plateId`, `decalId`, `petId`, `flyingPetId`, `balloonId`, `headBandId`, `goggleId`, `handGearLId`, `headPhoneId`, `auraId`, optional selector strings `wrapId`, `tailLightId`, `exhaustId`, and optional boolean `transformPreview` |
 | Showroom | `orbit` | Absolute drag coordinates `x`, `y` in 0–1 and `zoom` in 0.5–2 |
 | Replay | `pause`, `resume` | None |
 | Replay | `seek` | `positionMs` within the recording |

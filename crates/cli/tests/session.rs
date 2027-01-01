@@ -139,6 +139,22 @@ fn preview_and_viewer_discovery_match_session_requirements() {
         .iter()
         .any(|op| op == "selectRider"));
     assert_eq!(control["args"]["selectRider"], serde_json::json!(["rider"]));
+    let set_display = control["args"]["setDisplay"].as_array().unwrap();
+    for field in [
+        "kart",
+        "character",
+        "petId?",
+        "flyingPetId?",
+        "wrapId?",
+        "tailLightId?",
+        "exhaustId?",
+        "transformPreview?",
+    ] {
+        assert!(
+            set_display.iter().any(|v| v == field),
+            "missing {field} in setDisplay schema"
+        );
+    }
     assert_eq!(
         control["viewerResponseFields"],
         serde_json::json!(["revision", "firstSequence"])

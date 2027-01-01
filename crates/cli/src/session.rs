@@ -192,7 +192,7 @@ pub(super) fn protocol(name: &str) -> Option<Value> {
             "errorCodes":["invalid","busy","idConflict","expiredId","staleEpisode","resultsNotReady","invalidState"],
             "replayOperations":["heartbeat","pause","resume","exit","leave","seek","setRate","selectRider"],
             "showroomOperations":["heartbeat","exit","leave","orbit","setDisplay"],
-            "args":{"seek":["positionMs"],"setRate":["rate"],"selectRider":["rider"],"orbit":["x","y","zoom"],"setDisplay":["kart","character","color?","plateId?","decalId?","uniformId?"]},
+            "args":{"seek":["positionMs"],"setRate":["rate"],"selectRider":["rider"],"orbit":["x","y","zoom"],"setDisplay":["kart","character","color?","plateId?","decalId?","uniformId?","petId?","flyingPetId?","balloonId?","headBandId?","goggleId?","handGearLId?","headPhoneId?","auraId?","wrapId?","tailLightId?","exhaustId?","transformPreview?"]},
             "viewerResponseFields":["revision","firstSequence"],"orbit":{"x":[0,1],"y":[0,1],"zoom":[0.5,2]},"rate":[0.1,8],
             "operations":["heartbeat","pause","resume","retry","reset","leave","dismiss","exit"],
             "states":["loading","running","paused","settling","results"],"resultCache":64,"heartbeatMs":250,"timeoutMs":1000,
