@@ -809,7 +809,7 @@ Run a race with events, GPU preview or explicit desktop control
   Possible values: `lifecycle`, `drive`
 
 * `--replay <REPLAY>` — Read-only playback of one local KSV
-* `--showroom` — Hosted rotating garage with an exact kart and character
+* `--showroom` — Hosted kart and character preview. For transparent compositing, check preview.hosted.showroomAlpha in the session schema
 * `--at-ms <AT_MS>` — Playback position in milliseconds
 * `--view <VIEW>` — Replay camera (default chase)
 
@@ -823,7 +823,7 @@ Run a race with events, GPU preview or explicit desktop control
   Possible values: `desktop`, `hosted`
 
 * `--render-size <WxH>` — Fixed physical extent for hosted sessions
-* `--render-fps <RENDER_FPS>` — Hosted rendering rate in frames per second (15 to 120)
+* `--render-fps <RENDER_FPS>` — Hosted rendering rate in frames per second (15 to 360)
 * `--events-extra <EVENTS_EXTRA>` — Subscribe independently of drive. Repeat for additional topics
 
   Possible values: `hud`, `edges`, `wheels`
